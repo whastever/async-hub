@@ -1,2 +1,60 @@
-# async-hub
-A complete AI agency at your fingertips - From frontend wizards to Reddit community ninjas, from whimsy injectors to reality checkers. Each agent is a specialized expert with personality, processes, and proven deliverables.
+# Async Hub
+
+Async Hub 是一个本地运行的个人自动化工作台，用来集中查看 GitLab 合并请求和禅道 Bug 的变化。每个任务有独立的查询范围、执行计划、通知开关和历史。关闭窗口后，任务留在系统托盘继续执行。显式退出后停止调度。
+
+## 第一次使用
+
+1. 在「集成服务」添加受信任的 HTTPS 服务根地址和只读令牌。GitLab 使用 REST v4 和具备 `read_api` 权限的令牌。禅道使用 REST v1 的 `Token`，需要有个人资料、产品列表和 Bug 列表的查看权限。若部署在子路径，请把子路径包含在根地址内。
+2. 测试连接并核对账号，保存后选择「新建任务」。GitLab 支持指定我审核、指派给我、项目或群组。禅道支持指派给我、指定需求、状态及优先级。
+3. 选择手动、固定间隔、每日或每周计划。默认按本机时间在周一至周五 09:00–12:00 和 13:30–18:00 每 10 分钟检查。结束时刻不触发，时段不能重叠。
+4. 试查只显示预览。保存后点「立即执行」建立首次完整基准。后续检查会汇总新增、提交 SHA 变化、草稿转正式或缺陷状态变化。点开动态可以追溯检查记录或打开原单。
+
+完整查询失败时，任务保留最近成功结果并显示故障。暂停只影响定时执行。休眠恢复后，在有效时段内合并补查一次。重复的相同错误只提醒一次。工作台的已读状态只影响本机。
+
+## 本地开发
+
+使用 Node.js 22.16+ 和项目指定的 pnpm 12，macOS 需要 Xcode Command Line Tools 以及带 Node-API 头文件的 Node.js。桌面测试另需 OpenSSL 和可用图形会话。安装依赖与首次获取 Electron 运行时需要联网。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec install-electron
+pnpm dev
+```
+
+| 命令                | 用途                                                                       |
+| ------------------- | -------------------------------------------------------------------------- |
+| `pnpm test`         | 使用临时 SQLite 库和替身测试分页、失败保护、变化比较、时段、并发及重试     |
+| `pnpm build`        | 类型检查、构建 Electron 主进程、预加载、前端与任务引擎，生成图标和平台资源 |
+| `pnpm start`        | 启动已构建的本地应用                                                       |
+| `pnpm test:desktop` | 构建后运行 Playwright 桌面测试，使用临时用户目录及本机 HTTPS 测试服务      |
+| `pnpm pack:mac`     | 在 macOS 上为当前架构生成临时签名 DMG，签名阶段使用系统临时目录            |
+| `pnpm pack:win`     | 生成 Windows x64 NSIS 安装程序                                             |
+
+安装包输出到 `release/`。macOS 测试包使用本机临时签名，未做 Apple 公证。Windows 测试包未签名。当前优先验证 Apple Silicon，Windows 实机运行需单独验证。
+
+可以把环境变量 `HUB_APP` 指向已打包的可执行文件来运行桌面测试。默认经过系统凭据保护。若反复重签名导致系统要求再次授权，可为测试命令设置 `HUB_TEST_VAULT=isolated`，仅在 Playwright 的临时进程内替换凭据服务。这个模式无法验证真实钥匙串。通知点击使用测试替身，不会发出真实的系统提醒。
+
+## 工程结构
+
+| 目录                 | 职责                                                                     |
+| -------------------- | ------------------------------------------------------------------------ |
+| `apps/desktop`       | Electron 窗口、单实例、托盘、通知、登录自启、系统凭据保护及 React 工作台 |
+| `apps/engine`        | 独立任务进程、调度队列、REST 读取、差异比较和 SQLite 事务                |
+| `packages/protocol`  | 消息与字段校验、任务定义、备份格式和下次执行时间计算                     |
+| `tests` 和 `scripts` | 自动化测试、图标生成、平台适配和打包工具                                 |
+
+同一任务不会并发执行。不同任务最多同时运行三个。单次请求超时 15 秒，暂时性故障最多重试两次，默认等待 5 秒、15 秒。请求不跟随重定向，认证和权限异常直接返回。服务返回的字段和分页与预期不一致时，先核对部署版本与访问权限。
+
+## 数据与权限
+
+- 两个内置连接器只发起 GET 请求，无远程写操作。检查仅比较两次完整结果，轮询间隔内出现又消失的事项可能无法发现。
+- 数据库存放在 Electron 的本机 `userData` 目录。服务令牌使用系统凭据保护。任务标题、项目名、状态和执行历史存于本地数据库，请按其敏感程度保护该目录。
+- 备份只导出未归档任务、连接信息和通知偏好，可能包含内部地址与项目路径。导入会跳过重名任务，新增任务处于停用状态，需要重新验证连接。
+- 没有接入模型、任意脚本或对外消息服务。AI 执行器、Cron 和事件来源仅预留内部扩展接口。
+
+## 接口参考
+
+- [GitLab 合并请求](https://docs.gitlab.com/api/merge_requests/) 和 [分页](https://docs.gitlab.com/api/rest/#pagination)
+- [禅道个人信息](https://www.zentao.net/book/api/665.html) 与 [产品 Bug 列表](https://www.zentao.net/book/api/720.html)
+
+项目采用 [MIT 许可](LICENSE)。
