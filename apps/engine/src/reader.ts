@@ -1,0 +1,423 @@
+import { z } from "zod";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  endpoint,
+  Problem,
+  type Draft,
+  type Entry,
+  type Connection,
+  type Origin,
+} from "../../../packages/protocol/src";
+
+export type Progress = { pages: number; tries: number; scope: string };
+export type Context = {
+  signal: AbortSignal;
+  way: Origin;
+  run: string;
+  deadline: (ts: number) => boolean;
+  progress: (p: Progress) => void;
+};
+export type Executor = (
+  task: Draft,
+  c: Connection,
+  key: string,
+  ctx: Context,
+) => Promise<Entry[]>;
+export type Transport = (
+  url: string,
+  options: RequestInit,
+) => Promise<Response>;
+const scalar = z.union([z.string(), z.number()]).transform(String);
+const numeric = scalar.pipe(z.string().regex(/^\d+$/));
+const identity = z.object({ id: numeric, username: z.string().min(1) });
+const profile = z.object({
+  profile: z.object({ id: numeric, account: z.string().min(1) }),
+});
+const person = z.object({
+  account: z.string(),
+  realname: z.string().optional(),
+});
+const mr = z.object({
+  project_id: numeric,
+  iid: numeric,
+  title: z.string(),
+  web_url: z.string(),
+  updated_at: z.string(),
+  source_branch: z.string(),
+  target_branch: z.string(),
+  author: z.object({ name: z.string() }),
+  draft: z.boolean().optional(),
+  work_in_progress: z.boolean().optional(),
+  sha: z.string().nullish(),
+  state: z.literal("opened"),
+});
+const bug = z.object({
+  id: numeric,
+  title: z.string(),
+  deleted: scalar.optional(),
+  status: z.union([z.string(), z.object({ code: z.string() })]),
+  story: z.union([numeric, z.object({ id: numeric })]).nullish(),
+  pri: scalar,
+  assignedTo: z.union([z.string(), person]).nullish(),
+  activatedCount: numeric.optional(),
+  lastEditedDate: z.string().nullish(),
+  openedDate: z.string().optional(),
+});
+const product = z.object({ id: numeric, name: z.string() });
+const pageShape = z.object({
+  page: z.coerce.number().int().positive(),
+  total: z.coerce.number().int().nonnegative(),
+  limit: z.coerce.number().int().positive(),
+});
+/** 避免把内网 HTML 登录页、字段缺失或错误响应识别为成功空列表。 */
+function decode<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
+  const r = schema.safeParse(value);
+  if (!r.success) throw new Problem("接口响应格式不兼容，请核对版本与权限");
+  return r.data;
+}
+/** 只允许与已验证服务同源、同安装路径的单据，丢弃链接携带的查询与锚点。 */
+export function original(base: string, link: string) {
+  let u: URL;
+  try {
+    u = new URL(link);
+  } catch {
+    throw new Problem("原单地址不受信任");
+  }
+  const root = endpoint(base);
+  if (
+    u.protocol !== "https:" ||
+    u.username ||
+    u.password ||
+    !(u.origin + u.pathname).startsWith(root + "/") ||
+    !/(\/(?:-\/)?merge_requests\/\d+|\/bug-view-\d+\.html)$/.test(u.pathname)
+  )
+    throw new Problem("原单地址不受信任");
+  return u.origin + u.pathname;
+}
+/** 对非业务型失败只返回受控分类，杜绝响应体、地址与请求头进入日志。 */
+function classify(e: unknown) {
+  if (e instanceof Problem) return e;
+  const code = String((e as { cause?: { code?: string } })?.cause?.code ?? "");
+  if (/CERT|TLS|SSL|SELF_SIGNED|ISSUER|UNABLE_TO_VERIFY/.test(code))
+    return new Problem("证书或 TLS 校验失败");
+  return new Problem("网络不可达，请检查内网连接");
+}
+/** Retry-After 同时支持秒数与 HTTP 日期。 */
+function retryAfter(res: Response) {
+  const raw = res.headers.get("retry-after");
+  if (!raw) return 0;
+  return Math.max(
+    0,
+    /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now() || 0,
+  );
+}
+/** 单轮只读会话，强制禁用跳转，分页和重试沿用同一执行上下文。 */
+export class Reader {
+  private counts: Progress = { pages: 0, tries: 0, scope: "验证账号" };
+  private base: string;
+  /** 测试可注入内存传输层，生产只使用原生 HTTPS。 */
+  constructor(
+    private c: Pick<Connection, "s" | "host">,
+    private token: string,
+    private ctx: Context,
+    private transport: Transport = fetch,
+    private wait: typeof sleep = sleep,
+    private timeout = 15000,
+  ) {
+    this.base = endpoint(c.host) + (c.s ? "/api.php/v1" : "/api/v4");
+  }
+  /** 统一处理状态、超时、重试和读取完整响应的时限。 */
+  private async read(
+    path: string,
+    params: Record<string, string> = {},
+    count = true,
+  ) {
+    const url = this.base + path + "?" + new URLSearchParams(params);
+    const { signal, deadline, progress } = this.ctx;
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const timeout = AbortSignal.timeout(this.timeout);
+      let retry = 0,
+        error: Problem,
+        recoverable = false;
+      try {
+        const r = await this.transport(url, {
+          headers: this.c.s
+            ? { Token: this.token, Accept: "application/json" }
+            : { "PRIVATE-TOKEN": this.token, Accept: "application/json" },
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.any([timeout, signal]),
+        });
+        if (r.status === 200) {
+          const data: unknown = await r.json();
+          if (count) {
+            this.counts.pages++;
+            progress({ ...this.counts });
+          }
+          return { data, h: r.headers };
+        }
+        await r.body?.cancel();
+        if (r.status === 401) throw new Problem("认证失败，请更新令牌");
+        if (r.status === 403) throw new Problem("查询权限不足");
+        if (r.status >= 300 && r.status < 400)
+          throw new Problem("服务重定向已阻止，请使用最终 HTTPS 地址");
+        recoverable = r.status === 429 || r.status === 408 || r.status >= 500;
+        retry = retryAfter(r);
+        error = new Problem(
+          r.status === 429
+            ? "服务限流"
+            : r.status === 404
+              ? "查询范围或接口不存在，或当前账号无权访问"
+              : "服务返回 HTTP " + r.status,
+        );
+      } catch (e) {
+        if (signal.aborted) throw new Problem("已中断");
+        if (e instanceof SyntaxError) throw new Problem("接口未返回有效 JSON");
+        error = timeout.aborted ? new Problem("连接超时") : classify(e);
+        recoverable = timeout.aborted || error.message.startsWith("网络");
+      }
+      const delay = Math.max(retry, attempt === 0 ? 5000 : 15000);
+      if (
+        !recoverable ||
+        attempt >= 2 ||
+        delay > 2147483647 ||
+        !deadline(Date.now() + delay)
+      )
+        throw error;
+      this.counts.tries++;
+      progress({ ...this.counts });
+      await this.wait(delay, undefined, { signal });
+    }
+  }
+  /** 核实真实身份，连接测试另查一页列表验证读取权限。 */
+  async account(probe: boolean) {
+    const { data } = await this.read("/user", {}, false);
+    if (this.c.s === 0) {
+      const who = decode(identity, data);
+      if (probe)
+        decode(
+          z.array(mr),
+          (
+            await this.read("/merge_requests", {
+              scope: "all",
+              state: "opened",
+              reviewer_id: who.id,
+              per_page: "1",
+            })
+          ).data,
+        );
+      return { user: who.username, uid: who.id };
+    }
+    const who = decode(profile, data).profile;
+    if (probe) {
+      const page = decode(
+        pageShape.extend({ products: z.array(product) }),
+        (await this.read("/products", { page: "1", limit: "1" })).data,
+      );
+      if (page.products.length)
+        decode(
+          pageShape.extend({ bugs: z.array(bug) }),
+          (
+            await this.read("/products/" + page.products[0].id + "/bugs", {
+              page: "1",
+              limit: "1",
+              browseType: "all",
+            })
+          ).data,
+        );
+    }
+    return { user: who.account, uid: who.id };
+  }
+  /** 按项目 ID 和项目内编号合并重叠范围，读取完全部分页才返回。 */
+  private async git(t: Draft, who: string) {
+    const results = new Map<string, Entry>();
+    const ranges =
+      t.scope < 2
+        ? [""]
+        : Array.from(new Set(t.target.split(/[,，]/).map((p) => p.trim())));
+    for (const target of ranges) {
+      this.counts.scope = target || "个人 MR";
+      this.ctx.progress({ ...this.counts });
+      const path =
+        (t.scope < 2
+          ? ""
+          : (t.scope === 2 ? "/projects/" : "/groups/") +
+            encodeURIComponent(target)) + "/merge_requests";
+      const seen = new Set<string>();
+      for (let page = 1; ; page++) {
+        const query: Record<string, string> = {
+          scope: "all",
+          state: "opened",
+          page: String(page),
+          per_page: "100",
+          order_by: "created_at",
+          sort: "asc",
+        };
+        if (t.scope === 0) query.reviewer_id = who;
+        if (t.scope === 1) query.assignee_id = who;
+        const { data, h } = await this.read(path, query);
+        const reportedPage = h.get("x-page");
+        if (reportedPage && Number(reportedPage) !== page)
+          throw new Problem("分页序号异常");
+        const rows = decode(z.array(mr), data);
+        for (const row of rows) {
+          const key = row.project_id + ":" + row.iid;
+          if (seen.has(key)) throw new Problem("分页数据重复，请稍后重试");
+          seen.add(key);
+          const url = original(this.c.host, row.web_url);
+          if (!url.endsWith("/merge_requests/" + row.iid))
+            throw new Problem("原单编号不匹配");
+          const repo = url
+            .slice(this.c.host.length + 1)
+            .replace(/\/(-\/)?merge_requests\/\d+$/, "");
+          const isDraft =
+            row.draft ??
+            row.work_in_progress ??
+            /^(draft|wip):/i.test(row.title);
+          results.set(key, {
+            key,
+            s: 0,
+            code: "!" + row.iid,
+            title: row.title,
+            who: row.author.name,
+            updated: row.updated_at,
+            repo,
+            status: isDraft ? "草稿" : "开放",
+            from: row.source_branch,
+            to: row.target_branch,
+            sha: row.sha || undefined,
+            draft: isDraft,
+            url,
+          });
+        }
+        const nxt = h.get("x-next-page");
+        if (nxt && Number(nxt) !== page + 1) throw new Problem("分页序号异常");
+        const more =
+          nxt ||
+          h.get("link")?.includes('rel="next"') ||
+          Number(h.get("x-total-pages")) > page ||
+          (nxt === null && rows.length === 100);
+        if (!more) {
+          if (h.get("x-total") && Number(h.get("x-total")) !== seen.size)
+            throw new Problem("查询期间数量变化，请重试");
+          break;
+        }
+        if (!rows.length) throw new Problem("分页读取不完整");
+      }
+    }
+    return [...results.values()];
+  }
+  /** 禅道 v1 必须与声明总数一致，防止默认页大小和服务限制导致漏读。 */
+  private async pages<T extends typeof product | typeof bug>(
+    path: string,
+    field: "products" | "bugs",
+    schema: T,
+    params: Record<string, string>,
+    consume: (row: z.output<T>) => void,
+  ) {
+    const ids = new Set<string>();
+    let expected: number | undefined;
+    for (let i = 1; ; i++) {
+      const { data } = await this.read(path, {
+        ...params,
+        page: String(i),
+        limit: "100",
+      });
+      const { page, total } = decode(pageShape, data);
+      if (expected === undefined) expected = total;
+      if (page !== i || expected !== total)
+        throw new Problem("分页发生变化，请重试");
+      const rows = decode(
+        z.array(schema),
+        (data as Record<string, unknown>)[field],
+      );
+      for (const row of rows) {
+        const key = (row as { id: string }).id;
+        if (ids.has(key)) throw new Problem("分页数据重复，请重试");
+        ids.add(key);
+        consume(row as z.output<T>);
+      }
+      if (ids.size === expected) break;
+      if (!rows.length || ids.size > expected)
+        throw new Problem("分页读取不完整");
+    }
+  }
+  /** 在内存筛选指派、需求、状态和优先级，只提取列表字段，不保留复现正文。 */
+  private async zen(t: Draft, account: string) {
+    const products: z.infer<typeof product>[] = [];
+    this.counts.scope = "产品列表";
+    this.ctx.progress({ ...this.counts });
+    await this.pages("/products", "products", product, { browse: "all" }, (p) =>
+      products.push(p),
+    );
+    const result = new Map<string, Entry>();
+    for (const p of products) {
+      this.counts.scope = "产品 #" + p.id;
+      this.ctx.progress({ ...this.counts });
+      await this.pages(
+        "/products/" + p.id + "/bugs",
+        "bugs",
+        bug,
+        { browseType: "all" },
+        (b) => {
+          if (b.deleted === "1") return;
+          if (t.scope === 0 && b.assignedTo === undefined)
+            throw new Problem("缺少指派字段，无法确认查询结果");
+          if (t.scope === 1 && b.story === undefined)
+            throw new Problem("缺少关联需求，无法确认查询结果");
+          const status =
+            typeof b.status === "string" ? b.status : b.status.code;
+          if (!["active", "resolved", "closed"].includes(status))
+            throw new Problem("未知 Bug 状态");
+          const owner =
+            typeof b.assignedTo === "string"
+              ? b.assignedTo
+              : b.assignedTo?.account;
+          const story = typeof b.story === "string" ? b.story : b.story?.id;
+          if (t.scope === 0 ? owner !== account : story !== t.target) return;
+          const priority = b.pri === "0" ? "未设置" : "P" + b.pri;
+          if (t.priority !== "全部优先级" && t.priority !== priority) return;
+          const state =
+            status === "active"
+              ? "激活"
+              : status === "resolved"
+                ? "已解决"
+                : "已关闭";
+          if (
+            t.status === "未关闭"
+              ? status === "closed"
+              : t.status !== "全部状态" && t.status !== state
+          )
+            return;
+          result.set(b.id, {
+            key: b.id,
+            s: 1,
+            code: "#" + b.id,
+            title: b.title,
+            repo: p.name,
+            who: owner || "未指派",
+            status: state,
+            priority,
+            story,
+            updated: b.lastEditedDate || b.openedDate || "",
+            activations:
+              b.activatedCount == null ? undefined : Number(b.activatedCount),
+            url: this.c.host + "/bug-view-" + b.id + ".html",
+          });
+        },
+      );
+    }
+    return [...result.values()];
+  }
+  /** 查询前复核令牌身份，以免不同账号的结果共用比较基准。 */
+  async collect(t: Draft, c: Connection) {
+    const who = await this.account(false);
+    if (who.uid !== c.uid || who.user !== c.user)
+      throw new Problem("账号已变化，请重新绑定连接");
+    return c.s ? this.zen(t, who.user) : this.git(t, who.uid);
+  }
+}
+/** 内置执行器读完整页，任何一页失败都会拒绝整轮结果。 */
+export const collect: Executor = (t, c, key, ctx) =>
+  new Reader(c, key, ctx).collect(t, c);
