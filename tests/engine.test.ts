@@ -577,3 +577,135 @@ test("跨重启恢复中断，事务异常不覆盖旧快照，数据库正常�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 对迁移文件做一次真实的预览与提交，避免重复导入测试掩盖首次迁移的遗漏。
+test("仅有连接的配置也能迁移，不携带验证身份和密文", async () => {
+  const { db, engine } = fixture();
+  const unused = {
+    ...c,
+    id: randomUUID(),
+    s: 1 as const,
+    name: "独立的禅道连接",
+    host: "https://issues.example.test",
+  };
+  const file = backup.parse({
+    version: 1,
+    connections: [unused],
+    tasks: [],
+    alerts: false,
+  });
+  const before = db.snapshot();
+  const preview = await engine.handle({
+    op: "import",
+    data: file,
+    commit: false,
+  });
+  assert.deepEqual(db.snapshot(), before);
+  const result = await engine.handle({
+    op: "import",
+    data: file,
+    commit: true,
+  });
+  assert.deepEqual(preview, result);
+  const saved = db.connections().find((v) => v.name === unused.name);
+  assert.ok(saved);
+  assert.notEqual(saved.id, unused.id);
+  assert.equal(saved.cipher, "");
+  assert.equal(saved.active, false);
+  assert.equal(saved.user, "");
+  assert.equal(db.settings().alerts, before.prefs.alerts);
+  await engine.handle({ op: "import", data: file, commit: true });
+  assert.equal(db.connections().length, 2);
+  engine.close();
+});
+test("共享连接只迁移一份，同名冲突不能沿用本机原有身份", () => {
+  const { db, engine } = fixture();
+  const shared = { ...c, id: randomUUID(), name: "新连接" };
+  const file = backup.parse({
+    version: 1,
+    alerts: true,
+    connections: [shared, c],
+    tasks: [
+      { ...d, name: "关注 A", conn: shared.id },
+      { ...d, name: "关注 B", conn: shared.id },
+      { ...d, name: "待重绑的任务" },
+    ],
+  });
+  engine.import(file, true);
+  const tasks = db.tasks();
+  const a = tasks.find((t) => t.name === "关注 A")!,
+    b = tasks.find((t) => t.name === "关注 B")!,
+    other = tasks.find((t) => t.name === "待重绑的任务")!;
+  assert.equal(a.conn, b.conn);
+  assert.notEqual(a.conn, shared.id);
+  assert.equal(db.conn(a.conn).active, false);
+  assert.equal(db.connections().length, 2);
+  assert.equal(other.conn, "");
+  for (const t of [a, b, other]) {
+    assert.equal(t.on, false);
+    assert.equal(t.due, null);
+    assert.throws(() => engine.trigger(t.id), /绑定/);
+  }
+  engine.close();
+});
+test("连接编号重复、引用缺失或服务错配的备份必须整份拒绝", async () => {
+  const { db, engine } = fixture();
+  const before = db.snapshot();
+  const base = engine.export();
+  for (const connections of [
+    [...base.connections, ...base.connections],
+    [],
+    [{ ...base.connections[0], s: 1 as const }],
+  ]) {
+    const data = { ...base, connections, tasks: [{ ...d, name: "测试关联" }] };
+    await assert.rejects(engine.handle({ op: "import", data, commit: true }));
+    assert.deepEqual(db.snapshot(), before);
+  }
+  engine.close();
+});
+test("退避期间跨过计划或暂停时不能再重试，也不虚增实际重试次数", async () => {
+  let open = true,
+    calls = 0;
+  const changes: Progress[] = [];
+  const ctx = { ...context(changes), deadline: () => open };
+  const transport: Transport = async () => {
+    calls++;
+    return new Response(null, { status: 503 });
+  };
+  const wait = (async () => {
+    open = false;
+  }) as unknown as typeof sleep;
+  await assert.rejects(
+    new Reader(c, "test", ctx, transport, wait).account(false),
+    /503/,
+  );
+  assert.equal(calls, 1);
+  assert.equal(changes.at(-1)?.tries ?? 0, 0);
+});
+test("错过下一计划后即使调度器已更新下次执行时间，旧运行也不能继续重试", async () => {
+  const { engine, db, time, id } = fixture();
+  let deadline: Context["deadline"] | undefined;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  engine.register("gitlab", async (_task, _conn, _key, ctx) => {
+    deadline = ctx.deadline;
+    await gate;
+    return [row];
+  });
+  time.now = at("09:00");
+  engine.tick();
+  await turn();
+  const current = db.snapshot().logs[0];
+  assert.equal(deadline?.(at("09:05")), true);
+  time.now = at("09:12");
+  engine.tick();
+  assert.equal(db.task(id).due, at("09:20"));
+  const allowedAgain = deadline?.(time.now);
+  release();
+  await ended(db, current.id);
+  assert.equal(allowedAgain, false);
+  assert.equal(db.snapshot().logs.length, 1);
+  engine.close();
+});
