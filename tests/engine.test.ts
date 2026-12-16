@@ -172,9 +172,29 @@ test("默认工作时段、午休、周末与定点时间使用相同计算规�
     false,
   );
 });
-test("不允许任意命令、未授权协议、跨域原单及带凭据的地址", () => {
+test("允许 HTTPS 及私有 IP 的 HTTP，原单须与连接同源且位于安装路径内", () => {
+  const httpRoot = "http://192.168.10.20:10001/git";
+  for (const url of [
+    "https://gitlab.corp.example",
+    "https://192.168.10.20:8443/zentao",
+    httpRoot,
+    "http://10.0.0.1",
+    "http://172.16.0.1",
+    "http://172.31.255.254",
+    "http://127.0.0.1:8080",
+    "http://[fd00::1]:8080",
+    "http://[::1]",
+  ])
+    assert.equal(endpoint(url + "/"), url);
   for (const url of [
     "http://example.test",
+    "http://192.168.10.20.example.test",
+    "http://172.32.0.1",
+    "http://203.0.113.20:10001",
+    "http://[2001:db8::1]",
+    "http://u:p@192.168.10.20:10001",
+    httpRoot + "?token=a",
+    httpRoot + "#fragment",
     "https://u:p@example.test",
     "https://example.test/?key=a",
     "file:///tmp",
@@ -188,6 +208,11 @@ test("不允许任意命令、未授权协议、跨域原单及带凭据的地�
     original(c.host, "https://other.test/git/bug-view-1.html"),
   );
   assert.equal(original(c.host, row.url + "?token=x#foo"), row.url);
+  const httpLink = httpRoot + "/docs/-/merge_requests/1";
+  assert.equal(original(httpRoot, httpLink + "?token=x#foo"), httpLink);
+  assert.throws(() => original(httpRoot, httpLink.replace("http:", "https:")));
+  assert.throws(() => original(httpRoot, httpLink.replace(":10001", ":10002")));
+  assert.throws(() => original(httpRoot, httpLink.replace("/git/", "/git2/")));
   assert.equal(request.safeParse({ op: "shell" }).success, false);
   assert.equal(backup.safeParse({ version: 9 }).success, false);
 });
@@ -205,6 +230,52 @@ test("首次静默，忽略标题变更与草稿，SHA 与转正合并，移出�
   );
   assert.equal(compare([], [row], run)[0].type, "新增审核");
   assert.equal(compare([row], [], run)[0].read, true);
+});
+test("工作台汇总最近成功清单，去重并排除已处理或归档的事项", () => {
+  const { db, engine, id } = fixture();
+  const overlap = engine.save({ ...d, name: "另一项 GitLab 检查" });
+  const archived = engine.save({ ...d, name: "已归档检查" });
+  const zen = { ...c, id: randomUUID(), s: 1 as const, cipher: "secret-test" };
+  db.putConn(zen);
+  const bugs = engine.save({
+    ...defaults,
+    s: 1,
+    conn: zen.id,
+    name: "禅道缺陷",
+    status: "全部状态",
+  });
+  db.putTask({ ...db.task(id), last: 1 });
+  db.replace(id, [row]);
+  db.putTask({
+    ...db.task(overlap),
+    last: 2,
+    on: false,
+    error: "上次检查失败",
+  });
+  db.replace(overlap, [
+    { ...row, title: "最新标题", draft: true, status: "草稿" },
+  ]);
+  db.putTask({ ...db.task(archived), last: 3, on: false, arch: true });
+  db.replace(archived, [{ ...row, key: "1:2" }]);
+  db.putTask({ ...db.task(bugs), last: 4 });
+  db.replace(bugs, [bug, { ...bug, key: "2", code: "#2", status: "激活" }]);
+  const state = db.snapshot();
+  assert.deepEqual(
+    state.pendingItems.map(({ task, code, status }) => [task, code, status]),
+    [
+      [bugs, "#2", "激活"],
+      [overlap, "!1", "草稿"],
+    ],
+  );
+  assert.equal(state.pendingItems[1].title, "最新标题");
+  assert.equal(state.items.length, 0);
+  db.replace(id, []);
+  db.replace(overlap, []);
+  assert.deepEqual(
+    db.snapshot().pendingItems.map((x) => x.code),
+    ["#2"],
+  );
+  engine.close();
 });
 test("禅道状态的重新激活必须有证据，不把新出现的 Bug 推断为新指派", () => {
   const active = { ...bug, status: "激活" };
@@ -263,6 +334,35 @@ test("GitLab 个人范围明确、跨页和跨项目互不覆盖，重叠群组�
         ),
     );
   }
+});
+test("GitLab 原单使用已验证的入口，保留安装路径和合并请求编号校验", async () => {
+  const git = { ...c, host: "http://192.168.10.20:10001/git" };
+  const path = "/git/team/docs/-/merge_requests/1";
+  const read = (web_url: string) =>
+    new Reader(git, "test", context(), async (raw) => {
+      const u = new URL(raw);
+      assert.equal(u.origin, "http://192.168.10.20:10001");
+      return u.pathname.endsWith("/user")
+        ? Response.json({ id: 8, username: "demo" })
+        : Response.json([{ ...mr, web_url }]);
+    }).collect(d, git);
+  const [entry] = await read(
+    `https://gitlab.corp.example${path}?view=all#note`,
+  );
+  assert.equal(entry.url, "http://192.168.10.20:10001" + path);
+  assert.equal(entry.repo, "team/docs");
+  await assert.rejects(
+    read("https://gitlab.corp.example" + path.replace("/git/", "/other/")),
+    /原单地址不受信任/,
+  );
+  await assert.rejects(
+    read("https://gitlab.corp.example" + path.replace(/1$/, "2")),
+    /原单编号不匹配/,
+  );
+  await assert.rejects(
+    read("https://u:p@gitlab.corp.example" + path),
+    /原单地址不受信任/,
+  );
 });
 test("禅道逐页校验总数、指派、需求和优先级，忽略关闭和已删除项", async () => {
   const zen = { ...c, s: 1 as const };

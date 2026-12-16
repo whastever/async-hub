@@ -13,18 +13,31 @@ const name = z.string().trim().min(1).max(64);
 const stamp = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const id = z.string().uuid();
 
-/** 只接受明确的 HTTPS 安装根地址，拒绝 URL 中的认证信息和参数。 */
+const privateIpv4 =
+  /^(?:10\.\d+|127\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/;
+const privateIpv6 = /^\[(?:::1|f[cd][\da-f]{2}:[\da-f:]*)\]$/;
+
+/** HTTPS 可用域名或 IP，HTTP 仅允许私有和回环 IP。 */
+export function supportsServiceOrigin({ protocol, hostname }: URL) {
+  return (
+    protocol === "https:" ||
+    (protocol === "http:" &&
+      (privateIpv4.test(hostname) || privateIpv6.test(hostname)))
+  );
+}
+
+/** 安装根地址不接受 URL 内的认证信息、参数或锚点。 */
 export function endpoint(raw: string) {
   const u = new URL(raw);
   if (
-    u.protocol !== "https:" ||
+    !supportsServiceOrigin(u) ||
     u.username ||
     u.password ||
     u.search ||
     u.hash ||
     !/^\/[\w./~-]*$/.test(u.pathname)
   )
-    throw Error("需要可信 HTTPS 根地址");
+    throw Error("服务根地址无效");
   return u.origin + u.pathname.replace(/\/+$/, "");
 }
 export const address = z
@@ -37,7 +50,7 @@ export const address = z
     } catch {
       ctx.addIssue({
         code: "custom",
-        message: "请使用无参数、无账号密码的 HTTPS 根地址",
+        message: "请使用无账号密码和参数的 HTTPS 或内网 IP HTTP 根地址",
       });
       return z.NEVER;
     }
@@ -170,6 +183,10 @@ export type Change = Entry & {
   type: string;
   read: boolean;
 };
+export type PendingItem = Pick<
+  Entry,
+  "key" | "s" | "code" | "title" | "repo" | "status"
+> & { task: string };
 export type Origin = "手动" | "定时" | "补查" | "重试" | "事件" | "Cron" | "AI";
 export type Run = {
   id: string;
@@ -213,6 +230,7 @@ export type Snapshot = {
   tasks: Task[];
   conns: Connection[];
   items: Change[];
+  pendingItems: PendingItem[];
   logs: Run[];
   prefs: Prefs;
 };
@@ -403,6 +421,6 @@ export function message(e: unknown) {
   return e instanceof Problem
     ? e.message
     : e instanceof z.ZodError
-      ? "参数无效，请核对名称、HTTPS 地址和执行计划"
+      ? "参数无效，请核对名称、服务地址和执行计划"
       : "操作失败，请检查本地存储及引擎状态";
 }

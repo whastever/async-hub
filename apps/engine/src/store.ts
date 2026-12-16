@@ -12,6 +12,7 @@ import {
   type Run,
   type Entry,
   type Change,
+  type PendingItem,
 } from "../../../packages/protocol/src";
 
 export type Secured = Connection & { cipher: string };
@@ -190,6 +191,32 @@ export class Store {
       sql`UPDATE changes SET data=json_set(data,'$.read',json(${JSON.stringify(value)})) WHERE (${id ?? null} IS NULL OR id=${id ?? null})`,
     );
   }
+  /** 同一服务单据可能匹配多项检查，取最近一次成功清单中的状态。 */
+  private pendingItems(): PendingItem[] {
+    const snapshots = this.rows<{
+      task: string;
+      host: string;
+      entries: Entry[];
+    }>(
+      sql`SELECT json_object('task', tasks.id, 'host', json_extract(connections.data,'$.host'),
+                             'entries', json(snapshots.data)) AS data
+          FROM snapshots
+          JOIN tasks ON tasks.id = snapshots.id
+          JOIN connections ON connections.id = json_extract(tasks.data,'$.conn')
+          WHERE json_extract(tasks.data,'$.arch') = 0
+            AND json_extract(connections.data,'$.active') = 1
+            AND json_extract(connections.data,'$.s') = json_extract(tasks.data,'$.s')
+          ORDER BY json_extract(tasks.data,'$.last') DESC, tasks.rowid DESC`,
+    );
+    const items = new Map<string, PendingItem>();
+    for (const { task, host, entries } of snapshots)
+      for (const { key, s, code, title, repo, status } of entries) {
+        const id = JSON.stringify([s, host, key]);
+        if (!items.has(id))
+          items.set(id, { task, key, s, code, title, repo, status });
+      }
+    return [...items.values()].filter((x) => x.s === 0 || x.status === "激活");
+  }
   /** 只向管理界面提供脱敏连接和展示字段。 */
   snapshot(): Snapshot {
     return {
@@ -199,6 +226,7 @@ export class Store {
       items: this.rows<Change>(
         sql`SELECT data FROM changes ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,
       ),
+      pendingItems: this.pendingItems(),
       logs: this.rows<Run>(
         sql`SELECT data FROM runs ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,
       ),

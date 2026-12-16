@@ -2,6 +2,7 @@ import { z } from "zod";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   endpoint,
+  supportsServiceOrigin,
   Problem,
   type Draft,
   type Entry,
@@ -85,7 +86,7 @@ export function original(base: string, link: string) {
   }
   const root = endpoint(base);
   if (
-    u.protocol !== "https:" ||
+    !supportsServiceOrigin(u) ||
     u.username ||
     u.password ||
     !(u.origin + u.pathname).startsWith(root + "/") ||
@@ -100,7 +101,7 @@ function classify(e: unknown) {
   const code = String((e as { cause?: { code?: string } })?.cause?.code ?? "");
   if (/CERT|TLS|SSL|SELF_SIGNED|ISSUER|UNABLE_TO_VERIFY/.test(code))
     return new Problem("证书或 TLS 校验失败");
-  return new Problem("网络不可达，请检查内网连接");
+  return new Problem("网络不可达，请检查内网或 VPN 连接，并核对服务地址");
 }
 /** Retry-After 同时支持秒数与 HTTP 日期。 */
 function retryAfter(res: Response) {
@@ -115,7 +116,7 @@ function retryAfter(res: Response) {
 export class Reader {
   private counts: Progress = { pages: 0, tries: 0, scope: "验证账号" };
   private base: string;
-  /** 测试可注入内存传输层，生产只使用原生 HTTPS。 */
+  /** 默认使用原生 fetch，测试可注入传输层。 */
   constructor(
     private c: Pick<Connection, "s" | "host">,
     private token: string,
@@ -161,7 +162,7 @@ export class Reader {
         if (r.status === 401) throw new Problem("认证失败，请更新令牌");
         if (r.status === 403) throw new Problem("查询权限不足");
         if (r.status >= 300 && r.status < 400)
-          throw new Problem("服务重定向已阻止，请使用最终 HTTPS 地址");
+          throw new Problem("服务重定向已阻止，请使用最终服务根地址");
         recoverable = r.status === 429 || r.status === 408 || r.status >= 500;
         retry = retryAfter(r);
         error = new Problem(
@@ -234,6 +235,7 @@ export class Reader {
   }
   /** 按项目 ID 和项目内编号合并重叠范围，读取完全部分页才返回。 */
   private async git(t: Draft, who: string) {
+    const origin = new URL(this.c.host).origin;
     const results = new Map<string, Entry>();
     const ranges =
       t.scope < 2
@@ -268,7 +270,16 @@ export class Reader {
           const key = row.project_id + ":" + row.iid;
           if (seen.has(key)) throw new Problem("分页数据重复，请稍后重试");
           seen.add(key);
-          const url = original(this.c.host, row.web_url);
+          // GitLab 可能返回部署时配置的域名，原单沿用当前连接的协议、主机和端口。
+          const link = URL.parse(row.web_url);
+          if (
+            !link ||
+            (link.protocol !== "http:" && link.protocol !== "https:") ||
+            link.username ||
+            link.password
+          )
+            throw new Problem("原单地址不受信任");
+          const url = original(this.c.host, origin + link.pathname);
           if (!url.endsWith("/merge_requests/" + row.iid))
             throw new Problem("原单编号不匹配");
           const repo = url
