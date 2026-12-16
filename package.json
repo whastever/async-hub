@@ -1,0 +1,47 @@
+{
+  "name": "async-hub",
+  "version": "0.1.0",
+  "description": "Async Hub 个人自动化工作台",
+  "author": "Async Hub",
+  "private": true,
+  "license": "MIT",
+  "main": "out/main/index.cjs",
+  "packageManager": "pnpm@12.16.1",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "dev": "node scripts/icons.mjs && node scripts/mac-permission.mjs && electron-vite dev",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "build": "pnpm typecheck && electron-vite build && node scripts/icons.mjs && node scripts/mac-permission.mjs",
+    "start": "electron .",
+    "pack:mac": "pnpm build && node scripts/package-mac.mjs",
+    "pack:win": "pnpm build && electron-builder --win --x64 --publish never",
+    "test:desktop": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "vite": "^8.1.4",
+    "tailwindcss": "4.3.5",
+    "@tailwindcss/vite": "4.3.5",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "lucide-react": "0.468.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "5.9.3",
+    "tsx": "4.23.15",
+    "zod": "^4.2.0",
+    "drizzle-orm": "0.45.4",
+    "croner": "10.0.1",
+    "playwright": "1.66.0",
+    "prettier": "3.9.10",
+    "@radix-ui/react-switch": "^1.2.6",
+    "class-variance-authority": "0.7.1",
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

@@ -1,0 +1,9 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+allowBuilds:
+  electron: true
+  esbuild: true
+  electron-winstaller: false
+  app-builder-bin: true
+  electron-builder: true
