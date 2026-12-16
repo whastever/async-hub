@@ -185,9 +185,12 @@ export class Reader {
         !deadline(Date.now() + delay)
       )
         throw error;
+      await this.wait(delay, undefined, { signal });
+      // 实际等待可能因休眠超过预估。发请求前复查，取消的重试不计入次数。
+      signal.throwIfAborted();
+      if (!deadline(Date.now())) throw error;
       this.counts.tries++;
       progress({ ...this.counts });
-      await this.wait(delay, undefined, { signal });
     }
   }
   /** 核实真实身份，连接测试另查一页列表验证读取权限。 */

@@ -67,6 +67,7 @@ import {
   backup,
   prefs,
   type Backup,
+  type ImportPlan,
   type Snapshot,
   type Task,
   type Entry,
@@ -75,6 +76,7 @@ import {
   type Change,
   type Prefs,
 } from "../../../../packages/protocol/src";
+import { version as appVersion } from "../../../../package.json";
 import "./ui.css";
 
 const { call } = window.hub;
@@ -344,11 +346,7 @@ function App() {
     [logTask, setLogTask] = useState(""),
     [query, setQuery] = useState(""),
     [limit, more] = useState(100);
-  const [restore, setRestore] = useState<{
-    data: Backup;
-    names: string[];
-    skip: number;
-  }>();
+  const [restore, setRestore] = useState<ImportPlan & { data: Backup }>();
   const [rights, rightsSet] = useState<{
     system: boolean;
     permission: string;
@@ -507,7 +505,7 @@ function App() {
   }
   /** 是否已有可用的连接。 */
   function bound(t: Task) {
-    return conns.some((c) => c.id === t.conn && c.active);
+    return conns.some((c) => c.id === t.conn && c.s === t.s && c.active);
   }
   /** 展示失败、数据过期以及未绑定、运行中等互斥状态。 */
   function status(t: Task) {
@@ -553,7 +551,19 @@ function App() {
     if (!f) return;
     try {
       if (f.size > 5 * 1024 * 1024) throw Error();
-      const data = backup.parse(JSON.parse(await f.text()));
+      const parsed = backup.safeParse(JSON.parse(await f.text()));
+      if (!parsed.success) {
+        const issue = parsed.error.issues.find(
+          (item) => item.code === "custom",
+        );
+        say(
+          issue
+            ? "导入失败，" + issue.message
+            : "导入失败，请检查备份版本和内容",
+        );
+        return;
+      }
+      const data = parsed.data;
       const stats = await call({ op: "import", data, commit: false });
       setRestore({ data, ...stats });
       show("import");
@@ -1272,6 +1282,7 @@ function App() {
                     <div className="line">
                       <button
                         className="btn"
+                        disabled={!c.active}
                         onClick={() =>
                           act(async () =>
                             say(
@@ -1287,7 +1298,7 @@ function App() {
                         className="btn"
                         onClick={() => show("connect", c.id, { s: c.s })}
                       >
-                        配置
+                        {c.active ? "配置" : "绑定凭据"}
                       </button>
                       <Icon
                         i={Trash2}
@@ -1802,7 +1813,7 @@ function App() {
               </button>
               <button
                 className="btn primary"
-                disabled={!restore.names.length}
+                disabled={!restore.names.length && !restore.connections.length}
                 onClick={() =>
                   act(async () => {
                     const v = await call({
@@ -1810,13 +1821,9 @@ function App() {
                       data: restore.data,
                       commit: true,
                     });
-                    go(1);
+                    go(v.connections.length ? 3 : 1);
                     say(
-                      "已导入 " +
-                        v.names.length +
-                        " 个任务，跳过 " +
-                        v.skip +
-                        " 个重名任务",
+                      `已导入 ${v.names.length} 个任务和 ${v.connections.length} 个连接。请绑定凭据后手动启用任务。`,
                     );
                   })
                 }
@@ -1827,12 +1834,30 @@ function App() {
           }
         >
           <div className="note">
-            将导入 {restore.names.length} 个任务，跳过 {restore.skip}{" "}
-            个重名任务。新任务全部停用，请重新验证连接后手动启用。
+            将导入 {restore.names.length} 个任务和 {restore.connections.length}{" "}
+            个连接，跳过 {restore.skip} 个重名任务和{" "}
+            {restore.skippedConnections.length} 个重名连接。
           </div>
-          {restore.names.map((n) => (
-            <p key={n}>{n}</p>
-          ))}
+          {restore.connections.length > 0 && (
+            <p>待绑定的连接　{restore.connections.join("、")}</p>
+          )}
+          {restore.names.length > 0 && (
+            <p>导入后停用的任务　{restore.names.join("、")}</p>
+          )}
+          {restore.skippedConnections.length > 0 && (
+            <p>跳过的连接　{restore.skippedConnections.join("、")}</p>
+          )}
+          {restore.skippedTasks.length > 0 && (
+            <p>跳过的任务　{restore.skippedTasks.join("、")}</p>
+          )}
+          {restore.unbound.length > 0 && (
+            <p>需重新选择连接的任务　{restore.unbound.join("、")}</p>
+          )}
+          {(restore.connections.length > 0 || restore.names.length > 0) && (
+            <p>
+              导入后请先绑定凭据，再手动启用任务。重名连接不会复用本机凭据。
+            </p>
+          )}
           {feedback}
         </Sheet>
       )}
@@ -1866,7 +1891,7 @@ function App() {
         <Sheet center close={close} title="关于 Async Hub">
           <div className="lead">
             <Logo />
-            Async Hub · 0.1.0
+            Async Hub · {appVersion}
           </div>
           <p>个人自动化工作台 · 本机时区 {zone}</p>
           <p>

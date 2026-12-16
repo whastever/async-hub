@@ -20,6 +20,7 @@ import {
   request,
   scopes,
   type Backup,
+  type ImportPlan,
   type Change,
   type Connection,
   type Credentials,
@@ -225,8 +226,10 @@ export class Engine {
       this.running.get(id) ?? this.queue.find((w) => w.task.id === id);
     if (same) return same.run.id;
     const t = this.db.task(id);
-    if (t.arch || !t.conn || !this.db.conn(t.conn).active)
-      throw new Problem("请先绑定有效连接");
+    if (t.arch || !t.conn) throw new Problem("请先绑定有效连接");
+    const service = this.db.conn(t.conn);
+    if (!service.active || service.s !== t.s)
+      throw new Problem("请先绑定同类服务的有效连接");
     if (retry && this.db.run(retry).task !== id)
       throw new Problem("重试任务不匹配");
     const r: Run = {
@@ -310,6 +313,8 @@ export class Engine {
         const current = this.db.task(t.id);
         return (
           current.range === t.range &&
+          // 休眠恢复时调度器可能已经推进 due，旧请求仍受入队时的下一计划限制。
+          (!t.due || t.due > ts) &&
           (!current.due || current.due > ts) &&
           (r.plan === undefined ||
             (!this.db.settings().pause && allowed(current, ts)))
@@ -514,34 +519,51 @@ export class Engine {
     });
   }
   /** 导入使用新编号和未验证连接，重名项跳过，不替换本机已存在的任务。 */
-  import(data: Backup, commit: boolean) {
-    const taken = new Set(this.db.tasks().map((t) => t.name));
-    const names: string[] = [];
-    const links = new Map(data.connections.map((c) => [c.id, c]));
-    const newConns = new Map<string, Secured>();
-    const connNames = new Set(this.db.connections().map((c) => c.name));
-    const add: Task[] = [];
-    for (const task of data.tasks) {
-      if (taken.has(task.name)) continue;
-      taken.add(task.name);
-      names.push(task.name);
-      const linked = links.get(task.conn);
-      if (linked && !connNames.has(linked.name) && !newConns.has(task.conn)) {
-        newConns.set(task.conn, {
-          ...linked,
-          id: randomUUID(),
-          user: "",
-          uid: "",
-          active: false,
-          tested: 0,
-          cipher: "",
-        });
-        connNames.add(linked.name);
+  import(data: Backup, commit: boolean): ImportPlan {
+    const tasks = new Set(this.db.tasks().map((t) => t.name));
+    const connections = new Set(this.db.connections().map((c) => c.name));
+    const empty = tasks.size === 0 && connections.size === 0;
+    const plan: ImportPlan = {
+      names: [],
+      skip: 0,
+      connections: [],
+      skippedTasks: [],
+      skippedConnections: [],
+      unbound: [],
+    };
+    const links = new Map<string, Secured>();
+    const added: Task[] = [];
+    // 先迁移全部连接，保留尚未关联任务的配置。重名项不映射到本机已授权的账号。
+    for (const source of data.connections) {
+      if (connections.has(source.name)) {
+        plan.skippedConnections.push(source.name);
+        continue;
       }
-      add.push({
-        ...task,
+      connections.add(source.name);
+      plan.connections.push(source.name);
+      links.set(source.id, {
+        ...connection.parse(source),
         id: randomUUID(),
-        conn: newConns.get(task.conn)?.id ?? "",
+        user: "",
+        uid: "",
+        active: false,
+        tested: 0,
+        cipher: "",
+      });
+    }
+    for (const source of data.tasks) {
+      if (tasks.has(source.name)) {
+        plan.skippedTasks.push(source.name);
+        continue;
+      }
+      const conn = links.get(source.conn)?.id ?? "";
+      if (!conn) plan.unbound.push(source.name);
+      tasks.add(source.name);
+      plan.names.push(source.name);
+      added.push({
+        ...draft.parse(source),
+        id: randomUUID(),
+        conn,
         on: false,
         arch: false,
         range: 1,
@@ -550,16 +572,17 @@ export class Engine {
         due: null,
       });
     }
-    if (commit) {
+    plan.skip = plan.skippedTasks.length;
+    if (commit && (added.length || links.size)) {
       this.db.tx(() => {
-        for (const c of newConns.values()) this.db.putConn(c);
-        for (const t of add) this.db.putTask(t);
-        if (add.length && taken.size === add.length)
+        for (const c of links.values()) this.db.putConn(c);
+        for (const t of added) this.db.putTask(t);
+        if (empty)
           this.db.setPrefs({ ...this.db.settings(), alerts: data.alerts });
       });
       this.host.refresh();
     }
-    return { names, skip: data.tasks.length - names.length };
+    return plan;
   }
   /** 只处理约定的业务操作，所有跨进程输入须再次校验。 */
   async handle(input: Request): Promise<unknown> {

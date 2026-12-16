@@ -381,6 +381,159 @@ async function wizard(zen) {
   console.log("完成首次检查，基准静默", zen ? "ZenTao" : "GitLab");
 }
 
+/** 拦截当前测试实例的系统打开请求，核对动态对应的原单，避免启动真实浏览器。 */
+async function checkLinks() {
+  await page.keyboard.press("Escape");
+  await page.getByTitle("工作台", { exact: true }).click();
+  await app.evaluate(({ shell }) => {
+    globalThis.openedLinks = [];
+    shell.openExternal = async (url) => {
+      globalThis.openedLinks.push(url);
+    };
+  });
+  const routes = [
+    ["更新文档目录", "/demo/docs/-/merge_requests/1"],
+    ["新增列表筛选", "/demo/docs/-/merge_requests/2"],
+    ["窗口缩小时标签换行", "/bug-view-7.html"],
+  ];
+  for (const [title] of routes) {
+    await page.locator(".change").filter({ hasText: title }).click();
+    const dlg = page.getByRole("dialog", { name: "动态详情" });
+    await click("打开原单", dlg);
+    await click("关闭", dlg);
+  }
+  assert.deepEqual(
+    await app.evaluate(() => globalThis.openedLinks),
+    routes.map(([, path]) => host + path),
+  );
+  console.log("两条 MR 和一条 Bug 的原单地址核对通过");
+}
+
+/** 从设置页提交配置，验证空闲连接和重名冲突均不向服务发送认证信息。 */
+async function migrate(backup) {
+  const initial = await call("state"),
+    count = requests.length;
+  const connection = {
+    ...backup.connections.find((c) => c.s === 0),
+    id: randomUUID(),
+    name: "待验证的连接",
+  };
+  const config = join(dir, "migration.json");
+  const dialog = page.getByRole("dialog", { name: "导入预览" });
+  /** 用文件选择器走完解析、预览和确认流程。 */
+  async function submit(connections, tasks, preview) {
+    writeFileSync(config, JSON.stringify({ ...backup, connections, tasks }));
+    await page.getByTitle("设置", { exact: true }).click();
+    await page.locator("input[type=file]").setInputFiles(config);
+    await dialog.getByText(preview).waitFor();
+    await click("确认导入", dialog);
+    await dialog.waitFor({ state: "hidden" });
+  }
+  await submit([connection], [], /将导入 0 个任务和 1 个连接/);
+  const card = page
+    .locator("article.service")
+    .filter({ hasText: connection.name });
+  await card.getByText("待绑定", { exact: true }).waitFor();
+  assert.ok(await card.getByRole("button", { name: "测试连接" }).isDisabled());
+  const after = await call("state");
+  const restored = after.conns.find((c) => c.name === connection.name);
+  assert.equal(restored.active, false);
+  assert.notEqual(restored.id, connection.id);
+  assert.equal(restored.tested, 0);
+  assert.deepEqual(after.tasks, initial.tasks);
+  assert.deepEqual(after.prefs, initial.prefs);
+  const task = { ...backup.tasks.find((t) => !t.s), name: "需手动选择连接" };
+  await submit(backup.connections, [task], /需重新选择连接的任务/);
+  const result = await call("state");
+  const imported = result.tasks.find((t) => t.name === task.name);
+  assert.equal(imported.conn, "");
+  assert.equal(imported.on, false);
+  assert.equal(imported.due, null);
+  assert.deepEqual(result.conns, after.conns);
+  assert.equal(requests.length, count);
+  assert.equal(result.logs.length, initial.logs.length);
+  await page.getByTitle("集成服务").click();
+  await click("绑定凭据", card);
+  const edit = page.getByRole("dialog", { name: "配置连接" });
+  assert.equal(await edit.getByLabel("访问令牌").inputValue(), "");
+  assert.equal(await edit.getByLabel("服务根地址").inputValue(), host);
+  await edit.getByLabel("访问令牌").fill(token);
+  await click("测试连接", edit);
+  await edit.getByText(/已验证读取权限/).waitFor();
+  await click("保存连接", edit);
+  await card.getByText("已验证", { exact: true }).waitFor();
+  const bound = await call("state");
+  assert.ok(bound.conns.find((c) => c.id === restored.id).active);
+  assert.deepEqual(bound.tasks, result.tasks);
+  console.log("配置文件导入、跳过冲突、停用任务及手动重绑凭据通过");
+}
+
+/** 用同一个模板新建三种计划，核对向导预览、入库时间与任务详情。 */
+async function schedules() {
+  const before = await call("state");
+  for (const [freq, title] of ["固定间隔", "每日定时", "每周定时"].entries()) {
+    await page.getByTitle("任务管理").click();
+    await click("新建任务");
+    const dlg = page.getByRole("dialog").last();
+    const name = "核对计划 · " + title;
+    await dlg.getByLabel("任务名称").fill(name);
+    await click("下一步", dlg);
+    if (freq === 1) await dlg.getByRole("radio", { name: "指派给我" }).check();
+    await click("下一步", dlg);
+    await click(title, dlg);
+    if (freq !== 1) {
+      // 固定在明天，避免测试恰逢调度边界而意外触发。
+      const tomorrow = new Date().getDay();
+      for (let i = 0; i < 7; i++) {
+        const day = dlg.locator(".days button").nth(i);
+        if (
+          ((await day.getAttribute("aria-pressed")) === "true") !==
+          (i === tomorrow)
+        )
+          await day.click();
+      }
+    }
+    if (freq === 0) await dlg.getByLabel("间隔分钟").fill("25");
+    else {
+      const later = new Date(Date.now() + 7200000);
+      await dlg.getByLabel("执行时间").fill(later.toTimeString().slice(0, 5));
+    }
+    if (freq === 1) await dlg.getByRole("switch", { name: "系统通知" }).click();
+    const note = await dlg
+      .locator(".note")
+      .filter({ hasText: "下次执行" })
+      .innerText();
+    const preview = note.split("·")[0].replace("下次执行", "").trim();
+    assert.match(preview, /\d\d:\d\d$/);
+    await click("下一步", dlg);
+    await dlg.getByText(preview, { exact: true }).first().waitFor();
+    await click("保存任务", dlg);
+    const detail = page.getByRole("dialog", { name: "任务详情" });
+    await detail.getByText(preview, { exact: true }).first().waitFor();
+    const saved = (await call("state")).tasks.find((t) => t.name === name);
+    assert.equal(saved.freq, freq);
+    assert.equal(saved.notify, freq !== 1);
+    assert.equal(saved.scope, freq === 1 ? 1 : 0);
+    assert.ok(saved.due > Date.now());
+    const date = new Date(saved.due);
+    const prefix =
+      date.toDateString() === new Date().toDateString()
+        ? ""
+        : date.getMonth() + 1 + "/" + date.getDate() + " ";
+    assert.equal(preview, prefix + date.toTimeString().slice(0, 5));
+    await click("归档", detail);
+    await until((s) => s.tasks.find((t) => t.id === saved.id)?.arch);
+  }
+  const after = await call("state");
+  for (const t of before.tasks)
+    assert.deepEqual(
+      after.tasks.find((x) => x.id === t.id),
+      t,
+    );
+  assert.deepEqual(after.logs, before.logs);
+  console.log("间隔、每日、每周预览与保存计划一致，原有任务及记录保持独立");
+}
+
 try {
   await launch();
   const perm = await call("permission");
@@ -565,6 +718,9 @@ try {
   }
   assert.equal((await call("list", { id: git.id })).length, 2);
   await recovery(git);
+  await checkLinks();
+  await migrate(backup);
+  await schedules();
   assert.ok(
     requests.length > 0 && requests.every(([method]) => method === "GET"),
   );

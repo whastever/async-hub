@@ -216,13 +216,43 @@ export type Snapshot = {
   logs: Run[];
   prefs: Prefs;
 };
-export const backup = z.object({
-  version: z.literal(1),
-  connections: z.array(connection.extend({ id })).max(200),
-  tasks: z.array(draft).max(2000),
-  alerts: z.boolean(),
-});
+export const backup = z
+  .object({
+    version: z.literal(1),
+    connections: z.array(connection.extend({ id })).max(200),
+    tasks: z.array(draft).max(2000),
+    alerts: z.boolean(),
+  })
+  .superRefine(({ connections, tasks }, ctx) => {
+    // 文件中的编号只在本次备份内有效，禁止借用目标机器上的同名连接或凭据。
+    const providersById = new Map<string, Connection["s"]>();
+    for (const c of connections) {
+      if (providersById.has(c.id)) {
+        ctx.addIssue({ code: "custom", message: "备份中的连接编号重复" });
+        return;
+      }
+      providersById.set(c.id, c.s);
+    }
+    for (const task of tasks) {
+      if (task.conn && providersById.get(task.conn) !== task.s) {
+        ctx.addIssue({
+          code: "custom",
+          message: "任务引用的连接不存在或服务类型不匹配",
+        });
+        return;
+      }
+    }
+  });
 export type Backup = z.infer<typeof backup>;
+/** 预览和提交返回同样的清单，便于提示各类冲突而不返回本机连接标识。 */
+export type ImportPlan = {
+  names: string[];
+  skip: number;
+  connections: string[];
+  skippedTasks: string[];
+  skippedConnections: string[];
+  unbound: string[];
+};
 export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("state") }),
   z.object({ op: z.literal("save"), id: id.optional(), data: draft }),
@@ -259,7 +289,7 @@ export type Replies = {
   connect: Connection;
   preview: Entry[];
   export: Backup;
-  import: { names: string[]; skip: number };
+  import: ImportPlan;
   permission: {
     system: boolean;
     permission: string;
