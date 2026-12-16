@@ -1,5 +1,6 @@
 import { _electron as electron } from "playwright";
-import { createServer } from "node:https";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -59,11 +60,10 @@ const requests = [],
 let holdSecondPage = false,
   blocked = false;
 let second = false,
-  partial = false,
-  host;
+  partial = false;
 /** 测试服务只接受指定的 GET 路径和随机令牌，按阶段模拟新增、更新与第二页故障。 */
 function handler(req, res) {
-  const u = new URL(req.url, host);
+  const u = new URL(req.url, gitHost);
   const end = u.pathname;
   const zen = end.startsWith("/api.php/");
   requests.push([req.method, end]);
@@ -90,7 +90,10 @@ function handler(req, res) {
       res.end("{}");
       return;
     }
-    if (u.searchParams.get("reviewer_id") !== "8") {
+    if (
+      (u.searchParams.get("assignee_id") ??
+        u.searchParams.get("reviewer_id")) !== "8"
+    ) {
       res.writeHead(400);
       res.end("{}");
       return;
@@ -102,7 +105,8 @@ function handler(req, res) {
         project_id: 1,
         iid: page,
         title: page === 1 ? "更新文档目录" : "新增列表筛选",
-        web_url: host + "/demo/docs/-/merge_requests/" + page,
+        web_url:
+          "https://gitlab.corp.example/demo/docs/-/merge_requests/" + page,
         updated_at: "2026-01-04",
         source_branch: "feature",
         target_branch: "main",
@@ -139,13 +143,16 @@ function handler(req, res) {
   }
   res.end(JSON.stringify(data));
 }
-const server = createServer(
+const gitServer = createHttpServer(handler);
+const zenServer = createHttpsServer(
   { key: readFileSync(key), cert: readFileSync(cert) },
   handler,
 );
-server.listen(0, "127.0.0.1");
-await once(server, "listening");
-host = "https://127.0.0.1:" + server.address().port;
+gitServer.listen(0, "127.0.0.1");
+zenServer.listen(0, "127.0.0.1");
+await Promise.all([once(gitServer, "listening"), once(zenServer, "listening")]);
+const gitHost = "http://127.0.0.1:" + gitServer.address().port;
+const zenHost = "https://127.0.0.1:" + zenServer.address().port;
 const args = [
   ...(executablePath ? [] : [resolve(".")]),
   "--user-data-dir=" + profile,
@@ -350,7 +357,12 @@ async function connect(zen) {
   const dlg = page.getByRole("dialog").last();
   if (zen) await click("禅道", dlg);
   await dlg.getByLabel("连接名称").fill(zen ? "项目管理" : "代码托管");
-  await dlg.getByLabel("服务根地址").fill(host);
+  const address = dlg.getByLabel("内网服务根地址");
+  assert.equal(
+    await address.getAttribute("placeholder"),
+    zen ? "https://zentao.corp.example" : "http://192.168.1.10:8080",
+  );
+  await address.fill(zen ? zenHost : gitHost);
   await dlg.getByLabel("访问令牌").fill(token);
   await click("测试连接", dlg);
   await dlg.getByText(/已验证读取权限/).waitFor();
@@ -365,7 +377,9 @@ async function wizard(zen) {
   const dlg = page.getByRole("dialog").last();
   if (zen) await dlg.getByRole("button", { name: /禅道 Bug/ }).click();
   await dlg.getByLabel("任务名称").fill(zen ? "我的缺陷" : "我的审核");
-  for (let i = 0; i < 2; i++) await click("下一步", dlg);
+  await click("下一步", dlg);
+  if (!zen) await dlg.getByRole("radio", { name: "指派给我" }).check();
+  await click("下一步", dlg);
   await click("仅手动", dlg);
   await click("下一步", dlg);
   await click("试查", dlg);
@@ -385,6 +399,7 @@ async function wizard(zen) {
 async function checkLinks() {
   await page.keyboard.press("Escape");
   await page.getByTitle("工作台", { exact: true }).click();
+  await click("最新动态");
   await app.evaluate(({ shell }) => {
     globalThis.openedLinks = [];
     shell.openExternal = async (url) => {
@@ -392,9 +407,9 @@ async function checkLinks() {
     };
   });
   const routes = [
-    ["更新文档目录", "/demo/docs/-/merge_requests/1"],
-    ["新增列表筛选", "/demo/docs/-/merge_requests/2"],
-    ["窗口缩小时标签换行", "/bug-view-7.html"],
+    ["更新文档目录", gitHost + "/demo/docs/-/merge_requests/1"],
+    ["新增列表筛选", gitHost + "/demo/docs/-/merge_requests/2"],
+    ["窗口缩小时标签换行", zenHost + "/bug-view-7.html"],
   ];
   for (const [title] of routes) {
     await page.locator(".change").filter({ hasText: title }).click();
@@ -404,7 +419,7 @@ async function checkLinks() {
   }
   assert.deepEqual(
     await app.evaluate(() => globalThis.openedLinks),
-    routes.map(([, path]) => host + path),
+    routes.map(([, url]) => url),
   );
   console.log("两条 MR 和一条 Bug 的原单地址核对通过");
 }
@@ -456,7 +471,7 @@ async function migrate(backup) {
   await click("绑定凭据", card);
   const edit = page.getByRole("dialog", { name: "配置连接" });
   assert.equal(await edit.getByLabel("访问令牌").inputValue(), "");
-  assert.equal(await edit.getByLabel("服务根地址").inputValue(), host);
+  assert.equal(await edit.getByLabel("内网服务根地址").inputValue(), gitHost);
   await edit.getByLabel("访问令牌").fill(token);
   await click("测试连接", edit);
   await edit.getByText(/已验证读取权限/).waitFor();
@@ -563,6 +578,22 @@ try {
   await connect(true);
   await wizard(false);
   await wizard(true);
+  await page.getByTitle("工作台", { exact: true }).click();
+  const pending = page.getByRole("region", { name: "待处理事项" });
+  await pending.getByRole("button", { name: /更新文档目录.*!1/ }).waitFor();
+  assert.equal(await pending.getByRole("button").count(), 1);
+  await app.evaluate(({ shell }) => {
+    shell.openExternal = async (url) => {
+      globalThis.openedPending = url;
+    };
+  });
+  await pending.getByRole("button", { name: /更新文档目录.*!1/ }).click();
+  const opened = await app.evaluate(async () => {
+    for (let i = 0; i < 40 && !globalThis.openedPending; i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    return globalThis.openedPending;
+  });
+  assert.equal(opened, gitHost + "/demo/docs/-/merge_requests/1");
   second = true;
   assert.equal(await call("all"), 2);
   const state = await until(
@@ -570,11 +601,16 @@ try {
   );
   assert.deepEqual(
     state.items.map((x) => x.type).sort(),
-    ["重新激活", "新增审核", "新提交"].sort(),
+    ["重新激活", "新增关注", "新提交"].sort(),
   );
   assert.equal(state.logs.filter((r) => r.delivery === "静音").length, 2);
   const git = state.tasks.find((t) => !t.s);
   await page.getByTitle("工作台", { exact: true }).click();
+  await pending
+    .getByRole("button", { name: /窗口缩小时标签换行.*#7/ })
+    .waitFor();
+  assert.equal(await pending.getByRole("button").count(), 3);
+  await click("最新动态");
   await page.locator(".change").first().waitFor();
   await page.locator(".toast").waitFor({ state: "hidden" });
   await page.screenshot({
@@ -749,7 +785,9 @@ try {
   throw e;
 } finally {
   if (app) await app.close().catch(() => app.process().kill());
-  server.closeAllConnections();
-  server.close();
+  for (const server of [gitServer, zenServer]) {
+    server.closeAllConnections();
+    server.close();
+  }
   rmSync(dir, { recursive: true, force: true });
 }

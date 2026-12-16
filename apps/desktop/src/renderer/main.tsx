@@ -83,7 +83,14 @@ const { call } = window.hub;
 const nav = ["工作台", "任务管理", "执行记录", "集成服务", "设置"],
   icons = [LayoutDashboard, Layers3, History, Blocks, Settings];
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const initial: Snapshot = { tasks: [], items: [], logs: [], conns: [], prefs };
+const initial: Snapshot = {
+  tasks: [],
+  items: [],
+  pendingItems: [],
+  logs: [],
+  conns: [],
+  prefs,
+};
 type Panel = {
   kind:
     | "wizard"
@@ -134,7 +141,7 @@ function Connect({
   async function send(save: boolean) {
     const d = credential.safeParse({ s, name, host, token, id: edit?.id });
     if (!d.success) {
-      setError("请填写连接名称、可信 HTTPS 根地址和有效的访问令牌");
+      setError("请核对连接名称、内网服务根地址和访问令牌");
       return;
     }
     setBusy(true);
@@ -173,8 +180,11 @@ function Connect({
       }
     >
       <div className="note">
-        <Info size={16} />
-        仅使用只读访问令牌。密钥由系统保护，不随配置导出。
+        <Info size={16} className="shrink-0" />
+        <span>
+          请先接入公司内网或
+          VPN。仅使用只读访问令牌。密钥由系统保护，不随配置导出。
+        </span>
       </div>
       <fieldset disabled={busy} onChange={invalidate}>
         {!edit && (
@@ -200,11 +210,12 @@ function Connect({
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
-        <Field title="服务根地址">
+        <Field title="内网服务根地址">
           <input
-            aria-label="服务根地址"
+            aria-label="内网服务根地址"
+            aria-describedby="connection-address-hint"
             placeholder={
-              s ? "https://zentao.example.com" : "https://gitlab.example.com"
+              s ? "https://zentao.corp.example" : "http://192.168.1.10:8080"
             }
             value={host}
             onChange={(e) => {
@@ -212,6 +223,9 @@ function Connect({
               setToken("");
             }}
           />
+          <small id="connection-address-hint" className="muted mt-2 block">
+            支持 HTTPS 和私有 IP 的 HTTP 地址。HTTP 会明文传输令牌。
+          </small>
         </Field>
         <Field title={s ? "禅道 REST v1 令牌" : "GitLab 访问令牌 · read_api"}>
           <input
@@ -332,13 +346,14 @@ function App() {
   const [state, set] = useState(initial),
     [now, setNow] = useState(Date.now),
     [offline, setOffline] = useState("正在连接任务引擎…");
-  const { tasks, items, logs, conns, prefs: pref } = state;
+  const { tasks, items, pendingItems, logs, conns, prefs: pref } = state;
   const { mode, pause, alerts } = pref;
   const [page, setPage] = useState(0),
     [thin, setThin] = useState(false),
     [stack, setStack] = useState<Panel[]>([]),
     [toast, setToast] = useState("");
-  const [tab, setTab] = useState(0),
+  const [workbenchView, setWorkbenchView] = useState(0),
+    [tab, setTab] = useState(0),
     [source, setSource] = useState(0),
     [term, setTerm] = useState(""),
     [filter, setFilter] = useState(0),
@@ -367,6 +382,7 @@ function App() {
   const active = tasks.filter((t) => !t.arch),
     unread = items.filter((x) => !x.read).length,
     problems = active.filter((t) => t.error && t.on);
+  const tasksById = new Map(tasks.map((t) => [t.id, t]));
   const busy = new Set(logs.filter((r) => !r.end).map((r) => r.task));
   const today = logs.filter(
     (r) => new Date(r.time).toDateString() === new Date(now).toDateString(),
@@ -445,8 +461,18 @@ function App() {
     setFilter(0);
     setLogTask("");
     setWhen(0);
-    more(100);
+    selectWorkbenchView(0);
     main.current?.scrollTo(0, 0);
+  }
+  function selectWorkbenchView(view: number) {
+    setWorkbenchView(view);
+    more(100);
+  }
+  function showUnread() {
+    go(0);
+    setWorkbenchView(1);
+    setSource(0);
+    setTab(1);
   }
   /** 在详情之间保存返回路径。 */
   function show(kind: Panel["kind"], id?: string, extras: Partial<Panel> = {}) {
@@ -620,10 +646,7 @@ function App() {
       "blue",
       "共 " + items.length + " 条变化",
       bins(items, 16, 10, now),
-      () => {
-        setTab(1);
-        setSource(0);
-      },
+      showUnread,
     ],
     [
       "今日执行",
@@ -797,15 +820,7 @@ function App() {
                 })
               }
             />
-            <Icon
-              i={Bell}
-              label="查看未读"
-              onClick={() => {
-                go(0);
-                setSource(0);
-                setTab(1);
-              }}
-            >
+            <Icon i={Bell} label="查看未读" onClick={showUnread}>
               {unread > 0 && <i />}
             </Icon>
             <button
@@ -944,54 +959,111 @@ function App() {
               <div className="columns">
                 <article className="panel feed">
                   <div className="between panelhead">
-                    <h2>最新动态</h2>
-                    <button
-                      className="link"
-                      disabled={!unread}
-                      onClick={() =>
-                        act(
-                          () => call({ op: "read", value: true }),
-                          "所有动态已读",
-                        )
-                      }
-                    >
-                      <CheckCheck size={16} />
-                      全部已读
-                    </button>
-                  </div>
-                  <div className="between bar">
                     <Seg
-                      list={["全部", "未读 " + unread]}
-                      v={tab}
-                      set={setTab}
+                      list={["待处理 " + pendingItems.length, "最新动态"]}
+                      v={workbenchView}
+                      set={selectWorkbenchView}
                     />
-                    <Select
-                      label="来源"
-                      options={["全部来源", ...providers]}
-                      v={source}
-                      set={setSource}
-                    />
+                    {workbenchView === 1 && (
+                      <button
+                        className="link"
+                        disabled={!unread}
+                        onClick={() =>
+                          act(
+                            () => call({ op: "read", value: true }),
+                            "所有动态已读",
+                          )
+                        }
+                      >
+                        <CheckCheck size={16} />
+                        全部已读
+                      </button>
+                    )}
                   </div>
-                  {feed.slice(0, limit).map((x) => (
-                    <ChangeRow key={x.id} x={x} open={open} />
-                  ))}
-                  {loadMore(feed.length)}
-                  {!feed.length && (
-                    <Empty
-                      title={
-                        items.length
-                          ? "暂无匹配动态"
-                          : "首次检查建立基准，之后的变化会显示在这里"
-                      }
-                      reset={
-                        items.length
-                          ? () => {
-                              setSource(0);
-                              setTab(0);
-                            }
-                          : undefined
-                      }
-                    />
+                  {workbenchView === 0 ? (
+                    <section aria-label="待处理事项">
+                      {pendingItems.slice(0, limit).map((x) => (
+                        <button
+                          className="pending-row"
+                          key={x.task + ":" + x.key}
+                          onClick={() =>
+                            act(() =>
+                              call({
+                                op: "open",
+                                change: false,
+                                id: x.task,
+                                key: x.key,
+                              }),
+                            )
+                          }
+                        >
+                          <span className="tile">
+                            <Mark s={x.s} size={22} />
+                          </span>
+                          <span className="flex">
+                            <span className="rowtitle">
+                              <b>{x.title}</b> <em>{x.code}</em>
+                            </span>
+                            <span className="meta">
+                              <span>
+                                {x.repo} · {x.status}
+                              </span>
+                              {tasksById.get(x.task)?.error && (
+                                <Badge tone="orange">上次检查失败</Badge>
+                              )}
+                            </span>
+                          </span>
+                          <ExternalLink size={15} />
+                        </button>
+                      ))}
+                      {loadMore(pendingItems.length)}
+                      {!pendingItems.length && (
+                        <Empty
+                          title={
+                            active.some((t) => t.last !== undefined)
+                              ? "暂无待处理事项"
+                              : "首次检查成功后会显示待处理事项"
+                          }
+                        />
+                      )}
+                    </section>
+                  ) : (
+                    <>
+                      <div className="between bar">
+                        <Seg
+                          list={["全部", "未读 " + unread]}
+                          v={tab}
+                          set={setTab}
+                        />
+                        <Select
+                          label="来源"
+                          options={["全部来源", ...providers]}
+                          v={source}
+                          set={setSource}
+                        />
+                      </div>
+                      {feed.slice(0, limit).map((x) => (
+                        <ChangeRow key={x.id} x={x} open={open} />
+                      ))}
+                      {loadMore(feed.length)}
+                      {!feed.length && (
+                        <Empty
+                          title={
+                            items.length
+                              ? "暂无匹配动态"
+                              : "首次检查建立基准，之后的变化会显示在这里"
+                          }
+                          reset={
+                            items.length
+                              ? () => {
+                                  setSource(0);
+                                  setTab(0);
+                                }
+                              : undefined
+                          }
+                        />
+                      )}
+                    </>
                   )}
                 </article>
                 <div className="right">

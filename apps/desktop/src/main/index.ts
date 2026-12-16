@@ -22,6 +22,7 @@ import {
   request,
   Problem,
   message,
+  supportsServiceOrigin,
   type Request,
   type Snapshot,
   type Result,
@@ -314,10 +315,12 @@ function spawn() {
       case "notify":
         notify(m.id, m.text);
         break;
-      case "open":
-        if (typeof m.url === "string" && m.url.startsWith("https://"))
-          void shell.openExternal(m.url);
+      case "open": {
+        const url = typeof m.url === "string" ? URL.parse(m.url) : null;
+        if (url && supportsServiceOrigin(url) && !url.username && !url.password)
+          void shell.openExternal(url.href);
         break;
+      }
     }
   });
   child.on("exit", () => {

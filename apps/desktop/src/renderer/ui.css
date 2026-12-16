@@ -704,7 +704,8 @@ input:not([type="radio"]),
 select {
   width: 100%;
 }
-.change {
+.change,
+.pending-row {
   width: 100%;
   padding: 16px 20px 16px 17px;
   display: flex;
@@ -712,7 +713,8 @@ select {
   position: relative;
   min-height: 85px;
 }
-.change + .change:before {
+.change + .change:before,
+.pending-row + .pending-row:before {
   position: absolute;
   content: "";
   height: 1px;
@@ -722,8 +724,24 @@ select {
   right: 22px;
 }
 .change:hover,
+.pending-row:hover,
 .record:not(.th):hover {
   background: var(--fill);
+}
+.pending-row {
+  min-height: 66px;
+  padding-block: 12px;
+}
+.pending-row .rowtitle,
+.pending-row .meta {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pending-row .rowtitle em,
+.pending-row > svg {
+  color: var(--sub);
+  flex: none;
 }
 .change .unread {
   background: var(--accent);
@@ -1356,7 +1374,8 @@ dialog.wide {
   .strip {
     gap: 2px;
   }
-  .change {
+  .change,
+  .pending-row {
     gap: 10px;
     padding-inline: 13px;
   }
