@@ -11,7 +11,7 @@
     "node": ">=22.16.0"
   },
   "scripts": {
-    "dev": "node scripts/icons.mjs && node scripts/mac-permission.mjs && electron-vite dev",
+    "dev": "node scripts/icons.mjs && node scripts/mac-permission.mjs && electron-vite dev --watch",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "build": "pnpm typecheck && electron-vite build && node scripts/icons.mjs && node scripts/mac-permission.mjs",
