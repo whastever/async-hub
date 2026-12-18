@@ -1,0 +1,145 @@
+import { randomUUID } from "node:crypto";
+import type { RecentAction, Request } from "../../../../packages/protocol/src";
+
+/** 只投影操作名称和本地跳转标识，不保留请求、响应、错误文本、凭据或消息内容。 */
+export function describeAction(cmd: Request, result: unknown, failed: boolean) {
+  const saved =
+    result &&
+    typeof result === "object" &&
+    "id" in result &&
+    typeof result.id === "string"
+      ? result.id
+      : undefined;
+  /** 结果由调用是否成功及业务语义决定，提交提醒和打开链接不视为已送达。 */
+  function row(
+    target: RecentAction["target"],
+    title: string,
+    id?: string,
+    outcome: RecentAction["outcome"] = "完成",
+  ): RecentAction {
+    return {
+      op: cmd.op,
+      key: randomUUID(),
+      time: Date.now(),
+      target,
+      title,
+      id,
+      outcome: failed ? "失败" : outcome,
+    };
+  }
+  switch (cmd.op) {
+    case "save":
+      return row(
+        "task",
+        cmd.id ? "更新任务" : "创建任务",
+        typeof result === "string" ? result : cmd.id,
+      );
+    case "archive":
+      return row("task", cmd.value ? "归档任务" : "恢复任务", cmd.id);
+    case "preview":
+      return row("tasks", "试查任务");
+    case "authenticate":
+      return row(
+        "service",
+        cmd.save ? "保存认证" : "测试认证",
+        cmd.data.id ?? (cmd.save ? saved : undefined),
+      );
+    case "addService":
+      return row("service", "添加服务", saved);
+    case "connect":
+      return row(
+        "service",
+        cmd.data.id ? "修改连接" : "创建连接",
+        saved ?? cmd.data.id,
+      );
+    case "test":
+    case "testAuth":
+      return row("service", "测试认证", cmd.id);
+    case "remove":
+    case "removeAuth":
+      return row(
+        "service",
+        cmd.op === "remove" ? "删除连接" : "移除认证",
+        failed ? cmd.id : undefined,
+      );
+    case "telegramPrepare":
+      return;
+    case "telegramBind":
+      return row("service", "绑定 Telegram");
+    case "telegramTest":
+      return row("service", "测试 Telegram 消息");
+    case "telegramRemove":
+      return row("service", "移除 Telegram");
+    case "telegramRoute":
+      return row("service", "调整 Telegram 转发", cmd.id);
+    case "bindDws":
+      return row("service", "接入钉钉", saved);
+    case "testDws":
+      return row(
+        "service",
+        "检查钉钉登录",
+        cmd.id,
+        result &&
+          typeof result === "object" &&
+          "renewalFailed" in result &&
+          result.renewalFailed
+          ? "失败"
+          : "完成",
+      );
+    case "dwsOptions":
+      return row("service", "更新消息接收设置", cmd.id);
+    case "dwsNoticeTest":
+      return row("messages", "测试钉钉提醒", undefined, "已提交");
+    case "retryNotice":
+      return row("log", "重试系统通知", cmd.id, "已提交");
+    case "pref":
+      if (cmd.data.pause !== undefined)
+        return row("tasks", cmd.data.pause ? "暂停全局调度" : "恢复全局调度");
+      if (cmd.data.auto !== undefined) return row("settings", "更新登录自启");
+      if (cmd.data.alerts !== undefined) return row("settings", "更新系统通知");
+      if (cmd.data.mode !== undefined) return row("settings", "切换主题");
+      return;
+    case "export":
+      return row("settings", "生成配置备份");
+    case "import":
+      return cmd.commit ? row("settings", "导入配置") : undefined;
+    case "open":
+      return row(
+        cmd.change ? "change" : "pending",
+        "打开原单",
+        cmd.id,
+        "已提交",
+      );
+    case "read":
+      return row("change", cmd.value ? "动态标为已读" : "动态标为未读", cmd.id);
+    case "readDws":
+      return row("messages", cmd.id ? "消息标为已读" : "消息全部已读", cmd.id);
+    case "all":
+    case "run":
+      // 已创建的检查由执行记录提供进度和结果，只有提交失败才需要额外提示。
+      return failed
+        ? row("task", "提交检查", cmd.op === "run" ? cmd.id : undefined)
+        : undefined;
+    case "state":
+    case "ciCatalog":
+    case "ciDetails":
+    case "ciHistory":
+    case "ciRunInputs":
+    case "ciRunFeedback":
+    case "ciOpen":
+    case "ciFavorite":
+    case "ciSave":
+    case "ciRemove":
+    case "ciStopTracking":
+    case "ciRename":
+    case "ciSubmit":
+    case "list":
+    case "permission":
+    case "tray":
+    case "dwsAccounts":
+      return;
+    default:
+      // 新增命令需明确是否属于近期操作，避免静默遗漏。
+      return cmd satisfies never;
+  }
+}

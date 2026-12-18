@@ -1,4 +1,5 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { sql, type SQL } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
@@ -7,7 +8,13 @@ import {
   Problem,
   type Prefs,
   type Snapshot,
+  type BuildPreset,
+  type BuildTarget,
+  type BuildRun,
+  type DwsAuth,
   type Connection,
+  type Binding,
+  type Authentication,
   type Task,
   type Run,
   type Entry,
@@ -15,7 +22,22 @@ import {
   type PendingItem,
 } from "../../../packages/protocol/src";
 
-export type Secured = Connection & { cipher: string };
+export type Secured = Authentication & { cipher: string };
+/** 高版本数据库需要更新应用才能打开，不能重试、覆盖或重新建库。 */
+export class NewerDatabaseError extends Problem {}
+// 只在迁移时读取旧版连接内的凭据，运行时统一使用独立认证表。
+type LegacyConnection = Secured & Pick<Connection, "s" | "active">;
+// 所有读取路径都要求类型和根地址完全匹配，避免把令牌发送到被替换的地址。
+const authJoin = sql`auths.id = json_extract(connections.data,'$.authId')
+  AND json_extract(auths.data,'$.s') = json_extract(connections.data,'$.s')
+  AND json_extract(auths.data,'$.host') = json_extract(connections.data,'$.host')`;
+/** 在查询时补全展示字段，不把身份或密文复制进连接记录。 */
+const resolved = sql`SELECT json_set(connections.data,
+  '$.active', json(CASE WHEN auths.id IS NULL THEN 'false' ELSE 'true' END),
+  '$.user', coalesce(json_extract(auths.data,'$.user'), ''),
+  '$.uid', coalesce(json_extract(auths.data,'$.uid'), ''),
+  '$.tested', coalesce(json_extract(auths.data,'$.tested'), 0)) AS data
+  FROM connections LEFT JOIN auths ON ${authJoin}`;
 /** 唯一写入点为引擎进程。绑定参数交给 Drizzle，执行使用 Electron 内置 SQLite，避免原生 ABI 重编译。 */
 export class Store {
   private db: DatabaseSync;
@@ -24,17 +46,47 @@ export class Store {
   constructor(path: string) {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
-    this.db.exec(
-      "PRAGMA busy_timeout=5000;PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;",
-    );
+    this.db.exec("PRAGMA busy_timeout=5000");
     const version = Number(
       this.db.prepare("PRAGMA user_version").get()?.user_version,
     );
-    if (version > 1) throw new Problem("数据版本较新，请更新应用");
-    if (version === 0) {
+    if (version > 3) {
+      this.db.close();
+      throw new NewerDatabaseError("数据版本较新，请更新应用");
+    }
+    this.db.exec("PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;");
+    // 独立增表沿用 v3，旧版仍可打开原任务和认证。
+    const requiredTables = [
+      "ci_presets",
+      "ci_runs",
+      "ci_inputs",
+      "telegram_bot",
+      "dws_receipts",
+      "ci_favorites",
+    ];
+    const existingTables = new Set(
+      this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all()
+        .map((row) => row.name),
+    );
+    if (
+      version < 3 ||
+      requiredTables.some((name) => !existingTables.has(name))
+    ) {
       if (prior)
         this.db.prepare("VACUUM INTO ?").run(path + ".backup-" + Date.now());
-      this.db.exec(`BEGIN IMMEDIATE;
+      this.tx(() => {
+        this.db.exec(`
+ CREATE TABLE IF NOT EXISTS dws_auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS dws_receipts(auth TEXT NOT NULL REFERENCES dws_auths(id) ON DELETE CASCADE, digest TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(auth,digest));
+ CREATE UNIQUE INDEX IF NOT EXISTS dws_identity ON dws_auths(json_extract(data,'$.profile'));
+ CREATE TABLE IF NOT EXISTS auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS telegram_bot(slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, cipher TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS ci_presets(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS ci_favorites(data TEXT PRIMARY KEY NOT NULL);
+ CREATE TABLE IF NOT EXISTS ci_runs(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS ci_inputs(id TEXT PRIMARY KEY REFERENCES ci_runs(id) ON DELETE CASCADE, cipher TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS prefs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -44,9 +96,41 @@ export class Store {
  CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS change_order ON changes(json_extract(data,'$.time') DESC);
- PRAGMA user_version=1;COMMIT;`);
+ `);
+        if (version < 2) {
+          // 不按地址或账号合并，多个同名身份可能持有权限不同的令牌。
+          for (const old of this.rows<LegacyConnection>(
+            sql`SELECT data FROM connections`,
+          )) {
+            const { id, s, name, host, user, uid, tested, cipher } = old;
+            const authId = old.active && cipher ? randomUUID() : "";
+            if (authId)
+              this.putAuth({
+                id: authId,
+                s,
+                name,
+                host,
+                user,
+                uid,
+                tested,
+                cipher,
+              });
+            this.putConn({ id, name, s, host, authId });
+          }
+        }
+        // 仅在首次建表时保留旧版亮星的任务，取消收藏后不能再由预设恢复。
+        if (!existingTables.has("ci_favorites")) {
+          for (const preset of this.buildPresets())
+            this.setBuildFavorite(preset, true);
+        }
+        this.db.exec("PRAGMA user_version=3");
+      });
     }
     this.tx(() => {
+      // POST 期间意外退出时无法判断远端是否已受理，不能自动重发。
+      this.write(
+        sql`UPDATE ci_runs SET data=json_set(data,'$.status','提交未确认') WHERE json_extract(data,'$.status')='提交中'`,
+      );
       for (const r of this.rows<Run>(
         sql`SELECT data FROM runs WHERE json_extract(data,'$.result') IN ('排队中','执行中')`,
       )) {
@@ -89,6 +173,24 @@ export class Store {
       throw e;
     }
   }
+  /** 单机只绑定一个机器人，令牌、身份及私聊目标一起加密。 */
+  telegram() {
+    return this.db
+      .prepare("SELECT id,cipher FROM telegram_bot WHERE slot=1")
+      .get() as { id: string; cipher: string } | undefined;
+  }
+  /** 首次配对后才保存，拒绝覆盖其他绑定。 */
+  putTelegram(id: string, cipher: string) {
+    this.write(sql`INSERT INTO telegram_bot VALUES(1,${id},${cipher})`);
+  }
+  /** 解绑同时清除各个来源的外发授权。 */
+  removeTelegram(id: string) {
+    this.tx(() => {
+      if (this.telegram()?.id !== id) throw new Problem("Telegram 绑定已变化");
+      this.write(sql`DELETE FROM telegram_bot WHERE slot=1`);
+      this.write(sql`UPDATE dws_auths SET data=json_remove(data,'$.relay')`);
+    });
+  }
   /** 加载全局偏好，首次启动不注册自启。 */
   settings() {
     return (
@@ -103,25 +205,201 @@ export class Store {
       sql`INSERT OR REPLACE INTO prefs VALUES(1,${JSON.stringify(v)})`,
     );
   }
-  /** 获取连接，密文仅在引擎与主进程之间流动。 */
+  /** 列出脱敏认证，供引用选择和使用统计。 */
+  auths() {
+    return this.rows<Authentication>(
+      sql`SELECT json_remove(data,'$.cipher') AS data FROM auths ORDER BY rowid`,
+    );
+  }
+  /** 收藏按最近添加优先展示，无需连接 Jenkins 或读取参数。 */
+  buildFavorites() {
+    return this.rows<BuildTarget>(
+      sql`SELECT data FROM ci_favorites ORDER BY rowid DESC`,
+    );
+  }
+  /** 固定字段顺序作为唯一键，排除视图、预设参数和命令字段。 */
+  setBuildFavorite({ authId, user, job }: BuildTarget, value: boolean) {
+    const data = JSON.stringify({ authId, user, job });
+    this.write(
+      value
+        ? sql`INSERT INTO ci_favorites(data) VALUES(${data}) ON CONFLICT(data) DO NOTHING`
+        : sql`DELETE FROM ci_favorites WHERE data=${data}`,
+    );
+  }
+  /** 场景分组由预设的分组名形成，跨实例保留独立身份。 */
+  buildPresets() {
+    return this.rows<BuildPreset>(
+      sql`SELECT data FROM ci_presets ORDER BY rowid`,
+    );
+  }
+  /** 仅保存通过 Job 定义核对的非敏感参数。 */
+  putPreset(p: BuildPreset) {
+    this.write(
+      sql`INSERT INTO ci_presets VALUES(${p.id},${JSON.stringify(p)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 删除本地预设，不影响远端任务和历史。 */
+  deletePreset(id: string) {
+    this.write(sql`DELETE FROM ci_presets WHERE id=${id}`);
+  }
+  /** 获取进行中的提交及最近的本机历史。 */
+  builds(activeOnly = false) {
+    const active = sql`json_extract(data,'$.status') IN ('排队中','构建中','提交中')`;
+    return this.rows<BuildRun>(
+      activeOnly
+        ? sql`SELECT data FROM ci_runs WHERE ${active}`
+        : sql`SELECT data FROM ci_runs WHERE ${active} OR rowid IN (SELECT rowid FROM ci_runs ORDER BY rowid DESC LIMIT 100) ORDER BY rowid DESC`,
+    );
+  }
+  /** 通过提交编号识别重复请求，重启后仍然有效。 */
+  build(id: string) {
+    return this.rows<BuildRun>(sql`SELECT data FROM ci_runs WHERE id=${id}`)[0];
+  }
+  /** 提交标记与参数密文同时落库。仅保留历史窗口和仍在跟踪的提交参数。 */
+  beginBuild(r: BuildRun, cipher: string) {
+    this.tx(() => {
+      this.putBuild(r);
+      this.write(sql`INSERT INTO ci_inputs VALUES(${r.id},${cipher})`);
+      this.write(sql`DELETE FROM ci_inputs WHERE id NOT IN (
+        SELECT id FROM ci_runs ORDER BY rowid DESC LIMIT 100
+      ) AND id NOT IN (
+        SELECT id FROM ci_runs WHERE json_extract(data,'$.status') IN ('排队中','构建中','提交中')
+      )`);
+    });
+  }
+  /** 只在打开单条详情时取密文，列表和配置导出均不包含参数。 */
+  buildInputCipher(id: string) {
+    return this.db.prepare("SELECT cipher FROM ci_inputs WHERE id=?").get(id)
+      ?.cipher as string | undefined;
+  }
+  /** 只保留构建定位、结果与展示摘要，不存提交参数、响应体或认证数据。 */
+  putBuild(r: BuildRun) {
+    this.write(
+      sql`INSERT INTO ci_runs VALUES(${r.id},${JSON.stringify(r)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 仅引擎在核验、更新或读取时获取密文。 */
+  auth(id: string) {
+    const a = this.rows<Secured>(sql`SELECT data FROM auths WHERE id=${id}`)[0];
+    if (!a) throw new Problem("认证不存在，请重新选择");
+    return a;
+  }
+  /** 只写已核验的身份与密文，防止调用方附带的明文或连接字段落库。 */
+  putAuth({ id, name, s, host, user, uid, tested, cipher }: Secured) {
+    const data = JSON.stringify({
+      id,
+      name,
+      s,
+      host,
+      user,
+      uid,
+      tested,
+      cipher,
+    });
+    this.write(
+      sql`INSERT INTO auths VALUES(${id},${data}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 本地 DWS 引用独立于远程 REST 连接，不能用来解密令牌。 */
+  dwsAuths() {
+    return this.rows<DwsAuth>(sql`SELECT data FROM dws_auths ORDER BY rowid`);
+  }
+  /** 先登记再通知。只保存最近 2000 个消息摘要及已读位，重启后可恢复未读但不重复外发。 */
+  rememberMessage(auth: string, digest: string) {
+    const row = this.db
+      .prepare(
+        "SELECT acknowledged FROM dws_receipts WHERE auth=? AND digest=?",
+      )
+      .get(auth, digest);
+    if (row) return row.acknowledged ? "read" : "seen";
+    this.tx(() => {
+      this.write(
+        sql`INSERT INTO dws_receipts(auth,digest) VALUES(${auth},${digest})`,
+      );
+      this.write(
+        sql`DELETE FROM dws_receipts WHERE rowid IN (SELECT rowid FROM dws_receipts WHERE auth=${auth} ORDER BY rowid DESC LIMIT -1 OFFSET 2000)`,
+      );
+    });
+    return "new";
+  }
+  /** 标记只作用于 Hub，不能向钉钉回写。 */
+  acknowledgeMessage(auth: string, digest: string) {
+    this.write(
+      sql`UPDATE dws_receipts SET acknowledged=1 WHERE auth=${auth} AND digest=${digest}`,
+    );
+  }
+  /** 按稳定的认证 ID 解析组织与账号，不使用 DWS 的默认账号。 */
+  dwsAuth(id: string) {
+    const a = this.rows<DwsAuth>(
+      sql`SELECT data FROM dws_auths WHERE id=${id}`,
+    )[0];
+    if (!a) throw new Problem("本机 DWS 认证不存在");
+    return a;
+  }
+  /** 仅保存引用和本地状态，不持久化 CLI 返回的其他字段。 */
+  putDwsAuth({
+    id,
+    inbox,
+    relay,
+    name,
+    profile,
+    org,
+    user,
+    expires,
+    refreshUntil,
+    authenticated,
+    refreshable,
+    renewalFailed,
+    tested,
+  }: DwsAuth) {
+    const data = JSON.stringify({
+      id,
+      inbox,
+      relay,
+      name,
+      profile,
+      org,
+      user,
+      expires,
+      refreshUntil,
+      authenticated,
+      refreshable,
+      renewalFailed,
+      tested,
+    });
+    this.write(
+      sql`INSERT INTO dws_auths VALUES(${id},${data}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 仍被使用时拒绝删除，避免共享认证失效。 */
+  deleteAuth(id: string) {
+    if (this.connections().some((c) => c.authId === id))
+      throw new Problem("认证仍被引用，请先更换或删除关联连接");
+    // 本机引用移除时不执行 DWS 注销，也不影响其他应用的登录态。
+    if (this.dwsAuths().some((a) => a.id === id))
+      this.write(sql`DELETE FROM dws_auths WHERE id=${id}`);
+    else this.write(sql`DELETE FROM auths WHERE id=${id}`);
+  }
+  /** 将连接引用解析为当前账号，导入的空引用保持未绑定。 */
   connections() {
-    return this.rows<Secured>(sql`SELECT data FROM connections ORDER BY rowid`);
+    return this.rows<Connection>(sql`${resolved} ORDER BY connections.rowid`);
   }
   /** 查找任务绑定的服务。 */
   conn(id: string) {
-    const c = this.rows<Secured>(
-      sql`SELECT data FROM connections WHERE id=${id}`,
+    const c = this.rows<Connection>(
+      sql`${resolved} WHERE connections.id=${id}`,
     )[0];
     if (!c) throw new Problem("请重新绑定服务");
     return c;
   }
-  /** 持久化连接及密钥引用。 */
-  putConn(c: Secured) {
+  /** 仅写入连接配置和引用，禁止持久化展示字段。 */
+  putConn({ id, name, s, host, authId }: Binding) {
+    const data = JSON.stringify({ id, name, s, host, authId });
     this.write(
-      sql`INSERT INTO connections VALUES(${c.id},${JSON.stringify(c)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+      sql`INSERT INTO connections VALUES(${id},${data}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
     );
   }
-  /** 移除本机凭据，不调用远程变更接口。 */
+  /** 删除连接保留共享认证。 */
   deleteConn(id: string) {
     this.write(sql`DELETE FROM connections WHERE id=${id}`);
   }
@@ -203,8 +481,8 @@ export class Store {
           FROM snapshots
           JOIN tasks ON tasks.id = snapshots.id
           JOIN connections ON connections.id = json_extract(tasks.data,'$.conn')
+          JOIN auths ON ${authJoin}
           WHERE json_extract(tasks.data,'$.arch') = 0
-            AND json_extract(connections.data,'$.active') = 1
             AND json_extract(connections.data,'$.s') = json_extract(tasks.data,'$.s')
           ORDER BY json_extract(tasks.data,'$.last') DESC, tasks.rowid DESC`,
     );
@@ -220,8 +498,16 @@ export class Store {
   /** 只向管理界面提供脱敏连接和展示字段。 */
   snapshot(): Snapshot {
     return {
+      builds: this.builds(),
+      buildPresets: this.buildPresets(),
+      buildFavorites: this.buildFavorites(),
+      dwsMessages: [],
+      dwsStatus: {},
+      dwsReadFailures: [],
       tasks: this.tasks(),
-      conns: this.connections().map(({ cipher, ...c }) => c),
+      conns: this.connections(),
+      auths: this.auths(),
+      dwsAuths: this.dwsAuths(),
       prefs: this.settings(),
       items: this.rows<Change>(
         sql`SELECT data FROM changes ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,

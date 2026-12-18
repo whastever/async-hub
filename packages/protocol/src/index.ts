@@ -1,7 +1,26 @@
 import { z } from "zod";
 import { Cron } from "croner";
+import {
+  buildRequests,
+  type BuildPreset,
+  type BuildTarget,
+  type BuildRun,
+  type BuildReplies,
+} from "./build";
+export * from "./build";
 
+// 引擎用专用退出码通知主进程停止重试，避免把数据库版本不兼容误报为进程崩溃。
+export const newerDatabaseExit = 78;
 export const providers = ["GitLab", "禅道"] as const;
+// 独立服务只在服务管理提供，不作为查询任务的来源。
+export const serviceNames = [
+  ...providers,
+  "本机 DWS",
+  "Jenkins",
+  "Telegram Bot",
+] as const;
+export const jenkins = 3;
+export const telegram = 4;
 export const scopes = [
   ["指定我审核", "指派给我", "项目", "群组"],
   ["指派给我", "指定需求"],
@@ -63,15 +82,41 @@ export const credential = connection.extend({
     .trim()
     .regex(/^[!-~]{1,4096}$/),
 });
-export type Credentials = z.infer<typeof credential>;
-export type Connection = z.infer<typeof connection> & {
+// Basic 认证以冒号分隔用户名和令牌，拒绝歧义用户名及控制字符。
+export const serviceCredential = z.discriminatedUnion("s", [
+  credential,
+  credential
+    .extend({
+      s: z.literal(jenkins),
+      user: z
+        .string()
+        .trim()
+        .min(1)
+        .max(256)
+        .regex(/^[^:\x00-\x1f\x7f]+$/),
+    })
+    .strict(),
+]);
+export type Credentials = z.infer<typeof serviceCredential>;
+/** 认证只公开已核验的身份信息，令牌和密文都不回传。 */
+export type Authentication = Pick<Credentials, "name" | "host" | "s"> & {
   id: string;
   user: string;
   uid: string;
   tested: number;
-  active: boolean;
-  issue?: string;
 };
+/** 连接只保存引用。空引用用于从备份导入后待用户选择的连接。 */
+export type Binding = z.infer<typeof connection> & {
+  id: string;
+  authId: string;
+};
+export const binding = z
+  .object({ id: id.optional(), name, s: source, authId: id })
+  .strict();
+export type Connection = Binding &
+  Pick<Authentication, "user" | "uid" | "tested"> & {
+    active: boolean;
+  };
 export const draft = z
   .object({
     name,
@@ -226,9 +271,106 @@ export const prefs: Prefs = {
   auto: false,
   hint: false,
 };
+// 本机 DWS 的组织与用户共同标识一个登录槽，禁止多账号选择符。
+export const dwsProfile = z
+  .string()
+  .max(512)
+  .regex(/^[^,:\s\x00-\x1f]+:[^,:\s\x00-\x1f]+$/);
+export type DwsAccount = { profile: string; org: string; user: string };
+/** 按本机账号保存接收范围，系统提醒独立于工作台是否展示。 */
+export const dwsOptions = z
+  .object({
+    direct: z.boolean(),
+    mention: z.boolean(),
+    notify: z.boolean(),
+  })
+  .strict();
+export type DwsOptions = z.infer<typeof dwsOptions>;
+// 按绑定实例隔离授权，换绑后不能沿用上个私聊的转发范围。
+export const relayOptions = z
+  .object({
+    bot: id,
+    direct: z.boolean(),
+    mention: z.boolean(),
+    reply: z.boolean(),
+  })
+  .strict();
+export const botToken = z
+  .string()
+  .trim()
+  .regex(/^[1-9]\d{4,19}:[A-Za-z0-9_-]{30,100}$/);
+export type TelegramState = {
+  id: string;
+  username?: string;
+  owner?: number;
+  status: "连接中" | "在线" | "重连中" | "已停止";
+  error?: string;
+  deliveryError?: string;
+};
+export type DwsMessage = {
+  id: string;
+  authId: string;
+  kind: "direct" | "mention";
+  sender: string;
+  source: string;
+  time: number;
+  preview: string;
+  read: boolean;
+};
+export type DwsStatus = "连接中" | "监听中" | "等待重连" | "连接失败";
+/** DWS 持有令牌，应用只保存身份引用和上一次本地检查结果。 */
+export type DwsAuth = DwsAccount & {
+  inbox?: DwsOptions;
+  relay?: z.infer<typeof relayOptions>;
+  id: string;
+  name: string;
+  tested: number;
+  expires: number;
+  refreshUntil: number;
+  authenticated: boolean;
+  refreshable: boolean;
+  // CLI 仍报告可续期但本次检查未取得有效令牌时，保留失败结论直至再次检查。
+  renewalFailed?: boolean;
+};
+/** 访问令牌过期但仍可续期时，不能把本地登录态当成有效访问权限。 */
+export function dwsState(a: DwsAuth, now = Date.now()) {
+  if (a.renewalFailed) return "需重新登录";
+  if (a.authenticated && a.expires > now) return "已认证";
+  if (a.refreshable && a.refreshUntil > now) return "待续期";
+  return "需重新登录";
+}
+/** 主进程只在内存中保留近期操作摘要。跳转时由页面重新检查目标是否存在。 */
+export type RecentAction = {
+  op: Request["op"];
+  key: string;
+  time: number;
+  title: string;
+  target:
+    | "build"
+    | "task"
+    | "tasks"
+    | "log"
+    | "service"
+    | "messages"
+    | "settings"
+    | "pending"
+    | "change";
+  id?: string;
+  outcome: "完成" | "已提交" | "失败";
+};
 export type Snapshot = {
+  buildPresets: BuildPreset[];
+  buildFavorites: BuildTarget[];
+  builds: BuildRun[];
+  recent?: RecentAction[];
+  telegram?: TelegramState;
+  dwsMessages: DwsMessage[];
+  dwsStatus: Record<string, DwsStatus>;
+  dwsReadFailures: string[];
   tasks: Task[];
   conns: Connection[];
+  auths: Authentication[];
+  dwsAuths: DwsAuth[];
   items: Change[];
   pendingItems: PendingItem[];
   logs: Run[];
@@ -272,6 +414,7 @@ export type ImportPlan = {
   unbound: string[];
 };
 export const request = z.discriminatedUnion("op", [
+  ...buildRequests,
   z.object({ op: z.literal("state") }),
   z.object({ op: z.literal("save"), id: id.optional(), data: draft }),
   z.object({ op: z.literal("archive"), id, value: z.boolean() }),
@@ -282,7 +425,37 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("test"), id }),
   z.object({ op: z.literal("remove"), id }),
   z.object({ op: z.literal("pref"), data: preferences.partial() }),
-  z.object({ op: z.literal("connect"), data: credential, save: z.boolean() }),
+  z.object({
+    op: z.literal("authenticate"),
+    data: serviceCredential,
+    save: z.boolean(),
+  }),
+  z.object({ op: z.literal("telegramPrepare"), token: botToken }).strict(),
+  z
+    .object({
+      op: z.literal("telegramBind"),
+      token: botToken,
+      code: z.string().regex(/^[0-9a-f]{16}$/),
+    })
+    .strict(),
+  z.object({ op: z.literal("telegramRemove"), id }).strict(),
+  z.object({ op: z.literal("telegramTest"), id }).strict(),
+  z.object({ op: z.literal("telegramRoute"), id, data: relayOptions }).strict(),
+  z.object({ op: z.literal("dwsAccounts") }).strict(),
+  z
+    .object({
+      op: z.literal("addService"),
+      data: credential.omit({ id: true }).strict(),
+    })
+    .strict(),
+  z.object({ op: z.literal("dwsOptions"), id, data: dwsOptions }).strict(),
+  z.object({ op: z.literal("readDws"), id: id.optional() }).strict(),
+  z.object({ op: z.literal("dwsNoticeTest") }).strict(),
+  z.object({ op: z.literal("bindDws"), profile: dwsProfile, name }).strict(),
+  z.object({ op: z.literal("testDws"), id }).strict(),
+  z.object({ op: z.literal("testAuth"), id }),
+  z.object({ op: z.literal("removeAuth"), id }),
+  z.object({ op: z.literal("connect"), data: binding }),
   z.object({ op: z.literal("preview"), data: draft }),
   z.object({ op: z.literal("export") }),
   z.object({ op: z.literal("import"), data: backup, commit: z.boolean() }),
@@ -297,13 +470,21 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = {
+export type Replies = BuildReplies & {
   state: Snapshot;
   save: string;
   run: string;
   all: number;
   list: Entry[];
   test: string;
+  authenticate: Authentication;
+  addService: Connection;
+  dwsNoticeTest: string;
+  telegramPrepare: { username: string; code: string };
+  dwsAccounts: DwsAccount[];
+  bindDws: DwsAuth;
+  testDws: DwsAuth;
+  testAuth: string;
   connect: Connection;
   preview: Entry[];
   export: Backup;

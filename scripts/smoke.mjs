@@ -350,25 +350,101 @@ async function until(fn) {
 async function click(name, scope = page) {
   await scope.getByRole("button", { name, exact: true }).first().press("Enter");
 }
-/** 写入仅用于测试的连接，验证系统加密、账号识别及弹窗状态。 */
+/** 从工作台或服务管理一次保存认证和同名连接，失败不能遗留半条服务。 */
 async function connect(zen) {
-  if (zen) await page.getByTitle("集成服务").click();
-  await click("添加连接");
-  const dlg = page.getByRole("dialog").last();
-  if (zen) await click("禅道", dlg);
-  await dlg.getByLabel("连接名称").fill(zen ? "项目管理" : "代码托管");
+  const name = zen ? "项目管理" : "代码托管";
+  if (zen) await page.getByTitle("服务管理", { exact: true }).click();
+  await click("添加服务");
+  const dlg = page.getByRole("dialog", { name: "添加服务" });
+  const type = dlg.getByRole("combobox", { name: "服务类型" });
+  if (zen) await type.selectOption({ label: "禅道" });
+  else {
+    await type.selectOption({ label: "Jenkins" });
+    await dlg.getByLabel("Jenkins 用户名").waitFor();
+    await type.selectOption({ label: "GitLab" });
+  }
+  await dlg.getByLabel("服务名称").fill(name);
   const address = dlg.getByLabel("内网服务根地址");
   assert.equal(
     await address.getAttribute("placeholder"),
     zen ? "https://zentao.corp.example" : "http://192.168.1.10:8080",
   );
   await address.fill(zen ? zenHost : gitHost);
+  if (!zen) {
+    // 点击真实遮罩，避免误关添加服务弹窗或丢失尚未提交的草稿。
+    await page.mouse.click(24, 220);
+    assert.ok(await dlg.isVisible());
+    assert.equal(await dlg.getByLabel("服务名称").inputValue(), name);
+    assert.equal(await address.inputValue(), gitHost);
+    await dlg.getByLabel("访问令牌").fill("invalid");
+    await click("测试认证", dlg);
+    await dlg
+      .getByRole("alert")
+      .getByText(/认证失败/)
+      .waitFor();
+    assert.ok(await dlg.getByRole("button", { name: "保存服务" }).isDisabled());
+    assert.equal((await call("state")).auths.length, 0);
+  }
   await dlg.getByLabel("访问令牌").fill(token);
-  await click("测试连接", dlg);
+  await click("测试认证", dlg);
   await dlg.getByText(/已验证读取权限/).waitFor();
-  await click("保存连接", dlg);
+  await click("保存服务", dlg);
   await dlg.waitFor({ state: "hidden" });
-  console.log("完成服务验证和加密保存", zen ? "ZenTao" : "GitLab");
+  const state = await call("state");
+  const auth = state.auths.find((a) => a.name === name);
+  assert.ok(auth);
+  assert.ok(!JSON.stringify(state).includes("cipher"));
+  const linked = state.conns.find((c) => c.name === name);
+  assert.ok(linked?.active);
+  assert.equal(linked.authId, auth.id);
+  console.log("完成服务验证、加密保存和自动关联", zen ? "ZenTao" : "GitLab");
+}
+/** 在两种主题下核对共享关系、删除保护和更新表单的脱敏。 */
+async function inspectAuth(mode, refs) {
+  await call("pref", { data: { mode } });
+  const theme = mode === 1 ? "light" : "dark";
+  await page.locator("html[data-theme=" + theme + "]").waitFor();
+  await page.getByTitle("服务管理", { exact: true }).click();
+  const card = page.locator("article.service").filter({ hasText: "代码托管" });
+  const summary = card.locator("summary");
+  if (!(await card.locator("details").evaluate((e) => e.open)))
+    await summary.press("Enter");
+  await card.getByText(refs + " 个连接 · 1 个未归档任务").waitFor();
+  assert.ok(await card.getByRole("button", { name: "删除认证" }).isDisabled());
+  await card.getByRole("heading", { name: "管理连接与任务" }).waitFor();
+  await card.getByText("我的审核", { exact: true }).waitFor();
+  await page.locator(".toast").waitFor({ state: "hidden" });
+  assert.ok(
+    await page.locator("main").evaluate((e) => e.scrollWidth <= e.clientWidth),
+  );
+  await page.screenshot({
+    animations: "disabled",
+    scale: "css",
+    path: "test-results/auth-" + theme + ".png",
+  });
+  await click("更新认证", card);
+  const dlg = page.getByRole("dialog", { name: "更新认证" });
+  assert.equal(await dlg.getByLabel("访问令牌").inputValue(), "");
+  assert.equal(await dlg.getByLabel("内网服务根地址").inputValue(), gitHost);
+  if (refs === 1) {
+    await click("取消", dlg);
+    return;
+  }
+  const before = await call("state");
+  const git = before.tasks.find((t) => t.name === "我的审核");
+  const baseline = await call("list", { id: git.id });
+  await dlg.getByLabel("访问令牌").fill(token);
+  await click("测试认证", dlg);
+  await dlg.getByText(/已验证读取权限/).waitFor();
+  await click("保存认证", dlg);
+  await dlg.waitFor({ state: "hidden" });
+  const after = await call("state");
+  const auth = after.auths.find((a) => a.s === 0);
+  const linked = after.conns.filter((c) => c.authId === auth.id);
+  assert.equal(linked.length, refs);
+  assert.ok(linked.every((c) => c.tested === auth.tested && c.active));
+  assert.deepEqual(await call("list", { id: git.id }), baseline);
+  console.log("共享认证更新、引用统计和基准保留通过");
 }
 /** 使用四步向导试查并保存，再发起首次正式执行。 */
 async function wizard(zen) {
@@ -449,7 +525,7 @@ async function migrate(backup) {
     .locator("article.service")
     .filter({ hasText: connection.name });
   await card.getByText("待绑定", { exact: true }).waitFor();
-  assert.ok(await card.getByRole("button", { name: "测试连接" }).isDisabled());
+  assert.equal(await card.getByRole("button", { name: "测试连接" }).count(), 0);
   const after = await call("state");
   const restored = after.conns.find((c) => c.name === connection.name);
   assert.equal(restored.active, false);
@@ -467,19 +543,22 @@ async function migrate(backup) {
   assert.deepEqual(result.conns, after.conns);
   assert.equal(requests.length, count);
   assert.equal(result.logs.length, initial.logs.length);
-  await page.getByTitle("集成服务").click();
-  await click("绑定凭据", card);
+  await page.getByTitle("服务管理").click();
+  await card.locator("summary").click();
+  await click("绑定认证", card);
   const edit = page.getByRole("dialog", { name: "配置连接" });
-  assert.equal(await edit.getByLabel("访问令牌").inputValue(), "");
-  assert.equal(await edit.getByLabel("内网服务根地址").inputValue(), gitHost);
-  await edit.getByLabel("访问令牌").fill(token);
-  await click("测试连接", edit);
-  await edit.getByText(/已验证读取权限/).waitFor();
+  assert.equal(await edit.getByLabel("访问令牌").count(), 0);
+  assert.equal(await edit.getByLabel("引用认证").inputValue(), "");
+  const auth = result.auths.find((a) => a.s === 0);
+  await edit.getByLabel("引用认证").selectOption(auth.id);
   await click("保存连接", edit);
   await card.getByText("已验证", { exact: true }).waitFor();
   const bound = await call("state");
   assert.ok(bound.conns.find((c) => c.id === restored.id).active);
   assert.deepEqual(bound.tasks, result.tasks);
+  assert.deepEqual(bound.auths, result.auths);
+  assert.equal(requests.length, count);
+  await inspectAuth(2, 2);
   console.log("配置文件导入、跳过冲突、停用任务及手动重绑凭据通过");
 }
 
@@ -574,10 +653,17 @@ try {
     scale: "css",
     path: "test-results/start.png",
   });
+  await page.getByTitle("服务管理", { exact: true }).click();
+  await page
+    .getByText("添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务")
+    .waitFor();
+  await page.getByTitle("工作台", { exact: true }).click();
   await connect(false);
   await connect(true);
   await wizard(false);
   await wizard(true);
+  await page.keyboard.press("Escape");
+  await inspectAuth(1, 1);
   await page.getByTitle("工作台", { exact: true }).click();
   const pending = page.getByRole("region", { name: "待处理事项" });
   await pending.getByRole("button", { name: /更新文档目录.*!1/ }).waitFor();
@@ -668,7 +754,7 @@ try {
   assert.ok(!JSON.stringify([backup, state]).includes(token));
   assert.ok(
     !JSON.stringify(backup).match(
-      /cipher|updated_at|\.sqlite|令牌|sha"|执行中/,
+      /authId|auths|cipher|updated_at|\.sqlite|令牌|sha"|执行中/,
     ),
   );
   assert.equal((await call("import", { data: backup, commit: false })).skip, 2);
@@ -703,6 +789,9 @@ try {
   await page.getByTitle("工作台", { exact: true }).click();
   console.log("检查变化、只读历史、主题、部分分页失败、关联重试和脱敏备份通过");
   const proc = app.process();
+  const beforeClose = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].getSize(),
+  );
   const windowsClosed = page.waitForEvent("close");
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].close(),
@@ -722,14 +811,34 @@ try {
   const reopened = app.waitForEvent("window");
   await app.evaluate(() => globalThis.testMenu.items[0].click());
   await ready(await reopened);
+  assert.deepEqual(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getSize(),
+    ),
+    beforeClose,
+    "托盘重开应恢复关窗时的尺寸",
+  );
   assert.equal((await call("state")).items.length, 3);
   assert.equal((await call("state")).logs.length, 7);
   console.log("导入导出、暂停、关窗后托盘执行与重开通过");
   await secondLaunch();
+  // 使用与关窗前不同的尺寸，确保退出时更新了上次记录。
+  const beforeQuit = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    w.setSize(980, 660);
+    return w.getSize();
+  });
   await app.close();
   app = null;
   assert.ok(!readFileSync(join(profile, "hub.sqlite")).includes(token));
   await launch(true);
+  assert.deepEqual(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getSize(),
+    ),
+    beforeQuit,
+    "退出再启动应恢复退出时的尺寸",
+  );
   assert.equal((await call("state")).prefs.mode, 2);
   assert.equal(await call("test", { id: git.conn }), "demo");
   // 通知测试只使用替身，避免改变操作系统授权或发送真正的系统提示。

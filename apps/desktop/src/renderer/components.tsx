@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, {
+  useState,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import type { ReactNode, ButtonHTMLAttributes } from "react";
 import type { LucideIcon } from "lucide-react";
 import * as Switch from "@radix-ui/react-switch";
@@ -7,6 +13,7 @@ import {
   label,
   next,
   frequencies,
+  jenkins,
   week,
   scopes,
   providers as sources,
@@ -22,6 +29,7 @@ import {
   Plus,
   ChevronRight,
   ChevronDown,
+  Search,
   ArrowRight,
   ArrowLeft,
   Inbox,
@@ -32,6 +40,7 @@ import {
   CheckCircle2,
   Info,
   CalendarClock,
+  Workflow,
 } from "lucide-react";
 // 统一为图标按钮提供可访问名称。
 function Icon({
@@ -61,8 +70,10 @@ function Icon({
     </button>
   );
 }
-// 两种服务通过轮廓和色彩区分。
+// 服务通过轮廓和色彩区分。
 function Mark({ s = 0, size = 25 }) {
+  if (s === jenkins)
+    return <Workflow size={size} color="var(--teal)" aria-label="Jenkins" />;
   return s === 0 ? (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-label="GitLab">
       <path
@@ -99,6 +110,48 @@ function Logo() {
     </svg>
   );
 }
+/** 用原生折叠控件保留键盘操作和独立展开状态。刷新快照时只更新摘要和详情。 */
+function ServiceRow({
+  id,
+  icon,
+  name,
+  account,
+  usage,
+  status,
+  children,
+}: {
+  id: string;
+  icon: ReactNode;
+  name: string;
+  account: string;
+  usage: ReactNode;
+  status: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <article className="service">
+      <details>
+        <summary id={"service-" + id} className="service-grid">
+          <span className="service-name">
+            {icon}
+            <b title={name}>{name}</b>
+          </span>
+          <span className="service-account" title={account}>
+            {account}
+          </span>
+          <span className="service-usage">{usage}</span>
+          <span>{status}</span>
+          <ChevronRight
+            size={17}
+            aria-hidden="true"
+            className="service-chevron"
+          />
+        </summary>
+        <div className="service-detail">{children}</div>
+      </details>
+    </article>
+  );
+}
 // 状态只用文字也可辨认。
 function Badge({
   children,
@@ -114,24 +167,33 @@ function Seg({
   list,
   v,
   set,
+  hints,
 }: {
   list: string[];
+  hints?: string[];
   v: number;
   set: (i: number) => void;
 }) {
   return (
-    <div className="seg">
-      {list.map((l, i) => (
-        <button
-          type="button"
-          key={i}
-          aria-pressed={v === i}
-          onClick={() => set(i)}
-        >
-          {l}
-        </button>
-      ))}
-    </div>
+    <>
+      <div className="seg">
+        {list.map((l, i) => (
+          <button
+            type="button"
+            key={i}
+            aria-pressed={v === i}
+            onClick={() => set(i)}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+      {hints?.[v] && (
+        <span className="seg-hint" title={hints[v]}>
+          {hints[v]}
+        </span>
+      )}
+    </>
   );
 }
 // 开关支持键盘切换，禁用选项不能触发。
@@ -161,7 +223,180 @@ function Toggle({
     </Switch.Root>
   );
 }
-// 所有下拉均保留原生键盘交互。
+/** 共用箭头和内边距，保留原生选项、分组和键盘交互。 */
+function NativeSelect({
+  className = "",
+  ...props
+}: React.ComponentPropsWithoutRef<"select">) {
+  return (
+    <span className={"select " + className}>
+      <select {...props} />
+      <ChevronDown size={14} aria-hidden="true" />
+    </span>
+  );
+}
+/** 分支和预设分组共用候选列表。输入原样交给表单，由调用方判断是否允许新值。 */
+function SearchSelect({
+  label,
+  value,
+  options,
+  placeholder,
+  onChange,
+  maxLength,
+  allowCustom = false,
+}: {
+  label: string;
+  value: string;
+  options: string[];
+  placeholder: string;
+  onChange: (value: string) => void;
+  maxLength?: number;
+  allowCustom?: boolean;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // 重新展开时展示所有候选，避免已选值把列表过滤到只剩一项。
+  const [query, setQuery] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const open = query !== null;
+  const matches = query
+    ? options.filter((o) => o.toLowerCase().includes(query))
+    : options;
+  // 完整分支名也可能是其他分支的前缀，按回车时优先保留精确匹配。
+  const selected = matches.indexOf(value);
+  const active =
+    cursor ?? (query && !allowCustom && selected < 0 ? 0 : selected);
+  const activeId = open && matches[active] ? id + "-" + active : undefined;
+
+  useLayoutEffect(() => {
+    if (open) list.current?.showPopover();
+    else list.current?.hidePopover();
+  }, [open]);
+  useLayoutEffect(() => {
+    if (activeId)
+      document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+    else if (list.current) list.current.scrollTop = 0;
+  }, [activeId, query]);
+
+  /** 展开后定位到当前值，未选择时不预填第一项。 */
+  function expand() {
+    setQuery("");
+    setCursor(null);
+  }
+  /** 选项使用原始大小写和完整路径，选择后焦点留在输入框。 */
+  function choose(option: string) {
+    onChange(option);
+    setQuery(null);
+    input.current?.focus();
+  }
+  /** 输入法组词期间不接管按键，首次 Esc 仅收起候选，避免误关抽屉。 */
+  function navigate(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        expand();
+        if (selected >= 0) return;
+      }
+      const down = e.key === "ArrowDown";
+      const last = matches.length - 1;
+      if (!open || active < 0) setCursor(down ? 0 : last);
+      else setCursor(Math.max(0, Math.min(last, active + (down ? 1 : -1))));
+    } else if (open && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setQuery(null);
+    } else if (open && e.key === "Enter" && matches[active]) {
+      e.preventDefault();
+      choose(matches[active]);
+    }
+  }
+  return (
+    <div className="select search-select">
+      <Search size={15} aria-hidden="true" />
+      <input
+        ref={input}
+        role="combobox"
+        aria-label={label}
+        aria-expanded={open}
+        aria-controls={id}
+        aria-autocomplete="list"
+        aria-activedescendant={activeId}
+        autoComplete="off"
+        placeholder={placeholder}
+        maxLength={maxLength}
+        value={value}
+        onClick={() => {
+          if (!open) expand();
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          onChange(next);
+          setQuery(next.toLowerCase());
+          setCursor(null);
+        }}
+        onKeyDown={navigate}
+        onBlur={() => setQuery(null)}
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={(open ? "收起" : "展开") + label + "候选"}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          input.current?.focus();
+          if (open) setQuery(null);
+          else expand();
+        }}
+      >
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <div
+        ref={list}
+        popover="manual"
+        id={id}
+        role="listbox"
+        aria-label={label + "候选"}
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        {open &&
+          matches.map((option, i) => {
+            const start = query ? option.toLowerCase().indexOf(query) : -1;
+            return (
+              <div
+                key={option}
+                id={id + "-" + i}
+                role="option"
+                data-active={i === active}
+                aria-selected={value === option}
+                onClick={() => choose(option)}
+              >
+                <span>
+                  {start >= 0 && query ? (
+                    <>
+                      {option.slice(0, start)}
+                      <mark>{option.slice(start, start + query.length)}</mark>
+                      {option.slice(start + query.length)}
+                    </>
+                  ) : (
+                    option
+                  )}
+                </span>
+                {value === option && <Check size={15} aria-hidden="true" />}
+              </div>
+            );
+          })}
+        {open && !matches.length && (
+          <div className="select-empty" role="status">
+            {allowCustom ? "可直接输入新分组" : "没有匹配的分支或标签"}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+/** 数字索引选项沿用原有的筛选值。 */
 function Select({
   v,
   set,
@@ -176,23 +411,41 @@ function Select({
   cls?: string;
 }) {
   return (
-    <span className={"select " + cls}>
-      <select
-        aria-label={label}
-        value={v}
-        onChange={(e) => set(+e.target.value)}
-      >
-        {options.map((l, i) => (
-          <option value={i} key={i}>
-            {l}
-          </option>
-        ))}
-      </select>
-      <ChevronDown size={14} />
-    </span>
+    <NativeSelect
+      className={cls}
+      aria-label={label}
+      value={v}
+      onChange={(e) => set(+e.target.value)}
+    >
+      {options.map((l, i) => (
+        <option value={i} key={i}>
+          {l}
+        </option>
+      ))}
+    </NativeSelect>
   );
 }
-// 弹层使用原生 dialog 管理焦点和 Escape，支持嵌套返回。
+// 每个主页面、抽屉和弹窗使用自己的底栏，避免嵌套列表把分页条放到外层。
+export const PageFooter = React.createContext<HTMLDivElement | null>(null);
+
+/** 让深层列表把分页条放到滚动区外，正文和弹窗操作按钮均不被遮挡。 */
+export function PageBody({
+  className,
+  children,
+}: {
+  className: "content" | "sheetbody";
+  children: ReactNode;
+}) {
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  return (
+    <PageFooter.Provider value={host}>
+      <section className={className}>{children}</section>
+      <div className="page-slot" ref={setHost} />
+    </PageFooter.Provider>
+  );
+}
+
+/** 抽屉允许点击遮罩关闭，居中弹窗保留遮罩保护。所有关闭请求统一检查草稿。 */
 function Sheet({
   title,
   close,
@@ -201,44 +454,75 @@ function Sheet({
   center = false,
   back,
   wide = false,
+  dirty = false,
 }: {
   title: string;
   close: () => void;
   back?: (() => void) | null;
   children: ReactNode;
-  foot?: ReactNode;
+  foot?: ReactNode | ((requestClose: () => void) => ReactNode);
   wide?: boolean;
   center?: boolean;
+  dirty?: boolean;
 }) {
   const root = useRef<HTMLDialogElement>(null);
+  const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     const d = root.current!;
     d.showModal();
     return () => d.close();
   }, []);
-  return (
+  /** 只拦截会丢弃输入的关闭操作，保存成功和表单内返回不走此入口。 */
+  function requestClose() {
+    if (dirty) setConfirming(true);
+    else close();
+  }
+  const footer = typeof foot === "function" ? foot(requestClose) : foot;
+  const sheet = (
     <dialog
       ref={root}
+      closedby={center ? "closerequest" : "any"}
       className={(center ? "modal" : "drawer") + (wide ? " wide" : "")}
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
-        close();
-      }}
-      onClick={(e) => {
-        if (e.target === root.current) close();
+        requestClose();
       }}
     >
       <div className="sheet">
         <div className="sheethead">
           {back && <Icon i={ArrowLeft} label="返回" onClick={back} />}
           <h2>{title}</h2>
-          <Icon i={X} label="关闭" onClick={close} />
+          <Icon i={X} label="关闭" onClick={requestClose} />
         </div>
-        <div className="sheetbody">{children}</div>
-        {foot && <div className="sheetfoot">{foot}</div>}
+        <PageBody className="sheetbody">{children}</PageBody>
+        {footer && <div className="sheetfoot">{footer}</div>}
       </div>
     </dialog>
+  );
+  return (
+    <>
+      {sheet}
+      {confirming && (
+        <Sheet
+          center
+          title="放弃未保存的更改？"
+          close={() => setConfirming(false)}
+          foot={
+            <>
+              <button className="btn" onClick={() => setConfirming(false)}>
+                继续编辑
+              </button>
+              <button className="btn danger" onClick={close}>
+                放弃更改
+              </button>
+            </>
+          }
+        >
+          <p>关闭后，本次修改将丢失。</p>
+        </Sheet>
+      )}
+    </>
   );
 }
 // 分隔详情中成组的字段。
@@ -457,7 +741,7 @@ function Wizard({
   // 检查前置条件、有效范围以及时段重叠。
   async function proceed() {
     if (step === 0 && (!d.name.trim() || !connection))
-      return setError("请填写任务名称并选择可用的连接");
+      return setError("请填写任务名称并选择可用的服务");
     if (
       step === 1 &&
       ((d.s && d.scope === 1) || (!d.s && d.scope >= 2)) &&
@@ -598,21 +882,21 @@ function Wizard({
               onChange={(e) => patch({ name: e.target.value })}
             />
           </Field>
-          <Field title="集成服务">
+          <Field title="服务">
             <div className="line">
               {cs.length > 0 && (
-                <select
-                  aria-label="连接"
+                <NativeSelect
+                  aria-label="服务"
                   value={d.conn}
                   onChange={(e) => patch({ conn: e.target.value })}
                 >
-                  <option value="">选择连接</option>
+                  <option value="">选择服务</option>
                   {cs.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} · {c.host}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               )}
               <button
                 className="btn"
@@ -628,7 +912,7 @@ function Wizard({
                 }
               >
                 <Plus size={15} />
-                添加连接
+                添加服务
               </button>
             </div>
           </Field>
@@ -819,7 +1103,7 @@ function Wizard({
           </div>
           <KV
             data={[
-              ["集成服务", connection?.name],
+              ["服务", connection?.name],
               ["关注范围", summary],
               ...(d.s ? [["筛选", d.status + " · " + d.priority]] : []),
               ["执行规则", period(d)],
@@ -870,12 +1154,15 @@ function period(d: Draft) {
       : frequencies[d.freq].slice(0, 2) + " " + d.at;
 }
 export {
+  ServiceRow,
   Icon,
   Mark,
   Logo,
   Badge,
   Seg,
   Toggle,
+  NativeSelect,
+  SearchSelect,
   Select,
   Sheet,
   KV,

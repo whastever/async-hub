@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
+import { usePagination, useRowFocus } from "./pagination";
 import { createRoot } from "react-dom/client";
 import {
-  LayoutDashboard,
-  Layers3,
-  History,
-  Blocks,
   Search,
-  PanelLeft,
+  AlarmClock,
+  AlarmClockOff,
+  ClockAlert,
   Sun,
   Moon,
   Plus,
@@ -15,7 +14,7 @@ import {
   ArrowUpRight,
   ArrowRight,
   Inbox,
-  Activity,
+  ChevronDown,
   CircleAlert,
   CheckCheck,
   X,
@@ -27,20 +26,16 @@ import {
   Archive,
   Trash2,
   PenLine,
-  Pin,
-  CalendarDays,
   WifiOff,
-  Download,
-  Upload,
   CheckCircle2,
-  Info,
   Ellipsis,
-  Settings,
   TriangleAlert,
   ExternalLink,
 } from "lucide-react";
 import {
   Icon,
+  ServiceRow,
+  PageBody,
   Mark,
   Logo,
   Badge,
@@ -53,7 +48,6 @@ import {
   Empty,
   Trend,
   ChangeRow,
-  Field,
   Option,
   Wizard,
   period,
@@ -61,9 +55,10 @@ import {
 import {
   label,
   providers,
+  jenkins,
+  serviceNames,
   scopes,
   week,
-  credential,
   backup,
   prefs,
   type Backup,
@@ -75,13 +70,20 @@ import {
   type Run,
   type Change,
   type Prefs,
+  type Replies,
 } from "../../../../packages/protocol/src";
 import { version as appVersion } from "../../../../package.json";
+import { TelegramCard } from "./telegram";
+import { AuthEditor, Connect, DwsCard, reason } from "./auth";
+import { Recent } from "./recent";
+import { serviceFor, type ActivityRow } from "./activity";
+import { Messages } from "./messages";
+import { SettingsPage } from "./settings";
+import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
+import { Sidebar, pages } from "./sidebar";
 
 const { call } = window.hub;
-const nav = ["工作台", "任务管理", "执行记录", "集成服务", "设置"],
-  icons = [LayoutDashboard, Layers3, History, Blocks, Settings];
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const initial: Snapshot = {
   tasks: [],
@@ -89,6 +91,14 @@ const initial: Snapshot = {
   pendingItems: [],
   logs: [],
   conns: [],
+  auths: [],
+  builds: [],
+  buildPresets: [],
+  buildFavorites: [],
+  dwsAuths: [],
+  dwsMessages: [],
+  dwsStatus: {},
+  dwsReadFailures: [],
   prefs,
 };
 type Panel = {
@@ -97,164 +107,22 @@ type Panel = {
     | "task"
     | "item"
     | "log"
-    | "errors"
+    | "overview"
+    | "recent"
     | "delete"
     | "search"
     | "import"
     | "export"
     | "list"
+    | "auth"
+    | "deleteAuth"
     | "connect"
     | "about";
   id?: string;
   s?: number;
+  reuse?: string;
   cb?: (c: Connection) => void;
 };
-/** 仅呈现从桥接层返回的业务错误。 */
-function reason(e: unknown) {
-  return e instanceof Error ? e.message : "操作未完成";
-}
-/** 凭据输入仅用于新连接测试和安全存储，编辑时不读回密码。 */
-function Connect({
-  initial,
-  edit,
-  close,
-  done,
-}: {
-  initial: number;
-  edit?: Connection;
-  close: () => void;
-  done: (c: Connection) => void;
-}) {
-  const [name, setName] = useState(edit?.name || ""),
-    [s, setSource] = useState(initial),
-    [host, setHost] = useState(edit?.host || ""),
-    [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [checked, setVerified] = useState<Connection>();
-  /** 修改任意参数后先前的测试结果作废。 */
-  function invalidate() {
-    setVerified(undefined);
-    setError("");
-  }
-  /** 保存前重新验证，防止用其他地址冒用现有凭据。 */
-  async function send(save: boolean) {
-    const d = credential.safeParse({ s, name, host, token, id: edit?.id });
-    if (!d.success) {
-      setError("请核对连接名称、内网服务根地址和访问令牌");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      const c = await call({ op: "connect", data: d.data, save });
-      if (save) {
-        setToken("");
-        done(c);
-      } else setVerified(c);
-    } catch (e) {
-      setError(reason(e));
-      setVerified(undefined);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <Sheet
-      center
-      title={edit ? "配置连接" : "添加连接"}
-      close={close}
-      foot={
-        <>
-          <button className="btn" disabled={busy} onClick={close}>
-            取消
-          </button>
-          <button
-            className="btn primary"
-            disabled={!checked || busy}
-            onClick={() => send(true)}
-          >
-            保存连接
-          </button>
-        </>
-      }
-    >
-      <div className="note">
-        <Info size={16} className="shrink-0" />
-        <span>
-          请先接入公司内网或
-          VPN。仅使用只读访问令牌。密钥由系统保护，不随配置导出。
-        </span>
-      </div>
-      <fieldset disabled={busy} onChange={invalidate}>
-        {!edit && (
-          <Field title="服务类型">
-            <Seg
-              list={[...providers]}
-              v={s}
-              set={(i) => {
-                setSource(i);
-                setToken("");
-                invalidate();
-              }}
-            />
-          </Field>
-        )}
-        <Field title="连接名称">
-          <input
-            aria-label="连接名称"
-            autoFocus
-            maxLength={64}
-            placeholder={s ? "禅道项目管理" : "研发 GitLab"}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
-        <Field title="内网服务根地址">
-          <input
-            aria-label="内网服务根地址"
-            aria-describedby="connection-address-hint"
-            placeholder={
-              s ? "https://zentao.corp.example" : "http://192.168.1.10:8080"
-            }
-            value={host}
-            onChange={(e) => {
-              setHost(e.target.value);
-              setToken("");
-            }}
-          />
-          <small id="connection-address-hint" className="muted mt-2 block">
-            支持 HTTPS 和私有 IP 的 HTTP 地址。HTTP 会明文传输令牌。
-          </small>
-        </Field>
-        <Field title={s ? "禅道 REST v1 令牌" : "GitLab 访问令牌 · read_api"}>
-          <input
-            aria-label="访问令牌"
-            type="password"
-            autoComplete="new-password"
-            value={token}
-            placeholder={edit ? "更改连接需重新输入令牌" : "输入只读访问令牌"}
-            onChange={(e) => setToken(e.target.value)}
-          />
-        </Field>
-        {edit && <p>切换地址或账号后，关联任务会重新建立基准。</p>}
-        <div className="line">
-          <button className="btn" onClick={() => send(false)}>
-            {busy ? "正在验证…" : "测试连接"}
-          </button>
-          {checked && (
-            <span className="positive">已验证读取权限 · {checked.user}</span>
-          )}
-        </div>
-        {error && (
-          <p role="alert" className="danger">
-            {error}
-          </p>
-        )}
-      </fieldset>
-    </Sheet>
-  );
-}
 /** 根据最近执行记录计算小图，不使用固定示例数据。 */
 function bins(
   rows: { time: number }[],
@@ -285,12 +153,13 @@ function Results({
       .then(set)
       .catch((e) => setError(reason(e)));
   }, [id]);
-  if (!rows) return <p>{error || "读取清单…"}</p>;
-  const matches = rows.filter((x) =>
+  const matches = (rows ?? []).filter((x) =>
     (x.title + x.repo + x.code)
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
+  const results = usePagination(matches.length, query);
+  if (!rows) return <p>{error || "读取清单…"}</p>;
   return (
     <>
       <input
@@ -306,7 +175,7 @@ function Results({
             " · 已解决 " +
             rows.filter((x) => x.status === "已解决").length}
       </p>
-      {matches.map((x) => (
+      {results.slice(matches).map((x) => (
         <button
           className="result"
           key={x.key}
@@ -335,6 +204,7 @@ function Results({
           <ExternalLink size={15} />
         </button>
       ))}
+      {results.bar}
       {!matches.length && (
         <Empty title={query ? "没有符合条件的记录" : "完整检查未找到匹配项"} />
       )}
@@ -346,12 +216,24 @@ function App() {
   const [state, set] = useState(initial),
     [now, setNow] = useState(Date.now),
     [offline, setOffline] = useState("正在连接任务引擎…");
-  const { tasks, items, pendingItems, logs, conns, prefs: pref } = state;
+  const {
+    tasks,
+    items,
+    pendingItems,
+    logs,
+    conns,
+    auths,
+    dwsAuths,
+    prefs: pref,
+  } = state;
   const { mode, pause, alerts } = pref;
   const [page, setPage] = useState(0),
-    [thin, setThin] = useState(false),
     [stack, setStack] = useState<Panel[]>([]),
     [toast, setToast] = useState("");
+  const [rowFocus, setRowFocus] = useState<string>();
+  // 同一通知再次点击时也要重新定位，清掉上次的分页和筛选。
+  const [navigation, navigate] = useState(0);
+  const [buildFocus, focusBuild] = useState<string>();
   const [workbenchView, setWorkbenchView] = useState(0),
     [tab, setTab] = useState(0),
     [source, setSource] = useState(0),
@@ -359,43 +241,59 @@ function App() {
     [filter, setFilter] = useState(0),
     [when, setWhen] = useState(0),
     [logTask, setLogTask] = useState(""),
-    [query, setQuery] = useState(""),
-    [limit, more] = useState(100);
+    [query, setQuery] = useState("");
   const [restore, setRestore] = useState<ImportPlan & { data: Backup }>();
-  const [rights, rightsSet] = useState<{
-    system: boolean;
-    permission: string;
-    boot: boolean;
-    encrypted: boolean;
-  }>();
+  const [rights, rightsSet] = useState<Replies["permission"]>();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    main = useRef<HTMLElement>(null),
-    file = useRef<HTMLInputElement>(null);
+    main = useRef<HTMLElement>(null);
   const panel = stack.at(-1),
     id = panel?.id,
     kind = panel?.kind;
   const selected = tasks.find((t) => t.id === id),
     item = items.find((x) => x.id === id),
     log = logs.find((r) => r.id === id);
-  const connection = conns.find((c) => c.id === id),
+  const dwsAuth = dwsAuths.find((a) => a.id === id),
+    auth = auths.find((a) => a.id === id),
+    connection = conns.find((c) => c.id === id),
     wizard = stack.find((p) => p.kind === "wizard");
   const active = tasks.filter((t) => !t.arch),
-    unread = items.filter((x) => !x.read).length,
     problems = active.filter((t) => t.error && t.on);
+  // 汇总和趋势共用本次快照的未读项，各栏目仍独立筛选和标记已读。
+  const unreadChanges = items.filter((x) => !x.read),
+    unreadMessages = state.dwsMessages.filter((m) => !m.read),
+    allUnread = [...unreadChanges, ...unreadMessages];
   const tasksById = new Map(tasks.map((t) => [t.id, t]));
   const busy = new Set(logs.filter((r) => !r.end).map((r) => r.task));
-  const today = logs.filter(
-    (r) => new Date(r.time).toDateString() === new Date(now).toDateString(),
-  );
-  const finished = today.filter(
-    (r) => r.result === "成功" || r.result === "失败",
-  );
-  const success = finished.length
-    ? (
-        (100 * finished.filter((r) => r.result === "成功").length) /
-        finished.length
-      ).toFixed(1) + "%"
-    : "—";
+  const enabled = active.filter((t) => t.on && bound(t));
+  const unbound = active.filter((t) => !bound(t));
+  const needsAttention = problems.length || unbound.length;
+  // 全局调度与单个任务的启停无关，引擎未就绪时优先提示连接状态。
+  const schedule = offline
+    ? { icon: ClockAlert, label: "引擎未就绪", tone: "attention" }
+    : pause
+      ? { icon: AlarmClockOff, label: "调度已暂停", tone: "idle" }
+      : { icon: AlarmClock, label: "调度运行中", tone: "running" };
+  // 异常优先展示，正常状态只占用全局标题栏的一行。
+  function healthLabel() {
+    if (offline) return "引擎离线";
+    if (problems.length) return problems.length + " 个任务异常";
+    if (unbound.length) return unbound.length + " 个任务待绑定";
+    if (pause) return "调度已暂停";
+    if (!active.length) return "暂无任务";
+    if (busy.size) return busy.size + " 个任务检查中";
+    if (!enabled.length) return "任务已暂停";
+    if (enabled.some((t) => !t.last)) return "待首次检查";
+    return enabled.length === active.length
+      ? active.length + " 个任务正常"
+      : "已启用 " + enabled.length + " / " + active.length;
+  }
+  const today =
+    kind === "overview"
+      ? logs.filter(
+          (r) =>
+            new Date(r.time).toDateString() === new Date(now).toDateString(),
+        )
+      : [];
   const feed = items.filter(
     (x) => (!tab || !x.read) && (!source || source === x.s + 1),
   );
@@ -416,7 +314,15 @@ function App() {
         setOffline("引擎离线，正在尝试恢复");
         return;
       }
-      if (e.kind === "navigate") setStack([{ kind: "log", id: e.id }]);
+      if (e.kind === "navigate") {
+        if (e.id?.startsWith("ci:")) {
+          go(6);
+          focusBuild(e.id.slice(3));
+        } else if (e.id?.startsWith("dws:")) {
+          go(0, 2);
+          setRowFocus(e.id.slice(4));
+        } else setStack([{ kind: "log", id: e.id }]);
+      }
       void sync();
     });
     void sync();
@@ -446,14 +352,18 @@ function App() {
     function hot(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!stack.length) show("search");
+        if (!stack.length && !document.querySelector("dialog[open]"))
+          show("search");
       }
     }
     document.addEventListener("keydown", hot);
     return () => document.removeEventListener("keydown", hot);
   }, [stack.length]);
   /** 切换页面时重置局部筛选。 */
-  function go(index: number) {
+  function go(index: number, view?: number) {
+    focusBuild(undefined);
+    setRowFocus(undefined);
+    navigate((v) => v + 1);
     setStack([]);
     setToast("");
     setPage(index);
@@ -461,16 +371,19 @@ function App() {
     setFilter(0);
     setLogTask("");
     setWhen(0);
-    selectWorkbenchView(0);
+    setWorkbenchView(index === 0 ? (view ?? 0) : 0);
     main.current?.scrollTo(0, 0);
+    main.current?.querySelector(".content")?.scrollTo(0, 0);
   }
+  /** 切换工作台栏目时重置列表分页。 */
   function selectWorkbenchView(view: number) {
+    setRowFocus(undefined);
     setWorkbenchView(view);
-    more(100);
+    inbox.reset();
   }
+  /** 如果只有钉钉未读，直接打开消息栏目。 */
   function showUnread() {
-    go(0);
-    setWorkbenchView(1);
+    go(0, unreadMessages.length && !unreadChanges.length ? 2 : 1);
     setSource(0);
     setTab(1);
   }
@@ -528,6 +441,19 @@ function App() {
   function open(x: Change) {
     if (!x.read) void act(() => call({ op: "read", id: x.id, value: true }));
     show("item", x.id);
+  }
+  /** 单次添加服务后，任务向导自动选择新连接，保留原来的任务草稿。 */
+  async function serviceSaved(c: Connection) {
+    await sync();
+    panel?.cb?.(c);
+    back();
+    if (!wizard) say("服务已保存");
+  }
+  /** 保存独立服务或更新令牌后刷新服务列表。 */
+  async function authSaved() {
+    await sync();
+    go(3);
+    say("服务已保存");
   }
   /** 是否已有可用的连接。 */
   function bound(t: Task) {
@@ -630,49 +556,48 @@ function App() {
       />
     </div>
   );
-  const metrics: [
-    string,
-    number,
-    typeof Inbox,
-    string,
-    string,
-    number[],
-    () => void,
-  ][] = [
-    [
-      "未读动态",
-      unread,
-      Inbox,
-      "blue",
-      "共 " + items.length + " 条变化",
-      bins(items, 16, 10, now),
-      showUnread,
-    ],
-    [
-      "今日执行",
-      today.length,
-      Activity,
-      "green",
-      "成功率 " + success,
-      bins(logs, 20, 21, now),
-      () => go(2),
-    ],
-    [
-      "异常任务",
-      problems.length,
-      TriangleAlert,
-      "orange",
-      problems.length ? "待重试" : !finished.length ? "暂无检查" : "无异常",
-      bins(
-        logs.filter((l) => l.result === "失败"),
-        21,
-        20,
-        now,
-      ),
-      () => show("errors"),
-    ],
-  ];
-
+  /** 跳转前按最新快照确认对象仍存在。已删除的记录回到所属模块，不自动重做操作。 */
+  function visit(row: ActivityRow) {
+    const { id, target } = row;
+    switch (target) {
+      case "build":
+        go(6);
+        focusBuild(id);
+        break;
+      case "log":
+        if (logs.some((r) => r.id === id)) show("log", id);
+        else go(2);
+        break;
+      case "task":
+        if (id && tasksById.has(id)) show("task", id);
+        else go(1);
+        break;
+      case "tasks":
+        go(1);
+        break;
+      case "settings":
+        go(4);
+        break;
+      case "service":
+        go(3);
+        setRowFocus(serviceFor(state, id)?.id);
+        break;
+      case "messages":
+        go(0, 2);
+        setRowFocus(id);
+        break;
+      case "change":
+        go(0, 1);
+        setTab(0);
+        setSource(0);
+        if (id && items.some((x) => x.id === id)) show("item", id);
+        break;
+      case "pending":
+        go(0);
+        if (id && tasksById.has(id)) show("list", id);
+        break;
+    }
+  }
   /** 标注结束耗时，排队时间单独展示。 */
   function duration(r: Run) {
     return r.started && r.end
@@ -682,16 +607,6 @@ function App() {
   /** 成功和故障之外的状态使用普通文字。 */
   function tone(r: Run) {
     return r.result === "成功" ? "green" : r.result === "失败" ? "orange" : "";
-  }
-  /** 分批显示长列表。 */
-  function loadMore(count: number) {
-    return (
-      count > limit && (
-        <button className="btn nextpage" onClick={() => more(limit + 100)}>
-          加载更多 · 剩余 {count - limit} 条
-        </button>
-      )
-    );
   }
   /** 每格直接定位到该次执行。 */
   function strip(t: Task) {
@@ -725,6 +640,44 @@ function App() {
     updates = items.filter((x) =>
       (x.title + x.repo + x.code).toLowerCase().includes(q),
     );
+  // 按展示顺序合并服务索引，保证最近执行跳转到目标所在页。
+  const unboundConnections = conns.filter((c) => !c.active);
+  const botOffset = unboundConnections.length;
+  const dwsOffset = botOffset + Number(!!state.telegram);
+  const authOffset = dwsOffset + dwsAuths.length;
+  const serviceTarget =
+    page === 3 && rowFocus
+      ? [
+          ...unboundConnections,
+          ...(state.telegram ? [state.telegram] : []),
+          ...dwsAuths,
+          ...auths,
+        ].findIndex((a) => a.id === rowFocus)
+      : -1;
+  const services = usePagination(
+    authOffset + auths.length,
+    navigation,
+    serviceTarget,
+  );
+  useRowFocus(serviceTarget >= 0 ? "service-" + rowFocus : undefined);
+  const table = usePagination(
+    page === 1 ? taskList.length : logList.length,
+    JSON.stringify([navigation, page, filter, term, when, logTask]),
+  );
+  const inbox = usePagination(
+    workbenchView === 0 ? pendingItems.length : feed.length,
+    JSON.stringify([navigation, workbenchView, tab, source]),
+  );
+  const overview = usePagination(active.length, kind === "overview" ? 1 : 0);
+  const changes =
+    kind === "log" && log ? items.filter((x) => x.run === log.id) : [];
+  const logChanges = usePagination(changes.length, log?.id ?? "");
+  const search = usePagination(
+    hits.length + updates.length,
+    stack.some((p) => p.kind === "search") ? query : -1,
+  );
+  const searchTasks = search.slice(hits);
+  const searchChanges = search.slice(updates, hits.length);
   const t = selected,
     r = log,
     x = item;
@@ -736,76 +689,106 @@ function App() {
     </div>
   );
   return (
-    <div className={"app " + (thin ? "thin" : "")}>
-      <aside>
-        <div className="window">
-          <Icon i={PanelLeft} label="切换侧栏" onClick={() => setThin(!thin)} />
-        </div>
-        <button className="brand" onClick={() => go(0)}>
-          <Logo />
-          <strong>Async Hub</strong>
-        </button>
-        <nav>
-          {nav.slice(0, 4).map((n, i) => {
-            const I = icons[i];
-            return (
-              <button
-                key={n}
-                title={n}
-                className={page === i ? "chosen" : ""}
-                onClick={() => go(i)}
-              >
-                <I size={18} />
-                <span>{n}</span>
-                {i === 0 && unread > 0 && <em>{unread}</em>}
-              </button>
-            );
-          })}
-        </nav>
-        <div className="pins">
-          <div className="pinlabel">
-            <Pin size={13} />
-            常用任务
-          </div>
-          {active
-            .filter((t) => t.star)
-            .map((t) => (
-              <button key={t.id} onClick={() => show("task", t.id)}>
-                <Mark s={t.s} size={17} />
-                <span>{t.name}</span>
-              </button>
-            ))}
-        </div>
-        <div className="base">
-          <button
-            className={"engine " + (pause || offline ? "paused" : "")}
-            title="打开托盘菜单"
-            onClick={() => act(() => call({ op: "tray" }))}
-          >
-            <i />
-            <span>
-              {offline ? "引擎未就绪" : pause ? "调度已暂停" : "调度运行中"}
-            </span>
-            <Ellipsis size={16} />
-          </button>
-          <button
-            className={page === 4 ? "chosen" : ""}
-            onClick={() => go(4)}
-            title="设置"
-          >
-            <Settings size={18} />
-            <span>设置</span>
-          </button>
-        </div>
-      </aside>
+    <div className="app">
+      <Sidebar
+        page={page}
+        unread={allUnread.length}
+        pins={active.filter((t) => t.star)}
+        go={go}
+        openTask={(id) => show("task", id)}
+      />
       <main ref={main}>
         <header>
-          <button className="search" onClick={() => show("search")}>
-            <Search size={17} />
-            搜索任务、动态...
-            <kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
-          </button>
+          {pages[page].parent && (
+            <span className="page-parent">
+              {pages[page].parent.label}
+              <ChevronRight size={15} aria-hidden="true" />
+            </span>
+          )}
+          <h1>{pages[page].label}</h1>
+          {(page < 2 || page === 3) && (
+            <div
+              className="actions"
+              role="group"
+              aria-label={pages[page].label + "操作"}
+            >
+              {page === 0 && (
+                <Icon
+                  i={RefreshCw}
+                  cls={busy.size ? "checking" : ""}
+                  label={busy.size ? "检查中" : "全部检查"}
+                  onClick={all}
+                  disabled={!active.some((t) => t.on) || !!busy.size}
+                />
+              )}
+              {page === 1 && (
+                <Icon
+                  i={pause ? Play : Pause}
+                  label={pause ? "恢复调度" : "暂停调度"}
+                  onClick={() => preference({ pause: !pause })}
+                />
+              )}
+              {(page === 1 || page === 3) && (
+                <Icon
+                  i={Plus}
+                  cls="create"
+                  size={19}
+                  label={page === 3 ? "添加服务" : "新建任务"}
+                  title={
+                    page === 3
+                      ? "添加服务\nGitLab 和禅道可供多个任务使用。\n钉钉消息可按账号转发至 Telegram。\nJenkins 任务请在「构建管理」查看。"
+                      : "新建任务"
+                  }
+                  onClick={() => show(page === 3 ? "auth" : "wizard")}
+                />
+              )}
+            </div>
+          )}
           <div className="tools">
+            <button
+              className="search"
+              title="搜索任务、动态"
+              aria-label="搜索任务、动态"
+              aria-haspopup="dialog"
+              onClick={() => show("search")}
+            >
+              <Search size={16} />
+              <span>搜索任务、动态</span>
+              <kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+            </button>
+            <button
+              className={
+                "health " +
+                (needsAttention || offline
+                  ? "attention"
+                  : pause || !enabled.length
+                    ? "idle"
+                    : "")
+              }
+              onClick={() => show("overview")}
+              title="查看任务概览"
+              aria-haspopup="dialog"
+            >
+              {needsAttention || offline ? (
+                <TriangleAlert size={15} />
+              ) : busy.size ? (
+                <RefreshCw size={14} className="spin" />
+              ) : !enabled.length || pause ? (
+                <PauseCircle size={15} />
+              ) : (
+                <CheckCircle2 size={15} />
+              )}
+              <span aria-live="polite">{healthLabel()}</span>
+              <ChevronDown size={14} />
+            </button>
+            <i aria-hidden="true" />
+            <Icon
+              i={schedule.icon}
+              cls={"schedule " + schedule.tone}
+              label={schedule.label + " · 打开托盘菜单"}
+              aria-haspopup="menu"
+              onClick={() => act(() => call({ op: "tray" }))}
+            />
             <Icon
               i={mode === 2 ? Sun : Moon}
               label="切换主题"
@@ -821,7 +804,7 @@ function App() {
               }
             />
             <Icon i={Bell} label="查看未读" onClick={showUnread}>
-              {unread > 0 && <i />}
+              {allUnread.length > 0 && <i />}
             </Icon>
             <button
               className="avatar"
@@ -832,61 +815,7 @@ function App() {
             </button>
           </div>
         </header>
-        <section className="content" key={page}>
-          <div className="heading">
-            <h1>{nav[page]}</h1>
-            {!page && (
-              <span className="date">
-                <CalendarDays size={15} />
-                {new Date(now).toLocaleDateString("zh-CN", {
-                  month: "long",
-                  day: "numeric",
-                  weekday: "short",
-                })}
-                　{label(now)}
-              </span>
-            )}
-            <div className="actions">
-              {page < 2 && (
-                <>
-                  {page === 0 ? (
-                    <button
-                      className="btn"
-                      onClick={all}
-                      disabled={!active.some((t) => t.on) || !!busy.size}
-                    >
-                      <RefreshCw
-                        size={15}
-                        className={busy.size ? "spin" : ""}
-                      />
-                      {busy.size ? "检查中" : "全部检查"}
-                    </button>
-                  ) : (
-                    <button
-                      className="btn"
-                      onClick={() => preference({ pause: !pause })}
-                    >
-                      {pause ? <Play size={14} /> : <Pause size={14} />}
-                      {pause ? "恢复调度" : "暂停调度"}
-                    </button>
-                  )}
-                  <button
-                    className="btn primary"
-                    onClick={() => show("wizard")}
-                  >
-                    <Plus size={17} />
-                    新建任务
-                  </button>
-                </>
-              )}
-              {page === 3 && (
-                <button className="btn primary" onClick={() => show("connect")}>
-                  <Plus size={16} />
-                  添加连接
-                </button>
-              )}
-            </div>
-          </div>
+        <PageBody className="content" key={page}>
           {offline && (
             <div className="warn">
               <WifiOff size={16} />
@@ -907,31 +836,7 @@ function App() {
           )}
           {!page && (
             <>
-              <div className="metrics">
-                {metrics.map(([l, n, I, k, t, vals, action], i) => (
-                  <button
-                    key={l}
-                    className={"metric " + k}
-                    onClick={action}
-                    title={
-                      ["近 160 分钟变化", "近 7 小时执行", "近 7 小时失败"][i]
-                    }
-                  >
-                    <div>
-                      <span className="metricLabel">
-                        <I size={17} />
-                        {l}
-                      </span>
-                      <div className="number">
-                        {n}
-                        <small>{t}</small>
-                      </div>
-                    </div>
-                    <Trend data={vals} bars={i === 1} id={i} />
-                  </button>
-                ))}
-              </div>
-              {!active.length && !offline && (
+              {!active.length && !offline && workbenchView !== 2 && (
                 <div className="welcome">
                   <div className="line">
                     <Mark s={0} size={32} />
@@ -949,25 +854,54 @@ function App() {
                   </div>
                   <button
                     className="btn primary"
-                    onClick={() => show(conns.length ? "wizard" : "connect")}
+                    onClick={() =>
+                      show(conns.some((c) => c.active) ? "wizard" : "auth")
+                    }
                   >
-                    {conns.length ? "创建任务" : "添加连接"}
+                    {conns.some((c) => c.active) ? "创建任务" : "添加服务"}
                     <ArrowRight size={15} />
                   </button>
                 </div>
               )}
               <div className="columns">
                 <article className="panel feed">
+                  <button
+                    className="metric blue"
+                    onClick={showUnread}
+                    title="近 160 分钟收到且仍未读的动态和钉钉消息"
+                  >
+                    <span className="metricLabel">
+                      <Inbox size={18} />
+                      未读总数
+                    </span>
+                    <span className="number">
+                      {allUnread.length}
+                      <small>{`动态 ${unreadChanges.length} · 钉钉 ${unreadMessages.length}`}</small>
+                    </span>
+                    <Trend data={bins(allUnread, 16, 10, now)} id={0} />
+                  </button>
                   <div className="between panelhead">
                     <Seg
-                      list={["待处理 " + pendingItems.length, "最新动态"]}
+                      list={[
+                        "待处理 " + pendingItems.length,
+                        "最新动态",
+                        "钉钉消息" +
+                          (unreadMessages.length
+                            ? " " + unreadMessages.length
+                            : ""),
+                      ]}
+                      hints={[
+                        "点击打开原单",
+                        "点击查看变化",
+                        "已读状态同步自钉钉",
+                      ]}
                       v={workbenchView}
                       set={selectWorkbenchView}
                     />
                     {workbenchView === 1 && (
                       <button
                         className="link"
-                        disabled={!unread}
+                        disabled={!unreadChanges.length}
                         onClick={() =>
                           act(
                             () => call({ op: "read", value: true }),
@@ -980,9 +914,21 @@ function App() {
                       </button>
                     )}
                   </div>
-                  {workbenchView === 0 ? (
+                  {workbenchView === 2 ? (
+                    <Messages
+                      key={navigation}
+                      focus={rowFocus}
+                      state={state}
+                      manage={() =>
+                        dwsAuths.length
+                          ? go(3)
+                          : show("auth", undefined, { s: 2 })
+                      }
+                      read={(id) => act(() => call({ op: "readDws", id }))}
+                    />
+                  ) : workbenchView === 0 ? (
                     <section aria-label="待处理事项">
-                      {pendingItems.slice(0, limit).map((x) => (
+                      {inbox.slice(pendingItems).map((x) => (
                         <button
                           className="pending-row"
                           key={x.task + ":" + x.key}
@@ -1016,7 +962,7 @@ function App() {
                           <ExternalLink size={15} />
                         </button>
                       ))}
-                      {loadMore(pendingItems.length)}
+                      {inbox.bar}
                       {!pendingItems.length && (
                         <Empty
                           title={
@@ -1031,7 +977,7 @@ function App() {
                     <>
                       <div className="between bar">
                         <Seg
-                          list={["全部", "未读 " + unread]}
+                          list={["全部", "未读 " + unreadChanges.length]}
                           v={tab}
                           set={setTab}
                         />
@@ -1042,10 +988,10 @@ function App() {
                           set={setSource}
                         />
                       </div>
-                      {feed.slice(0, limit).map((x) => (
+                      {inbox.slice(feed).map((x) => (
                         <ChangeRow key={x.id} x={x} open={open} />
                       ))}
-                      {loadMore(feed.length)}
+                      {inbox.bar}
                       {!feed.length && (
                         <Empty
                           title={
@@ -1066,117 +1012,38 @@ function App() {
                     </>
                   )}
                 </article>
-                <div className="right">
-                  <article className="panel">
-                    <div className="between panelhead">
-                      <h2>任务状态</h2>
-                      <button className="link muted" onClick={() => go(1)}>
-                        全部任务
-                        <ArrowRight size={14} />
-                      </button>
-                    </div>
-                    {active.slice(0, 4).map((t) => (
-                      <div className="monitor" key={t.id}>
-                        <button
-                          className="taskname"
-                          onClick={() => show("task", t.id)}
-                        >
-                          <Mark s={t.s} size={19} />
-                          <b>{t.name}</b>
-                          <span
-                            className={
-                              !t.on || pause
-                                ? "muted"
-                                : t.error
-                                  ? "danger"
-                                  : !t.last
-                                    ? "muted"
-                                    : "positive"
-                            }
-                          >
-                            <i />
-                            {status(t)}
-                          </span>
-                        </button>
-                        {strip(t)}
-                        <div className="between micro">
-                          <span>
-                            上次成功 {label(t.last)}
-                            {t.count !== undefined
-                              ? " · " +
-                                t.count +
-                                " 条" +
-                                (t.error ? "（已过期）" : "")
-                              : ""}
-                          </span>
-                          {t.error && t.on ? (
-                            <button
-                              className="link danger"
-                              disabled={busy.has(t.id)}
-                              onClick={() => trigger(t, t.errorRun)}
-                            >
-                              <RotateCw size={13} />
-                              重试
-                            </button>
-                          ) : (
-                            <span>
-                              {t.freq === 3 ? "仅手动" : "下次 " + due(t)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                    {!active.length && <p className="placeholder">暂无任务</p>}
-                    <div className="legend">
-                      <span>最近 24 次执行</span>
-                      <span>
-                        <i />
-                        成功
-                        <i />
-                        失败
-                      </span>
-                    </div>
-                  </article>
-                  <article className="panel mini">
-                    <div className="between panelhead">
-                      <h2>最近执行</h2>
-                      <button className="link muted" onClick={() => go(2)}>
-                        执行记录
-                        <ArrowRight size={14} />
-                      </button>
-                    </div>
-                    {logs.slice(0, 4).map((r) => (
-                      <button
-                        className="recent"
-                        key={r.id}
-                        onClick={() => show("log", r.id)}
-                      >
-                        {r.result === "失败" ? (
-                          <CircleAlert className="danger" size={16} />
-                        ) : r.result === "成功" ? (
-                          <CheckCircle2 size={16} className="positive" />
-                        ) : (
-                          <Activity size={16} />
-                        )}
-                        <span>{r.name}</span>
-                        <time>{label(r.time)}</time>
-                      </button>
-                    ))}
-                    {!logs.length && (
-                      <p className="placeholder">等待首次执行</p>
-                    )}
-                  </article>
-                </div>
+                <article className="panel activity-panel">
+                  <Recent
+                    state={state}
+                    open={visit}
+                    more={() => show("recent")}
+                  />
+                </article>
               </div>
             </>
           )}
 
           {(page === 1 || page === 2) && (
-            <article className="panel table">
+            <article className="panel task-table">
               <div className="between filters">
                 <Seg
                   v={filter}
                   set={setFilter}
+                  hints={
+                    page === 1
+                      ? [
+                          "不含已归档任务",
+                          "受全局调度开关控制",
+                          "已绑定任务仍可手动执行",
+                          "可在详情中恢复",
+                        ]
+                      : [
+                          "点击记录查看详情",
+                          "点击查看检查结果",
+                          "含已中断的检查",
+                          "检查尚未结束",
+                        ]
+                  }
                   list={
                     page === 1
                       ? ["全部", "已启用", "已暂停", "已归档"]
@@ -1214,7 +1081,7 @@ function App() {
                     <span>状态</span>
                     <span>操作</span>
                   </div>
-                  {taskList.map((t) => (
+                  {table.slice(taskList).map((t) => (
                     <div className="tr" key={t.id}>
                       <button
                         className="taskname"
@@ -1287,7 +1154,7 @@ function App() {
                     <span>检查结果</span>
                     <span />
                   </div>
-                  {logList.slice(0, limit).map((l) => {
+                  {table.slice(logList).map((l) => {
                     return (
                       <button
                         className="tr record"
@@ -1315,165 +1182,271 @@ function App() {
                       </button>
                     );
                   })}
-                  {loadMore(logList.length)}
                   {!logList.length && (
                     <Empty title="没有匹配的记录" reset={() => go(2)} />
                   )}
                 </>
               )}
+              {table.bar}
             </article>
           )}
           {page === 3 && (
             <>
-              <div className="note">
-                <Info size={17} />
-                连接可供多个任务复用。添加时会验证身份和查询权限，保存后令牌由系统加密保护。
-              </div>
-              <div className="cards">
-                {conns.map((c) => (
-                  <article key={c.id} className="panel service">
-                    <div className="lead">
-                      <Mark s={c.s} size={34} />
-                      <h2>{c.name}</h2>
-                      <Badge tone={c.active ? "green" : "orange"}>
-                        {c.active ? "已验证" : "待绑定"}
-                      </Badge>
-                    </div>
-                    <KV
-                      data={[
-                        ["服务类型", providers[c.s]],
-                        ["服务地址", c.host],
-                        ["验证账号", c.user || "—"],
-                        ["上次验证", label(c.tested)],
-                        [
-                          "关联任务",
-                          active.filter((t) => t.conn === c.id).length + " 个",
-                        ],
-                      ]}
+              {(conns.length > 0 ||
+                auths.length > 0 ||
+                dwsAuths.length > 0 ||
+                state.telegram) && (
+                <div className="panel service-list">
+                  <div
+                    className="service-grid service-columns"
+                    aria-hidden="true"
+                  >
+                    <span>服务名称</span>
+                    <span>账号</span>
+                    <span>使用情况</span>
+                    <span>状态</span>
+                  </div>
+                  {services.slice(unboundConnections).map((c) => (
+                    <ServiceRow
+                      key={c.id}
+                      id={c.id}
+                      icon={<Mark s={c.s} />}
+                      name={c.name}
+                      account="—"
+                      usage={
+                        active.filter((t) => t.conn === c.id).length +
+                        " 个关联任务"
+                      }
+                      status={<Badge tone="orange">待绑定</Badge>}
+                    >
+                      <KV
+                        data={[
+                          ["服务类型", providers[c.s]],
+                          ["服务地址", c.host],
+                          [
+                            "关联任务",
+                            active.filter((t) => t.conn === c.id).length +
+                              " 个",
+                          ],
+                        ]}
+                      />
+                      <div className="line">
+                        <button
+                          className="btn"
+                          onClick={() => show("connect", c.id, { s: c.s })}
+                        >
+                          绑定认证
+                        </button>
+                        <Icon
+                          i={Trash2}
+                          label="删除连接"
+                          onClick={() => show("delete", c.id)}
+                        />
+                      </div>
+                    </ServiceRow>
+                  ))}
+                  {state.telegram &&
+                    botOffset >= services.start &&
+                    botOffset < services.end && (
+                      <TelegramCard
+                        bot={state.telegram}
+                        accounts={dwsAuths}
+                        sync={sync}
+                      />
+                    )}
+                  {services.slice(dwsAuths, dwsOffset).map((a) => (
+                    <DwsCard
+                      key={a.id}
+                      auth={a}
+                      status={state.dwsStatus[a.id]}
+                      alerts={alerts}
+                      now={now}
+                      remove={() => show("deleteAuth", a.id)}
+                      sync={sync}
                     />
-                    <div className="line">
-                      <button
-                        className="btn"
-                        disabled={!c.active}
-                        onClick={() =>
-                          act(async () =>
-                            say(
-                              "已验证读取权限 · " +
-                                (await call({ op: "test", id: c.id })),
-                            ),
-                          )
+                  ))}
+                  {services.slice(auths, authOffset).map((a) => {
+                    const isJenkins = a.s === jenkins;
+                    const refs = conns.filter((c) => c.authId === a.id);
+                    const ids = new Set(refs.map((c) => c.id));
+                    const used = active.filter((t) => ids.has(t.conn));
+                    return (
+                      <ServiceRow
+                        key={a.id}
+                        id={a.id}
+                        icon={<Mark s={a.s} />}
+                        name={refs.length === 1 ? refs[0].name : a.name}
+                        account={a.user}
+                        usage={
+                          isJenkins
+                            ? state.buildFavorites.filter(
+                                (t) => t.authId === a.id,
+                              ).length +
+                              " 个收藏 · " +
+                              state.buildPresets.filter(
+                                (p) => p.authId === a.id,
+                              ).length +
+                              " 个构建预设"
+                            : refs.length +
+                              " 个连接 · " +
+                              used.length +
+                              " 个任务"
+                        }
+                        status={
+                          <Badge tone={isJenkins || refs.length ? "green" : ""}>
+                            {isJenkins
+                              ? "身份已验证"
+                              : refs.length
+                                ? "已验证"
+                                : "未关联连接"}
+                          </Badge>
                         }
                       >
-                        测试连接
-                      </button>
-                      <button
-                        className="btn"
-                        onClick={() => show("connect", c.id, { s: c.s })}
-                      >
-                        {c.active ? "配置" : "绑定凭据"}
-                      </button>
-                      <Icon
-                        i={Trash2}
-                        label="删除连接"
-                        onClick={() => show("delete", c.id)}
-                      />
-                    </div>
-                  </article>
-                ))}
-              </div>
-              {!conns.length && <Empty title="添加第一个服务连接" />}
+                        <KV
+                          data={[
+                            ["服务类型", serviceNames[a.s]],
+                            ["服务地址", a.host],
+                            ["验证账号", a.user],
+                            ...(refs.length === 1 && refs[0].name !== a.name
+                              ? [["认证名称", a.name] as [string, string]]
+                              : []),
+                            ["上次验证", label(a.tested)],
+                            isJenkins
+                              ? ["认证方式", "用户名 + API Token"]
+                              : [
+                                  "引用情况",
+                                  refs.length +
+                                    " 个连接 · " +
+                                    used.length +
+                                    " 个未归档任务",
+                                ],
+                          ]}
+                        />
+                        {!!refs.length && (
+                          <section className="service-options auth-refs">
+                            <h3>管理连接与任务</h3>
+                            {refs.map((c) => (
+                              <div key={c.id}>
+                                <button
+                                  className="link"
+                                  onClick={() =>
+                                    show("connect", c.id, { s: c.s })
+                                  }
+                                >
+                                  {c.name}
+                                </button>
+                                <button
+                                  className="link danger"
+                                  onClick={() => show("delete", c.id)}
+                                >
+                                  删除连接
+                                </button>
+                                {used
+                                  .filter((t) => t.conn === c.id)
+                                  .map((t) => (
+                                    <button
+                                      className="link"
+                                      key={t.id}
+                                      onClick={() => show("task", t.id)}
+                                    >
+                                      {t.name}
+                                    </button>
+                                  ))}
+                              </div>
+                            ))}
+                          </section>
+                        )}
+                        <div className="line">
+                          <button
+                            className="btn"
+                            onClick={() =>
+                              act(async () =>
+                                say(
+                                  (isJenkins
+                                    ? "已验证身份 · "
+                                    : "已验证读取权限 · ") +
+                                    (await call({ op: "testAuth", id: a.id })),
+                                ),
+                              )
+                            }
+                          >
+                            测试认证
+                          </button>
+                          <button
+                            className="btn"
+                            onClick={() => show("auth", a.id)}
+                          >
+                            更新认证
+                          </button>
+                          {!isJenkins && (
+                            <button
+                              className="btn"
+                              onClick={() =>
+                                show("connect", undefined, {
+                                  s: a.s,
+                                  reuse: a.id,
+                                })
+                              }
+                            >
+                              {refs.length ? "复用认证" : "创建连接"}
+                            </button>
+                          )}
+                          <Icon
+                            i={Trash2}
+                            label="删除认证"
+                            disabled={!!refs.length}
+                            title={
+                              refs.length
+                                ? "请先更换或删除引用此认证的连接"
+                                : "删除认证"
+                            }
+                            onClick={() => show("deleteAuth", a.id)}
+                          />
+                        </div>
+                      </ServiceRow>
+                    );
+                  })}
+                </div>
+              )}
+              {services.bar}
+              {!conns.length &&
+                !auths.length &&
+                !dwsAuths.length &&
+                !state.telegram && (
+                  <Empty title="添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务" />
+                )}
             </>
           )}
-          {page === 4 && (
-            <div className="settings">
-              <article className="panel">
-                <h2>通用</h2>
-                <Option title="外观主题" hint="更改整个工作台的显示风格">
-                  <Seg
-                    list={["跟随系统", "浅色", "深色"]}
-                    v={mode}
-                    set={(mode) => preference({ mode })}
-                  />
-                </Option>
-                <Option
-                  title="登录后自动启动"
-                  hint={
-                    rights?.boot
-                      ? "系统已开启登录自启"
-                      : "安装后可设置登录时启动到托盘"
-                  }
-                >
-                  <Toggle
-                    label="登录后自动启动"
-                    on={rights?.boot ?? pref.auto}
-                    change={(auto) => preference({ auto })}
-                  />
-                </Option>
-                <Option
-                  title="系统通知"
-                  hint={
-                    "系统权限 · " +
-                    (rights?.permission || "正在检查") +
-                    "　任务详情可单独静音"
-                  }
-                >
-                  <Toggle
-                    label="系统通知"
-                    on={alerts}
-                    change={(alerts) => preference({ alerts })}
-                  />
-                </Option>
-                <Option
-                  title="系统托盘"
-                  hint="关闭窗口后继续执行，退出应用停止调度"
-                >
-                  <button
-                    className="btn"
-                    onClick={() => act(() => call({ op: "tray" }))}
-                  >
-                    打开托盘菜单
-                  </button>
-                </Option>
-              </article>
-              <article className="panel">
-                <h2>数据与迁移</h2>
-                <Option
-                  title="任务配置"
-                  hint="导出未归档的任务、连接地址与通知规则，不包含令牌和历史"
-                >
-                  <div className="line">
-                    <input
-                      ref={file}
-                      type="file"
-                      hidden
-                      accept=".json"
-                      onChange={importData}
-                    />
-                    <button
-                      className="btn"
-                      onClick={() => file.current?.click()}
-                    >
-                      <Upload size={14} />
-                      导入
-                    </button>
-                    <button className="btn" onClick={() => show("export")}>
-                      <Download size={14} />
-                      导出
-                    </button>
-                  </div>
-                </Option>
-                <Option
-                  title="本机凭据保护"
-                  hint="密钥只在请求时解密，无法从工作台读回"
-                >
-                  <Badge tone={rights?.encrypted ? "green" : "orange"}>
-                    {rights?.encrypted ? "可用" : rights ? "不可用" : "检测中"}
-                  </Badge>
-                </Option>
-              </article>
-            </div>
+          {page === 5 && (
+            <BuildTasks
+              state={state}
+              sync={sync}
+              services={() => go(3)}
+              submitted={(id) => {
+                go(6);
+                focusBuild(id);
+              }}
+            />
           )}
-        </section>
+          {page === 6 && (
+            <BuildHistory
+              key={navigation}
+              state={state}
+              focus={buildFocus}
+              sync={sync}
+            />
+          )}
+          {page === 4 && (
+            <SettingsPage
+              prefs={pref}
+              rights={rights}
+              change={preference}
+              openTray={() => act(() => call({ op: "tray" }))}
+              importData={importData}
+              openExport={() => show("export")}
+            />
+          )}
+        </PageBody>
       </main>
 
       {wizard && (
@@ -1487,13 +1460,66 @@ function App() {
             go(1);
             show("task", key);
           }}
-          addConn={(s, cb) => show("connect", undefined, { s, cb })}
+          addConn={(s, cb) => show("auth", undefined, { s, cb })}
         />
+      )}
+      {kind === "auth" && (
+        <AuthEditor
+          initial={auth?.s ?? panel?.s ?? 0}
+          create={auth ? undefined : serviceSaved}
+          edit={auth}
+          references={conns.filter((c) => c.authId === auth?.id).length}
+          close={back}
+          done={authSaved}
+          onStandaloneSaved={auth || wizard ? undefined : authSaved}
+        />
+      )}
+      {kind === "deleteAuth" && (auth || dwsAuth) && id && (
+        <Sheet
+          center
+          close={back}
+          title={dwsAuth ? "移除服务" : "删除认证"}
+          foot={
+            <>
+              <button className="btn" onClick={back}>
+                取消
+              </button>
+              <button
+                className="btn danger"
+                onClick={() =>
+                  act(
+                    () => call({ op: "removeAuth", id }),
+                    dwsAuth ? "服务已移除" : "认证已删除",
+                    true,
+                  )
+                }
+              >
+                确认删除
+              </button>
+            </>
+          }
+        >
+          {dwsAuth ? (
+            <p>
+              将移除「{dwsAuth.name}
+              」的本机引用，停止该账号的消息监听并清空预览。不会退出 DWS
+              或影响其他应用。
+            </p>
+          ) : (
+            <p>
+              将从本机移除「{auth?.name}」及其加密令牌。此操作不会撤销远端令牌。
+            </p>
+          )}
+          {feedback}
+        </Sheet>
       )}
       {kind === "connect" && (
         <Connect
           initial={panel?.s ?? 0}
+          auths={auths}
+          sync={sync}
           edit={connection}
+          reuse={auths.find((a) => a.id === panel?.reuse)}
           close={back}
           done={async (c) => {
             await sync();
@@ -1557,9 +1583,9 @@ function App() {
           )}
           {!bound(t) && (
             <div className="note">
-              请在集成服务验证连接，再编辑任务绑定。
+              请在服务管理为连接选择认证，再编辑任务绑定。
               <button className="link" onClick={() => go(3)}>
-                管理连接
+                服务管理
               </button>
             </div>
           )}
@@ -1782,28 +1808,143 @@ function App() {
             查看任务
             <ChevronRight size={15} />
           </button>
-          {items
-            .filter((x) => x.run === r.id)
-            .map((x) => (
-              <ChangeRow key={x.id} x={x} open={open} />
-            ))}
+          {logChanges.bar}
+          {logChanges.slice(changes).map((x) => (
+            <ChangeRow key={x.id} x={x} open={open} />
+          ))}
           {feedback}
         </Sheet>
       )}
-      {kind === "errors" && (
-        <Sheet {...detail} title="异常任务">
-          {problems.map((t) => (
-            <button
-              className="widebtn"
-              key={t.id}
-              onClick={() => show("log", t.errorRun)}
-            >
-              {t.name}
-              <em>{t.error}</em>
-              <ChevronRight size={15} />
-            </button>
-          ))}
-          {!problems.length && <Empty title="当前没有异常任务" />}
+      {kind === "recent" && (
+        <Sheet {...detail} title="最近执行" wide>
+          <Recent expanded state={state} open={visit} more={() => go(2)} />
+        </Sheet>
+      )}
+      {kind === "overview" && (
+        <Sheet
+          {...detail}
+          title="任务概览"
+          foot={
+            <>
+              <button className="btn" onClick={() => go(2)}>
+                执行记录
+              </button>
+              <button className="btn primary" onClick={() => go(1)}>
+                管理任务
+                <ArrowRight size={14} />
+              </button>
+            </>
+          }
+        >
+          <div className="between overview-summary">
+            <b>
+              已启用 {enabled.length} / {active.length}
+            </b>
+            <span>
+              今日执行 {today.length} 次 · 失败{" "}
+              {today.filter((r) => r.result === "失败").length} 次
+            </span>
+          </div>
+          {pause && (
+            <div className="warn">
+              全局调度已暂停
+              <button
+                className="link"
+                onClick={() => preference({ pause: false })}
+              >
+                恢复调度
+              </button>
+            </div>
+          )}
+          {overview.bar}
+          {overview
+            .slice(
+              active
+                .slice()
+                .sort(
+                  (a, b) =>
+                    Number(!!(b.on && b.error) || !bound(b)) -
+                    Number(!!(a.on && a.error) || !bound(a)),
+                ),
+            )
+            .map((task) => (
+              <section className="monitor" key={task.id}>
+                <button
+                  className="taskname"
+                  onClick={() => show("task", task.id)}
+                >
+                  <Mark s={task.s} size={19} />
+                  <b>{task.name}</b>
+                  <span
+                    className={
+                      !bound(task) || (task.on && task.error)
+                        ? "danger"
+                        : status(task) === "正常"
+                          ? "positive"
+                          : "muted"
+                    }
+                  >
+                    <i />
+                    {task.on && task.error && !busy.has(task.id)
+                      ? "检查失败"
+                      : status(task)}
+                  </span>
+                  <ChevronRight size={14} />
+                </button>
+                {task.on && task.error && (
+                  <div className="warn">
+                    <span>{task.error}</span>
+                    {task.errorRun &&
+                      logs.some((r) => r.id === task.errorRun) && (
+                        <button
+                          className="link"
+                          onClick={() => show("log", task.errorRun)}
+                        >
+                          详情
+                        </button>
+                      )}
+                    <button
+                      className="link danger"
+                      disabled={busy.has(task.id) || !bound(task)}
+                      onClick={() => trigger(task, task.errorRun)}
+                    >
+                      <RotateCw size={13} />
+                      重试
+                    </button>
+                  </div>
+                )}
+                {strip(task)}
+                <div className="between micro">
+                  <span>上次成功 {label(task.last)}</span>
+                  {!bound(task) ? (
+                    <button
+                      className="link"
+                      onClick={() => show("wizard", task.id)}
+                    >
+                      编辑绑定
+                    </button>
+                  ) : (
+                    <span>
+                      {task.freq === 3 ? "仅手动" : "下次 " + due(task)}
+                    </span>
+                  )}
+                </div>
+              </section>
+            ))}
+          {!active.length ? (
+            <Empty title="暂无任务" />
+          ) : (
+            <div className="legend">
+              <span>最近 24 次执行</span>
+              <span>
+                <i />
+                成功
+                <i />
+                失败
+              </span>
+            </div>
+          )}
+          {feedback}
         </Sheet>
       )}
       {kind === "search" && (
@@ -1814,8 +1955,11 @@ function App() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <p>任务 · {hits.length}</p>
-          {hits.slice(0, 20).map((t) => (
+          <p>
+            任务 · {hits.length}　动态 · {updates.length}
+          </p>
+          {search.bar}
+          {searchTasks.map((t) => (
             <button
               className="widebtn"
               key={t.id}
@@ -1826,8 +1970,7 @@ function App() {
               <ChevronRight size={15} />
             </button>
           ))}
-          <p>动态 · {updates.length}</p>
-          {updates.slice(0, 30).map((x) => (
+          {searchChanges.map((x) => (
             <ChangeRow key={x.id} x={x} open={open} />
           ))}
         </Sheet>
@@ -1858,7 +2001,7 @@ function App() {
           }
         >
           <p>
-            删除「{connection.name}」及其凭据，将停用关联的{" "}
+            删除连接「{connection.name}」会保留认证，停用关联的{" "}
             {tasks.filter((t) => t.conn === connection.id).length}{" "}
             个任务并清除对应检查基准。已记录的动态和执行历史会保留。
           </p>
@@ -1895,7 +2038,7 @@ function App() {
                     });
                     go(v.connections.length ? 3 : 1);
                     say(
-                      `已导入 ${v.names.length} 个任务和 ${v.connections.length} 个连接。请绑定凭据后手动启用任务。`,
+                      `已导入 ${v.names.length} 个任务和 ${v.connections.length} 个连接。请绑定认证后手动启用任务。`,
                     );
                   })
                 }
@@ -1927,7 +2070,7 @@ function App() {
           )}
           {(restore.connections.length > 0 || restore.names.length > 0) && (
             <p>
-              导入后请先绑定凭据，再手动启用任务。重名连接不会复用本机凭据。
+              导入后请先绑定认证，再手动启用任务。重名连接不会复用本机凭据。
             </p>
           )}
           {feedback}
@@ -1976,4 +2119,11 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+const root = createRoot(document.getElementById("root")!);
+root.render(<App />);
+
+// Electron 会拦截整页导航。开发时直接替换界面，先卸载旧组件以取消引擎订阅和定时器。
+if (import.meta.hot) {
+  import.meta.hot.accept();
+  import.meta.hot.dispose(() => root.unmount());
+}

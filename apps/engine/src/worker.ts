@@ -1,7 +1,15 @@
+import { net } from "electron";
 import { randomUUID } from "node:crypto";
-import { Store } from "./store";
+import { NewerDatabaseError, Store } from "./store";
 import { Engine } from "./engine";
-import { message, Problem } from "../../../packages/protocol/src";
+import {
+  jenkins,
+  message,
+  newerDatabaseExit,
+  Problem,
+  type Authentication,
+  type Credentials,
+} from "../../../packages/protocol/src";
 
 const port = process.parentPort;
 const pending = new Map<
@@ -12,27 +20,45 @@ let engine: Engine;
 /** 引擎不接触系统密钥库，按请求编号向主进程申请短时凭据。 */
 function secret(
   action: "seal" | "unlock",
-  host: string,
-  s: number,
+  auth:
+    | Credentials
+    | Authentication
+    | { s: "telegram" | "build-inputs"; host: string },
   value: string,
 ) {
+  // Jenkins 的用户名也参与 Basic 认证，密文需要绑定到该账号；保留旧服务的数字标识。
+  const s = auth.s === jenkins ? "jenkins:" + auth.user : auth.s;
   const id = randomUUID();
   return new Promise<string>((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    port.postMessage({ kind: "vault", id, action, host, s, value });
+    port.postMessage({ kind: "vault", id, action, host: auth.host, s, value });
   });
 }
 /** 只接收主进程通过专属端口转发的消息。 */
 port.on("message", async ({ data: m }) => {
   try {
     if (m.kind === "init") {
-      engine = new Engine(new Store(m.file), {
-        seal: (c) => secret("seal", c.host, c.s, c.token),
-        unlock: (c) => secret("unlock", c.host, c.s, c.cipher),
-        refresh: () => port.postMessage({ kind: "refresh" }),
-        notify: (id, text) => port.postMessage({ kind: "notify", id, text }),
-        open: (url) => port.postMessage({ kind: "open", url }),
-      });
+      engine = new Engine(
+        new Store(m.file),
+        {
+          seal: (c) => secret("seal", c, c.token),
+          unlock: (c) => secret("unlock", c, c.cipher),
+          buildVault: (action, id, value) =>
+            secret(action, { s: "build-inputs", host: id }, value),
+          telegramVault: (action, id, value) =>
+            secret(
+              action,
+              { s: "telegram", host: "https://api.telegram.org/" + id },
+              value,
+            ),
+          refresh: () => port.postMessage({ kind: "refresh" }),
+          notify: (id, text) => port.postMessage({ kind: "notify", id, text }),
+          open: (url) => port.postMessage({ kind: "open", url }),
+        },
+        Date.now,
+        undefined,
+        (url, init) => net.fetch(url, init),
+      );
       engine.start();
       port.postMessage({ kind: "ready" });
       return;
@@ -49,7 +75,7 @@ port.on("message", async ({ data: m }) => {
       process.exit(0);
     }
     if (m.kind === "resume") {
-      engine.tick();
+      engine.resume();
       return;
     }
     if (m.kind === "receipt") {
@@ -61,7 +87,7 @@ port.on("message", async ({ data: m }) => {
     port.postMessage({ kind: "reply", id: m.id, data });
   } catch (e) {
     if (m.kind === "init") {
-      process.exit(1);
+      process.exit(e instanceof NewerDatabaseError ? newerDatabaseExit : 1);
     }
     port.postMessage({ kind: "reply", id: m.id, error: message(e) });
   }
