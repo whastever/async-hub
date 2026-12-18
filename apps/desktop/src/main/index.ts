@@ -9,12 +9,15 @@ import {
   Notification,
   powerMonitor,
   safeStorage,
+  screen,
   session,
   shell,
   utilityProcess,
   type UtilityProcess,
 } from "electron";
+import { describeAction } from "./recent";
 import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -22,9 +25,13 @@ import {
   request,
   Problem,
   message,
+  jenkins,
+  isProduction,
+  newerDatabaseExit,
   supportsServiceOrigin,
   type Request,
   type Snapshot,
+  type RecentAction,
   type Result,
 } from "../../../../packages/protocol/src";
 
@@ -33,7 +40,21 @@ const mac = process.platform === "darwin";
 const local = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
 const ui = (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) || local;
 const bootArg = "--login-start";
+// 开发版和安装包沿用最初的目录名，单实例锁和数据库必须一起定位。显式指定的隔离目录不参与共享。
+const sharedProfile = join(app.getPath("appData"), "async-hub");
+if (
+  !app.commandLine.hasSwitch("user-data-dir") &&
+  app.getPath("userData") !== sharedProfile &&
+  !existsSync(join(app.getPath("userData"), "hub.sqlite"))
+) {
+  mkdirSync(sharedProfile, { recursive: true });
+  app.setPath("userData", sharedProfile);
+}
 const database = join(app.getPath("userData"), "hub.sqlite");
+// 窗口尺寸按本机配置目录隔离，任务引擎退出后主进程仍可保存。
+const sizeFile = join(app.getPath("userData"), "window-size.json");
+const minWidth = 920;
+const minHeight = 640;
 let win: BrowserWindow | null = null,
   tray: Tray,
   worker: UtilityProcess | undefined;
@@ -67,7 +88,9 @@ function call<T extends Request>(command: T): Promise<Result<T>> {
 /** 统一托盘入口；回调在引擎重启期间不可操作。 */
 function menu(snapshot?: Snapshot) {
   const paused = snapshot?.prefs.pause || false;
-  const n = snapshot?.items.filter((i) => !i.read).length ?? 0;
+  const n =
+    (snapshot?.items.filter((i) => !i.read).length ?? 0) +
+    (snapshot?.dwsMessages.filter((i) => !i.read).length ?? 0);
   tray.setToolTip(
     "Async Hub · " +
       (online ? (paused ? "已暂停" : n + " 条未读") : "引擎离线"),
@@ -81,13 +104,13 @@ function menu(snapshot?: Snapshot) {
       {
         label: online ? "立即检查全部启用任务" : "引擎离线",
         enabled: online,
-        click: () => void call({ op: "all" }).catch(() => openWindow()),
+        click: () => void perform({ op: "all" }).catch(() => openWindow()),
       },
       {
         label: paused ? "恢复全局调度" : "暂停全局调度",
         enabled: online,
         click: () =>
-          void call({ op: "pref", data: { pause: !paused } }).catch(() =>
+          void perform({ op: "pref", data: { pause: !paused } }).catch(() =>
             openWindow(),
           ),
       },
@@ -113,6 +136,39 @@ function refresh() {
     }
   }, 60);
 }
+/** 恢复上次的普通窗口尺寸，换到较小屏幕时限制在可用区域内。 */
+function windowSize() {
+  let width = 1390;
+  let height = 900;
+  try {
+    const saved = JSON.parse(readFileSync(sizeFile, "utf8"));
+    if (
+      Number.isSafeInteger(saved.width) &&
+      Number.isSafeInteger(saved.height) &&
+      saved.width >= minWidth &&
+      saved.height >= minHeight
+    ) {
+      width = saved.width;
+      height = saved.height;
+    }
+  } catch {
+    // 首次打开或文件损坏时沿用默认尺寸。
+  }
+  const area = screen.getPrimaryDisplay().workAreaSize;
+  return {
+    width: Math.max(minWidth, Math.min(width, area.width)),
+    height: Math.max(minHeight, Math.min(height, area.height)),
+  };
+}
+/** 关窗时同步保存宽高，避免退出时写入中断或把最大化尺寸当成普通尺寸。 */
+function saveWindowSize(window: BrowserWindow) {
+  const { width, height } = window.getNormalBounds();
+  try {
+    writeFileSync(sizeFile, JSON.stringify({ width, height }));
+  } catch {
+    // 目录不可写时也允许正常关窗和退出。
+  }
+}
 /** 窗口与后台进程分离，收到通知点击时可重建并定位到执行详情。 */
 function openWindow(run?: string) {
   if (quitting) return;
@@ -129,10 +185,9 @@ function openWindow(run?: string) {
   }
   const w = new BrowserWindow({
     title: "Async Hub",
-    width: 1390,
-    height: 900,
-    minWidth: 920,
-    minHeight: 640,
+    ...windowSize(),
+    minWidth,
+    minHeight,
     show: false,
     titleBarStyle: mac ? "hiddenInset" : "default",
     ...(mac ? { trafficLightPosition: { x: 18, y: 22 } } : {}),
@@ -161,7 +216,6 @@ function openWindow(run?: string) {
   });
   w.on("close", (e) => {
     if (!quitting && !hinted) {
-      e.preventDefault();
       const choice = dialog.showMessageBoxSync(w, {
         type: "info",
         buttons: ["关闭到托盘", "取消"],
@@ -171,12 +225,11 @@ function openWindow(run?: string) {
         detail:
           "从系统托盘重新打开工作台。选择“退出 Async Hub”可停止后台调度。",
       });
-      if (choice === 0) {
-        hinted = true;
-        void call({ op: "pref", data: { hint: true } }).catch(() => {});
-        w.destroy();
-      }
+      if (choice !== 0) return e.preventDefault();
+      hinted = true;
+      void call({ op: "pref", data: { hint: true } }).catch(() => {});
     }
+    saveWindowSize(w);
   });
   w.on("closed", () => {
     if (win === w) win = null;
@@ -186,7 +239,13 @@ function openWindow(run?: string) {
 /** 密钥与地址、服务种类一起加密。阻止替换数据库地址后向新站点发送原令牌。 */
 async function vault(
   child: UtilityProcess,
-  m: { id: string; host: string; s: number; value: string; action: string },
+  m: {
+    id: string;
+    host: string;
+    s: number | string;
+    value: string;
+    action: string;
+  },
 ) {
   try {
     if (!(await safeStorage.isAsyncEncryptionAvailable())) throw Error();
@@ -232,6 +291,9 @@ async function authorization(): Promise<string> {
 }
 /** 记录系统是否接收通知。点击后显示对应检查，未读状态由用户操作决定。 */
 async function notify(id: string, text: string) {
+  // 钉钉和构建提醒都没有查询任务执行记录，不写入任务回执。
+  const dws = id.startsWith("dws:");
+  const build = id.startsWith("ci:");
   const source = worker;
   const permission = await authorization();
   if (source !== worker || quitting) return;
@@ -247,14 +309,21 @@ async function notify(id: string, text: string) {
     if (settled || source !== worker || quitting) return;
     settled = true;
     clearTimeout(timer);
-    source?.postMessage({ kind: "receipt", id, ok });
+    if (!dws && !build) source?.postMessage({ kind: "receipt", id, ok });
   }
   if (permission === "已拒绝" || permission === "不支持") {
     receipt(false);
     return;
   }
   try {
-    const n = new Notification({ title: "Async Hub", body: text });
+    const n = new Notification({
+      title: dws
+        ? "Async Hub · 钉钉"
+        : build
+          ? "Async Hub · Jenkins"
+          : "Async Hub",
+      body: text,
+    });
     notices.set(id, n);
     n.once("click", () => {
       openWindow(id);
@@ -323,13 +392,21 @@ function spawn() {
       }
     }
   });
-  child.on("exit", () => {
+  child.on("exit", (code) => {
     if (child !== worker) return;
     worker = undefined;
     online = false;
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
     jobs.clear();
     if (quitting) {
+      app.quit();
+      return;
+    }
+    if (code === newerDatabaseExit) {
+      dialog.showErrorBox(
+        "请更新 Async Hub",
+        "本机配置由较新版本保存，当前版本无法读取。请使用保存配置时的版本或更新版本打开，无需重新配置。",
+      );
       app.quit();
       return;
     }
@@ -355,39 +432,107 @@ async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
       new URL(event.senderFrame.url).href !== new URL(ui).href
     )
       throw new Problem("请求来源不受信任");
-    const cmd = request.parse(raw);
-    if (cmd.op === "permission")
-      return {
-        data: {
-          system: Notification.isSupported(),
-          permission: await authorization(),
-          encrypted: await safeStorage.isAsyncEncryptionAvailable(),
-          boot:
-            app.isPackaged &&
-            app.getLoginItemSettings(mac ? {} : { args: [bootArg] })
-              .openAtLogin,
-        },
-      };
-    if (cmd.op === "tray") {
-      tray.popUpContextMenu();
-      return { data: null };
-    }
-    if (cmd.op === "pref" && cmd.data.auto !== undefined) {
-      if (!app.isPackaged) throw new Problem("请使用安装包配置登录自启");
-      app.setLoginItemSettings({
-        openAtLogin: cmd.data.auto,
-        ...(!mac ? { args: [bootArg] } : {}),
-      });
-      if (
-        app.getLoginItemSettings(mac ? {} : { args: [bootArg] }).openAtLogin !==
-        cmd.data.auto
-      )
-        throw new Problem("系统未允许登录自启，请检查系统设置");
-    }
-    return { data: await call(cmd) };
+    return await perform(request.parse(raw));
   } catch (e) {
     return { error: message(e) };
   }
+}
+
+// 工作台最多保留本次运行的 100 项操作，关窗到托盘仍可查看，退出应用后释放。
+const recent: RecentAction[] = [];
+/** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
+async function perform(cmd: Request) {
+  if (cmd.op === "state") return { data: { ...(await call(cmd)), recent } };
+  let reply: { data: unknown } | undefined;
+  try {
+    reply = await dispatch(cmd);
+    return reply;
+  } finally {
+    const action = describeAction(cmd, reply?.data, !reply);
+    if (action) {
+      recent.unshift(action);
+      if (recent.length > 100) recent.pop();
+      emit("refresh");
+    }
+  }
+}
+/** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
+async function dispatch(cmd: Request) {
+  // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
+  if (cmd.op === "ciSubmit") {
+    const a = (await call({ op: "state" })).auths.find(
+      (a) => a.id === cmd.authId && a.s === jenkins && a.user === cmd.user,
+    );
+    if (!a || !win || win.isDestroyed())
+      throw new Problem("请重新选择 Jenkins 服务");
+    const prod = isProduction(cmd.job, cmd.values);
+    if (prod && !cmd.production) throw new Problem("请先确认生产环境");
+    const source = worker;
+    const target = win;
+    const { response } = await dialog.showMessageBox(target, {
+      type: prod ? "warning" : "question",
+      buttons: ["取消", prod ? "确认生产构建" : "确认构建"],
+      defaultId: 0,
+      cancelId: 0,
+      message: prod
+        ? "再次确认向生产环境提交构建？"
+        : "确认提交 Jenkins 构建？",
+      detail: [
+        a.name + " · " + a.user,
+        a.host,
+        cmd.job.join(" / "),
+        ...Object.entries(cmd.values).map(([k, v]) => k + " = " + v),
+      ].join("\n"),
+    });
+    if (
+      response !== 1 ||
+      source !== worker ||
+      target !== win ||
+      target.isDestroyed()
+    )
+      return { data: null };
+    return { data: await call(cmd) };
+  }
+  if (cmd.op === "dwsNoticeTest") {
+    const snapshot = await call({ op: "state" });
+    if (!snapshot.prefs.alerts) throw new Problem("请先在设置中启用系统通知");
+    const permission = await authorization();
+    if (permission === "已拒绝" || permission === "不支持")
+      throw new Problem("系统通知" + permission);
+    await notify(
+      "dws:" + randomUUID(),
+      "这是一条测试提醒，真实提醒不展示消息正文。",
+    );
+    return { data: "已请求测试通知，请检查系统通知中心" };
+  }
+  if (cmd.op === "permission")
+    return {
+      data: {
+        system: Notification.isSupported(),
+        permission: await authorization(),
+        encrypted: await safeStorage.isAsyncEncryptionAvailable(),
+        boot:
+          app.isPackaged &&
+          app.getLoginItemSettings(mac ? {} : { args: [bootArg] }).openAtLogin,
+      },
+    };
+  if (cmd.op === "tray") {
+    tray.popUpContextMenu();
+    return { data: null };
+  }
+  if (cmd.op === "pref" && cmd.data.auto !== undefined) {
+    if (!app.isPackaged) throw new Problem("请使用安装包配置登录自启");
+    app.setLoginItemSettings({
+      openAtLogin: cmd.data.auto,
+      ...(!mac ? { args: [bootArg] } : {}),
+    });
+    if (
+      app.getLoginItemSettings(mac ? {} : { args: [bootArg] }).openAtLogin !==
+      cmd.data.auto
+    )
+      throw new Problem("系统未允许登录自启，请检查系统设置");
+  }
+  return { data: await call(cmd) };
 }
 /** 托盘在无窗口时依旧存在，显式退出时等待引擎持久化。 */
 function launch() {

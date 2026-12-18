@@ -2,8 +2,10 @@ import { z } from "zod";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   endpoint,
+  jenkins,
   supportsServiceOrigin,
   Problem,
+  type Authentication,
   type Draft,
   type Entry,
   type Connection,
@@ -31,6 +33,11 @@ export type Transport = (
 const scalar = z.union([z.string(), z.number()]).transform(String);
 const numeric = scalar.pipe(z.string().regex(/^\d+$/));
 const identity = z.object({ id: numeric, username: z.string().min(1) });
+const jenkinsIdentity = z.object({
+  name: z.string().min(1),
+  authenticated: z.boolean(),
+  anonymous: z.boolean(),
+});
 const profile = z.object({
   profile: z.object({ id: numeric, account: z.string().min(1) }),
 });
@@ -112,20 +119,42 @@ function retryAfter(res: Response) {
     /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now() || 0,
   );
 }
+/** 仅在向已核验的 Jenkins 发送请求时组装 Basic 认证头。 */
+export function jenkinsHeaders(user: string, token: string) {
+  return {
+    Accept: "application/json",
+    Authorization:
+      "Basic " + Buffer.from(user + ":" + token).toString("base64"),
+  };
+}
+/** 标记已移出队列或不可见的 Jenkins 项，允许按队列号查找对应历史。 */
+export class JenkinsMissing extends Problem {}
 /** 单轮只读会话，强制禁用跳转，分页和重试沿用同一执行上下文。 */
 export class Reader {
   private counts: Progress = { pages: 0, tries: 0, scope: "验证账号" };
   private base: string;
   /** 默认使用原生 fetch，测试可注入传输层。 */
   constructor(
-    private c: Pick<Connection, "s" | "host">,
+    private c:
+      | Pick<Connection, "s" | "host">
+      | Pick<Authentication, "s" | "host" | "user">,
     private token: string,
     private ctx: Context,
     private transport: Transport = fetch,
     private wait: typeof sleep = sleep,
     private timeout = 15000,
   ) {
-    this.base = endpoint(c.host) + (c.s ? "/api.php/v1" : "/api/v4");
+    this.base =
+      endpoint(c.host) +
+      (c.s === jenkins ? "" : c.s ? "/api.php/v1" : "/api/v4");
+  }
+  /** Jenkins 首次请求即发送 Basic 身份，仅在发请求时组装认证头。 */
+  private headers(): Record<string, string> {
+    const headers = { Accept: "application/json" };
+    if (this.c.s === jenkins) return jenkinsHeaders(this.c.user, this.token);
+    return this.c.s
+      ? { ...headers, Token: this.token }
+      : { ...headers, "PRIVATE-TOKEN": this.token };
   }
   /** 统一处理状态、超时、重试和读取完整响应的时限。 */
   private async read(
@@ -143,9 +172,7 @@ export class Reader {
         recoverable = false;
       try {
         const r = await this.transport(url, {
-          headers: this.c.s
-            ? { Token: this.token, Accept: "application/json" }
-            : { "PRIVATE-TOKEN": this.token, Accept: "application/json" },
+          headers: this.headers(),
           method: "GET",
           redirect: "manual",
           signal: AbortSignal.any([timeout, signal]),
@@ -159,6 +186,12 @@ export class Reader {
           return { data, h: r.headers };
         }
         await r.body?.cancel();
+        if (this.c.s === jenkins && r.status === 404)
+          throw new JenkinsMissing("Jenkins 项目不存在或无权访问");
+        if (this.c.s === jenkins && (r.status === 401 || r.status === 403))
+          throw new Problem(
+            "Jenkins 认证失败，请检查用户名、API Token 和访问权限",
+          );
         if (r.status === 401) throw new Problem("认证失败，请更新令牌");
         if (r.status === 403) throw new Problem("查询权限不足");
         if (r.status >= 300 && r.status < 400)
@@ -194,8 +227,62 @@ export class Reader {
       progress({ ...this.counts });
     }
   }
+  /** 只读元数据使用引擎构造的 API 路径，沿用超时和重定向限制。 */
+  async jenkinsGet(path: string, tree: string) {
+    if (this.c.s !== jenkins) throw new Problem("请选择 Jenkins 服务");
+    return (await this.read(path + "/api/json", { tree }, false)).data;
+  }
+  /** Jenkins 的参数页可能以 405 返回表单。仅此只读入口接受该状态，表单结构由调用方严格核对。 */
+  async jenkinsBuildForm(path: string) {
+    if (this.c.s !== jenkins) throw new Problem("请选择 Jenkins 服务");
+    const { signal } = this.ctx;
+    const timeout = AbortSignal.timeout(this.timeout);
+    try {
+      const response = await this.transport(
+        this.base + path + "/build?delay=0sec",
+        {
+          method: "GET",
+          headers: { ...this.headers(), Accept: "text/html" },
+          redirect: "manual",
+          signal: AbortSignal.any([signal, timeout]),
+        },
+      );
+      if (
+        ![200, 405].includes(response.status) ||
+        !/^text\/html\b/i.test(response.headers.get("content-type") ?? "")
+      ) {
+        await response.body?.cancel();
+        throw new Problem(
+          "无法读取 Jenkins 参数页，请核对构建权限（HTTP " +
+            response.status +
+            "）",
+        );
+      }
+      return await response.text();
+    } catch (e) {
+      if (signal.aborted) throw new Problem("已中断");
+      if (timeout.aborted) throw new Problem("读取 Jenkins 参数页超时");
+      throw classify(e);
+    }
+  }
   /** 核实真实身份，连接测试另查一页列表验证读取权限。 */
   async account(probe: boolean) {
+    // 只取身份字段，避免接收包含请求头、认证详情或权限列表的完整响应。
+    if (this.c.s === jenkins) {
+      const result = await this.read(
+        "/whoAmI/api/json",
+        {
+          tree: "name,authenticated,anonymous",
+        },
+        false,
+      );
+      const who = decode(jenkinsIdentity, result.data);
+      if (!who.authenticated || who.anonymous)
+        throw new Problem("Jenkins 未识别登录身份，请检查用户名和 API Token");
+      if (who.name !== this.c.user)
+        throw new Problem("Jenkins 返回的账号与用户名不一致，请核对登录账号");
+      return { user: who.name, uid: who.name };
+    }
     const { data } = await this.read("/user", {}, false);
     if (this.c.s === 0) {
       const who = decode(identity, data);
@@ -426,6 +513,8 @@ export class Reader {
   }
   /** 查询前复核令牌身份，以免不同账号的结果共用比较基准。 */
   async collect(t: Draft, c: Connection) {
+    if (this.c.s !== c.s || t.s !== c.s)
+      throw new Problem("请选择已验证的同类服务");
     const who = await this.account(false);
     if (who.uid !== c.uid || who.user !== c.user)
       throw new Problem("账号已变化，请重新绑定连接");

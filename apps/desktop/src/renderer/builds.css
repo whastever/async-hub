@@ -1,0 +1,320 @@
+.ci .ci-top,
+.ci .ci-tools,
+.ci-caption {
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.ci-top .line {
+  max-width: 100%;
+}
+.ci-top .select,
+.ci-tools .select {
+  width: clamp(144px, 12vw, 190px);
+}
+.ci-top .select select,
+.ci-tools .select select {
+  height: 34px;
+}
+.ci-tools .find {
+  flex: 1;
+  min-width: 190px;
+  max-width: none;
+}
+.ci-tools .find input {
+  max-width: 360px;
+}
+.ci-caption,
+.ci small,
+.ci p,
+.ci-history p,
+.ci-target p {
+  font-size: 13px;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.ci-caption .line {
+  flex-wrap: wrap;
+}
+.ci-view-tools {
+  padding: 12px 18px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.ci-view {
+  border-top: 1px solid var(--soft);
+}
+.ci-view-title {
+  width: 100%;
+  justify-content: flex-start;
+  font-weight: 600;
+  gap: 9px;
+  padding: 13px 18px;
+  overflow-wrap: anywhere;
+}
+.ci-view-title svg {
+  flex: none;
+  color: var(--sub);
+}
+.ci-view-title span {
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 12px;
+  color: var(--sub);
+  background: var(--fill);
+}
+.ci-view-title:hover,
+.ci-view-title[aria-expanded="true"] {
+  background: var(--fill);
+}
+.ci-view-title[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+.ci-view-title[aria-expanded="true"] span {
+  background: var(--tint);
+  color: var(--accent);
+}
+.ci-view .ci-row,
+.ci-view .ci-no-jobs {
+  padding-left: 42px;
+}
+.ci-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+.ci-row + .ci-row,
+.ci-history + .ci-history {
+  border-top: 1px solid var(--soft);
+}
+.ci-row:hover {
+  background: var(--fill);
+}
+.ci-row.ci-focus {
+  background: var(--tint);
+}
+.ci-job-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--tone);
+  background: var(--wash);
+}
+.ci-card .ci-job-icon {
+  width: 28px;
+  height: 28px;
+}
+/* 环境文字和任务图标占用相同列宽，混排时标题保持对齐。 */
+.ci-row > .ci-job-icon {
+  margin-inline: 7px;
+}
+.ci-row > .badge:first-child {
+  width: 48px;
+  justify-content: center;
+}
+.ci-run {
+  cursor: pointer;
+  padding-block: 12px;
+}
+.ci-run .line {
+  white-space: nowrap;
+}
+.ci-run-link {
+  min-width: 0;
+  gap: 5px;
+  font-weight: 600;
+}
+.ci-run-link:hover {
+  color: var(--accent);
+}
+.ci-run-link span,
+.ci-run .danger,
+.ci-run-meta span,
+.ci-run .ci-feedback {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ci-run .danger {
+  max-width: 42%;
+}
+.ci-run-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.ci-run-meta time {
+  flex: none;
+}
+.ci-run-meta .ci-feedback + span {
+  max-width: 44%;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+.ci-run > svg {
+  color: var(--sub);
+  flex: none;
+}
+.ci-feedback {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ci-run .ci-feedback {
+  margin-top: 0;
+  min-width: 0;
+  flex-shrink: 2;
+}
+.ci-inputs .kv span {
+  max-width: 45%;
+  overflow-wrap: anywhere;
+}
+.ci-inputs .kv > div > div {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+}
+.ci-row p,
+.ci-history p {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.ci-actions {
+  gap: 4px;
+  flex: none;
+}
+.ci-actions .btn {
+  margin-left: 6px;
+  height: 32px;
+  color: var(--accent);
+  padding: 0 12px;
+}
+.ci-intro {
+  text-align: center;
+  padding: 60px 20px;
+}
+.ci-intro svg,
+.ci-group summary > svg {
+  color: var(--accent);
+}
+.ci-intro h2 {
+  margin-top: 12px;
+}
+.ci-group {
+  margin: 17px 0;
+}
+.ci-group summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+.ci-group summary::-webkit-details-marker {
+  display: none;
+}
+.ci-group summary span {
+  font-size: 12px;
+  color: var(--sub);
+}
+.ci-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 357px), 1fr));
+  gap: 14px;
+}
+.ci-card {
+  padding: 18px 19px 13px;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.ci-card p {
+  margin: 6px 0 14px;
+  font-size: 12px;
+}
+.ci-star svg {
+  color: var(--orange);
+  fill: currentColor;
+}
+.ci-values {
+  font-size: 12px;
+  color: var(--sub);
+  padding-bottom: 16px;
+  flex: 1;
+}
+.ci-values > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 0;
+}
+.ci-values code {
+  font: 12px var(--mono);
+  margin-left: auto;
+  color: var(--text);
+  text-align: right;
+  flex: 1;
+}
+.ci-bottom {
+  border-top: 1px solid var(--soft);
+  padding-top: 12px;
+}
+.ci-bottom small {
+  font-size: 12px;
+}
+.ci-target {
+  background: var(--fill);
+  padding: 16px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  margin-bottom: 18px;
+}
+.ci-target p {
+  margin: 5px 0 0;
+}
+.ci-target small {
+  display: block;
+  margin-top: 5px;
+  color: var(--accent);
+}
+.ci-history {
+  padding: 14px 0;
+}
+.ci-prod {
+  background: var(--peach);
+  padding: 15px;
+  border-radius: 9px;
+  color: var(--orange);
+  margin-top: 20px;
+}
+.ci-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+.ci-choices label,
+.ci-prod label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  cursor: pointer;
+}
+.ci-choices input[type="checkbox"],
+.ci-prod input[type="checkbox"] {
+  height: 16px;
+  width: 16px;
+}
+@media (max-width: 1150px) {
+  .ci-row {
+    padding: 12px;
+    gap: 10px;
+  }
+}

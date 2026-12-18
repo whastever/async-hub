@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { Dws } from "./dws";
+import { Inbox } from "./inbox";
+import { Telegram } from "./telegram";
+import type { BotFetch } from "./telegram-api";
+import { Builds } from "./builds";
 import { Store, type Secured } from "./store";
 import {
   collect,
@@ -12,6 +17,8 @@ import {
   backup,
   connection,
   draft,
+  dwsState,
+  jenkins,
   message,
   next,
   planKey,
@@ -23,6 +30,8 @@ import {
   type ImportPlan,
   type Change,
   type Connection,
+  type Authentication,
+  type Binding,
   type Credentials,
   type Draft,
   type Entry,
@@ -37,6 +46,17 @@ export interface Host {
   // 保护服务密钥的工作由主进程负责，任务引擎仅在请求期间解密。
   seal: (c: Credentials) => Promise<string>;
   unlock: (c: Secured) => Promise<string>;
+  // 单独绑定到提交编号，参数密文不能作为 Jenkins 认证解密。
+  buildVault?: (
+    action: "seal" | "unlock",
+    id: string,
+    value: string,
+  ) => Promise<string>;
+  telegramVault?: (
+    action: "seal" | "unlock",
+    id: string,
+    value: string,
+  ) => Promise<string>;
   refresh: () => void;
   notify: (id: string, text: string) => void;
   open: (url: string) => void;
@@ -122,25 +142,62 @@ export class Engine {
   private stopped = false;
   private timer?: NodeJS.Timeout;
   private trials = new Set<AbortController>();
+  // 消息预览只属于当前引擎会话，不随任务、快照或配置导出。
+  private inbox: Inbox;
+  private telegram: Telegram;
+  private builds: Builds;
   /** 时钟可替换以验证休眠与错过的计划。 */
   constructor(
     readonly db: Store,
     private host: Host,
     private now = Date.now,
-  ) {}
+    private dws = new Dws(),
+    botFetch: BotFetch = fetch,
+  ) {
+    this.builds = new Builds(db, host, now);
+    this.telegram = new Telegram(
+      db,
+      host,
+      dws,
+      (id) => this.inbox.read(id),
+      (id) => this.inbox.find(id),
+      now,
+      botFetch,
+    );
+    this.inbox = new Inbox(
+      dws,
+      db,
+      now,
+      () => host.refresh(),
+      (id, text) => {
+        if (this.db.settings().alerts) host.notify("dws:" + id, text);
+      },
+      (item, target) => this.telegram.forward(item, target),
+      (id) => this.telegram.markRead(id),
+    );
+  }
+  /** 唤醒后立即补查消息，任务调度仍按原有效时段执行。 */
+  resume() {
+    this.inbox.resume();
+    this.tick();
+  }
   /** 注册只在引擎内显式装配的执行器，渲染层无动态载入权限。 */
   register(key: string, executor: Executor) {
     this.executors.set(key, executor);
   }
   /** 开始后台轮询并恢复此前尚未投递的摘要。 */
   start() {
+    void this.telegram.start();
+    for (const auth of this.db.dwsAuths()) this.inbox.configure(auth);
     this.tick();
     this.timer = setInterval(() => this.tick(), 5000);
     for (const r of this.db.pending()) this.deliver(r);
   }
   /** 每次唤醒根据持久化计划至多补查一次。 */
   tick() {
-    if (this.stopped || this.db.settings().pause) return;
+    if (this.stopped) return;
+    this.builds.tick();
+    if (this.db.settings().pause) return;
     const now = this.now();
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     for (const t of this.db.tasks()) {
@@ -332,7 +389,7 @@ export class Engine {
     try {
       const executor = this.executors.get(job.executor);
       if (!executor) throw new Problem("执行器不可用");
-      const token = await this.host.unlock(c);
+      const token = await this.unlock(c);
       controller.signal.throwIfAborted();
       const rows = await executor(t, c, token, ctx);
       if (this.stopped) return;
@@ -452,45 +509,169 @@ export class Engine {
       this.trials.delete(ctl);
     }
   }
-  /** 密钥绑定服务与身份，只有成功校验才能保存或更换。 */
-  private async connect(data: Credentials, save: boolean): Promise<Connection> {
-    const prior = data.id ? this.db.conn(data.id) : null;
-    if (prior && prior.s !== data.s) throw new Problem("连接类型不可修改");
+  /** 使用连接的地址和类型再次校验绑定，凭据始终从认证表解析。 */
+  private async unlock(c: Connection) {
+    if (!c.active) throw new Problem("请先绑定认证");
+    const a = this.db.auth(c.authId);
+    if (a.host !== c.host || a.s !== c.s) throw new Problem("认证与服务不匹配");
+    return this.host.unlock(a);
+  }
+  /** 令牌更换时中止旧执行，只有实际身份或服务地址变化才重建基准。 */
+  private refreshBindings(
+    ids: Set<string>,
+    before: Authentication,
+    after: Authentication,
+  ) {
+    const changed =
+      before.host !== after.host ||
+      before.uid !== after.uid ||
+      before.user !== after.user;
+    for (const t of this.db.tasks()) {
+      if (!ids.has(t.conn)) continue;
+      this.running.get(t.id)?.controller.abort();
+      this.db.putTask({
+        ...(changed ? this.reset(t) : t),
+        version: t.version + 1,
+      });
+    }
+  }
+  /** 所有认证共用名称空间，避免选择时混淆不同来源的账号。 */
+  private checkAuthName(name: string, id: string) {
+    if (
+      [...this.db.auths(), ...this.db.dwsAuths()].some(
+        (a) => a.id !== id && a.name === name,
+      )
+    )
+      throw new Problem("认证名称重复");
+  }
+  /** 绑定或复查本机账号。等待 CLI 时若原引用已被移除，不得再写回。 */
+  private async checkDws(cmd: Extract<Request, { op: "bindDws" | "testDws" }>) {
+    const prior = cmd.op === "testDws" ? this.db.dwsAuth(cmd.id) : cmd;
+    const info = await this.dws.inspect(
+      prior.profile,
+      cmd.op === "testDws" ? "renew" : "readonly",
+    );
+    if (this.stopped) throw new Problem("正在退出");
+    // 检查期间用户可能已调整消息开关，提交时读取最新配置。
+    const current = cmd.op === "testDws" ? this.db.dwsAuth(cmd.id) : undefined;
+    const id = current?.id ?? randomUUID();
+    const tested = this.now();
+    if (!info && cmd.op === "bindDws")
+      throw new Problem("请先通过 dws auth login 重新登录");
+    // 明确未登录时保留用户选择的引用，清除已失效的时间，防止重开页面误报成功。
+    const identity = info ?? {
+      ...this.db.dwsAuth(id),
+      authenticated: false,
+      refreshable: false,
+      expires: 0,
+      refreshUntil: 0,
+    };
+    const a = {
+      ...identity,
+      ...(current?.inbox ? { inbox: current.inbox } : {}),
+      ...(current?.relay ? { relay: current.relay } : {}),
+      name: prior.name,
+      id,
+      tested,
+      renewalFailed:
+        cmd.op === "testDws" &&
+        (!identity.authenticated || identity.expires <= tested),
+    };
+    if (cmd.op === "bindDws") {
+      if (this.db.dwsAuths().some((v) => v.profile === a.profile))
+        throw new Problem("已添加此 DWS 组织和账号");
+      this.checkAuthName(a.name, id);
+      if (dwsState(a, a.tested) === "需重新登录")
+        throw new Problem("请先通过 dws auth login 重新登录");
+    }
+    this.db.putDwsAuth(a);
+    this.inbox.configure(a);
+    this.host.refresh();
+    return a;
+  }
+  /** 独立核验身份与权限。保存时重新核验，禁止用其他地址覆盖共享认证。 */
+  private async authenticate(
+    data: Credentials,
+    save: boolean,
+    serviceId?: string,
+  ): Promise<Authentication> {
+    const prior = data.id ? this.db.auth(data.id) : null;
+    if (prior && (prior.s !== data.s || prior.host !== data.host))
+      throw new Problem("服务类型或地址变化时请另建认证");
     const who = await this.trial((ctx) =>
       new Reader(data, data.token, ctx).account(true),
     );
-    const c: Connection = {
-      ...connection.parse(data),
+    const a: Authentication = {
+      name: data.name,
+      host: data.host,
+      s: data.s,
       id: data.id ?? randomUUID(),
       ...who,
       tested: this.now(),
-      active: true,
     };
     if (save) {
       const cipher = await this.host.seal(data);
       if (this.stopped) throw new Problem("正在退出");
-      if (prior && this.db.conn(prior.id).cipher !== prior.cipher)
-        throw new Problem("连接已更改，请重试");
-      if (this.db.connections().some((x) => x.id !== c.id && x.name === c.name))
-        throw new Problem("连接名称重复");
+      if (prior && this.db.auth(prior.id).cipher !== prior.cipher)
+        throw new Problem("认证已更改，请重试");
+      if (prior?.s === jenkins && prior.user !== a.user)
+        this.checkBuildReferences(prior.id);
+      this.checkAuthName(a.name, a.id);
       this.db.tx(() => {
-        this.db.putConn({ ...c, cipher });
-        if (prior)
-          for (const t of this.db.tasks().filter((t) => t.conn === c.id)) {
-            this.running.get(t.id)?.controller.abort();
-            const changed =
-              prior.host !== c.host ||
-              prior.uid !== c.uid ||
-              prior.user !== c.user;
-            this.db.putTask({
-              ...(changed ? this.reset(t) : t),
-              version: t.version + 1,
-            });
-          }
+        // 新服务只填一次名称，任意一项冲突都不能遗留孤立认证。
+        if (serviceId && data.s !== jenkins) {
+          if (this.db.connections().some((c) => c.name === a.name))
+            throw new Problem("服务名称已存在，请换一个名称");
+          this.db.putConn({
+            ...connection.parse(data),
+            id: serviceId,
+            authId: a.id,
+          });
+        }
+        this.db.putAuth({ ...a, cipher });
+        if (prior) {
+          const refs = this.db.connections().filter((c) => c.authId === a.id);
+          this.refreshBindings(new Set(refs.map((c) => c.id)), prior, a);
+        }
       });
       this.host.refresh();
     }
-    return c;
+    return a;
+  }
+  /** 将服务绑定到明确选择的认证，只使用该认证已验证的根地址。 */
+  private connect(data: Extract<Request, { op: "connect" }>["data"]) {
+    const prior = data.id ? this.db.conn(data.id) : undefined;
+    const auth = this.db.auth(data.authId);
+    if (auth.s !== data.s || (prior && prior.s !== data.s))
+      throw new Problem("请选择同类服务的认证");
+    const id = data.id ?? randomUUID();
+    if (this.db.connections().some((c) => c.id !== id && c.name === data.name))
+      throw new Problem("连接名称重复");
+    this.db.tx(() => {
+      this.db.putConn({ ...data, id, host: auth.host });
+      if (prior && prior.authId !== auth.id)
+        this.refreshBindings(new Set([id]), prior, auth);
+    });
+    this.host.refresh();
+    return this.db.conn(id);
+  }
+  /** 独立认证与连接测试共用身份检查，避免旧测试结果覆盖新密钥。 */
+  private async testAuth(id: string, connId?: string) {
+    const a = this.db.auth(id);
+    const key = await this.host.unlock(a);
+    const who = await this.trial((ctx) =>
+      new Reader(a, key, ctx).account(true),
+    );
+    if (who.uid !== a.uid || who.user !== a.user)
+      throw new Problem("登录身份已变化，请重新验证");
+    if (
+      this.db.auth(id).cipher !== a.cipher ||
+      (connId && this.db.conn(connId).authId !== id)
+    )
+      throw new Problem("认证或连接已变化，请重试");
+    this.db.putAuth({ ...a, tested: this.now() });
+    this.host.refresh();
+    return who.user;
   }
   /** 移除连接前先停用相关任务并隔离在途请求。 */
   private remove(id: string) {
@@ -522,7 +703,12 @@ export class Engine {
   import(data: Backup, commit: boolean): ImportPlan {
     const tasks = new Set(this.db.tasks().map((t) => t.name));
     const connections = new Set(this.db.connections().map((c) => c.name));
-    const empty = tasks.size === 0 && connections.size === 0;
+    const empty =
+      tasks.size === 0 &&
+      connections.size === 0 &&
+      this.db.auths().length === 0 &&
+      this.db.dwsAuths().length === 0 &&
+      !this.db.telegram();
     const plan: ImportPlan = {
       names: [],
       skip: 0,
@@ -531,7 +717,7 @@ export class Engine {
       skippedConnections: [],
       unbound: [],
     };
-    const links = new Map<string, Secured>();
+    const links = new Map<string, Binding>();
     const added: Task[] = [];
     // 先迁移全部连接，保留尚未关联任务的配置。重名项不映射到本机已授权的账号。
     for (const source of data.connections) {
@@ -544,11 +730,7 @@ export class Engine {
       links.set(source.id, {
         ...connection.parse(source),
         id: randomUUID(),
-        user: "",
-        uid: "",
-        active: false,
-        tested: 0,
-        cipher: "",
+        authId: "",
       });
     }
     for (const source of data.tasks) {
@@ -584,13 +766,67 @@ export class Engine {
     }
     return plan;
   }
+  /** 换账号和删除前防止收藏、预设引用失效或失去正在跟踪的构建。 */
+  private checkBuildReferences(id: string) {
+    if (this.db.builds(true).some((r) => r.authId === id))
+      throw new Problem("仍有构建正在跟踪，请稍后操作");
+    if (this.db.buildPresets().some((p) => p.authId === id))
+      throw new Problem("请先移除引用此账号的构建预设");
+    if (this.db.buildFavorites().some((t) => t.authId === id))
+      throw new Problem("请先在常用构建中取消此账号的任务收藏");
+  }
   /** 只处理约定的业务操作，所有跨进程输入须再次校验。 */
   async handle(input: Request): Promise<unknown> {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
     switch (m.op) {
+      case "ciCatalog":
+      case "ciDetails":
+      case "ciHistory":
+      case "ciRunInputs":
+      case "ciRunFeedback":
+      case "ciOpen":
+      case "ciFavorite":
+      case "ciSave":
+      case "ciRename":
+      case "ciRemove":
+      case "ciStopTracking":
+      case "ciSubmit":
+        return this.builds.handle(m);
       case "state":
-        return this.db.snapshot();
+        return {
+          ...this.db.snapshot(),
+          ...this.inbox.snapshot(),
+          telegram: this.telegram.snapshot(),
+        };
+      case "telegramPrepare":
+      case "telegramBind":
+      case "telegramTest":
+      case "telegramRemove":
+      case "telegramRoute":
+        return this.telegram.handle(m);
+      case "dwsOptions": {
+        const auth = { ...this.db.dwsAuth(m.id), inbox: m.data };
+        if (auth.relay) {
+          const direct = auth.relay.direct && m.data.direct,
+            mention = auth.relay.mention && m.data.mention;
+          if (direct !== auth.relay.direct || mention !== auth.relay.mention) {
+            auth.relay = {
+              ...auth.relay,
+              direct,
+              mention,
+              reply: auth.relay.reply && (direct || mention),
+            };
+            this.telegram.invalidate(auth.id);
+          }
+        }
+        this.db.putDwsAuth(auth);
+        this.inbox.configure(auth);
+        this.host.refresh();
+        return;
+      }
+      case "readDws":
+        return this.inbox.read(m.id);
       case "save":
         return this.save(m.data, m.id);
       case "archive": {
@@ -621,25 +857,36 @@ export class Engine {
         const c = this.db.conn(m.data.conn);
         if (c.s !== m.data.s || !c.active)
           throw new Problem("请选择已绑定的连接");
-        const key = await this.host.unlock(c);
+        const key = await this.unlock(c);
         return this.trial((ctx) => collect(m.data, c, key, ctx));
       }
+      case "dwsAccounts":
+        return this.dws.accounts();
+      case "bindDws":
+      case "testDws":
+        return this.checkDws(m);
+      case "authenticate":
+        return this.authenticate(m.data, m.save);
+      case "addService": {
+        const id = randomUUID();
+        await this.authenticate(m.data, true, id);
+        return this.db.conn(id);
+      }
+      case "testAuth":
+        return this.testAuth(m.id);
+      case "removeAuth":
+        this.checkBuildReferences(m.id);
+        this.db.deleteAuth(m.id);
+        this.telegram.invalidate(m.id);
+        this.inbox.remove(m.id);
+        this.host.refresh();
+        return;
       case "connect":
-        return this.connect(m.data, m.save);
+        return this.connect(m.data);
       case "test": {
         const c = this.db.conn(m.id);
-        if (!c.active) throw new Problem("请重新绑定凭据");
-        const key = await this.host.unlock(c);
-        const who = await this.trial((ctx) =>
-          new Reader(c, key, ctx).account(true),
-        );
-        if (who.uid !== c.uid || who.user !== c.user)
-          throw new Problem("登录身份已变化，请重新验证");
-        if (this.db.conn(m.id).cipher !== c.cipher)
-          throw new Problem("连接已变化，请重试");
-        this.db.putConn({ ...c, tested: this.now() });
-        this.host.refresh();
-        return who.user;
+        if (!c.active) throw new Problem("请重新绑定认证");
+        return this.testAuth(c.authId, c.id);
       }
       case "remove":
         return this.remove(m.id);
@@ -679,6 +926,9 @@ export class Engine {
   close() {
     if (this.stopped) return;
     this.stopped = true;
+    this.builds.close();
+    this.telegram.close();
+    this.inbox.close();
     clearInterval(this.timer);
     for (const c of this.trials) c.abort();
     for (const w of [...this.queue, ...this.running.values()]) {

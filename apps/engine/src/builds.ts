@@ -1,0 +1,302 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import {
+  jenkins,
+  Problem,
+  isProduction,
+  watching,
+  message,
+  type BuildRequest,
+  type BuildRun,
+  type BuildTarget,
+  type BuildInputs,
+} from "../../../packages/protocol/src";
+import type { Host } from "./engine";
+import type { Store } from "./store";
+import { Reader } from "./reader";
+import {
+  jobPath,
+  loadDetails,
+  loadJobs,
+  history,
+  progress,
+  readBuild,
+  submittedInputs,
+  submitOnce,
+  validateValues,
+} from "./jenkins";
+
+/** 独立管理手动构建。查询任务、定时器和恢复路径都没有提交权限。 */
+export class Builds {
+  private stop = new AbortController();
+  private polling = new Set<string>();
+  private sending = new Set<string>();
+  /** 由引擎共享存储和受保护的凭据服务。 */
+  constructor(
+    private db: Store,
+    private host: Host,
+    private now: () => number,
+  ) {}
+  /** 异步请求前后检查认证，禁止在移除、换账号后继续使用旧身份。 */
+  private async session(target: Pick<BuildTarget, "authId" | "user">) {
+    const a = this.db.auth(target.authId);
+    if (a.s !== jenkins || a.user !== target.user)
+      throw new Problem("Jenkins 账号已变化，请重新选择");
+    /** 网络等待后再次确认账号和应用生命周期。 */
+    const check = () => {
+      if (this.stop.signal.aborted) throw new Problem("正在退出");
+      if (this.db.auth(a.id).cipher !== a.cipher)
+        throw new Problem("Jenkins 认证已更新，请重试");
+    };
+    const token = await this.host.unlock(a);
+    check();
+    const reader = new Reader(a, token, {
+      signal: this.stop.signal,
+      way: "手动",
+      run: "jenkins",
+      progress: () => {},
+      deadline: () => false,
+    });
+    await reader.account(false);
+    check();
+    return { reader, token, check, host: a.host };
+  }
+  /** 场景跨实例共享分组名，同组显示名唯一。 */
+  async handle(m: BuildRequest) {
+    switch (m.op) {
+      case "ciRunInputs":
+        return this.runInfo(m.id, true);
+      case "ciRunFeedback":
+        await this.runInfo(m.id, false);
+        return;
+      case "ciStopTracking": {
+        const r = this.db.build(m.id);
+        if (!r?.warning || !watching(r))
+          throw new Problem("跟踪状态已变化，请刷新后核对");
+        this.db.putBuild({
+          ...r,
+          status: "停止跟踪",
+          warning: "仅停止本地跟踪，请到 Jenkins 核对实际状态",
+        });
+        this.host.refresh();
+        return;
+      }
+      case "ciRemove":
+        this.db.deletePreset(m.id);
+        this.host.refresh();
+        return;
+      case "ciRename": {
+        const all = this.db.buildPresets();
+        if (all.some((p) => p.group === m.name))
+          throw new Problem("分组已存在");
+        this.db.tx(() => {
+          for (const p of all)
+            if (p.group === m.group) this.db.putPreset({ ...p, group: m.name });
+        });
+        this.host.refresh();
+        return;
+      }
+      case "ciFavorite":
+      case "ciOpen": {
+        const a = this.db.auth(m.authId);
+        if (a.s !== jenkins || a.user !== m.user)
+          throw new Problem("服务已变化");
+        if (m.op === "ciFavorite") {
+          this.db.setBuildFavorite(m, m.value);
+          this.host.refresh();
+          return;
+        }
+        this.host.open(
+          a.host + jobPath(m.job) + "/" + (m.number ? m.number + "/" : ""),
+        );
+        return;
+      }
+      case "ciSave": {
+        const { reader, check } = await this.session(m.data);
+        validateValues(await loadDetails(reader, m.data.job), m.data.values);
+        check();
+        const all = this.db.buildPresets();
+        if (
+          m.id &&
+          !all.some(
+            (p) =>
+              p.id === m.id &&
+              p.authId === m.data.authId &&
+              p.user === m.data.user &&
+              jobPath(p.job) === jobPath(m.data.job),
+          )
+        )
+          throw new Problem("原预设已变化，请另存");
+        if (
+          all.some(
+            (p) =>
+              p.id !== m.id &&
+              p.group === m.data.group &&
+              p.name === m.data.name,
+          )
+        )
+          throw new Problem("同一分组内预设名称不能重复");
+        const saved = { ...m.data, id: m.id ?? randomUUID() };
+        this.db.putPreset(saved);
+        this.host.refresh();
+        return saved;
+      }
+      case "ciSubmit":
+        return this.submit(m);
+      default: {
+        const { reader, check } = await this.session(m);
+        const data =
+          m.op === "ciCatalog"
+            ? await loadJobs(reader, m.folder)
+            : m.op === "ciHistory"
+              ? await history(reader, m.job)
+              : await loadDetails(reader, m.job);
+        check();
+        return data;
+      }
+    }
+  }
+  /** 本机快照优先。旧记录只能按原账号和构建编号补查，不从当前预设反推。 */
+  private async runInfo(
+    id: string,
+    inputs: boolean,
+  ): Promise<BuildInputs | null> {
+    const run = this.db.build(id);
+    if (!run) throw new Problem("构建记录不存在");
+    if (inputs) {
+      const cipher = this.db.buildInputCipher(id);
+      if (cipher) {
+        try {
+          if (!this.host.buildVault) throw new Error();
+          const raw = await this.host.buildVault("unlock", id, cipher);
+          return {
+            source: "本机提交",
+            values: z.record(z.string(), z.string()).parse(JSON.parse(raw)),
+          };
+        } catch {
+          throw new Problem("无法解密本机提交参数，请检查系统凭据服务");
+        }
+      }
+    }
+    if (!run.number) return null;
+    const { reader, check } = await this.session(run);
+    const data = await readBuild(reader, run, inputs);
+    check();
+    // 轮询中的任务由跟踪器更新。补查只补摘要，不能改变本机跟踪状态或触发通知。
+    const current = this.db.build(id);
+    if (
+      current &&
+      !watching(current) &&
+      current.number === run.number &&
+      !isDeepStrictEqual(current.feedback, data.feedback)
+    ) {
+      this.db.putBuild({ ...current, feedback: data.feedback });
+      this.host.refresh();
+    }
+    return data.values ? { source: "Jenkins 回填", values: data.values } : null;
+  }
+  /** 按实例和任务防重，先落本地提交标记，避免中途重启造成重复执行。 */
+  private async submit(m: Extract<BuildRequest, { op: "ciSubmit" }>) {
+    const key = m.authId + jobPath(m.job);
+    if (isProduction(m.job, m.values) && !m.production)
+      throw new Problem("生产环境需要再次确认");
+    if (
+      this.sending.has(key) ||
+      this.db.build(m.id) ||
+      this.db.builds(true).some((r) => r.authId + jobPath(r.job) === key)
+    )
+      throw new Problem("该构建已提交，请先查看构建历史");
+    this.sending.add(key);
+    try {
+      const { reader, check, host, token } = await this.session(m);
+      const spec = await loadDetails(reader, m.job);
+      validateValues(spec, m.values);
+      check();
+      if (!this.host.buildVault)
+        throw new Problem("无法保护提交参数，尚未提交构建");
+      const cipher = await this.host
+        .buildVault("seal", m.id, JSON.stringify(submittedInputs(m.values)))
+        .catch(() => {
+          throw new Problem("无法保护提交参数，尚未提交构建");
+        });
+      check();
+      if (this.db.build(m.id))
+        throw new Problem("该构建已提交，请先查看构建历史");
+      // 同一 Job 可用于不同需求，临时改参或从目录发起的构建只进入历史。
+      const preset =
+        m.presetId && this.db.buildPresets().find((p) => p.id === m.presetId);
+      if (
+        m.presetId &&
+        (!preset ||
+          preset.authId !== m.authId ||
+          preset.user !== m.user ||
+          jobPath(preset.job) !== jobPath(m.job))
+      )
+        throw new Problem("构建预设已变化，请重新选择");
+      const run: BuildRun = {
+        id: m.id,
+        presetId:
+          preset && isDeepStrictEqual(preset.values, m.values)
+            ? preset.id
+            : undefined,
+        authId: m.authId,
+        user: m.user,
+        job: m.job,
+        time: this.now(),
+        status: "提交中",
+      };
+      this.db.beginBuild(run, cipher);
+      const next = await submitOnce(
+        host,
+        token,
+        run,
+        spec,
+        m.values,
+        this.stop.signal,
+      );
+      if (!this.stop.signal.aborted) {
+        this.db.putBuild(next);
+        this.host.refresh();
+      }
+      return next;
+    } finally {
+      this.sending.delete(key);
+    }
+  }
+  /** 关闭窗口后仍跟踪已提交任务，不受定时查询暂停影响。 */
+  tick() {
+    for (const r of this.db.builds(true)) {
+      if (!watching(r) || this.polling.has(r.id)) continue;
+      this.polling.add(r.id);
+      void this.update(r).finally(() => this.polling.delete(r.id));
+    }
+  }
+  /** 只轮询已知队列和构建，临时查询失败不视为构建失败。 */
+  private async update(r: BuildRun) {
+    let next: BuildRun;
+    try {
+      const { reader, check } = await this.session(r);
+      next = await progress(reader, { ...r, warning: undefined });
+      check();
+    } catch (e) {
+      if (this.stop.signal.aborted) return;
+      next = { ...r, warning: message(e) };
+    }
+    // 等待远端期间用户可能已停止本地跟踪，迟到的响应不能重新激活记录。
+    if (
+      this.stop.signal.aborted ||
+      JSON.stringify(r) === JSON.stringify(next) ||
+      !watching(this.db.build(r.id))
+    )
+      return;
+    this.db.putBuild(next);
+    this.host.refresh();
+    if (!watching(next) && this.db.settings().alerts)
+      this.host.notify("ci:" + r.id, r.job.join(" / ") + " · " + next.status);
+  }
+  /** 引擎退出时终止网络等待，不撤销已受理的构建。 */
+  close() {
+    this.stop.abort();
+  }
+}

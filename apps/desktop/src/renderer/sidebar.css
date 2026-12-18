@@ -1,0 +1,234 @@
+/* 侧栏的中性色随主题变化，保留应用蓝色标识和高对比未读数。 */
+.sidebar {
+  --rail-width: clamp(206px, 16.5vw, 238px);
+  --surface: color-mix(in srgb, var(--rail), var(--ink) 4%);
+  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --selected: color-mix(in srgb, var(--ink) 7%, transparent);
+  flex: none;
+  width: var(--rail-width);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 10px;
+  color: var(--text);
+}
+.sidebar.compact {
+  --rail-width: 66px;
+}
+.sidebar .window {
+  flex: none;
+  height: var(--header-height);
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+/* 图标栏比 macOS 的红绿灯区域窄，标题与最右侧按钮之间留出空隙。 */
+.sidebar.compact + main > header {
+  padding-left: max(36px, var(--gutter));
+}
+.sidebar .brand {
+  flex: none;
+  height: 50px;
+  margin: 6px 8px;
+  justify-content: flex-start;
+  gap: 9px;
+  padding-left: 5px;
+  color: var(--ink);
+}
+.brand strong {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.55px;
+}
+.nav-scroll {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: none;
+  padding: 5px 7px;
+}
+.nav-scroll nav,
+.pins,
+.nav-base {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+.nav-base {
+  margin: 8px 7px 0;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.nav-base .nav-toggle {
+  margin-right: 5px;
+}
+.nav-row,
+.sidebar .nav-link,
+.nav-children button {
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  min-width: 0;
+}
+.sidebar .nav-link {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 9px;
+  height: 34px;
+  padding: 0 11px;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.nav-link span,
+.nav-children span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.nav-row:hover,
+.pins button:hover,
+.nav-children button:hover,
+.sidebar .nav-toggle:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.sidebar .nav-row.selected {
+  color: var(--ink);
+  background: var(--selected);
+}
+.selected .nav-link {
+  font-weight: 620;
+}
+.selected .nav-link svg {
+  stroke-width: 2.2;
+}
+.nav-arrow {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--sub);
+  margin-right: 5px;
+}
+.nav-arrow:hover {
+  background: var(--selected);
+  color: var(--ink);
+}
+.nav-arrow svg {
+  transition: transform 150ms;
+}
+.nav-arrow[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.sidebar em {
+  flex: none;
+  margin-left: auto;
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  border-radius: 99px;
+  color: white;
+  background: #f34b20;
+  font-weight: 650;
+}
+.nav-children {
+  margin: 3px 0 4px 19px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--sub) 25%, transparent);
+}
+.nav-children button {
+  width: 100%;
+  justify-content: flex-start;
+  font-size: 13px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+}
+.nav-children button[aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--paper) 67%, transparent);
+}
+.pins {
+  margin: 11px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--sub) 26%, transparent);
+  padding-top: 10px;
+}
+.pinlabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 4px 7px 6px;
+  color: var(--sub);
+}
+.pins .nav-link {
+  height: 33px;
+  font-size: 13px;
+  font-weight: 450;
+  padding-inline: 6px;
+}
+.compact .brand,
+.compact .nav-link {
+  padding: 0;
+  justify-content: center;
+}
+.compact .nav-base,
+.compact .nav-scroll nav,
+.compact .pins {
+  justify-items: center;
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+.compact .nav-toggle {
+  margin: 0;
+}
+.compact .nav-link {
+  width: 32px;
+  height: 32px;
+  position: relative;
+  border-radius: 10px;
+}
+.compact .nav-link em {
+  position: absolute;
+  top: -4px;
+  right: -9px;
+  box-shadow: 0 0 0 1.5px var(--surface);
+  font-size: 10px;
+}
+.compact .nav-link:has(em) svg {
+  transform: translate(-1px, 1px);
+}
+/* 透明内边距连接图标与浮层，指针横移时不会经过菜单外部。 */
+.compact .nav-children {
+  position: fixed;
+  left: calc(var(--rail-width) / 2 + 16px);
+  z-index: 10;
+  padding: 0 0 0 17px;
+  border: 0;
+  margin: 0;
+  width: 184px;
+}
+.compact .nav-children > div {
+  padding: 6px;
+  max-height: inherit;
+  overflow: auto;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow:
+    0 6px 22px #1017271a,
+    0 2px 5px #1017270a;
+}
+.compact .nav-children strong {
+  display: block;
+  padding: 7px 12px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.compact .nav-children button[aria-current] {
+  background: var(--tint);
+}
+.sidebar:not(.compact) .nav-row.selected:has(.nav-arrow[aria-expanded="true"]) {
+  background: transparent;
+}

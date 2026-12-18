@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -14,16 +15,21 @@ import {
   defaults,
   draft,
   endpoint,
+  jenkins,
   request,
   backup,
   Problem,
   type Run,
   type Entry,
   type Connection,
+  dwsState,
+  type DwsAuth,
+  type Authentication,
   type Draft,
 } from "../packages/protocol/src";
 import { Engine, compare, type Host } from "../apps/engine/src/engine";
-import { Store } from "../apps/engine/src/store";
+import { Dws } from "../apps/engine/src/dws";
+import { NewerDatabaseError, Store } from "../apps/engine/src/store";
 import {
   Reader,
   original,
@@ -36,6 +42,7 @@ const c: Connection = {
   s: 0,
   id: randomUUID(),
   name: "代码库",
+  authId: randomUUID(),
   host: "https://example.test/git",
   uid: "8",
   user: "demo",
@@ -115,7 +122,7 @@ async function ended(db: Store, id: string) {
   throw Error("未结束");
 }
 /** 用进程内数据库、假时钟、可见通知回执隔离每个测试。 */
-function fixture() {
+function fixture(dws?: Dws) {
   const db = new Store(":memory:"),
     notices: string[] = [],
     links: string[] = [];
@@ -128,11 +135,12 @@ function fixture() {
     open: (url) => {
       links.push(url);
     },
-    seal: async () => "",
-    unlock: async () => "fake",
+    seal: async () => randomUUID(),
+    unlock: async (a) => (a.cipher === "secret-test" ? "fake" : "rotated"),
   };
-  const engine = new Engine(db, host, () => time.now);
-  db.putConn({ ...c, cipher: "secret-test" });
+  const engine = new Engine(db, host, () => time.now, dws);
+  db.putAuth({ ...c, id: c.authId, cipher: "secret-test" });
+  db.putConn(c);
   const id = engine.save(d);
   return { db, notices, links, engine, time, id };
 }
@@ -235,7 +243,8 @@ test("工作台汇总最近成功清单，去重并排除已处理或归档的�
   const { db, engine, id } = fixture();
   const overlap = engine.save({ ...d, name: "另一项 GitLab 检查" });
   const archived = engine.save({ ...d, name: "已归档检查" });
-  const zen = { ...c, id: randomUUID(), s: 1 as const, cipher: "secret-test" };
+  const zen = { ...c, id: randomUUID(), s: 1 as const, authId: randomUUID() };
+  db.putAuth({ ...zen, id: zen.authId, cipher: "secret-test" });
   db.putConn(zen);
   const bugs = engine.save({
     ...defaults,
@@ -647,6 +656,80 @@ test("备份不含密钥、账号与业务记录，导入冲突不覆盖，未�
   assert.throws(() => engine.trigger(t.id), /绑定/);
   engine.close();
 });
+test("跨重启保留认证、DWS 引用、连接、任务和偏好，重复打开不重建基准", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-profile-"));
+  const path = join(dir, "hub.sqlite");
+  try {
+    const db = new Store(path);
+    db.putAuth({ ...c, id: c.authId, cipher: "fake" });
+    db.putDwsAuth({
+      id: randomUUID(),
+      name: "本机钉钉",
+      profile: "org:account",
+      org: "组织",
+      user: "账号",
+      authenticated: true,
+      refreshable: true,
+      expires: 100,
+      refreshUntil: 200,
+      tested: 1,
+    });
+    db.putConn(c);
+    db.putTask({
+      ...d,
+      id: run.task,
+      range: 1,
+      arch: false,
+      version: 1,
+      due: at("09:00"),
+    });
+    db.setPrefs({ ...db.settings(), mode: 2, alerts: false });
+    db.putRun(run);
+    db.replace(run.task, [row]);
+    const before = db.snapshot();
+    db.close();
+    const reopened = new Store(path);
+    try {
+      assert.deepEqual(reopened.snapshot(), before);
+      assert.equal(reopened.conn(c.id).active, true);
+      assert.deepEqual(reopened.list(run.task), [row]);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("高版本配置库拒绝降级，保留原数据和日志模式", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-newer-"));
+  const path = join(dir, "hub.sqlite");
+  try {
+    const newer = new DatabaseSync(path);
+    newer.exec(`PRAGMA journal_mode=DELETE; PRAGMA user_version=999;
+      CREATE TABLE tasks(id TEXT PRIMARY KEY);
+      INSERT INTO tasks VALUES('saved');`);
+    newer.close();
+    assert.throws(() => new Store(path), NewerDatabaseError);
+    const check = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(
+        check.prepare("PRAGMA user_version").get()?.user_version,
+        999,
+      );
+      assert.equal(
+        check.prepare("PRAGMA journal_mode").get()?.journal_mode,
+        "delete",
+      );
+      assert.equal(check.prepare("SELECT id FROM tasks").get()?.id, "saved");
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("跨重启恢复中断，事务异常不覆盖旧快照，数据库正常关闭", () => {
   const dir = mkdtempSync(join(tmpdir(), "hub-store-")),
     path = join(dir, "t.sqlite");
@@ -710,7 +793,9 @@ test("仅有连接的配置也能迁移，不携带验证身份和密文", async
   const saved = db.connections().find((v) => v.name === unused.name);
   assert.ok(saved);
   assert.notEqual(saved.id, unused.id);
-  assert.equal(saved.cipher, "");
+  assert.equal(saved.authId, "");
+  assert.ok(!("cipher" in saved));
+  assert.deepEqual(db.auths(), before.auths);
   assert.equal(saved.active, false);
   assert.equal(saved.user, "");
   assert.equal(db.settings().alerts, before.prefs.alerts);
@@ -807,5 +892,580 @@ test("错过下一计划后即使调度器已更新下次执行时间，旧运�
   await ended(db, current.id);
   assert.equal(allowedAgain, false);
   assert.equal(db.snapshot().logs.length, 1);
+  engine.close();
+});
+
+test("迁移 v1 前备份，逐条保留加密认证、原连接与任务基准，重启不重复迁移", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-auth-"));
+  const path = join(dir, "legacy.sqlite");
+  try {
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`CREATE TABLE connections(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE snapshots(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      PRAGMA user_version=1;`);
+    const insert = legacy.prepare("INSERT INTO connections VALUES(?,?)");
+    const { authId: _, ...original } = c;
+    const shared = randomUUID(),
+      unbound = randomUUID();
+    insert.run(c.id, JSON.stringify({ ...original, cipher: "secret-test" }));
+    insert.run(
+      shared,
+      JSON.stringify({
+        ...original,
+        id: shared,
+        name: "同账号的另一令牌",
+        cipher: "other-test",
+      }),
+    );
+    insert.run(
+      unbound,
+      JSON.stringify({
+        ...original,
+        id: unbound,
+        name: "待绑定",
+        active: false,
+        user: "",
+        uid: "",
+        tested: 0,
+        cipher: "",
+      }),
+    );
+    const task = {
+      ...d,
+      id: run.task,
+      range: 3,
+      version: 5,
+      arch: false,
+      due: null,
+    };
+    legacy
+      .prepare("INSERT INTO tasks VALUES(?,?)")
+      .run(task.id, JSON.stringify(task));
+    legacy
+      .prepare("INSERT INTO snapshots VALUES(?,?)")
+      .run(task.id, JSON.stringify([row]));
+    legacy.close();
+
+    const db = new Store(path);
+    const a = db.conn(c.id),
+      b = db.conn(shared);
+    assert.notEqual(a.authId, b.authId);
+    assert.equal(db.auths().length, 2);
+    assert.ok(db.auth(a.authId).cipher === "secret-test");
+    assert.ok(db.auth(b.authId).cipher === "other-test");
+    assert.deepEqual(a, { ...original, authId: a.authId });
+    assert.equal(db.conn(unbound).authId, "");
+    assert.equal(db.conn(unbound).active, false);
+    assert.deepEqual(db.task(task.id), task);
+    assert.deepEqual(db.list(task.id), [row]);
+    assert.equal(db.snapshot().pendingItems.length, 1);
+    assert.ok(
+      !/cipher|secret-test|other-test/.test(JSON.stringify(db.snapshot())),
+    );
+    db.close();
+    const raw = new DatabaseSync(path, { readOnly: true });
+    assert.equal(raw.prepare("PRAGMA user_version").get()?.user_version, 3);
+    assert.equal(
+      raw
+        .prepare(
+          "SELECT count(*) AS n FROM connections WHERE json_type(data,'$.cipher') IS NOT NULL OR json_type(data,'$.user') IS NOT NULL",
+        )
+        .get()?.n,
+      0,
+    );
+    raw.close();
+    const reopened = new Store(path);
+    assert.deepEqual(reopened.conn(c.id), a);
+    assert.equal(reopened.auths().length, 2);
+    reopened.close();
+    const backups = readdirSync(dir).filter((name) =>
+      name.includes(".backup-"),
+    );
+    assert.equal(backups.length, 1);
+    const prior = new DatabaseSync(join(dir, backups[0]), { readOnly: true });
+    assert.equal(prior.prepare("PRAGMA user_version").get()?.user_version, 1);
+    assert.equal(
+      prior
+        .prepare(
+          "SELECT count(*) AS n FROM connections WHERE json_type(data,'$.cipher') IS NOT NULL",
+        )
+        .get()?.n,
+      3,
+    );
+    prior.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("共享认证只可被同类连接显式引用，切换身份隔离基准，最后一个引用解除后才可删除", async () => {
+  const { db, engine, id } = fixture();
+  const data = { name: "共享连接", authId: c.authId, s: c.s };
+  assert.ok(
+    !request.safeParse({ op: "connect", data: { ...data, token: "invalid" } })
+      .success,
+  );
+  assert.ok(
+    !request.safeParse({
+      op: "connect",
+      data: { ...data, host: "https://other.test" },
+    }).success,
+  );
+  await assert.rejects(
+    engine.handle({ op: "connect", data: { ...data, s: 1 } }),
+    /同类/,
+  );
+  await assert.rejects(
+    engine.handle({ op: "connect", data: { ...data, authId: randomUUID() } }),
+    /不存在/,
+  );
+  const linked = (await engine.handle({ op: "connect", data })) as Connection;
+  const other = engine.save({ ...d, name: "另一连接的任务", conn: linked.id });
+  db.replace(id, [row]);
+  db.replace(other, [row]);
+  const otherAuth = randomUUID();
+  db.putAuth({
+    ...c,
+    id: otherAuth,
+    name: "其他账号",
+    uid: "9",
+    user: "other",
+    cipher: "other-test",
+  });
+  await engine.handle({
+    op: "connect",
+    data: { ...data, id: linked.id, authId: otherAuth },
+  });
+  assert.equal(db.conn(linked.id).user, "other");
+  assert.equal(db.task(other).range, 2);
+  assert.equal(db.list(other), undefined);
+  assert.deepEqual(db.list(id), [row]);
+  await assert.rejects(
+    engine.handle({ op: "removeAuth", id: c.authId }),
+    /仍被引用/,
+  );
+  await engine.handle({ op: "remove", id: c.id });
+  assert.equal(db.auths().length, 2);
+  await engine.handle({ op: "removeAuth", id: c.authId });
+  assert.equal(db.auths().length, 1);
+  assert.equal(db.conn(linked.id).active, true);
+  assert.ok(
+    !/authId|auths|cipher|other-test/.test(JSON.stringify(engine.export())),
+  );
+  engine.close();
+});
+
+test("共享认证更新覆盖所有引用，同账号保留基准，换账号中断在途结果，验证失败保留原认证", async (t) => {
+  const { db, engine, id } = fixture();
+  const linked = (await engine.handle({
+    op: "connect",
+    data: { name: "共享连接", s: c.s, authId: c.authId },
+  })) as Connection;
+  const other = engine.save({ ...d, name: "另一连接的任务", conn: linked.id });
+  db.replace(id, [row]);
+  db.replace(other, [row]);
+  // 替换本测试的只读远程服务，按阶段切换真实返回的账号和授权结果。
+  let account = 8,
+    fail = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (fail) return new Response(null, { status: 401 });
+    return Response.json(
+      url.includes("/user?")
+        ? { id: account, username: account === 8 ? "demo" : "other" }
+        : [],
+    );
+  });
+  const data = {
+    name: "共享认证",
+    id: c.authId,
+    s: c.s,
+    host: c.host,
+    token: "test-value",
+  };
+  const before = db.snapshot();
+  const proof = (await engine.handle({
+    op: "authenticate",
+    data,
+    save: false,
+  })) as Authentication;
+  assert.equal(proof.user, "demo");
+  assert.ok(!("token" in proof || "cipher" in proof));
+  assert.deepEqual(db.snapshot(), before);
+  await engine.handle({ op: "authenticate", data, save: true });
+  assert.equal(await engine.handle({ op: "testAuth", id: c.authId }), "demo");
+  for (const task of [id, other]) {
+    assert.deepEqual(db.list(task), [row]);
+    assert.equal(db.task(task).range, 1);
+  }
+  assert.ok(!/test-value|cipher/.test(JSON.stringify(db.snapshot())));
+  const seen: string[] = [];
+  engine.register("gitlab", async (_task, _connection, key) => {
+    seen.push(key);
+    return [row];
+  });
+  await ended(db, engine.trigger(id));
+  await ended(db, engine.trigger(other));
+  assert.deepEqual(seen, ["rotated", "rotated"]);
+  const verified = db.snapshot();
+  fail = true;
+  await assert.rejects(
+    engine.handle({ op: "authenticate", data, save: true }),
+    /认证失败/,
+  );
+  assert.deepEqual(db.snapshot(), verified);
+  fail = false;
+  account = 9;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  engine.register("gitlab", async () => {
+    await gate;
+    return [row];
+  });
+  const pending = engine.trigger(other);
+  await turn();
+  await engine.handle({ op: "authenticate", data, save: true });
+  release();
+  assert.equal((await ended(db, pending)).result, "已中断");
+  for (const task of [id, other]) {
+    assert.equal(db.list(task), undefined);
+    assert.equal(db.task(task).range, 2);
+    assert.equal(db.conn(db.task(task).conn).user, "other");
+  }
+  engine.close();
+});
+
+test("DWS 绑定只读，检查时为指定账号续期并核验身份，引用不随配置导出", async () => {
+  const calls: string[][] = [];
+  const profile = "org1:worker1";
+  const account = {
+    corpId: "org1",
+    userId: "worker1",
+    corpName: "组织",
+    userName: "测试",
+  };
+  const current = {
+    success: true,
+    authenticated: true,
+    refresh_token_valid: true,
+    corp_id: "org1",
+    user_id: "worker1",
+    corp_name: "组织",
+    user_name: "测试",
+    expires_at: new Date(at("08:00")).toISOString(),
+    refresh_expires_at: new Date(at("11:00")).toISOString(),
+    extra: "must-not-leak",
+  };
+  const { engine, db, time } = fixture(
+    new Dws(async (args) => {
+      calls.push(args);
+      return args[0] === "profile"
+        ? {
+            success: true,
+            profiles: [{ ...account, clientId: "must-not-leak" }],
+          }
+        : current;
+    }),
+  );
+  const backupBefore = engine.export();
+  assert.deepEqual(await engine.handle({ op: "dwsAccounts" }), [
+    { profile, org: "组织", user: "测试" },
+  ]);
+  const bind = { op: "bindDws", profile, name: "本机钉钉" } as const;
+  const a = (await engine.handle(bind)) as DwsAuth;
+  assert.equal(dwsState(a, time.now), "待续期");
+  assert.equal(dwsState(a, at("11:01")), "需重新登录");
+  assert.deepEqual(db.snapshot().dwsAuths, [a]);
+  assert.ok(!JSON.stringify(db.snapshot()).includes("must-not-leak"));
+  assert.deepEqual(engine.export(), backupBefore);
+  await assert.rejects(engine.handle(bind), /已添加/);
+  await assert.rejects(
+    engine.handle({
+      op: "connect",
+      data: { s: 0, authId: a.id, name: "误绑定" },
+    }),
+    /不存在/,
+  );
+  current.expires_at = new Date(at("10:30")).toISOString();
+  const checked = (await engine.handle({ op: "testDws", id: a.id })) as DwsAuth;
+  assert.equal(dwsState(checked, time.now), "已认证");
+  assert.equal(dwsState(db.dwsAuth(a.id), at("10:31")), "待续期");
+  current.corp_id = "org2";
+  await assert.rejects(engine.handle({ op: "testDws", id: a.id }), /不符/);
+  assert.deepEqual(db.dwsAuth(a.id), checked);
+  await engine.handle({ op: "removeAuth", id: a.id });
+  assert.equal(db.dwsAuths().length, 0);
+  assert.equal(db.conn(c.id).active, true);
+  assert.deepEqual(calls[0], ["profile", "list"]);
+  const bindArgs = ["auth", "status", "--readonly", "--profile", profile];
+  const checkArgs = ["auth", "status", "--profile", profile];
+  assert.deepEqual(calls.slice(1), [bindArgs, bindArgs, checkArgs, checkArgs]);
+  engine.close();
+});
+
+test("DWS 续期后仍过期或未登录时提示重新登录，成功重试清除失败状态", async () => {
+  const valid = {
+    success: true,
+    authenticated: true,
+    refresh_token_valid: true,
+    corp_id: "org",
+    user_id: "user",
+    corp_name: "示例组织",
+    user_name: "测试",
+    expires_at: new Date(at("10:30")).toISOString(),
+    refresh_expires_at: new Date(at("11:00")).toISOString(),
+  };
+  let status: unknown = valid;
+  const { engine, db, time } = fixture(new Dws(async () => status));
+  const auth = (await engine.handle({
+    op: "bindDws",
+    profile: "org:user",
+    name: "测试账号",
+  })) as DwsAuth;
+  const check = { op: "testDws", id: auth.id } as const;
+  status = { ...valid, expires_at: new Date(time.now).toISOString() };
+  await engine.handle(check);
+  assert.equal(dwsState(db.dwsAuth(auth.id), time.now), "需重新登录");
+  status = { success: true, authenticated: false };
+  await engine.handle(check);
+  const loggedOut = db.dwsAuth(auth.id);
+  assert.equal(loggedOut.profile, auth.profile);
+  assert.equal(loggedOut.expires, 0);
+  assert.equal(dwsState(loggedOut, time.now), "需重新登录");
+  status = valid;
+  await engine.handle(check);
+  const restored = db.dwsAuth(auth.id);
+  assert.equal(dwsState(restored, time.now), "已认证");
+  status = { success: false, authenticated: false };
+  await assert.rejects(engine.handle(check), /无法确认/);
+  assert.deepEqual(db.dwsAuth(auth.id), restored);
+  engine.close();
+});
+
+test("DWS 拒绝多账号、附带命令、未登录和异常响应，失败不创建引用", async () => {
+  const bind = {
+    op: "bindDws",
+    name: "本机钉钉",
+    profile: "org:user",
+  } as const;
+  for (const profile of [
+    "org",
+    "org:",
+    "org:user,foo:bar",
+    "org:user --debug",
+    "org:user:other",
+  ])
+    assert.equal(request.safeParse({ ...bind, profile }).success, false);
+  assert.equal(request.safeParse({ ...bind, args: ["logout"] }).success, false);
+  const { db, engine } = fixture(
+    new Dws(async () => ({
+      success: true,
+      authenticated: false,
+      message: "private-value",
+    })),
+  );
+  await assert.rejects(engine.handle({ op: "dwsAccounts" }), /列表不可用/);
+  await assert.rejects(engine.handle(bind), /无法确认本机 DWS 身份/);
+  assert.equal(db.dwsAuths().length, 0);
+  engine.close();
+});
+
+test("DWS 升级 v2 库仅新增本机引用表，保留原认证和连接", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-dws-"));
+  const path = join(dir, "v2.sqlite");
+  try {
+    const v2 = new DatabaseSync(path);
+    v2.exec(`CREATE TABLE auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE connections(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      PRAGMA user_version=2;`);
+    const { authId, active: _, ...info } = c;
+    v2.prepare("INSERT INTO auths VALUES(?,?)").run(
+      authId,
+      JSON.stringify({ ...info, id: authId, cipher: "fake" }),
+    );
+    v2.prepare("INSERT INTO connections VALUES(?,?)").run(
+      c.id,
+      JSON.stringify({ id: c.id, name: c.name, host: c.host, s: c.s, authId }),
+    );
+    v2.close();
+    const db = new Store(path);
+    assert.deepEqual(db.conn(c.id), c);
+    assert.equal(db.dwsAuths().length, 0);
+    assert.equal(
+      readdirSync(dir).filter((f) => f.includes(".backup-")).length,
+      1,
+    );
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Jenkins 仅以 Basic 读取安装路径下的身份，拒绝匿名、错号、跳转和异常响应", async () => {
+  const account = {
+    s: jenkins,
+    host: "https://ci.example.test/jenkins/",
+    user: "dev",
+  } as const;
+  const token = randomUUID();
+  const valid = { name: account.user, authenticated: true, anonymous: false };
+  let response = Response.json(valid);
+  let count = 0;
+  const reader = new Reader(
+    account,
+    token,
+    context([], false),
+    async (url, options) => {
+      count++;
+      const u = new URL(url);
+      assert.equal(u.origin + u.pathname, account.host + "whoAmI/api/json");
+      assert.equal(u.searchParams.get("tree"), "name,authenticated,anonymous");
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "manual");
+      const headers = new Headers(options.headers);
+      assert.ok(
+        headers.get("authorization") ===
+          "Basic " + Buffer.from("dev:" + token).toString("base64"),
+      );
+      assert.ok(!headers.has("token") && !headers.has("private-token"));
+      return response;
+    },
+  );
+  assert.deepEqual(await reader.account(true), { user: "dev", uid: "dev" });
+  const failures: [Response, RegExp][] = [
+    [Response.json({ ...valid, anonymous: true }), /未识别/],
+    [Response.json({ ...valid, authenticated: false }), /未识别/],
+    [Response.json({ ...valid, name: "another" }), /不一致/],
+    [Response.json({ name: "dev" }), /格式/],
+    [new Response("<html>login</html>"), /JSON/],
+    [
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://other.test" },
+      }),
+      /重定向/,
+    ],
+    [new Response(token, { status: 401 }), /认证失败/],
+    [new Response(token, { status: 403 }), /认证失败/],
+  ];
+  for (const [next, reason] of failures) {
+    response = next;
+    await assert.rejects(
+      reader.account(true),
+      (e: Error) => reason.test(e.message) && !e.message.includes(token),
+    );
+  }
+  assert.equal(count, failures.length + 1);
+});
+
+test("Jenkins 测试不落库，独立保存和更新认证，不创建任务连接或导出认证", async (t) => {
+  const { db, engine, time } = fixture();
+  t.after(() => engine.close());
+  const data = {
+    name: "研发流水线",
+    s: jenkins,
+    host: "https://ci.example.test/jenkins/",
+    user: "dev",
+    token: randomUUID(),
+  } as const;
+  const command = { op: "authenticate", data, save: true } as const;
+  for (const user of ["", "a:b", "a\nb", undefined]) {
+    assert.ok(
+      !request.safeParse({ ...command, data: { ...data, user } }).success,
+    );
+  }
+  assert.ok(!request.safeParse({ op: "addService", data }).success);
+  let name = "dev";
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    return Response.json({
+      name,
+      authenticated: true,
+      anonymous: false,
+      details: "private-response",
+    });
+  });
+  const before = db.snapshot();
+  const backupBefore = engine.export();
+  const proof = await engine.handle({ ...command, save: false });
+  assert.ok(!JSON.stringify(proof).includes(data.token));
+  assert.deepEqual(db.snapshot(), before);
+  const saved = (await engine.handle(command)) as Authentication;
+  assert.equal(requests, 2);
+  assert.equal(saved.host, "https://ci.example.test/jenkins");
+  assert.deepEqual(db.auths(), [...before.auths, saved]);
+  assert.deepEqual(db.connections(), before.conns);
+  assert.deepEqual(engine.export(), backupBefore);
+  assert.ok(!JSON.stringify(db.snapshot()).includes(data.token));
+  assert.doesNotMatch(JSON.stringify(db.snapshot()), /cipher|private-response/);
+  const id = saved.id;
+  await assert.rejects(
+    engine.handle({
+      op: "connect",
+      data: { name: "误绑定", authId: id, s: 0 },
+    }),
+    /同类/,
+  );
+  await assert.rejects(
+    engine.handle({
+      ...command,
+      data: { ...data, id, host: "https://other.test" },
+    }),
+    /另建/,
+  );
+  assert.equal(requests, 2);
+  await assert.rejects(engine.handle(command), /重复/);
+  const update = {
+    ...command,
+    data: { ...data, id, user: "next", token: randomUUID() },
+  };
+  const previous = db.auth(id);
+  await assert.rejects(engine.handle(update), /不一致/);
+  assert.ok(db.auth(id).cipher === previous.cipher);
+  name = "next";
+  await engine.handle(update);
+  assert.ok(db.auth(id).cipher !== previous.cipher);
+  time.now++;
+  assert.equal(await engine.handle({ op: "testAuth", id }), name);
+  assert.equal(db.auth(id).tested, time.now);
+  await engine.handle({ op: "removeAuth", id });
+  assert.deepEqual(db.snapshot(), before);
+});
+
+test("服务管理一次保存认证和连接，重名或核验失败不产生孤立记录", async (t) => {
+  const { db, engine } = fixture();
+  let deny = false;
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    deny
+      ? new Response(null, { status: 401 })
+      : Response.json(
+          url.includes("/user?") ? { id: 8, username: "demo" } : [],
+        ),
+  );
+  const data = { s: c.s, name: "服务一", host: c.host, token: "sample-secret" };
+  const command = { op: "addService", data } as const;
+  assert.equal(
+    request.safeParse({ ...command, data: { ...data, id: c.authId } }).success,
+    false,
+  );
+  const created = (await engine.handle(command)) as Connection;
+  assert.equal(created.active, true);
+  assert.equal(db.auth(created.authId).name, data.name);
+  assert.equal(db.conn(created.id).name, data.name);
+  assert.ok(!JSON.stringify(db.snapshot()).includes(data.token));
+  const before = db.snapshot();
+  await assert.rejects(
+    engine.handle({ ...command, data: { ...data, name: c.name } }),
+    /重复|已存在/,
+  );
+  deny = true;
+  await assert.rejects(
+    engine.handle({ ...command, data: { ...data, name: "核验失败" } }),
+    /认证失败/,
+  );
+  assert.deepEqual(db.snapshot(), before);
   engine.close();
 });
