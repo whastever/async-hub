@@ -1,0 +1,364 @@
+import {
+  Problem,
+  modelId,
+  type ModelOption,
+  type ModelPrice,
+  type ModelAccess,
+  type ChatChoice,
+  type ChatTurn,
+  type PromptInput,
+} from "../../../packages/protocol/src";
+import { codexModels, generateWithCodex } from "./codex";
+
+type Protocol = ModelAccess["protocol"];
+type Route = ModelAccess & Pick<ModelOption, "auth">;
+const paths = {
+  chat: "/chat/completions",
+  responses: "/responses",
+  messages: "/messages",
+};
+// 只传入主动提供的消息，不给模型工具或应用身份。
+const instructions =
+  "你是 Async Hub 的对话助手。只能使用用户提供的内容，没有文件系统、终端或外部工具。不要声称已执行外部操作。";
+const plan =
+  "当前为计划模式。先澄清影响方案的关键信息，信息足够后给出可评审的分步计划、风险和验证方法，等待用户确认，不直接实施。";
+const invalid = "供应商未返回可用的文本，请核对接口协议和模型";
+const incomplete = "回复未完整接收，请重试或缩短提问";
+
+/** 按目标协议编码用户选择的文件。文本附带文件名，图片内嵌，禁止外部资源引用。 */
+function content(input: PromptInput, protocol: Protocol) {
+  if (!input.files.length) return input.text;
+  const type = protocol === "responses" ? "input_text" : "text";
+  const parts: object[] = input.text ? [{ type, text: input.text }] : [];
+  for (const file of input.files) {
+    if (file.type === "text")
+      parts.push({ type, text: "附件「" + file.name + "」\n" + file.data });
+    else {
+      const url = "data:" + file.type + ";base64," + file.data;
+      if (protocol === "messages")
+        parts.push({
+          type: "image",
+          source: { type: "base64", media_type: file.type, data: file.data },
+        });
+      else if (protocol === "responses")
+        parts.push({ type: "input_image", image_url: url });
+      else parts.push({ type: "image_url", image_url: { url } });
+    }
+  }
+  return parts;
+}
+
+/** 仅重放完整历史。计划指令逐轮决定，切回普通对话后不沿用上轮系统提示。 */
+function body(choice: ChatChoice, history: ChatTurn[], input: PromptInput) {
+  const { protocol, model, mode, effort } = choice;
+  const system = instructions + (mode === "plan" ? plan : "");
+  const messages = history
+    .filter((t) => t.status === "已完成")
+    .flatMap((t) => [
+      { role: "user", content: content(t.input, protocol) },
+      { role: "assistant", content: t.reply },
+    ]);
+  messages.push({ role: "user", content: content(input, protocol) });
+  const reasoning = effort === "auto" ? undefined : effort;
+  if (protocol === "responses")
+    return {
+      model,
+      stream: true,
+      store: false,
+      instructions: system,
+      input: messages,
+      reasoning: reasoning ? { effort: reasoning } : undefined,
+    };
+  if (protocol === "messages")
+    return { model, stream: true, max_tokens: 8192, system, messages };
+  return {
+    model,
+    stream: true,
+    reasoning_effort: reasoning,
+    messages: [{ role: "system", content: system }, ...messages],
+  };
+}
+
+/** 凭据只用于本次指定端点，禁止跳转、自动重发和回显网关错误页。 */
+async function request(access: Route, signal: AbortSignal, payload?: object) {
+  const { protocol, host, token } = access;
+  if (protocol === "codex") throw new Problem("本地 Codex 不支持 HTTP 接口");
+  const headers: Record<string, string> = {};
+  if (protocol === "messages") headers["anthropic-version"] = "2023-06-01";
+  const auth =
+    access.auth ?? (protocol === "messages" ? "x-api-key" : "bearer");
+  if (token && auth !== "none") {
+    if (auth === "x-api-key") headers["x-api-key"] = token;
+    else headers.Authorization = "Bearer " + token;
+  }
+  if (payload) headers["Content-Type"] = "application/json";
+  const response = await fetch(
+    host + (payload ? paths[protocol] : (access.catalogPath ?? "/models")),
+    {
+      method: payload ? "POST" : "GET",
+      headers,
+      body: payload ? JSON.stringify(payload) : undefined,
+      redirect: "manual",
+      credentials: "omit",
+      signal,
+    },
+  );
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    const code = response.status;
+    if (code >= 300 && code < 400)
+      throw new Problem("接口返回重定向，请填写最终 API 地址");
+    if (code === 401 || code === 403)
+      throw new Problem("认证失败，请核对 API 密钥和模型权限");
+    if (code === 429) throw new Problem("请求过于频繁或额度不足，请稍后重试");
+    if (code === 404)
+      throw new Problem("接口或模型不存在，请检查根地址、协议和模型 ID");
+    throw new Problem(
+      "模型请求失败（HTTP " + code + "），请检查参数、上下文长度和服务状态",
+    );
+  }
+  return response.body;
+}
+
+/** 逐块解码，限制异常服务响应大小，避免一次性读取无界正文。 */
+async function* chunks(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 16 * 1024 * 1024)
+        throw new Problem("模型响应过大，请缩小请求范围");
+      yield decoder.decode(value, { stream: true });
+    }
+    yield decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+/** 从不可信 JSON 逐层选择白名单字段，忽略工具调用、推理过程和额外元数据。 */
+function object(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
+}
+/** 只读取数组的首个候选。 */
+function first(value: unknown) {
+  return object(Array.isArray(value) ? value[0] : undefined);
+}
+/** 统一屏蔽 JSON 解析器可能带出的原始片段。 */
+function parse(raw: string) {
+  try {
+    return object(JSON.parse(raw));
+  } catch {
+    throw new Problem(invalid);
+  }
+}
+/** 只提取模型编号，手动配置不依赖供应商开放模型目录。 */
+export async function discoverModels(access: ModelAccess, signal: AbortSignal) {
+  if (access.protocol === "codex") return codexModels(signal);
+  let data = "";
+  for await (const chunk of chunks(await request(access, signal)))
+    data += chunk;
+  const models = parse(data).data;
+  const ids = new Set<string>();
+  if (Array.isArray(models))
+    for (const row of models) {
+      const parsed = modelId.safeParse(object(row).id);
+      if (parsed.success) ids.add(parsed.data);
+    }
+  if (!ids.size) throw new Problem("未获取到模型列表，可手动填写模型 ID");
+  return [...ids].sort();
+}
+
+/** 价格源使用独立的匿名 GET。仅提取模型编号和美元单价，绝不把供应商凭据带给价格源。 */
+export async function fetchPrices(url: string, signal: AbortSignal) {
+  const response = await fetch(url, {
+    method: "GET",
+    redirect: "manual",
+    credentials: "omit",
+    signal,
+  });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Problem("无法读取价格源，请核对最终地址及访问权限");
+  }
+  let data = "";
+  for await (const chunk of chunks(response.body)) data += chunk;
+  let rows: unknown;
+  try {
+    rows = object(JSON.parse(data)).data;
+  } catch {
+    throw new Problem("价格源必须返回 JSON 格式的价格表");
+  }
+  const prices = new Map<string, ModelPrice>();
+  if (Array.isArray(rows))
+    for (const row of rows) {
+      const item = object(row);
+      const id = modelId.safeParse(item.id);
+      if (!id.success) continue;
+      const pricing = object(item.pricing);
+      // input / output 按百万计价，pricing.prompt / completion 按单个 token 计价。
+      const perToken = item.input === undefined && item.output === undefined;
+      const input = perToken ? pricing.prompt : item.input;
+      const output = perToken ? pricing.completion : item.output;
+      if (
+        ![input, output].every(
+          (value) =>
+            typeof value === "number" ||
+            (typeof value === "string" &&
+              /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)),
+        )
+      )
+        continue;
+      const inputPrice = Number(input) * (perToken ? 1e6 : 1);
+      const outputPrice = Number(output) * (perToken ? 1e6 : 1);
+      if (
+        [inputPrice, outputPrice].every(
+          (value) => Number.isFinite(value) && value >= 0,
+        )
+      )
+        prices.set(id.data, { id: id.data, inputPrice, outputPrice });
+    }
+  if (!prices.size) throw new Problem("没有可用的模型价格，请检查价格源格式");
+  return [...prices.values()];
+}
+
+/** 同时接受标准 SSE 和忽略 stream 参数的 JSON 网关。帧和 UTF-8 字符均可跨网络分块。 */
+async function* frames(stream: ReadableStream<Uint8Array>) {
+  let pending = "",
+    json = false;
+  for await (const chunk of chunks(stream)) {
+    pending += chunk;
+    if (!pending.trim()) {
+      pending = "";
+      continue;
+    }
+    if (json || pending.trimStart().startsWith("{")) {
+      json = true;
+      continue;
+    }
+    // 先保留块末尾的 CR，直到收到下一块再判断是否为 CRLF。
+    let end;
+    while ((end = /\r?\n\r?\n/.exec(pending))) {
+      const event = pending.slice(0, end.index);
+      pending = pending.slice(end.index + end[0].length);
+      const data = event
+        .split(/\r?\n/)
+        .filter((s) => s.startsWith("data:"))
+        .map((s) => s.slice(5).trimStart())
+        .join("\n");
+      if (data) yield { data, json: false };
+    }
+  }
+  if (json) yield { data: pending, json: true };
+  else if (pending.trim()) {
+    const data = pending
+      .split(/\r?\n/)
+      .find((s) => s.startsWith("data:"))
+      ?.slice(5)
+      .trim();
+    if (data) yield { data, json: false };
+  }
+}
+
+/** 完整内容只接收明确标为可见文本的片段。 */
+function visible(parts: unknown) {
+  if (typeof parts === "string") return parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .map((p) => {
+      const { type, text } = object(p);
+      return (type === "text" || type === "output_text") &&
+        typeof text === "string"
+        ? text
+        : "";
+    })
+    .join("");
+}
+/** Responses 的完成事件可能再次包含全文，已显示的增量不能重复追加。 */
+function responseText(value: unknown) {
+  const { output, output_text } = object(value);
+  if (typeof output_text === "string") return output_text;
+  return Array.isArray(output)
+    ? output.map((item) => visible(object(item).content)).join("")
+    : "";
+}
+
+/** 将模型返回统一为可中断的文本增量，截断或断流不计为成功。 */
+export async function generate(
+  access: Route,
+  choice: ChatChoice,
+  history: ChatTurn[],
+  input: PromptInput,
+  signal: AbortSignal,
+  append: (text: string) => void,
+) {
+  if (access.protocol === "codex")
+    return generateWithCodex(
+      choice,
+      history,
+      input,
+      instructions + (choice.mode === "plan" ? plan : ""),
+      signal,
+      append,
+    );
+  const stream = await request(access, signal, body(choice, history, input));
+  let complete = false,
+    received = false,
+    streaming = false;
+  for await (const { data, json } of frames(stream)) {
+    streaming ||= !json;
+    if (data.trim() === "[DONE]") {
+      complete = true;
+      break;
+    }
+    const row = parse(data);
+    if (row.error || row.type === "error" || row.type === "response.failed")
+      throw new Problem("供应商返回错误，请核对模型、参数和额度");
+    let text = "";
+    if (choice.protocol === "chat") {
+      const item = first(row.choices);
+      text = visible(object(json ? item.message : item.delta).content);
+      if (item.finish_reason && item.finish_reason !== "stop")
+        throw new Problem(incomplete);
+      complete ||= json || item.finish_reason === "stop";
+    } else if (choice.protocol === "responses") {
+      if (row.type === "response.incomplete" || row.status === "incomplete")
+        throw new Problem(incomplete);
+      if (
+        row.type === "response.output_text.delta" &&
+        typeof row.delta === "string"
+      )
+        text = row.delta;
+      if (json || row.type === "response.completed") {
+        complete = true;
+        if (!received) text = responseText(json ? row : row.response);
+      }
+    } else {
+      const delta = object(row.delta);
+      if (
+        row.type === "content_block_delta" &&
+        delta.type === "text_delta" &&
+        typeof delta.text === "string"
+      )
+        text = delta.text;
+      if (json) text = visible(row.content);
+      if ([row.stop_reason, delta.stop_reason].includes("max_tokens"))
+        throw new Problem(incomplete);
+      complete ||= json || row.type === "message_stop";
+    }
+    if (text) {
+      append(text);
+      received ||= !!text.trim();
+    }
+    if (complete) break;
+  }
+  if (!received) throw new Problem(invalid);
+  if (!complete) throw new Problem(incomplete);
+  return { streaming };
+}
