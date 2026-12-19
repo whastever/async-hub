@@ -1,0 +1,530 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArchiveRestore,
+  ChevronLeft,
+  Folder,
+  GitBranch,
+  PanelLeft,
+  Settings2,
+  X,
+} from "lucide-react";
+import {
+  sameDestination,
+  modelDestination,
+  type ChatReplies,
+  type ChatThread,
+  type ChatTurn,
+  type ModelProvider,
+  type ChatChoice,
+  type PromptInput,
+} from "../../../../packages/protocol/src";
+import { Icon, NativeSelect, Sheet } from "./components";
+import { defaultModel, usable } from "./model-settings";
+import { ChatHistory } from "./chat-history";
+import { Composer, type ChatDraft } from "./chat-composer";
+import { Timeline } from "./chat-content";
+import "./chat.css";
+
+const { call } = window.hub;
+export type ChatSession = {
+  drafts: Map<string, ChatDraft>;
+  active?: string;
+  project?: string;
+  archive?: boolean;
+};
+type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
+type Props = { session: ChatSession; settings: () => void };
+const blank: ChatDraft = { text: "", files: [] };
+
+/** 同一对话页按供应商实例复用目录，切换会话无需重启 CLI。重新进页或引擎重连会刷新实例。 */
+function useCodexCatalog(provider?: ModelProvider) {
+  const [result, setResult] = useState<{
+    provider: ModelProvider;
+    models?: ChatReplies["chatCodexEfforts"];
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!provider || result?.provider === provider) return;
+    let current = true;
+    void call({ op: "chatCodexEfforts", id: provider.id })
+      .then((models) => {
+        if (current) setResult({ provider, models });
+      })
+      .catch((error) => {
+        if (current) setResult({ provider, error: error.message });
+      });
+    return () => {
+      current = false;
+    };
+  }, [provider, result?.provider]);
+  return {
+    catalog: result?.provider === provider ? result : undefined,
+    reload: () => setResult(undefined),
+  };
+}
+
+/** 会话索引和正文独立加载，快速切换时只展示当前会话的最新结果。 */
+export default function ChatPage({ session, settings }: Props) {
+  const [list, setList] = useState<ChatReplies["chatList"]>({
+    projects: [],
+    threads: [],
+    running: [],
+  });
+  const [configured, setProviders] = useState<ModelProvider[]>([]);
+  const [read, setRead] = useState<ChatReplies["chatRead"]>();
+  const [ready, setReady] = useState(false);
+  const [active, setActive] = useState(session.active);
+  const [project, setProject] = useState(session.project);
+  const [archive, setArchive] = useState(!!session.archive);
+  const [hidden, hide] = useState(false);
+  const [error, report] = useState("");
+  const [busy, submit] = useState(false);
+  const [pending, confirm] = useState<Delivery>();
+  const [, renderDraft] = useState(0);
+  const latest = useRef(0);
+  const selected = list.threads.find((t) => t.id === active);
+  const thread = read?.thread.id === active ? read?.thread : undefined;
+  const turns = thread ? read!.turns : [];
+  const running = turns.at(-1)?.status === "生成中";
+  const key = active ?? "new:" + (project ?? "");
+  const draft = session.drafts.get(key) ?? blank;
+  // 项目对话仅显示获准使用的供应商，旧选择失效后必须由用户重选。
+  const inProject = active
+    ? (thread?.projectId ?? selected?.projectId)
+    : project;
+  const providers = inProject
+    ? configured.filter((p) => p.allowProjects !== false)
+    : configured;
+  const saved = draft.choice ?? thread?.choice ?? defaultModel(providers);
+  const local =
+    !archive && (!active || thread) && saved?.protocol === "codex"
+      ? usable(providers, saved)
+      : undefined;
+  const { catalog, reload } = useCodexCatalog(local);
+  const codexModel = catalog?.models?.find((m) => m.model === saved?.model);
+  const catalogError =
+    catalog?.error ??
+    (catalog?.models && !codexModel
+      ? "本机 Codex 目录中没有该模型，请重新选择"
+      : undefined);
+  // 历史记录只恢复仍受支持的档位。新模型和失效档位使用目录推荐值，界面和重试共用本轮选择。
+  const choice =
+    saved && codexModel && !codexModel.efforts.includes(saved.effort)
+      ? { ...saved, effort: codexModel.defaultEffort ?? "auto" }
+      : saved;
+  const parent = list.threads.find((t) => t.id === thread?.parentId);
+  const group = list.projects.find(
+    (p) => p.id === (active ? thread?.projectId : project),
+  );
+
+  /** 只持久化显式提交的消息，未提交草稿按项目或对话在当前窗口隔离。 */
+  function update(value: ChatDraft) {
+    session.drafts.set(key, value);
+    renderDraft((n) => n + 1);
+  }
+
+  /** 切换会话时清理上一条错误提示和旧正文，保留会话各自的草稿。 */
+  const select = useCallback(
+    (id?: string, projectId?: string, archived = false) => {
+      session.archive = archived;
+      session.project = projectId;
+      session.active = id;
+      setArchive(archived);
+      setProject(projectId);
+      setActive(id);
+      report("");
+      confirm(undefined);
+      if (id !== active) setRead(undefined);
+    },
+    [active, session],
+  );
+
+  /** 从输入区指定项目时带上草稿，若两边都有未发送内容则保留各自草稿。 */
+  function assignProject(id?: string) {
+    const destination = "new:" + (id ?? "");
+    const saved = session.drafts.get(destination);
+    if (
+      (draft.text || draft.files.length) &&
+      !saved?.text &&
+      !saved?.files.length
+    ) {
+      session.drafts.set(destination, draft);
+      session.drafts.delete(key);
+    }
+    select(undefined, id);
+  }
+
+  /** 归档或删除选中项时回到列表，移除项目时保留该项目的新对话草稿。 */
+  const refresh = useCallback(async () => {
+    const ticket = ++latest.current;
+    try {
+      const next = await call({ op: "chatList" });
+      if (ticket !== latest.current) return;
+      setList(next);
+      if (project && !next.projects.some((p) => p.id === project)) {
+        const old = session.drafts.get("new:" + project);
+        if (old && !session.drafts.has("new:")) session.drafts.set("new:", old);
+        session.project = undefined;
+        setProject(undefined);
+      }
+      if (active) {
+        const target = next.threads.find((t) => t.id === active);
+        if (!target || target.archived !== archive) {
+          if (!target) session.drafts.delete(active);
+          select(undefined, undefined, archive);
+          return;
+        }
+        const content = await call({ op: "chatRead", id: active });
+        if (ticket === latest.current) setRead(content);
+      }
+    } catch (e) {
+      if (ticket === latest.current) report((e as Error).message);
+    }
+  }, [active, archive, project, select, session]);
+
+  useEffect(() => {
+    let mounted = true;
+    /** 首次进入或引擎恢复后重新读取可用模型，避免借用过期默认值。 */
+    function init() {
+      void call({ op: "chatProviders" })
+        .then((v) => {
+          if (mounted) {
+            setProviders(v);
+            setReady(true);
+          }
+        })
+        .catch((e) => {
+          if (mounted) report(e.message);
+        });
+    }
+    init();
+    const off = window.hub.listen((e) => {
+      if (e.kind === "online") init();
+    });
+    return () => {
+      mounted = false;
+      off();
+    };
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const off = window.hub.listen((e) => {
+      if (e.kind === "chat" || e.kind === "online") void refresh();
+      if (e.kind !== "chatProgress" || !active || e.id !== active) return;
+      void call({ op: "chatProgress", id: active })
+        .then((delta) => {
+          if (!delta) return;
+          setRead((prior) => {
+            const last = prior?.turns.at(-1);
+            if (
+              !prior ||
+              prior.thread.id !== active ||
+              last?.id !== delta.id ||
+              last.status !== "生成中" ||
+              last.reply.length >= delta.reply.length
+            )
+              return prior;
+            return {
+              ...prior,
+              turns: [
+                ...prior.turns.slice(0, -1),
+                { ...last, reply: delta.reply },
+              ],
+            };
+          });
+        })
+        .catch((e) => report(e.message));
+    });
+    return () => {
+      off();
+      latest.current++;
+    };
+  }, [active, refresh]);
+
+  useEffect(() => {
+    /** 保留原工作台的全局搜索，对话内单独提供新建和查找快捷键。 */
+    function hot(e: KeyboardEvent) {
+      if (!(e.metaKey || e.ctrlKey) || document.querySelector("dialog[open]"))
+        return;
+      if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        hide(false);
+        requestAnimationFrame(() =>
+          document
+            .querySelector<HTMLInputElement>(".chat-search input")
+            ?.select(),
+        );
+      } else if (e.key.toLowerCase() === "n" && !e.shiftKey) {
+        e.preventDefault();
+        select();
+      }
+    }
+    document.addEventListener("keydown", hot);
+    return () => document.removeEventListener("keydown", hot);
+  }, [select]);
+
+  /** 打开分支来源时连同归档视图一起切换。 */
+  function open(t: ChatThread) {
+    select(t.id, undefined, t.archived);
+  }
+
+  /** 编辑历史提问只在新分支预填草稿，不覆盖原会话，也不自动向外发送。 */
+  async function fork(turn: ChatTurn, edit: boolean) {
+    if (!active) return;
+    try {
+      const id = await call({
+        op: "chatFork",
+        id: active,
+        turnId: turn.id,
+        before: edit,
+      });
+      if (edit) session.drafts.set(id, { ...turn.input, choice: turn.choice });
+      select(id);
+    } catch (e) {
+      report((e as Error).message);
+    }
+  }
+
+  /** 成功轮重新生成走独立分支，失败或中断只重试最后一轮，不重复拼接用户问题。 */
+  async function deliver(
+    { choice, input, retry }: Delivery,
+    confirmHistory = false,
+  ) {
+    submit(true);
+    report("");
+    confirm(undefined);
+    try {
+      let id = active;
+      const regenerate = retry?.status === "已完成";
+      if (id && regenerate) {
+        id = await call({ op: "chatFork", id, turnId: retry.id, before: true });
+        select(id);
+      }
+      const sent = await call({
+        op: "chatSend",
+        id,
+        projectId: !id ? project : undefined,
+        choice,
+        input,
+        retry: regenerate ? undefined : retry?.id,
+        confirmHistory,
+      });
+      if (!retry) session.drafts.delete(key);
+      select(sent);
+      if (sent === active) await refresh();
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      submit(false);
+    }
+  }
+
+  /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
+  function send(retry?: ChatTurn) {
+    if (busy || running) return;
+    if (!choice || !usable(providers, choice))
+      return report("请先选择可用模型");
+    if (local && !codexModel)
+      return report(catalogError ?? "正在读取本机 Codex 推理强度，请稍后重试");
+    const { text, files } = retry?.input ?? draft;
+    const delivery = { choice, input: { text, files }, retry };
+    const prior = turns.findLast(
+      (t) => t.status === "已完成" && t.id !== retry?.id,
+    );
+    if (
+      (prior && !sameDestination(prior.choice, choice)) ||
+      (retry && !sameDestination(retry.choice, choice))
+    )
+      confirm(delivery);
+    else void deliver(delivery);
+  }
+
+  /** 停止请求带轮次标识，防止用户双击时停止下一次生成。 */
+  function stop() {
+    const current = turns.at(-1);
+    if (active && current)
+      void call({ op: "chatStop", id: active, turnId: current.id }).catch((e) =>
+        report(e.message),
+      );
+  }
+
+  /** 已归档的内容只读，恢复后直接回到该对话继续输入。 */
+  async function restore() {
+    if (!active) return;
+    try {
+      await call({ op: "chatUpdate", id: active, data: { archived: false } });
+      select(active);
+    } catch (e) {
+      report((e as Error).message);
+    }
+  }
+
+  return (
+    <div className="chat-workspace">
+      {!hidden && (
+        <ChatHistory
+          list={list}
+          active={active}
+          archive={archive}
+          open={open}
+          start={(id) => select(undefined, id)}
+          showArchive={(v) => select(undefined, undefined, v)}
+          refresh={refresh}
+          report={report}
+        />
+      )}
+      <div className="chat-main">
+        <div className="chat-toolbar">
+          <Icon
+            i={PanelLeft}
+            size={16}
+            label={hidden ? "展开对话列表" : "收起对话列表"}
+            onClick={() => hide(!hidden)}
+          />
+          {parent && (
+            <button
+              className="chat-source"
+              title={"来源 · " + parent.title}
+              onClick={() => open(parent)}
+            >
+              <GitBranch size={14} />
+              原对话
+            </button>
+          )}
+          <strong>
+            {selected?.title ?? (archive ? "已归档的对话" : "新对话")}
+          </strong>
+          {group && active && (
+            <span className="chat-project-name">
+              <Folder size={14} />
+              {group.name}
+            </span>
+          )}
+          {!active && !archive && !!list.projects.length && (
+            <NativeSelect
+              aria-label="对话项目"
+              value={project ?? ""}
+              onChange={(e) => assignProject(e.target.value || undefined)}
+            >
+              <option value="">无项目</option>
+              {list.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+          <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
+        </div>
+        {error && (
+          <div className="chat-warning" role="alert">
+            {error}
+            <Icon label="关闭提示" i={X} size={14} onClick={() => report("")} />
+          </div>
+        )}
+        {!ready || (active && !thread) ? (
+          <p className="chat-placeholder">正在读取对话…</p>
+        ) : archive && !thread ? (
+          <div className="chat-placeholder">
+            <p>从列表中选择已归档的对话</p>
+            <button className="link" onClick={() => select()}>
+              <ChevronLeft size={15} />
+              返回全部对话
+            </button>
+          </div>
+        ) : (
+          <>
+            {turns.length > 0 ? (
+              <Timeline
+                key={"timeline:" + active}
+                turns={turns}
+                archived={archive}
+                fork={fork}
+                retry={send}
+                adopt={() => {
+                  if (!choice) return;
+                  update({
+                    ...draft,
+                    choice: { ...choice, mode: "chat" },
+                    text: draft.text || "请按上面的计划继续。",
+                  });
+                  document
+                    .querySelector<HTMLTextAreaElement>(
+                      ".chat-composer textarea",
+                    )
+                    ?.focus();
+                }}
+              />
+            ) : (
+              <div className="chat-intro">
+                <h2>
+                  {choice?.mode === "plan"
+                    ? "一起制定计划"
+                    : group
+                      ? "在 " + group.name + " 中开始对话"
+                      : "今天想聊点什么？"}
+                </h2>
+              </div>
+            )}
+            {archive ? (
+              <div className="chat-restore">
+                <button className="btn" onClick={restore}>
+                  <ArchiveRestore size={16} />
+                  恢复对话
+                </button>
+              </div>
+            ) : (
+              <Composer
+                key={"composer:" + key}
+                draft={{ ...draft, choice }}
+                codexModel={codexModel}
+                catalogError={catalogError}
+                reloadCatalog={reload}
+                providers={providers}
+                projectRestricted={providers.length < configured.length}
+                running={running}
+                busy={busy}
+                settings={settings}
+                send={() => send()}
+                start={() => select()}
+                stop={stop}
+                update={update}
+              />
+            )}
+            {!turns.length && <div className="chat-spacer" />}
+          </>
+        )}
+      </div>
+      {pending && (
+        <Sheet
+          center
+          title="切换对话供应商？"
+          close={() => confirm(undefined)}
+          foot={
+            <>
+              <button className="btn" onClick={() => confirm(undefined)}>
+                取消
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => deliver(pending, true)}
+              >
+                确认并发送
+              </button>
+            </>
+          }
+        >
+          <p>
+            继续会把这次提问和本对话中已完成的消息及附件发送给「
+            {usable(providers, pending.choice)?.name}
+            」。如需隔离历史，请新建对话。
+          </p>
+          <p className="chat-endpoint">
+            {modelDestination(pending.choice.host)}
+          </p>
+        </Sheet>
+      )}
+    </div>
+  );
+}

@@ -77,6 +77,10 @@ import { SettingsPage, type SettingsSection } from "./settings";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import { Sidebar, pages } from "./sidebar";
+import type { ChatSession } from "./chat";
+
+// Markdown 和对话组件按需加载，不增加工作台首屏的渲染开销。
+const ChatPage = React.lazy(() => import("./chat"));
 
 const { call } = window.hub;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -240,6 +244,8 @@ function App() {
     [query, setQuery] = useState("");
   const [restore, setRestore] = useState<ImportPlan & { data: Backup }>();
   const [rights, rightsSet] = useState<Replies["permission"]>();
+  // 切换到设置和其他模块时保留各会话草稿，仅驻留当前窗口。
+  const chat = useRef<ChatSession>({ drafts: new Map() });
   // 仅注册离开确认，未保存的表单与密钥仍只属于供应商编辑区。
   const confirmModelExit = useRef<((next: () => void) => void) | null>(null);
   const [settingsSection, setSettingsSection] =
@@ -365,6 +371,10 @@ function App() {
     if ((index !== 4 || section !== "models") && confirmModelExit.current) {
       confirmModelExit.current(() => go(index, view, target));
       return;
+    }
+    if (index === 3 && view === 1) {
+      chat.current.archive = true;
+      chat.current.active = undefined;
     }
     setSettingsSection(index === 4 ? section : "general");
     focusBuild(index === 6 ? target : undefined);
@@ -689,7 +699,7 @@ function App() {
         go={go}
         openTask={(id) => show("task", id)}
       />
-      <main ref={main}>
+      <main ref={main} className={page === 3 ? "chat-page" : undefined}>
         <header>
           {pages[page].parent && (
             <span className="page-parent">
@@ -1196,6 +1206,14 @@ function App() {
               sync={sync}
             />
           )}
+          {page === 3 && (
+            <React.Suspense fallback={<p>正在打开对话…</p>}>
+              <ChatPage
+                session={chat.current}
+                settings={() => go(4, "models")}
+              />
+            </React.Suspense>
+          )}
           {page === 4 && (
             <SettingsPage
               section={settingsSection}
@@ -1217,6 +1235,7 @@ function App() {
                   ),
               }}
               confirmModelExit={confirmModelExit}
+              openArchive={() => go(3, 1)}
               prefs={pref}
               rights={rights}
               change={preference}

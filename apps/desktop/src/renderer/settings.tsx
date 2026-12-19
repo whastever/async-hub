@@ -5,6 +5,7 @@ import {
   type ComponentProps,
 } from "react";
 import {
+  Archive,
   Bell,
   Blocks,
   Boxes,
@@ -45,6 +46,7 @@ type SettingsProps = {
   openSection: (section: SettingsSection) => void;
   services: ComponentProps<typeof ServiceList>;
   confirmModelExit: ExitGuard;
+  openArchive: () => void;
 };
 
 /** 图标标识设置项，说明和操作沿用统一的选项行。 */
@@ -117,7 +119,7 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
 }
 
 /** 仅在模型页读取供应商，默认展示已保存的连接。 */
-function ModelSettings({ confirmModelExit }: SettingsProps) {
+function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
   const models = useModelSettings(confirmModelExit);
   return (
     <>
@@ -127,6 +129,15 @@ function ModelSettings({ confirmModelExit }: SettingsProps) {
         hint="用于新对话，保留已有对话的选择"
       >
         {models.select}
+      </SettingRow>
+      <SettingRow
+        icon={Archive}
+        title="已归档的对话"
+        hint="查看、恢复或删除本机归档记录"
+      >
+        <button className="btn" onClick={openArchive}>
+          管理归档
+        </button>
       </SettingRow>
       <section
         id="setting-providers"
