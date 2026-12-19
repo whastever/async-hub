@@ -454,10 +454,19 @@ async function wizard(zen) {
   if (zen) await dlg.getByRole("button", { name: /禅道 Bug/ }).click();
   await dlg.getByLabel("任务名称").fill(zen ? "我的缺陷" : "我的审核");
   await click("下一步", dlg);
-  if (!zen) await dlg.getByRole("radio", { name: "指派给我" }).check();
+  if (!zen) {
+    const review = dlg.getByRole("checkbox", { name: "指定我审核" });
+    await review.uncheck();
+    await click("下一步", dlg);
+    await dlg.getByText("请至少选择一个关注范围").waitFor();
+    await review.check();
+    await dlg.getByRole("checkbox", { name: "指派给我" }).check();
+    assert.ok(await review.isChecked());
+  }
   await click("下一步", dlg);
   await click("仅手动", dlg);
   await click("下一步", dlg);
+  if (!zen) await dlg.getByText("指定我审核、指派给我").waitFor();
   await click("试查", dlg);
   await dlg.getByText(/匹配 1 条/).waitFor();
   assert.equal((await call("state")).logs.length, zen ? 1 : 0);
@@ -467,6 +476,10 @@ async function wizard(zen) {
     (s) => s.logs.length === (zen ? 2 : 1) && s.logs.every((r) => r.end),
   );
   assert.ok(s.logs.every((r) => r.result === "成功"));
+  if (!zen) {
+    assert.equal(s.logs[0].pages, 2);
+    assert.equal(s.logs[0].count, 1);
+  }
   assert.equal(s.items.length, 0);
   console.log("完成首次检查，基准静默", zen ? "ZenTao" : "GitLab");
 }
@@ -572,7 +585,10 @@ async function schedules() {
     const name = "核对计划 · " + title;
     await dlg.getByLabel("任务名称").fill(name);
     await click("下一步", dlg);
-    if (freq === 1) await dlg.getByRole("radio", { name: "指派给我" }).check();
+    if (freq === 1) {
+      await dlg.getByRole("checkbox", { name: "指定我审核" }).uncheck();
+      await dlg.getByRole("checkbox", { name: "指派给我" }).check();
+    }
     await click("下一步", dlg);
     await click(title, dlg);
     if (freq !== 1) {
@@ -687,7 +703,7 @@ try {
   );
   assert.deepEqual(
     state.items.map((x) => x.type).sort(),
-    ["重新激活", "新增关注", "新提交"].sort(),
+    ["重新激活", "新增审核", "新提交"].sort(),
   );
   assert.equal(state.logs.filter((r) => r.delivery === "静音").length, 2);
   const git = state.tasks.find((t) => !t.s);
@@ -858,7 +874,9 @@ try {
     );
     await app.evaluate(() => globalThis.testNotice.emit("click"));
     await page.getByRole("dialog", { name: "执行详情" }).waitFor();
-    await page.getByText("个人 MR · 查询权限不足", { exact: true }).waitFor();
+    await page
+      .getByText("指定我审核 · 查询权限不足", { exact: true })
+      .waitFor();
     console.log("模拟系统通知回执和点击跳转通过");
   }
   assert.equal((await call("list", { id: git.id })).length, 2);

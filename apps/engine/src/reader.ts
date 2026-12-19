@@ -2,7 +2,9 @@ import { z } from "zod";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   endpoint,
+  gitQueries,
   jenkins,
+  scopes,
   supportsServiceOrigin,
   Problem,
   type Authentication,
@@ -324,18 +326,15 @@ export class Reader {
   private async git(t: Draft, who: string) {
     const origin = new URL(this.c.host).origin;
     const results = new Map<string, Entry>();
-    const ranges =
-      t.scope < 2
-        ? [""]
-        : Array.from(new Set(t.target.split(/[,，]/).map((p) => p.trim())));
-    for (const target of ranges) {
-      this.counts.scope = target || "个人 MR";
+    for (const { kind, path: target } of gitQueries(t)) {
+      this.counts.scope = scopes[0][kind] + (target ? " · " + target : "");
       this.ctx.progress({ ...this.counts });
       const path =
-        (t.scope < 2
+        (kind < 2
           ? ""
-          : (t.scope === 2 ? "/projects/" : "/groups/") +
+          : (kind === 2 ? "/projects/" : "/groups/") +
             encodeURIComponent(target)) + "/merge_requests";
+      // 同一请求跨页重复说明分页不完整，不同范围命中同一 MR 则只合并一次。
       const seen = new Set<string>();
       for (let page = 1; ; page++) {
         const query: Record<string, string> = {
@@ -346,8 +345,8 @@ export class Reader {
           order_by: "created_at",
           sort: "asc",
         };
-        if (t.scope === 0) query.reviewer_id = who;
-        if (t.scope === 1) query.assignee_id = who;
+        if (kind === 0) query.reviewer_id = who;
+        if (kind === 1) query.assignee_id = who;
         const { data, h } = await this.read(path, query);
         const reportedPage = h.get("x-page");
         if (reportedPage && Number(reportedPage) !== page)
@@ -389,6 +388,7 @@ export class Reader {
             to: row.target_branch,
             sha: row.sha || undefined,
             draft: isDraft,
+            reviewRequested: kind === 0 || results.get(key)?.reviewRequested,
             url,
           });
         }

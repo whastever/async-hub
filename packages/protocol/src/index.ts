@@ -117,13 +117,79 @@ export type Connection = Binding &
   Pick<Authentication, "user" | "uid" | "tested"> & {
     active: boolean;
   };
-export const draft = z
-  .object({
+const scopeId = z.number().int().min(0).max(3);
+const target = z.string().trim().max(1200, "查询目标不能超过 1200 个字符");
+// 单选沿用旧任务和备份的数字编号，多选时每项独立保存目标，避免混用项目和群组路径。
+const queryFields = z.object({
+  s: source,
+  scope: z.union([
+    scopeId,
+    z
+      .array(z.object({ kind: scopeId, target }))
+      .min(1, "请至少选择一个关注范围")
+      .max(4),
+  ]),
+  target,
+});
+type QueryFields = z.infer<typeof queryFields>;
+/** 按向导顺序展开新旧配置，勾选顺序不影响摘要和执行。 */
+export function selectedScopes(d: QueryFields) {
+  return Array.isArray(d.scope)
+    ? d.scope.toSorted((a, b) => a.kind - b.kind)
+    : [{ kind: d.scope, target: d.target }];
+}
+/** 同一类目标只查询一次，项目和群组即使同名也各自读取。 */
+export function gitQueries(d: QueryFields) {
+  return selectedScopes(d).flatMap(({ kind, target }) => {
+    const paths = kind < 2 ? [""] : target.split(/[,，]/).map((v) => v.trim());
+    return [...new Set(paths)].sort().map((path) => ({ kind, path }));
+  });
+}
+/** 试查确认、任务详情和历史记录使用同一份范围说明。 */
+export function scopeSummary(d: QueryFields) {
+  return selectedScopes(d)
+    .map(
+      ({ kind, target }) => scopes[d.s][kind] + (target ? " · " + target : ""),
+    )
+    .join("、");
+}
+/** 向导、试查、保存和备份导入共用同一组目标校验。 */
+export const queryRange = queryFields.superRefine((d, c) => {
+  /** 给用户指出需要补充或修正的范围。 */
+  function fail(message: string) {
+    c.addIssue({ code: "custom", message });
+  }
+  if (d.s) {
+    if (d.scope !== 0 && d.scope !== 1) fail("请选择禅道查询范围");
+    if (d.scope === 1 && !/^[1-9]\d*$/.test(d.target))
+      fail("请填写有效需求编号");
+    return;
+  }
+  const list = selectedScopes(d);
+  if (Array.isArray(d.scope) && d.target) fail("请分别填写项目和群组目标");
+  if (new Set(list.map((x) => x.kind)).size !== list.length)
+    fail("关注范围不能重复");
+  for (const { kind, target } of list) {
+    if (kind < 2) {
+      if (Array.isArray(d.scope) && target) fail("个人范围无需填写查询目标");
+      continue;
+    }
+    if (
+      target.split(/[,，]/).some(
+        (path) =>
+          !path
+            .trim()
+            .split("/")
+            .every((v) => /^[\p{L}\d_-][\p{L}\d_.-]*$/u.test(v)),
+      )
+    )
+      fail(`请填写有效的${scopes[0][kind]}路径或 ID，多个用逗号分隔`);
+  }
+});
+export const draft = queryRange
+  .safeExtend({
     name,
-    s: source,
     conn: z.union([id, z.literal("")]),
-    scope: z.number().int().min(0).max(3),
-    target: z.string().trim().max(1200),
     days: z.array(z.number().int().min(0).max(6)).max(7),
     slots: z
       .array(z.tuple([stamp, stamp]))
@@ -143,21 +209,6 @@ export const draft = z
     function fail(message: string) {
       c.addIssue({ code: "custom", message });
     }
-    if (!scopes[d.s][d.scope]) fail("请选择查询范围");
-    if (
-      !d.s &&
-      d.scope >= 2 &&
-      d.target.split(/[,，]/).some(
-        (path) =>
-          !path
-            .trim()
-            .split("/")
-            .every((v) => /^[\p{L}\d_-][\p{L}\d_.-]*$/u.test(v)),
-      )
-    )
-      fail("请填写项目或群组路径，多个范围用逗号分隔");
-    if (d.s && d.scope === 1 && !/^[1-9]\d*$/.test(d.target))
-      fail("请填写有效需求编号");
     if ((d.freq === 0 || d.freq === 2) && !d.days.length)
       fail("请至少选择一天");
     if (
@@ -214,6 +265,8 @@ export type Entry = {
   status: string;
   sha?: string;
   draft?: boolean;
+  // 同一 MR 也可能命中项目或群组，保留审核来源才能准确标记新增审核。
+  reviewRequested?: boolean;
   from?: string;
   to?: string;
   priority?: string;
@@ -585,8 +638,7 @@ export function rangeKey(d: Draft) {
   return JSON.stringify([
     d.s,
     d.conn,
-    d.scope,
-    d.target,
+    d.s ? [d.scope, d.target] : gitQueries(d),
     d.s ? d.status : "",
     d.s ? d.priority : "",
   ]);

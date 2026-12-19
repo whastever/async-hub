@@ -1293,6 +1293,14 @@ dialog.wide {
   width: 16px;
   accent-color: var(--accent);
 }
+.mr-scopes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+.mr-scopes .radio {
+  margin: 0;
+}
 .field .select,
 .field .seg {
   width: 100%;

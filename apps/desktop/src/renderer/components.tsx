@@ -16,6 +16,9 @@ import {
   jenkins,
   week,
   scopes,
+  selectedScopes,
+  scopeSummary,
+  queryRange,
   providers as sources,
   defaults as def,
   draft as rule,
@@ -735,19 +738,34 @@ function Wizard({
     setError("");
   }
   const d = draft,
+    selected = selectedScopes(d),
     cs = conns.filter((c) => c.s === d.s && c.active),
     connection = cs.find((c) => c.id === d.conn);
   const names = ["选择模板", "查询范围", "执行计划", "试查确认"];
+  /** 只保存勾选项，剩一项时还原为单选任务格式。 */
+  function updateScopes(list: typeof selected) {
+    patch(
+      list.length === 1
+        ? { scope: list[0].kind, target: list[0].target }
+        : { scope: list, target: "" },
+    );
+  }
+  /** GitLab 可叠加范围，禅道切换时只保留新选项。 */
+  function toggleScope(kind: number, checked: boolean) {
+    const item = { kind, target: "" };
+    if (d.s) return updateScopes([item]);
+    updateScopes(
+      checked ? [...selected, item] : selected.filter((x) => x.kind !== kind),
+    );
+  }
   // 检查前置条件、有效范围以及时段重叠。
   async function proceed() {
     if (step === 0 && (!d.name.trim() || !connection))
       return setError("请填写任务名称并选择可用的服务");
-    if (
-      step === 1 &&
-      ((d.s && d.scope === 1) || (!d.s && d.scope >= 2)) &&
-      !d.target.trim()
-    )
-      return setError("请填写查询目标");
+    if (step === 1) {
+      const valid = queryRange.safeParse(d);
+      if (!valid.success) return setError(valid.error.issues[0].message);
+    }
     if (step === 2) {
       if ((d.freq === 0 || d.freq === 2) && !d.days.length)
         return setError("请至少选择一天");
@@ -787,7 +805,6 @@ function Wizard({
     setError("");
     setStep(step + 1);
   }
-  const summary = scopes[d.s][d.scope] + (d.target ? " · " + d.target : "");
   /** 试查不写快照，不触发业务通知。 */
   async function preview() {
     busy(true);
@@ -852,6 +869,7 @@ function Wizard({
                   key={l}
                   aria-pressed={s === d.s}
                   onClick={() =>
+                    s !== d.s &&
                     patch({
                       s: s as 0 | 1,
                       scope: 0,
@@ -926,30 +944,54 @@ function Wizard({
       )}
       {step === 1 && (
         <>
-          <Field title="关注范围">
-            {scopes[d.s].map((s, i) => (
-              <label className="radio" key={s}>
-                <input
-                  type="radio"
-                  name="scope"
-                  checked={d.scope === i}
-                  onChange={() => patch({ scope: i, target: "" })}
-                />
-                {s}
-              </label>
-            ))}
-          </Field>
-          {((d.s === 1 && d.scope === 1) || (d.s === 0 && d.scope >= 2)) && (
-            <Field
-              title={d.s ? "需求编号" : "完整路径或 ID，多个范围用逗号分隔"}
+          <Field title={d.s ? "关注范围" : "关注范围（可多选）"}>
+            <div
+              className={d.s ? undefined : "mr-scopes"}
+              role={d.s ? "radiogroup" : "group"}
+              aria-label="关注范围"
             >
-              <input
-                placeholder={d.s ? "例如 42" : "例如 frontend/web"}
-                value={d.target}
-                onChange={(e) => patch({ target: e.target.value })}
-              />
-            </Field>
-          )}
+              {scopes[d.s].map((name, kind) => (
+                <label className="radio" key={name}>
+                  <input
+                    type={d.s ? "radio" : "checkbox"}
+                    name="scope"
+                    checked={selected.some((item) => item.kind === kind)}
+                    onChange={(e) => toggleScope(kind, e.target.checked)}
+                  />
+                  {name}
+                </label>
+              ))}
+            </div>
+          </Field>
+          {selected
+            .filter(({ kind }) => kind >= (d.s ? 1 : 2))
+            .map(({ kind, target }) => {
+              const title = d.s ? "需求编号" : scopes[0][kind] + "路径或 ID";
+              return (
+                <Field key={kind} title={title}>
+                  <input
+                    aria-label={title}
+                    placeholder={
+                      d.s
+                        ? "例如 42"
+                        : kind === 2
+                          ? "多个用逗号分隔，如 frontend/web, 128"
+                          : "多个用逗号分隔，如 frontend, 36"
+                    }
+                    value={target}
+                    onChange={(e) =>
+                      updateScopes(
+                        selected.map((item) =>
+                          item.kind === kind
+                            ? { kind, target: e.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                  />
+                </Field>
+              );
+            })}
           {d.s === 1 ? (
             <div className="templates">
               {[
@@ -975,7 +1017,8 @@ function Wizard({
           ) : (
             <div className="note">
               <Info size={16} />
-              仅检查开放的 MR。草稿转为正式后再提醒。
+              仅检查开放的
+              MR，命中任一范围即可。重复项只计一次，草稿转正式后提醒。
             </div>
           )}
         </>
@@ -1104,7 +1147,7 @@ function Wizard({
           <KV
             data={[
               ["服务", connection?.name],
-              ["关注范围", summary],
+              ["关注范围", scopeSummary(d)],
               ...(d.s ? [["筛选", d.status + " · " + d.priority]] : []),
               ["执行规则", period(d)],
               ["下次执行", nextLabel(d)],

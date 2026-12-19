@@ -25,7 +25,7 @@ import {
   Problem,
   rangeKey,
   request,
-  scopes,
+  scopeSummary,
   type Backup,
   type ImportPlan,
   type Change,
@@ -85,7 +85,7 @@ export function compare(
       reasons.push(
         x.s
           ? "新进入列表"
-          : run.scope === "指定我审核"
+          : x.reviewRequested || run.scope === "指定我审核"
             ? "新增审核"
             : "新增关注",
       );
@@ -294,7 +294,7 @@ export class Engine {
       task: id,
       name: t.name,
       s: t.s,
-      scope: scopes[t.s][t.scope] + (t.target ? " · " + t.target : ""),
+      scope: scopeSummary(t),
       range: t.range,
       version: t.version,
       time: this.now(),
