@@ -569,7 +569,7 @@ export class Engine {
     const a = {
       ...identity,
       ...(current?.inbox ? { inbox: current.inbox } : {}),
-      ...(current?.relay ? { relay: current.relay } : {}),
+      ...(current?.relays ? { relays: current.relays } : {}),
       name: prior.name,
       id,
       tested,
@@ -708,7 +708,7 @@ export class Engine {
       connections.size === 0 &&
       this.db.auths().length === 0 &&
       this.db.dwsAuths().length === 0 &&
-      !this.db.telegram();
+      !this.db.telegramBots().length;
     const plan: ImportPlan = {
       names: [],
       skip: 0,
@@ -797,29 +797,31 @@ export class Engine {
         return {
           ...this.db.snapshot(),
           ...this.inbox.snapshot(),
-          telegram: this.telegram.snapshot(),
+          telegramBots: this.telegram.snapshot(),
         };
       case "telegramPrepare":
       case "telegramBind":
+      case "telegramRename":
       case "telegramTest":
       case "telegramRemove":
       case "telegramRoute":
         return this.telegram.handle(m);
       case "dwsOptions": {
         const auth = { ...this.db.dwsAuth(m.id), inbox: m.data };
-        if (auth.relay) {
-          const direct = auth.relay.direct && m.data.direct,
-            mention = auth.relay.mention && m.data.mention;
-          if (direct !== auth.relay.direct || mention !== auth.relay.mention) {
-            auth.relay = {
-              ...auth.relay,
-              direct,
-              mention,
-              reply: auth.relay.reply && (direct || mention),
-            };
-            this.telegram.invalidate(auth.id);
-          }
-        }
+        // 关闭来源同时收回所有对应的转发权限，重新监听时不能自动恢复外发。
+        auth.relays = auth.relays?.map((route) => {
+          const direct = route.direct && m.data.direct,
+            mention = route.mention && m.data.mention;
+          if (direct === route.direct && mention === route.mention)
+            return route;
+          this.telegram.invalidate(auth.id, route.bot);
+          return {
+            ...route,
+            direct,
+            mention,
+            reply: route.reply && (direct || mention),
+          };
+        });
         this.db.putDwsAuth(auth);
         this.inbox.configure(auth);
         this.host.refresh();

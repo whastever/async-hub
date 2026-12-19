@@ -95,6 +95,7 @@ const initial: Snapshot = {
   builds: [],
   buildPresets: [],
   buildFavorites: [],
+  telegramBots: [],
   dwsAuths: [],
   dwsMessages: [],
   dwsStatus: {},
@@ -449,10 +450,11 @@ function App() {
     back();
     if (!wizard) say("服务已保存");
   }
-  /** 保存独立服务或更新令牌后刷新服务列表。 */
-  async function authSaved() {
+  /** 新机器人保存后定位到对应的服务行，便于核对目标和设置独立权限。 */
+  async function authSaved(botId?: string) {
     await sync();
     go(3);
+    setRowFocus(botId);
     say("服务已保存");
   }
   /** 是否已有可用的连接。 */
@@ -643,13 +645,13 @@ function App() {
   // 按展示顺序合并服务索引，保证最近执行跳转到目标所在页。
   const unboundConnections = conns.filter((c) => !c.active);
   const botOffset = unboundConnections.length;
-  const dwsOffset = botOffset + Number(!!state.telegram);
+  const dwsOffset = botOffset + state.telegramBots.length;
   const authOffset = dwsOffset + dwsAuths.length;
   const serviceTarget =
     page === 3 && rowFocus
       ? [
           ...unboundConnections,
-          ...(state.telegram ? [state.telegram] : []),
+          ...state.telegramBots,
           ...dwsAuths,
           ...auths,
         ].findIndex((a) => a.id === rowFocus)
@@ -1195,7 +1197,7 @@ function App() {
               {(conns.length > 0 ||
                 auths.length > 0 ||
                 dwsAuths.length > 0 ||
-                state.telegram) && (
+                state.telegramBots.length > 0) && (
                 <div className="panel service-list">
                   <div
                     className="service-grid service-columns"
@@ -1245,15 +1247,14 @@ function App() {
                       </div>
                     </ServiceRow>
                   ))}
-                  {state.telegram &&
-                    botOffset >= services.start &&
-                    botOffset < services.end && (
-                      <TelegramCard
-                        bot={state.telegram}
-                        accounts={dwsAuths}
-                        sync={sync}
-                      />
-                    )}
+                  {services.slice(state.telegramBots, botOffset).map((bot) => (
+                    <TelegramCard
+                      key={bot.id}
+                      bot={bot}
+                      accounts={dwsAuths}
+                      sync={sync}
+                    />
+                  ))}
                   {services.slice(dwsAuths, dwsOffset).map((a) => (
                     <DwsCard
                       key={a.id}
@@ -1412,7 +1413,7 @@ function App() {
               {!conns.length &&
                 !auths.length &&
                 !dwsAuths.length &&
-                !state.telegram && (
+                !state.telegramBots.length && (
                   <Empty title="添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务" />
                 )}
             </>
@@ -1470,7 +1471,7 @@ function App() {
           edit={auth}
           references={conns.filter((c) => c.authId === auth?.id).length}
           close={back}
-          done={authSaved}
+          done={() => authSaved()}
           onStandaloneSaved={auth || wizard ? undefined : authSaved}
         />
       )}

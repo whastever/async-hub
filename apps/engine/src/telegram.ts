@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   Problem,
   type DwsMessage,
+  type RelayOptions,
   type Request,
   type TelegramState,
 } from "../../../packages/protocol/src";
@@ -38,28 +39,22 @@ function failure(e: unknown) {
     : "Telegram 响应异常，请检查网络或重新绑定";
 }
 
-/** 单个专属 Bot 只接受绑定私聊的操作，引用和待确认正文仅在当前进程有效。 */
+type Challenge = {
+  hash: string;
+  code: string;
+  expires: number;
+  offset: number;
+};
+
+/** 按本机绑定编号分派操作，远端机器人编号供界面核对和防止重复配对。 */
 export class Telegram {
-  private state?: TelegramState;
-  private session?: Session;
-  private challenge?: {
-    hash: string;
-    code: string;
-    expires: number;
-    offset: number;
-  };
-  private busy = false;
+  private bots = new Map<string, TelegramBot>();
+  private challenges = new Map<string, Challenge>();
+  // 同一机器人只允许一次配对请求，避免两个短查抢走彼此的更新。
+  private pairing = new Set<string>();
   private lifetime = new AbortController();
-  private sources = new Map<string, AbortController>();
-  // 补查可能在授权之后找回授权之前的消息，不能借用新权限转发旧正文。
-  private enabledAt = new Map<string, Record<"direct" | "mention", number>>();
-  private routes = new Map<number, Route>();
-  private drafts = new Map<number, Draft>();
-  // 同一私聊按到达顺序转发，短暂突发时限制排队占用。
-  private tail = Promise.resolve();
-  // 批量已读单独顺序更新，不阻塞新消息转发。
-  private statusTail = Promise.resolve();
-  private queued = 0;
+  private restoring?: Promise<void[]>;
+
   /** 外部依赖均由引擎注入，不能从渲染页面指定地址或 DWS 命令。 */
   constructor(
     private db: Store,
@@ -70,57 +65,86 @@ export class Telegram {
     private now: () => number,
     private fetcher: BotFetch,
   ) {}
-  /** 返回显式白名单状态，不含令牌、口令、会话映射和密文。 */
+  /** 对外只返回各绑定的展示状态，不包含令牌、口令和映射。 */
   snapshot() {
-    return this.state && { ...this.state };
-  }
-  /** 仅在可见状态变化时刷新，空轮询不触发界面重绘。 */
-  private update(patch: Partial<TelegramState>) {
-    if (!this.state || this.lifetime.signal.aborted) return;
-    if (
-      Object.entries(patch).every(
-        ([key, value]) => this.state![key as keyof TelegramState] === value,
-      )
-    )
-      return;
-    this.state = { ...this.state, ...patch };
-    this.host.refresh();
+    return Array.from(this.bots.values(), (bot) => bot.snapshot());
   }
   /** 使用主进程凭据服务隔离 Telegram 绑定与已有 REST 认证。 */
   private async vault(action: "seal" | "unlock", id: string, value: string) {
     if (!this.host.telegramVault) throw new Problem("系统凭据服务不可用");
     return this.host.telegramVault(action, id, value);
   }
-  /** 恢复时重新验证身份，解绑或退出时忽略在途解密结果。 */
-  async start() {
-    const saved = this.db.telegram();
-    if (!saved) return;
-    this.state = { id: saved.id, status: "连接中" };
-    try {
-      const data = binding.parse(
-        JSON.parse(await this.vault("unlock", saved.id, saved.cipher)),
-      );
-      if (this.state?.id === saved.id && !this.lifetime.signal.aborted)
-        this.connect(saved.id, data, 0);
-    } catch {
-      if (this.state?.id === saved.id)
-        this.update({
-          status: "已停止",
-          error: "无法解密 Telegram 绑定，请移除后重新绑定",
-        });
-    }
+  /** 每个绑定独占轮询、转发队列、消息号映射及确认草稿。 */
+  private create(id: string, name?: string) {
+    const bot = new TelegramBot(
+      id,
+      name,
+      this.host,
+      this.dws,
+      this.read,
+      this.find,
+      this.now,
+      this.fetcher,
+    );
+    this.bots.set(id, bot);
+    return bot;
   }
-  /** 配对、解绑与转发授权只由本机应用发起。 */
+  /** 各绑定独立解密，先保留展示顺序，移除后忽略迟到的解密结果。 */
+  start() {
+    this.restoring = Promise.all(
+      this.db.telegramBots().map(async ({ id, cipher, name }) => {
+        const bot = this.create(id, name ?? undefined);
+        try {
+          const data = binding.parse(
+            JSON.parse(await this.vault("unlock", id, cipher)),
+          );
+          if (this.bots.get(id) !== bot) return;
+          if (String(data.bot.id) !== data.token.split(":")[0])
+            throw new Problem("机器人身份不匹配");
+          if (this.bound(String(data.bot.id))) {
+            bot.unavailable("机器人已由其他绑定接收，请移除重复绑定");
+            return;
+          }
+          bot.connect(data, 0);
+        } catch {
+          if (this.bots.get(id) === bot)
+            bot.unavailable("无法解密 Telegram 绑定，请移除后重新绑定");
+        }
+      }),
+    );
+  }
+  /** 同一机器人即使更换了令牌，也不能创建第二个接收端。 */
+  private bound(identity: string) {
+    return Array.from(this.bots.values()).some(
+      (bot) => bot.identity === identity,
+    );
+  }
+  /** 拒绝已经移除的绑定，不能把旧界面的操作转到其他机器人。 */
+  private get(id: string) {
+    const bot = this.bots.get(id);
+    if (!bot) throw new Problem("请先绑定 Telegram，原绑定可能已移除");
+    return bot;
+  }
+  /** 管理操作按绑定编号定位，转发授权只修改指定来源与接收端。 */
   async handle(cmd: Command) {
+    if (cmd.op === "telegramRename") {
+      const bot = this.get(cmd.id);
+      this.db.renameTelegram(cmd.id, cmd.name);
+      bot.rename(cmd.name ?? undefined);
+      return;
+    }
     if (cmd.op === "telegramRemove") {
+      const bot = this.get(cmd.id);
       this.db.removeTelegram(cmd.id);
-      this.stop();
+      this.bots.delete(cmd.id);
+      bot.close();
       this.host.refresh();
       return;
     }
+    if (cmd.op === "telegramTest") return this.get(cmd.id).test();
     if (cmd.op === "telegramRoute") {
-      if (!this.session || this.state?.id !== cmd.data.bot)
-        throw new Problem("请先绑定 Telegram");
+      const bot = this.get(cmd.data.bot);
+      if (!bot.identity) throw new Problem("请先绑定 Telegram");
       const auth = this.db.dwsAuth(cmd.id);
       const { direct, mention, reply } = cmd.data;
       if (
@@ -129,45 +153,47 @@ export class Telegram {
         (reply && !direct && !mention)
       )
         throw new Problem("请先开启对应的钉钉接收与转发");
-      this.db.putDwsAuth({ ...auth, relay: cmd.data });
-      const prior = this.enabledAt.get(auth.id);
-      this.enabledAt.set(auth.id, {
-        direct: auth.relay?.direct ? (prior?.direct ?? 0) : this.now(),
-        mention: auth.relay?.mention ? (prior?.mention ?? 0) : this.now(),
-      });
-      this.invalidate(cmd.id);
+      const relays = auth.relays ?? [];
+      const previous = relays.find((r) => r.bot === cmd.data.bot);
+      auth.relays = [...relays.filter((r) => r.bot !== cmd.data.bot), cmd.data];
+      this.db.putDwsAuth(auth);
+      bot.authorize(auth.id, previous);
       this.host.refresh();
       return;
     }
-    if (cmd.op === "telegramTest") {
-      const s = this.session;
-      if (!s || this.state?.id !== cmd.id)
-        throw new Problem("请先绑定 Telegram");
-      await s.api.send(
-        s.owner,
-        "Async Hub · 测试消息已到达。请引用钉钉转发消息进行回复。",
-      );
-      if (this.session === s) this.update({ deliveryError: undefined });
-      return;
-    }
-    if (this.state || this.busy)
-      throw new Problem("仅支持一个专属机器人，请先完成或移除当前绑定");
-    this.busy = true;
+    return this.pair(cmd);
+  }
+  /** 口令限同一机器人和同一令牌使用，校验完已有绑定后才可短查更新。 */
+  private async pair(
+    cmd: Extract<Command, { op: "telegramPrepare" | "telegramBind" }>,
+  ) {
+    const identity = cmd.token.split(":")[0];
+    if (this.pairing.has(identity))
+      throw new Problem("正在配对此机器人，请稍后重试");
+    this.pairing.add(identity);
     try {
+      await this.restoring;
+      this.lifetime.signal.throwIfAborted();
+      if (this.bound(identity))
+        throw new Problem(
+          "此机器人已绑定。如需更换令牌或接收账号，请先移除该机器人",
+        );
+      for (const [key, c] of this.challenges)
+        if (c.expires <= this.now()) this.challenges.delete(key);
       const api = new BotApi(cmd.token, this.fetcher, this.lifetime.signal);
       if (cmd.op === "telegramPrepare") {
-        this.challenge = undefined;
+        this.challenges.delete(identity);
         const bot = await api.verify();
         const code = randomBytes(8).toString("hex");
-        this.challenge = {
+        this.challenges.set(identity, {
           hash: fingerprint(cmd.token),
           code,
           expires: this.now() + 600000,
           offset: 0,
-        };
+        });
         return { username: bot.username, code };
       }
-      const c = this.challenge;
+      const c = this.challenges.get(identity);
       if (
         !c ||
         c.code !== cmd.code ||
@@ -187,20 +213,126 @@ export class Telegram {
       const id = randomUUID();
       const cipher = await this.vault("seal", id, JSON.stringify(data));
       this.lifetime.signal.throwIfAborted();
-      this.db.putTelegram(id, cipher);
-      this.challenge = undefined;
-      this.connect(id, data, match.update_id + 1);
+      this.db.tx(() => {
+        this.db.putTelegram(id, cipher);
+        if (cmd.name) this.db.renameTelegram(id, cmd.name);
+      });
+      this.challenges.delete(identity);
+      this.create(id, cmd.name).connect(data, match.update_id + 1);
+      return { id };
     } finally {
-      this.busy = false;
+      this.pairing.delete(identity);
     }
   }
+  /** 只分发到该账号明确允许的目标，每次接收只读取一次账号设置。 */
+  forward(item: DwsMessage, target?: ReplyTarget) {
+    if (!this.bots.size) return;
+    const auth = this.db.dwsAuth(item.authId);
+    if (!auth.inbox?.[item.kind]) return;
+    for (const route of auth.relays ?? []) {
+      if (route[item.kind])
+        this.bots
+          .get(route.bot)
+          ?.forward(item, auth.name, route.reply ? target : undefined);
+    }
+  }
+  /** 同一条 Hub 消息在多个私聊出现时，各自更新原卡片。 */
+  markRead(localId: string) {
+    for (const bot of this.bots.values()) bot.markRead(localId);
+  }
+  /** 删除来源时撤销所有引用，单独调整权限时只撤销受影响的绑定。 */
+  invalidate(auth: string, bot?: string) {
+    if (bot) this.bots.get(bot)?.invalidate(auth);
+    else for (const receiver of this.bots.values()) receiver.invalidate(auth);
+  }
+  /** 退出时中止所有配对和接收会话。 */
+  close() {
+    this.lifetime.abort();
+    this.challenges.clear();
+    for (const bot of this.bots.values()) bot.close();
+    this.bots.clear();
+  }
+}
+
+/** 每个机器人仅接受自己绑定的私聊，消息号与确认编号不跨机器人查找。 */
+class TelegramBot {
+  private state: TelegramState;
+  private session?: Session;
+  identity?: string;
+  private sources = new Map<string, AbortController>();
+  // 补查可能在授权之后找回授权之前的消息，不能借用新权限转发旧正文。
+  private enabledAt = new Map<string, Record<"direct" | "mention", number>>();
+  private routes = new Map<number, Route>();
+  private drafts = new Map<number, Draft>();
+  // 同一私聊按到达顺序转发，短暂突发时限制排队占用。
+  private tail = Promise.resolve();
+  // 批量已读单独顺序更新，不阻塞新消息转发。
+  private statusTail = Promise.resolve();
+  private queued = 0;
+  /** 恢复凭据期间只展示本机绑定状态。 */
+  constructor(
+    id: string,
+    name: string | undefined,
+    private host: Host,
+    private dws: Dws,
+    private read: (id: string) => void,
+    private find: (id: string) => DwsMessage | undefined,
+    private now: () => number,
+    private fetcher: BotFetch,
+  ) {
+    this.state = { id, name, status: "连接中" };
+  }
+  /** 仅复制界面所需的白名单字段。 */
+  snapshot() {
+    return { ...this.state };
+  }
+  /** 仅刷新本机名称，保留长轮询和待确认的引用回复。 */
+  rename(name?: string) {
+    this.update({ name });
+  }
+  /** 单个绑定解密失败不停止其他接收端。 */
+  unavailable(error: string) {
+    this.update({ status: "已停止", error });
+  }
+  /** 仅在可见状态变化时刷新，空轮询不触发界面重绘。 */
+  private update(patch: Partial<TelegramState>) {
+    if (
+      Object.entries(patch).every(
+        ([key, value]) => this.state[key as keyof TelegramState] === value,
+      )
+    )
+      return;
+    this.state = { ...this.state, ...patch };
+    this.host.refresh();
+  }
+  /** 仅发送至当前绑定的接收私聊。 */
+  async test() {
+    const s = this.session;
+    if (!s) throw new Problem("请先绑定 Telegram");
+    await s.api.send(
+      s.owner,
+      "Async Hub · 测试消息已到达。请引用钉钉转发消息进行回复。",
+    );
+    if (this.session === s) this.update({ deliveryError: undefined });
+  }
+  /** 按此绑定的原授权计算起点，补查不得借用其他机器人的授权时间。 */
+  authorize(auth: string, previous?: RelayOptions) {
+    const prior = this.enabledAt.get(auth);
+    this.enabledAt.set(auth, {
+      direct: previous?.direct ? (prior?.direct ?? 0) : this.now(),
+      mention: previous?.mention ? (prior?.mention ?? 0) : this.now(),
+    });
+    this.invalidate(auth);
+  }
   /** 一个实例只持有一次长轮询，显式移除时中断其所有请求。 */
-  private connect(id: string, data: Binding, offset: number) {
+  connect(data: Binding, offset: number) {
     const controller = new AbortController();
     const api = new BotApi(data.token, this.fetcher, controller.signal);
     const session = { api, owner: data.owner, controller };
+    this.identity = String(data.bot.id);
     this.state = {
-      id,
+      ...this.state,
+      botId: data.bot.id,
       status: "连接中",
       username: data.bot.username,
       owner: data.owner,
@@ -251,16 +383,9 @@ export class Telegram {
     }
   }
   /** 只保留本轮的最近 100 条对应关系，确认草稿另有五分钟有效期。 */
-  forward(item: DwsMessage, target?: ReplyTarget) {
+  forward(item: DwsMessage, name: string, target?: ReplyTarget) {
     const s = this.session;
-    if (!s || !this.state) return;
-    const auth = this.db.dwsAuth(item.authId);
-    if (
-      !auth.relay?.[item.kind] ||
-      item.time < (this.enabledAt.get(auth.id)?.[item.kind] ?? 0) ||
-      auth.relay.bot !== this.state.id ||
-      !auth.inbox?.[item.kind]
-    )
+    if (!s || item.time < (this.enabledAt.get(item.authId)?.[item.kind] ?? 0))
       return;
     if (this.state.status !== "在线") {
       this.update({ deliveryError: "连接中断期间有消息未转发，请在钉钉查看" });
@@ -270,17 +395,16 @@ export class Telegram {
       this.update({ deliveryError: "转发队列已满，部分消息请在钉钉查看" });
       return;
     }
-    let source = this.sources.get(auth.id);
+    let source = this.sources.get(item.authId);
     if (!source) {
       source = new AbortController();
-      this.sources.set(auth.id, source);
+      this.sources.set(item.authId, source);
     }
     const signal = AbortSignal.any([s.controller.signal, source.signal]);
-    const label =
-      "钉钉 · " + auth.name + " · " + item.source + " · " + item.sender;
+    const label = "钉钉 · " + name + " · " + item.source + " · " + item.sender;
     const route = {
       item,
-      target: auth.relay.reply ? target : undefined,
+      target,
       label,
       signal,
     };
@@ -340,7 +464,10 @@ export class Telegram {
     if (m?.from.id === owner) {
       const route = this.routes.get(m.reply_to_message?.message_id ?? 0);
       if (!route?.target || route.signal.aborted || !this.find(route.item.id)) {
-        await api.send(owner, "请引用当前运行期间允许回复的钉钉转发消息。");
+        await api.send(
+          owner,
+          "请引用当前运行期间允许回复的钉钉转发消息。",
+        );
         return;
       }
       const text = m.text.trim();
@@ -440,16 +567,10 @@ export class Telegram {
     for (const [key, d] of this.drafts)
       if (d.route.item.authId === id) this.drafts.delete(key);
   }
-  /** 解绑或退出释放内存中的消息及令牌引用。 */
-  private stop() {
+  /** 解绑或退出只中止当前绑定的会话及在途操作。 */
+  close() {
     this.session?.controller.abort();
     this.session = undefined;
-    this.state = undefined;
     for (const id of this.sources.keys()) this.invalidate(id);
-  }
-  /** 引擎关闭同时终止配对检查。 */
-  close() {
-    this.lifetime.abort();
-    this.stop();
   }
 }

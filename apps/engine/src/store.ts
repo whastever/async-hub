@@ -6,6 +6,7 @@ import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import {
   prefs,
   Problem,
+  relayOptions,
   type Prefs,
   type Snapshot,
   type BuildPreset,
@@ -60,7 +61,8 @@ export class Store {
       "ci_presets",
       "ci_runs",
       "ci_inputs",
-      "telegram_bot",
+      "telegram_bots",
+      "telegram_names",
       "dws_receipts",
       "ci_favorites",
     ];
@@ -70,8 +72,13 @@ export class Store {
         .all()
         .map((row) => row.name),
     );
+    // 旧版仅有一个槽。读到实际绑定时才迁移，保留空表供同机旧版识别。
+    const legacyBot =
+      existingTables.has("telegram_bot") &&
+      this.db.prepare("SELECT 1 FROM telegram_bot WHERE slot=1").get();
     if (
       version < 3 ||
+      legacyBot ||
       requiredTables.some((name) => !existingTables.has(name))
     ) {
       if (prior)
@@ -82,7 +89,8 @@ export class Store {
  CREATE TABLE IF NOT EXISTS dws_receipts(auth TEXT NOT NULL REFERENCES dws_auths(id) ON DELETE CASCADE, digest TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(auth,digest));
  CREATE UNIQUE INDEX IF NOT EXISTS dws_identity ON dws_auths(json_extract(data,'$.profile'));
  CREATE TABLE IF NOT EXISTS auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS telegram_bot(slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, cipher TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS telegram_bots(id TEXT PRIMARY KEY NOT NULL, cipher TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS telegram_names(bot TEXT PRIMARY KEY NOT NULL REFERENCES telegram_bots(id) ON DELETE CASCADE, name TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS ci_presets(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS ci_favorites(data TEXT PRIMARY KEY NOT NULL);
  CREATE TABLE IF NOT EXISTS ci_runs(id TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -97,6 +105,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS change_order ON changes(json_extract(data,'$.time') DESC);
  `);
+        if (legacyBot) this.migrateTelegram();
         if (version < 2) {
           // 不按地址或账号合并，多个同名身份可能持有权限不同的令牌。
           for (const old of this.rows<LegacyConnection>(
@@ -173,22 +182,55 @@ export class Store {
       throw e;
     }
   }
-  /** 单机只绑定一个机器人，令牌、身份及私聊目标一起加密。 */
-  telegram() {
-    return this.db
+  /** 在升级事务中原样搬迁密文。原绑定编号参与解密，授权也只能归属这一个编号。 */
+  private migrateTelegram() {
+    const saved = this.db
       .prepare("SELECT id,cipher FROM telegram_bot WHERE slot=1")
-      .get() as { id: string; cipher: string } | undefined;
+      .get() as { id: string; cipher: string };
+    this.putTelegram(saved.id, saved.cipher);
+    for (const auth of this.rows<DwsAuth & { relay: unknown }>(
+      sql`SELECT data FROM dws_auths WHERE json_type(data,'$.relay') IS NOT NULL`,
+    )) {
+      const old = relayOptions.safeParse(auth.relay);
+      if (old.success && old.data.bot === saved.id)
+        auth.relays = [...(auth.relays ?? []), old.data];
+      this.putDwsAuth(auth);
+    }
+    this.write(sql`DELETE FROM telegram_bot WHERE slot=1`);
+  }
+  /** 每个绑定独立加密，令牌、机器人身份和接收私聊仅在引擎中解密。 */
+  telegramBots() {
+    return this.db
+      .prepare(
+        "SELECT b.id,b.cipher,n.name FROM telegram_bots b LEFT JOIN telegram_names n ON n.bot=b.id ORDER BY b.rowid",
+      )
+      .all() as { id: string; cipher: string; name: string | null }[];
   }
   /** 首次配对后才保存，拒绝覆盖其他绑定。 */
   putTelegram(id: string, cipher: string) {
-    this.write(sql`INSERT INTO telegram_bot VALUES(1,${id},${cipher})`);
+    this.write(sql`INSERT INTO telegram_bots VALUES(${id},${cipher})`);
   }
-  /** 解绑同时清除各个来源的外发授权。 */
+  /** 名称按本机绑定单独保存，改名不读写凭据，移除绑定时由外键清理。 */
+  renameTelegram(id: string, name: string | null) {
+    if (name === null) {
+      this.write(sql`DELETE FROM telegram_names WHERE bot=${id}`);
+      return;
+    }
+    this.write(
+      sql`INSERT INTO telegram_names(bot,name) VALUES(${id},${name}) ON CONFLICT(bot) DO UPDATE SET name=excluded.name`,
+    );
+  }
+  /** 仅撤销指向当前机器人的授权，保留同一来源对其它机器人的设置。 */
   removeTelegram(id: string) {
     this.tx(() => {
-      if (this.telegram()?.id !== id) throw new Problem("Telegram 绑定已变化");
-      this.write(sql`DELETE FROM telegram_bot WHERE slot=1`);
-      this.write(sql`UPDATE dws_auths SET data=json_remove(data,'$.relay')`);
+      this.write(sql`DELETE FROM telegram_bots WHERE id=${id}`);
+      for (const auth of this.dwsAuths()) {
+        if (!auth.relays?.some((r) => r.bot === id)) continue;
+        this.putDwsAuth({
+          ...auth,
+          relays: auth.relays.filter((r) => r.bot !== id),
+        });
+      }
     });
   }
   /** 加载全局偏好，首次启动不注册自启。 */
@@ -340,7 +382,7 @@ export class Store {
   putDwsAuth({
     id,
     inbox,
-    relay,
+    relays,
     name,
     profile,
     org,
@@ -355,7 +397,7 @@ export class Store {
     const data = JSON.stringify({
       id,
       inbox,
-      relay,
+      relays: relays?.length ? relays : undefined,
       name,
       profile,
       org,
@@ -501,6 +543,7 @@ export class Store {
       builds: this.builds(),
       buildPresets: this.buildPresets(),
       buildFavorites: this.buildFavorites(),
+      telegramBots: [],
       dwsMessages: [],
       dwsStatus: {},
       dwsReadFailures: [],

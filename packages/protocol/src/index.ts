@@ -348,12 +348,16 @@ export const relayOptions = z
     reply: z.boolean(),
   })
   .strict();
+export type RelayOptions = z.infer<typeof relayOptions>;
 export const botToken = z
   .string()
   .trim()
   .regex(/^[1-9]\d{4,19}:[A-Za-z0-9_-]{30,100}$/);
 export type TelegramState = {
   id: string;
+  // 本机服务名称独立于 Telegram 返回的用户名，未设置时沿用默认显示。
+  name?: string;
+  botId?: number;
   username?: string;
   owner?: number;
   status: "连接中" | "在线" | "重连中" | "已停止";
@@ -374,7 +378,7 @@ export type DwsStatus = "连接中" | "监听中" | "等待重连" | "连接失�
 /** DWS 持有令牌，应用只保存身份引用和上一次本地检查结果。 */
 export type DwsAuth = DwsAccount & {
   inbox?: DwsOptions;
-  relay?: z.infer<typeof relayOptions>;
+  relays?: RelayOptions[];
   id: string;
   name: string;
   tested: number;
@@ -416,7 +420,7 @@ export type Snapshot = {
   buildFavorites: BuildTarget[];
   builds: BuildRun[];
   recent?: RecentAction[];
-  telegram?: TelegramState;
+  telegramBots: TelegramState[];
   dwsMessages: DwsMessage[];
   dwsStatus: Record<string, DwsStatus>;
   dwsReadFailures: string[];
@@ -489,7 +493,12 @@ export const request = z.discriminatedUnion("op", [
       op: z.literal("telegramBind"),
       token: botToken,
       code: z.string().regex(/^[0-9a-f]{16}$/),
+      name: name.optional(),
     })
+    .strict(),
+  // 只有显式传入 null 才清除自定义名称，避免缺少字段时误清空。
+  z
+    .object({ op: z.literal("telegramRename"), id, name: name.nullable() })
     .strict(),
   z.object({ op: z.literal("telegramRemove"), id }).strict(),
   z.object({ op: z.literal("telegramTest"), id }).strict(),
@@ -534,6 +543,7 @@ export type Replies = BuildReplies & {
   addService: Connection;
   dwsNoticeTest: string;
   telegramPrepare: { username: string; code: string };
+  telegramBind: { id: string };
   dwsAccounts: DwsAccount[];
   bindDws: DwsAuth;
   testDws: DwsAuth;

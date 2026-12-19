@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { setImmediate as turn } from "node:timers/promises";
+import {
+  setImmediate as turn,
+} from "node:timers/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { Engine } from "../apps/engine/src/engine";
 import { Dws, directEvent, mentionEvent } from "../apps/engine/src/dws";
 import { Store } from "../apps/engine/src/store";
@@ -18,6 +21,7 @@ import {
 import { describeAction } from "../apps/desktop/src/main/recent";
 
 const token = "1234567:" + randomUUID();
+const secondToken = "7654321:" + randomUUID();
 const owner = 5441;
 const profile = "example:test";
 const auth: DwsAuth = {
@@ -56,11 +60,10 @@ function click(data: string, id: number, user = owner) {
     },
   };
 }
-/** 调度器、凭据、DWS 和 Bot API 全部隔离，避免接触实际聊天或系统钥匙串。 */
-function fixture(path = ":memory:", vault = new Map<string, string>()) {
-  const db = new Store(path);
-  let clock = Date.now(),
-    seq = 0,
+/** 每个模拟机器人独立分配消息号、更新序号，刻意让不同私聊中的编号重叠。 */
+function simulatedBot(credential: string, recipient: number, username: string) {
+  let polling: AbortSignal | undefined;
+  let seq = 0,
     webhook = "",
     bad = false;
   let pending: object[] = [];
@@ -75,17 +78,20 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
   const fetcher: BotFetch = async (url, init) => {
     assert.equal(init.redirect, "error");
     assert.equal(init.credentials, "omit");
-    assert.ok(url.startsWith("https://api.telegram.org/bot" + token + "/"));
+    assert.ok(
+      url.startsWith("https://api.telegram.org/bot" + credential + "/"),
+    );
     const body = JSON.parse(String(init.body));
     const method = url.split("/").pop();
     let result: unknown;
     if (method === "getMe")
-      result = { id: 1234567, is_bot: true, username: "test_bot" };
+      result = { id: Number(credential.split(":")[0]), is_bot: true, username };
     else if (method === "getWebhookInfo") result = { url: webhook };
     else if (method === "getUpdates") {
       if (body.timeout === 0) result = pending;
       else
         result = await new Promise<object[]>((resolve, reject) => {
+          polling = init.signal!;
           resume = resolve;
           init.signal!.addEventListener("abort", () => reject(Error("stop")), {
             once: true,
@@ -93,10 +99,10 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
         });
     } else if (method === "sendMessage") {
       if (bad) throw Error(url);
-      assert.equal(body.chat_id, owner);
+      assert.equal(body.chat_id, recipient);
       assert.equal(body.protect_content, true);
       sent.push(body);
-      result = { message_id: sent.length, chat: { id: owner } };
+      result = { message_id: sent.length, chat: { id: recipient } };
     } else if (method === "answerCallbackQuery") {
       answers.push(body.text);
       result = true;
@@ -108,6 +114,40 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
       result = true;
     } else throw Error("unknown method");
     return Response.json({ ok: true, result });
+  };
+
+  /** 在当前长轮询注入一批有序更新。 */
+  async function emit(...events: object[]) {
+    resume(events.map((e) => ({ update_id: ++seq, ...e })));
+    await turn();
+  }
+  return {
+    credential,
+    recipient,
+    fetcher,
+    emit,
+    sent,
+    edits,
+    answers,
+    marked,
+    polling: () => !!polling && !polling.aborted,
+    setWebhook: (url: string) => (webhook = url),
+    offline: () => (bad = true),
+    queue: (e: object) => (pending = [{ update_id: ++seq, ...e }]),
+  };
+}
+
+/** 调度器、凭据、DWS 和 Bot API 全部隔离，避免接触实际聊天或系统钥匙串。 */
+function fixture(path = ":memory:", vault = new Map<string, string>()) {
+  const db = new Store(path);
+  let clock = Date.now();
+  const primary = simulatedBot(token, owner, "test_bot");
+  const second = simulatedBot(secondToken, owner + 1, "other_bot");
+  const fetcher: BotFetch = (url, init) => {
+    const bot = url.startsWith("https://api.telegram.org/bot" + token + "/")
+      ? primary
+      : second;
+    return bot.fetcher(url, init);
   };
   const writes: { args: string[]; body: string }[] = [];
   const dws = new Dws(
@@ -174,11 +214,6 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
   );
   if (!db.dwsAuths().length) db.putDwsAuth(auth);
   engine.start();
-  /** 在当前长轮询注入一批有序更新。 */
-  async function emit(...events: object[]) {
-    resume(events.map((e) => ({ ...e, update_id: ++seq })));
-    await turn();
-  }
   /** 从 DWS 事件入口开始验证，保留原会话与消息标识。 */
   function forward(type = directEvent, mid = "ref") {
     stream(
@@ -198,19 +233,24 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
     return (await engine.handle({ op: "state" })) as Snapshot;
   }
   /** 只允许持有最新命令的本人私聊配对。 */
-  async function prepare() {
+  async function prepare(bot = primary) {
     return (await engine.handle({
       op: "telegramPrepare",
-      token,
+      token: bot.credential,
     })) as Replies["telegramPrepare"];
   }
   /** 配对前先模拟用户向专属私聊提交命令。 */
-  async function bind() {
-    const { code } = await prepare();
-    pending = [{ update_id: ++seq, ...message("/start " + code) }];
-    await engine.handle({ op: "telegramBind", token, code });
+  async function bind(bot = primary, name?: string) {
+    const { code } = await prepare(bot);
+    bot.queue(message("/start " + code, undefined, bot.recipient));
+    const { id } = (await engine.handle({
+      op: "telegramBind",
+      token: bot.credential,
+      code,
+      name,
+    })) as Replies["telegramBind"];
     await turn();
-    return (await state()).telegram!.id;
+    return id;
   }
   /** 显式授权单个来源。 */
   async function allow(bot: string, reply = true) {
@@ -222,21 +262,15 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
   }
   return {
     dws,
+    ...primary,
+    second,
     now: () => clock,
-    setWebhook: (url: string) => (webhook = url),
-    offline: () => (bad = true),
     advance: () => (clock += 610000),
-    queue: (e: object) => (pending = [{ update_id: ++seq, ...e }]),
     vault,
     db,
     engine,
-    sent,
-    edits,
-    answers,
-    marked,
     writes,
     forward,
-    emit,
     state,
     prepare,
     bind,
@@ -267,8 +301,306 @@ test("Telegram 拒绝 Webhook、伪造口令、群聊、过期及未验证的绑
   await assert.rejects(f.engine.handle(cmd), /尚未/);
   f.advance();
   await assert.rejects(f.engine.handle(cmd), /失效/);
-  assert.equal(f.db.telegram(), undefined);
+  assert.deepEqual(f.db.telegramBots(), []);
   assert.equal(f.sent.length, 0);
+});
+test("Telegram 不同机器人可并行配对，拒绝串用口令、重复绑定和替换令牌", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const [a, b] = await Promise.all([f.prepare(), f.prepare(f.second)]);
+  const cmd = { op: "telegramBind" as const, token, code: a.code };
+  await assert.rejects(f.engine.handle({ ...cmd, code: b.code }), /失效/);
+  f.queue(message("/start " + a.code));
+  f.second.queue(message("/start " + b.code, undefined, f.second.recipient));
+  const one = f.engine.handle(cmd);
+  await assert.rejects(f.engine.handle(cmd), /正在配对/);
+  await Promise.all([
+    one,
+    f.engine.handle({ ...cmd, token: secondToken, code: b.code }),
+  ]);
+  await turn();
+  await assert.rejects(f.prepare(), /已绑定/);
+  await assert.rejects(
+    f.engine.handle({
+      op: "telegramPrepare",
+      token: "1234567:" + randomUUID(),
+    }),
+    /已绑定/,
+  );
+  const state = await f.state();
+  assert.equal(state.telegramBots.length, 2);
+  assert.ok(f.polling() && f.second.polling());
+  const second = state.telegramBots.find(
+    (x) => x.owner === f.second.recipient,
+  )!;
+  await f.engine.handle({ op: "telegramTest", id: second.id });
+  assert.equal(f.second.sent.length, 1);
+  assert.equal(f.sent.length, 0);
+  const exposed = JSON.stringify([
+    state,
+    f.db.telegramBots(),
+    f.engine.export(),
+  ]);
+  for (const secret of [token, secondToken, a.code, b.code])
+    assert.ok(!exposed.includes(secret));
+  assert.ok(!JSON.stringify(f.engine.export()).includes(second.id));
+});
+test("Telegram 服务名称可在绑定时填写或单独修改，改名不影响账号、授权和待确认回复", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const id = await f.bind(undefined, "  工作通知  ");
+  const other = await f.bind(f.second, "项目提醒");
+  await f.allow(id);
+  const before = await f.state();
+  assert.equal(before.telegramBots[0].name, "工作通知");
+  const sealed = f.vault.get(id);
+  f.forward();
+  await turn();
+  await f.emit(message("确认前改名", 1));
+  const confirm = f.sent[1].reply_markup!.inline_keyboard[0][0].callback_data;
+  const cmd = { op: "telegramRename" as const, id, name: "  研发消息  " };
+  for (const name of ["  ", "名".repeat(65), undefined])
+    assert.equal(request.safeParse({ ...cmd, name }).success, false);
+  await f.engine.handle(cmd);
+  const after = await f.state();
+  assert.deepEqual(after.telegramBots, [
+    { ...before.telegramBots[0], name: "研发消息" },
+    before.telegramBots[1],
+  ]);
+  assert.deepEqual(after.dwsAuths, before.dwsAuths);
+  assert.equal(f.vault.get(id), sealed);
+  assert.doesNotMatch(
+    JSON.stringify([f.engine.export(), f.sent, sealed]),
+    /工作通知|研发消息|项目提醒/,
+  );
+  await f.emit(click(confirm, 2));
+  assert.deepEqual(
+    f.writes.map((w) => w.body),
+    ["确认前改名"],
+  );
+  await f.engine.handle({ ...cmd, name: null });
+  assert.equal((await f.state()).telegramBots[0].name, undefined);
+  await f.engine.handle({ op: "telegramRemove", id });
+  await assert.rejects(f.engine.handle(cmd), /先绑定/);
+  assert.equal((await f.state()).telegramBots[0].id, other);
+  assert.equal((await f.state()).telegramBots[0].name, "项目提醒");
+});
+
+test("Telegram 已有多机器人升级保留原绑定，改名和恢复默认均跨重启生效", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-tg-name-"));
+  const path = join(dir, "data");
+  let f = fixture(path);
+  t.after(() => {
+    f.engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const id = await f.bind();
+  await f.allow(id);
+  const other = await f.bind(f.second);
+  f.engine.close();
+  // 去除新表，模拟此前已经有多个绑定和转发授权的 v3 数据库。
+  const old = new DatabaseSync(path);
+  old.exec("DROP TABLE telegram_names");
+  old.close();
+  f = fixture(path, f.vault);
+  const cmd = { op: "telegramRename" as const, id, name: "值班提醒" };
+  await f.engine.handle(cmd);
+  await turn();
+  assert.equal((await f.state()).telegramBots[0].name, cmd.name);
+  assert.equal(f.db.dwsAuth(auth.id).relays?.[0].bot, id);
+  await f.engine.handle({ ...cmd, id: other, name: "周报" });
+  f.engine.close();
+  f = fixture(path, f.vault);
+  await turn();
+  assert.deepEqual(
+    (await f.state()).telegramBots.map((b) => b.name),
+    ["值班提醒", "周报"],
+  );
+  await f.engine.handle({ ...cmd, name: null });
+  await f.engine.handle({ op: "telegramRemove", id: other });
+  f.engine.close();
+  f = fixture(path, f.vault);
+  await turn();
+  assert.deepEqual(
+    (await f.state()).telegramBots.map((b) => [b.id, b.name]),
+    [[id, undefined]],
+  );
+  const check = new DatabaseSync(path, { readOnly: true });
+  assert.deepEqual(check.prepare("SELECT bot FROM telegram_names").all(), []);
+  check.close();
+  assert.equal(
+    readdirSync(dir).filter((x) => x.includes(".backup-")).length,
+    1,
+  );
+});
+
+test("Telegram 同一来源可独立转发，消息号相同也不能跨机器人确认，移除只中断目标", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const a = await f.bind();
+  await f.allow(a);
+  const b = await f.bind(f.second);
+  assert.deepEqual(
+    f.db.dwsAuth(auth.id).relays?.map((r) => r.bot),
+    [a],
+  );
+  await f.allow(b);
+  f.forward();
+  await turn();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.second.sent.length, 1);
+  await f.emit(message("甲的回复", 1));
+  await f.second.emit(message("乙的回复", 1, f.second.recipient));
+  const first = f.sent[1].reply_markup!.inline_keyboard[0][0].callback_data;
+  const second =
+    f.second.sent[1].reply_markup!.inline_keyboard[0][0].callback_data;
+  await f.second.emit(click(first, 2, f.second.recipient), click(second, 2));
+  assert.equal(f.writes.length, 0);
+  await f.emit(click("read", 1));
+  assert.deepEqual(f.marked, [1]);
+  assert.deepEqual(f.second.marked, [1]);
+  await f.allow(a, false);
+  await f.emit(click(first, 2));
+  assert.equal(f.writes.length, 0);
+  await f.engine.handle({ op: "telegramRemove", id: a });
+  assert.ok(!f.polling() && f.second.polling());
+  await assert.rejects(
+    f.engine.handle({ op: "telegramTest", id: a }),
+    /先绑定/,
+  );
+  await assert.rejects(f.allow(a), /先绑定/);
+  assert.deepEqual(f.db.dwsAuth(auth.id).relays, [
+    { bot: b, direct: true, mention: true, reply: true },
+  ]);
+  await f.second.emit(
+    click(second, 2, f.second.recipient),
+    click(second, 2, f.second.recipient),
+  );
+  assert.deepEqual(
+    f.writes.map((x) => x.body),
+    ["乙的回复"],
+  );
+  const again = await f.bind();
+  assert.notEqual(again, a);
+  assert.deepEqual(
+    f.db.dwsAuth(auth.id).relays?.map((r) => r.bot),
+    [b],
+  );
+});
+test("Telegram 多机器人按来源类型和各自授权时间分发，停收再开启不恢复外发", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const a = await f.bind();
+  const b = await f.bind(f.second);
+  const initial = f.now();
+  await f.allow(a);
+  f.advance();
+  await f.allow(b, false);
+  f.dws.unread = async () => ({
+    failed: false,
+    versions: new Map(),
+    messages: [
+      {
+        time: initial + 1,
+        kind: "direct",
+        conversation: "original",
+        message: "older",
+        sender: "模拟",
+        senderId: "sender-id",
+        text: "较早的消息",
+      },
+    ],
+  });
+  f.engine.resume();
+  await turn();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.second.sent.length, 0);
+  await f.engine.handle({
+    op: "dwsOptions",
+    id: auth.id,
+    data: { direct: false, mention: true, notify: false },
+  });
+  await f.engine.handle({ op: "dwsOptions", id: auth.id, data: auth.inbox! });
+  f.forward(directEvent, "unshared");
+  f.forward(mentionEvent, "shared");
+  await turn();
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.second.sent.length, 1);
+  assert.match(f.sent[1].text, /起草回复/);
+  assert.match(f.second.sent[0].text, /仅转发/);
+  await f.engine.handle({ op: "removeAuth", id: auth.id });
+  await f.emit(message("引用已失效", 2));
+  assert.match(f.sent.at(-1)!.text, /请引用/);
+});
+test("Telegram v3 单绑定升级前备份，原授权与密文沿用，重启后单个解密失败不影响其他机器人", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-tg-upgrade-"));
+  const path = join(dir, "data");
+  const id = randomUUID();
+  const old = new DatabaseSync(path);
+  old.exec(`PRAGMA user_version=3;
+    CREATE TABLE telegram_bot(slot INTEGER PRIMARY KEY CHECK(slot=1), id TEXT NOT NULL, cipher TEXT NOT NULL);
+    CREATE TABLE dws_auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);`);
+  old.prepare("INSERT INTO telegram_bot VALUES(1,?,?)").run(id, "sealed-" + id);
+  const relay = { bot: id, direct: true, mention: false, reply: false };
+  old
+    .prepare("INSERT INTO dws_auths VALUES(?,?)")
+    .run(auth.id, JSON.stringify({ ...auth, relay }));
+  old.close();
+  const vault = new Map([
+    [
+      id,
+      JSON.stringify({
+        bot: { id: 1234567, username: "test_bot", is_bot: true },
+        owner,
+        token,
+      }),
+    ],
+  ]);
+  let f = fixture(path, vault);
+  t.after(() => {
+    f.engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await turn();
+  assert.equal((await f.state()).telegramBots[0].id, id);
+  assert.ok(f.polling());
+  assert.deepEqual(f.db.dwsAuth(auth.id).relays, [relay]);
+  const next = await f.bind(f.second);
+  await f.allow(next);
+  f.engine.close();
+  f = fixture(path, vault);
+  await turn();
+  assert.ok(f.polling() && f.second.polling());
+  assert.deepEqual(
+    (await f.state()).telegramBots.map((b) => b.id),
+    [id, next],
+  );
+  f.forward(mentionEvent);
+  await turn();
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.second.sent.length, 1);
+  f.engine.close();
+  vault.delete(id);
+  f = fixture(path, vault);
+  await turn();
+  assert.deepEqual(
+    (await f.state()).telegramBots.map((b) => b.status),
+    ["已停止", "在线"],
+  );
+  await f.engine.handle({ op: "telegramRemove", id });
+  assert.ok(f.second.polling());
+  assert.deepEqual(
+    f.db.telegramBots().map((b) => b.id),
+    [next],
+  );
+  const copies = readdirSync(dir).filter((x) => x.includes(".backup-"));
+  assert.equal(copies.length, 1);
+  const backup = new DatabaseSync(join(dir, copies[0]), { readOnly: true });
+  assert.equal(
+    backup.prepare("SELECT id FROM telegram_bot WHERE slot=1").get()?.id,
+    id,
+  );
+  backup.close();
 });
 test("Telegram 绑定与转发授权可恢复，默认关闭，移除清权，导出及摘要不泄露", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "hub-tg-"));
@@ -285,7 +617,7 @@ test("Telegram 绑定与转发授权可恢复，默认关闭，移除清权，�
   await f.allow(id, false);
   const serialized = JSON.stringify([
     await f.state(),
-    f.db.telegram(),
+    f.db.telegramBots(),
     f.engine.export(),
     describeAction({ op: "telegramPrepare", token }, null, true),
   ]);
@@ -295,7 +627,7 @@ test("Telegram 绑定与转发授权可恢复，默认关闭，移除清权，�
   f.engine.close();
   f = fixture(path, f.vault);
   await turn();
-  assert.equal((await f.state()).telegram?.owner, owner);
+  assert.equal((await f.state()).telegramBots[0].owner, owner);
   f.forward();
   await turn();
   assert.equal(f.sent.length, 0, "重启前处理过的事件不应再次转发");
@@ -305,8 +637,8 @@ test("Telegram 绑定与转发授权可恢复，默认关闭，移除清权，�
   await f.emit(message("不应转发", 1));
   assert.equal(f.writes.length, 0);
   await f.engine.handle({ op: "telegramRemove", id });
-  assert.equal(f.db.telegram(), undefined);
-  assert.equal(f.db.dwsAuth(auth.id).relay, undefined);
+  assert.deepEqual(f.db.telegramBots(), []);
+  assert.equal(f.db.dwsAuth(auth.id).relays, undefined);
   f.forward(directEvent, "new");
   await turn();
   assert.equal(f.sent.length, 2);
@@ -406,7 +738,7 @@ test("Telegram 取消、过期、撤销权限及 Hub 已读均不发钉钉", asy
     click(f.sent[3].reply_markup!.inline_keyboard[0][0].callback_data, 4),
   );
   assert.equal(f.writes.length, 0);
-  assert.equal(f.db.dwsAuth(auth.id).relay?.reply, false);
+  assert.equal(f.db.dwsAuth(auth.id).relays?.[0].reply, false);
 });
 test("Telegram 本地已读会更新原卡片，移除来源后失效，不能向其他账号转发", async (t) => {
   const f = fixture();
