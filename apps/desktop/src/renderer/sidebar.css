@@ -1,3 +1,14 @@
+/* 侧栏和相邻标题共用尺寸，折叠时只为超出侧栏的部分让位。 */
+.app {
+  --compact-rail: 66px;
+  --brand-size: 24px;
+  /* macOS 的原生按钮止于 x=78。折叠时在图标两侧各保留相同的间距。 */
+  --mac-controls: 78px;
+  --brand-gap: 16px;
+  --mac-compact-width: calc(
+    var(--mac-controls) + var(--brand-size) + 2 * var(--brand-gap)
+  );
+}
 /* 侧栏的中性色随主题变化，保留应用蓝色标识和高对比未读数。 */
 .sidebar {
   --rail-width: clamp(206px, 16.5vw, 238px);
@@ -13,37 +24,68 @@
   color: var(--text);
 }
 .sidebar.compact {
-  --rail-width: 66px;
+  --rail-width: var(--compact-rail);
 }
 .sidebar .window {
+  position: relative;
   flex: none;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  min-width: 100%;
+  padding-left: calc((var(--compact-rail) - var(--brand-size)) / 2);
   height: var(--header-height);
   background: var(--paper);
   border-bottom: 1px solid var(--line);
+  /* 收起时图标会伸进正文标题栏，保持在粘性标题上方以便点击。 */
+  z-index: 5;
 }
-/* 图标栏比 macOS 的红绿灯区域窄，标题与最右侧按钮之间留出空隙。 */
-.sidebar.compact + main > header {
-  padding-left: max(36px, var(--gutter));
+.sidebar .window::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: 1px;
+  height: 20px;
+  background: var(--line);
+  pointer-events: none;
+}
+.sidebar[data-mac] .window {
+  padding-left: var(--mac-controls);
+  justify-content: center;
+}
+.sidebar.compact[data-mac] .window {
+  width: var(--mac-compact-width);
+}
+.sidebar.compact[data-mac] + main > header {
+  padding-left: calc(
+    var(--mac-compact-width) - var(--compact-rail) + var(--brand-gap)
+  );
 }
 .sidebar .brand {
-  flex: none;
-  height: 50px;
-  margin: 6px 8px;
-  justify-content: flex-start;
-  gap: 9px;
-  padding-left: 5px;
-  color: var(--ink);
+  height: 34px;
+  gap: 5px;
+  border-radius: 7px;
+  color: color-mix(in srgb, var(--ink) 70%, var(--text));
+}
+.sidebar .brand:hover {
+  color: var(--accent);
+}
+.brand svg {
+  width: var(--brand-size);
+  height: var(--brand-size);
+  /* 折带下方的留白较多，按可见图形与文字居中。 */
+  transform: translateY(1px);
 }
 .brand strong {
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.55px;
+  font-size: 15px;
+  font-weight: 630;
+  letter-spacing: -0.4px;
 }
 .nav-scroll {
   flex: 1;
   overflow: auto;
   scrollbar-width: none;
-  padding: 5px 7px;
+  padding: 10px 7px 5px;
 }
 .nav-scroll nav,
 .pins,
@@ -168,7 +210,6 @@
   font-weight: 450;
   padding-inline: 6px;
 }
-.compact .brand,
 .compact .nav-link {
   padding: 0;
   justify-content: center;

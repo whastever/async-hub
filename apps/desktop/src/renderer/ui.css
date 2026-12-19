@@ -136,9 +136,9 @@ p {
   margin: 0;
 }
 h1 {
-  font-size: 18px;
-  letter-spacing: -0.3px;
-  font-weight: 650;
+  font-size: 17px;
+  letter-spacing: -0.2px;
+  font-weight: 620;
 }
 h2 {
   font-size: 17px;
@@ -288,17 +288,28 @@ header {
   font-weight: 500;
 }
 .actions {
-  gap: 4px;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
 }
-.actions::before {
-  content: "";
-  width: 1px;
-  height: 16px;
-  background: var(--line);
-  margin-right: 6px;
+.actions .icon {
+  width: 34px;
+  height: 30px;
+  border-radius: 8px;
+}
+.actions .icon:not(:last-child) {
+  border-radius: 8px 0 0 8px;
+}
+.actions .icon + .icon {
+  border-left: 1px solid var(--line);
+  border-radius: 0 8px 8px 0;
+}
+.actions .icon:focus-visible {
+  z-index: 1;
 }
 .actions .create {
-  background: var(--tint);
+  background: color-mix(in srgb, var(--tint) 55%, var(--paper));
   color: var(--accent);
 }
 .actions .create:hover {
