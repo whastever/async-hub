@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { usePagination, useRowFocus } from "./pagination";
+import { usePagination } from "./pagination";
 import { createRoot } from "react-dom/client";
 import {
   Search,
@@ -24,7 +24,6 @@ import {
   Bell,
   PauseCircle,
   Archive,
-  Trash2,
   PenLine,
   WifiOff,
   CheckCircle2,
@@ -34,7 +33,6 @@ import {
 } from "lucide-react";
 import {
   Icon,
-  ServiceRow,
   PageBody,
   Mark,
   Logo,
@@ -55,8 +53,6 @@ import {
 import {
   label,
   providers,
-  jenkins,
-  serviceNames,
   scopeSummary,
   week,
   backup,
@@ -73,12 +69,11 @@ import {
   type Replies,
 } from "../../../../packages/protocol/src";
 import { version as appVersion } from "../../../../package.json";
-import { TelegramCard } from "./telegram";
-import { AuthEditor, Connect, DwsCard, reason } from "./auth";
+import { AuthEditor, Connect, reason } from "./auth";
 import { Recent } from "./recent";
 import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
-import { SettingsPage } from "./settings";
+import { SettingsPage, type SettingsSection } from "./settings";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import { Sidebar, pages } from "./sidebar";
@@ -245,6 +240,8 @@ function App() {
     [query, setQuery] = useState("");
   const [restore, setRestore] = useState<ImportPlan & { data: Backup }>();
   const [rights, rightsSet] = useState<Replies["permission"]>();
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("general");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     main = useRef<HTMLElement>(null);
   const panel = stack.at(-1),
@@ -317,11 +314,9 @@ function App() {
       }
       if (e.kind === "navigate") {
         if (e.id?.startsWith("ci:")) {
-          go(6);
-          focusBuild(e.id.slice(3));
+          go(6, undefined, e.id.slice(3));
         } else if (e.id?.startsWith("dws:")) {
-          go(0, 2);
-          setRowFocus(e.id.slice(4));
+          go(0, 2, e.id.slice(4));
         } else setStack([{ kind: "log", id: e.id }]);
       }
       void sync();
@@ -361,9 +356,12 @@ function App() {
     return () => document.removeEventListener("keydown", hot);
   }, [stack.length]);
   /** 切换页面时重置局部筛选。 */
-  function go(index: number, view?: number) {
-    focusBuild(undefined);
-    setRowFocus(undefined);
+  function go(index: number, view?: number | SettingsSection, target?: string) {
+    // 重按侧栏「设置」保留当前模块，离开设置再回来默认进入通用。
+    const section = typeof view === "string" ? view : settingsSection;
+    setSettingsSection(index === 4 ? section : "general");
+    focusBuild(index === 6 ? target : undefined);
+    setRowFocus(index === 6 ? undefined : target);
     navigate((v) => v + 1);
     setStack([]);
     setToast("");
@@ -372,9 +370,13 @@ function App() {
     setFilter(0);
     setLogTask("");
     setWhen(0);
-    setWorkbenchView(index === 0 ? (view ?? 0) : 0);
+    setWorkbenchView(index === 0 && typeof view === "number" ? view : 0);
     main.current?.scrollTo(0, 0);
     main.current?.querySelector(".content")?.scrollTo(0, 0);
+  }
+  /** 所有第三方认证入口都进入设置，可直接定位到指定服务。 */
+  function openServices(target?: string) {
+    go(4, "services", target);
   }
   /** 切换工作台栏目时重置列表分页。 */
   function selectWorkbenchView(view: number) {
@@ -391,6 +393,9 @@ function App() {
   /** 在详情之间保存返回路径。 */
   function show(kind: Panel["kind"], id?: string, extras: Partial<Panel> = {}) {
     if (kind === "search") setQuery("");
+    // 连续添加服务时释放上一次定位，保存后分页才能跳到新机器人所在页。
+    if (kind === "auth" && !id && settingsSection === "services")
+      setRowFocus(undefined);
     setToast("");
     setStack((p) => [...p, { kind, id, ...extras }]);
   }
@@ -453,8 +458,7 @@ function App() {
   /** 新机器人保存后定位到对应的服务行，便于核对目标和设置独立权限。 */
   async function authSaved(botId?: string) {
     await sync();
-    go(3);
-    setRowFocus(botId);
+    openServices(botId);
     say("服务已保存");
   }
   /** 是否已有可用的连接。 */
@@ -581,8 +585,7 @@ function App() {
         go(4);
         break;
       case "service":
-        go(3);
-        setRowFocus(serviceFor(state, id)?.id);
+        openServices(serviceFor(state, id)?.id);
         break;
       case "messages":
         go(0, 2);
@@ -642,26 +645,6 @@ function App() {
     updates = items.filter((x) =>
       (x.title + x.repo + x.code).toLowerCase().includes(q),
     );
-  // 按展示顺序合并服务索引，保证最近执行跳转到目标所在页。
-  const unboundConnections = conns.filter((c) => !c.active);
-  const botOffset = unboundConnections.length;
-  const dwsOffset = botOffset + state.telegramBots.length;
-  const authOffset = dwsOffset + dwsAuths.length;
-  const serviceTarget =
-    page === 3 && rowFocus
-      ? [
-          ...unboundConnections,
-          ...state.telegramBots,
-          ...dwsAuths,
-          ...auths,
-        ].findIndex((a) => a.id === rowFocus)
-      : -1;
-  const services = usePagination(
-    authOffset + auths.length,
-    navigation,
-    serviceTarget,
-  );
-  useRowFocus(serviceTarget >= 0 ? "service-" + rowFocus : undefined);
   const table = usePagination(
     page === 1 ? taskList.length : logList.length,
     JSON.stringify([navigation, page, filter, term, when, logTask]),
@@ -708,7 +691,7 @@ function App() {
             </span>
           )}
           <h1>{pages[page].label}</h1>
-          {(page < 2 || page === 3) && (
+          {page < 2 && (
             <div
               className="actions"
               role="group"
@@ -724,25 +707,20 @@ function App() {
                 />
               )}
               {page === 1 && (
-                <Icon
-                  i={pause ? Play : Pause}
-                  label={pause ? "恢复调度" : "暂停调度"}
-                  onClick={() => preference({ pause: !pause })}
-                />
-              )}
-              {(page === 1 || page === 3) && (
-                <Icon
-                  i={Plus}
-                  cls="create"
-                  size={19}
-                  label={page === 3 ? "添加服务" : "新建任务"}
-                  title={
-                    page === 3
-                      ? "添加服务\nGitLab 和禅道可供多个任务使用。\n钉钉消息可按账号转发至 Telegram。\nJenkins 任务请在「构建管理」查看。"
-                      : "新建任务"
-                  }
-                  onClick={() => show(page === 3 ? "auth" : "wizard")}
-                />
+                <>
+                  <Icon
+                    i={pause ? Play : Pause}
+                    label={pause ? "恢复调度" : "暂停调度"}
+                    onClick={() => preference({ pause: !pause })}
+                  />
+                  <Icon
+                    i={Plus}
+                    cls="create"
+                    size={19}
+                    label="新建任务"
+                    onClick={() => show("wizard")}
+                  />
+                </>
               )}
             </div>
           )}
@@ -923,7 +901,7 @@ function App() {
                       state={state}
                       manage={() =>
                         dwsAuths.length
-                          ? go(3)
+                          ? openServices()
                           : show("auth", undefined, { s: 2 })
                       }
                       read={(id) => act(() => call({ op: "readDws", id }))}
@@ -1192,237 +1170,11 @@ function App() {
               {table.bar}
             </article>
           )}
-          {page === 3 && (
-            <>
-              {(conns.length > 0 ||
-                auths.length > 0 ||
-                dwsAuths.length > 0 ||
-                state.telegramBots.length > 0) && (
-                <div className="panel service-list">
-                  <div
-                    className="service-grid service-columns"
-                    aria-hidden="true"
-                  >
-                    <span>服务名称</span>
-                    <span>账号</span>
-                    <span>使用情况</span>
-                    <span>状态</span>
-                  </div>
-                  {services.slice(unboundConnections).map((c) => (
-                    <ServiceRow
-                      key={c.id}
-                      id={c.id}
-                      icon={<Mark s={c.s} />}
-                      name={c.name}
-                      account="—"
-                      usage={
-                        active.filter((t) => t.conn === c.id).length +
-                        " 个关联任务"
-                      }
-                      status={<Badge tone="orange">待绑定</Badge>}
-                    >
-                      <KV
-                        data={[
-                          ["服务类型", providers[c.s]],
-                          ["服务地址", c.host],
-                          [
-                            "关联任务",
-                            active.filter((t) => t.conn === c.id).length +
-                              " 个",
-                          ],
-                        ]}
-                      />
-                      <div className="line">
-                        <button
-                          className="btn"
-                          onClick={() => show("connect", c.id, { s: c.s })}
-                        >
-                          绑定认证
-                        </button>
-                        <Icon
-                          i={Trash2}
-                          label="删除连接"
-                          onClick={() => show("delete", c.id)}
-                        />
-                      </div>
-                    </ServiceRow>
-                  ))}
-                  {services.slice(state.telegramBots, botOffset).map((bot) => (
-                    <TelegramCard
-                      key={bot.id}
-                      bot={bot}
-                      accounts={dwsAuths}
-                      sync={sync}
-                    />
-                  ))}
-                  {services.slice(dwsAuths, dwsOffset).map((a) => (
-                    <DwsCard
-                      key={a.id}
-                      auth={a}
-                      status={state.dwsStatus[a.id]}
-                      alerts={alerts}
-                      now={now}
-                      remove={() => show("deleteAuth", a.id)}
-                      sync={sync}
-                    />
-                  ))}
-                  {services.slice(auths, authOffset).map((a) => {
-                    const isJenkins = a.s === jenkins;
-                    const refs = conns.filter((c) => c.authId === a.id);
-                    const ids = new Set(refs.map((c) => c.id));
-                    const used = active.filter((t) => ids.has(t.conn));
-                    return (
-                      <ServiceRow
-                        key={a.id}
-                        id={a.id}
-                        icon={<Mark s={a.s} />}
-                        name={refs.length === 1 ? refs[0].name : a.name}
-                        account={a.user}
-                        usage={
-                          isJenkins
-                            ? state.buildFavorites.filter(
-                                (t) => t.authId === a.id,
-                              ).length +
-                              " 个收藏 · " +
-                              state.buildPresets.filter(
-                                (p) => p.authId === a.id,
-                              ).length +
-                              " 个构建预设"
-                            : refs.length +
-                              " 个连接 · " +
-                              used.length +
-                              " 个任务"
-                        }
-                        status={
-                          <Badge tone={isJenkins || refs.length ? "green" : ""}>
-                            {isJenkins
-                              ? "身份已验证"
-                              : refs.length
-                                ? "已验证"
-                                : "未关联连接"}
-                          </Badge>
-                        }
-                      >
-                        <KV
-                          data={[
-                            ["服务类型", serviceNames[a.s]],
-                            ["服务地址", a.host],
-                            ["验证账号", a.user],
-                            ...(refs.length === 1 && refs[0].name !== a.name
-                              ? [["认证名称", a.name] as [string, string]]
-                              : []),
-                            ["上次验证", label(a.tested)],
-                            isJenkins
-                              ? ["认证方式", "用户名 + API Token"]
-                              : [
-                                  "引用情况",
-                                  refs.length +
-                                    " 个连接 · " +
-                                    used.length +
-                                    " 个未归档任务",
-                                ],
-                          ]}
-                        />
-                        {!!refs.length && (
-                          <section className="service-options auth-refs">
-                            <h3>管理连接与任务</h3>
-                            {refs.map((c) => (
-                              <div key={c.id}>
-                                <button
-                                  className="link"
-                                  onClick={() =>
-                                    show("connect", c.id, { s: c.s })
-                                  }
-                                >
-                                  {c.name}
-                                </button>
-                                <button
-                                  className="link danger"
-                                  onClick={() => show("delete", c.id)}
-                                >
-                                  删除连接
-                                </button>
-                                {used
-                                  .filter((t) => t.conn === c.id)
-                                  .map((t) => (
-                                    <button
-                                      className="link"
-                                      key={t.id}
-                                      onClick={() => show("task", t.id)}
-                                    >
-                                      {t.name}
-                                    </button>
-                                  ))}
-                              </div>
-                            ))}
-                          </section>
-                        )}
-                        <div className="line">
-                          <button
-                            className="btn"
-                            onClick={() =>
-                              act(async () =>
-                                say(
-                                  (isJenkins
-                                    ? "已验证身份 · "
-                                    : "已验证读取权限 · ") +
-                                    (await call({ op: "testAuth", id: a.id })),
-                                ),
-                              )
-                            }
-                          >
-                            测试认证
-                          </button>
-                          <button
-                            className="btn"
-                            onClick={() => show("auth", a.id)}
-                          >
-                            更新认证
-                          </button>
-                          {!isJenkins && (
-                            <button
-                              className="btn"
-                              onClick={() =>
-                                show("connect", undefined, {
-                                  s: a.s,
-                                  reuse: a.id,
-                                })
-                              }
-                            >
-                              {refs.length ? "复用认证" : "创建连接"}
-                            </button>
-                          )}
-                          <Icon
-                            i={Trash2}
-                            label="删除认证"
-                            disabled={!!refs.length}
-                            title={
-                              refs.length
-                                ? "请先更换或删除引用此认证的连接"
-                                : "删除认证"
-                            }
-                            onClick={() => show("deleteAuth", a.id)}
-                          />
-                        </div>
-                      </ServiceRow>
-                    );
-                  })}
-                </div>
-              )}
-              {services.bar}
-              {!conns.length &&
-                !auths.length &&
-                !dwsAuths.length &&
-                !state.telegramBots.length && (
-                  <Empty title="添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务" />
-                )}
-            </>
-          )}
           {page === 5 && (
             <BuildTasks
               state={state}
               sync={sync}
-              services={() => go(3)}
+              services={() => openServices()}
               submitted={(id) => {
                 go(6);
                 focusBuild(id);
@@ -1439,6 +1191,24 @@ function App() {
           )}
           {page === 4 && (
             <SettingsPage
+              section={settingsSection}
+              openSection={(section) => go(4, section)}
+              services={{
+                state,
+                active,
+                now,
+                navigation,
+                focus: rowFocus,
+                sync,
+                show,
+                testAuth: (id, isJenkins) =>
+                  act(async () =>
+                    say(
+                      (isJenkins ? "已验证身份 · " : "已验证读取权限 · ") +
+                        (await call({ op: "testAuth", id })),
+                    ),
+                  ),
+              }}
               prefs={pref}
               rights={rights}
               change={preference}
@@ -1584,8 +1354,8 @@ function App() {
           )}
           {!bound(t) && (
             <div className="note">
-              请在服务管理为连接选择认证，再编辑任务绑定。
-              <button className="link" onClick={() => go(3)}>
+              请在「设置 → 服务管理」为连接选择认证，再编辑任务绑定。
+              <button className="link" onClick={() => openServices(t.conn)}>
                 服务管理
               </button>
             </div>
@@ -2037,7 +1807,8 @@ function App() {
                       data: restore.data,
                       commit: true,
                     });
-                    go(v.connections.length ? 3 : 1);
+                    if (v.connections.length) openServices();
+                    else go(1);
                     say(
                       `已导入 ${v.names.length} 个任务和 ${v.connections.length} 个连接。请绑定认证后手动启用任务。`,
                     );

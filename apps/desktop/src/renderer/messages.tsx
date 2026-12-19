@@ -74,7 +74,7 @@ export function Messages({
             {!dwsAuths.length
               ? "添加本机 DWS 账号后可接收消息"
               : !listening.length
-                ? "在服务管理中开启私聊或 @我"
+                ? "在「设置 → 服务管理」中开启私聊或 @我"
                 : !online
                   ? "等待钉钉连接"
                   : "暂无" + ["新消息", "私聊消息", "@我的消息"][kind]}
