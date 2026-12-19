@@ -344,6 +344,140 @@ test("GitLab 个人范围明确、跨页和跨项目互不覆盖，重叠群组�
     );
   }
 });
+test("GitLab 多选分别验证目标，兼容单选任务和配置往返，只有范围变化重建基准", () => {
+  const { engine, db, id } = fixture();
+  const review = { kind: 0, target: "" };
+  const project = { kind: 2, target: "team/web, 42" };
+  const group = { kind: 3, target: "team" };
+  const multi = { ...d, scope: [review, project, group] };
+  for (const data of [
+    { ...d, scope: [] },
+    { ...d, scope: [review, review] },
+    { ...d, scope: [review, { kind: 2, target: "" }] },
+    { ...d, scope: [project, { kind: 3, target: "team/../admin" }] },
+    { ...multi, target: "unused" },
+    { ...multi, s: 1 },
+  ]) {
+    for (const op of ["preview", "save"])
+      assert.equal(request.safeParse({ op, data }).success, false);
+    assert.equal(
+      backup.safeParse({ ...engine.export(), tasks: [data] }).success,
+      false,
+    );
+  }
+  db.replace(id, [row]);
+  engine.save({ ...d, notify: false }, id);
+  assert.deepEqual(db.list(id), [row]);
+  engine.save(multi, id);
+  assert.equal(db.task(id).range, 2);
+  assert.equal(db.list(id), undefined);
+  db.replace(id, [row]);
+  engine.save(
+    {
+      ...d,
+      scope: [group, review, { kind: 2, target: "42，team/web,42" }],
+    },
+    id,
+  );
+  assert.deepEqual(db.list(id), [row]);
+  const file = engine.export();
+  const copy = { ...file.tasks[0], name: "导入多选" };
+  engine.import({ ...file, tasks: [copy] }, true);
+  const imported = db.tasks().find((t) => t.name === copy.name)!;
+  assert.deepEqual(imported.scope, db.task(id).scope);
+  assert.equal(imported.on, false);
+  engine.save(
+    { ...multi, scope: [review, project, { kind: 3, target: "other" }] },
+    id,
+  );
+  assert.equal(db.task(id).range, 3);
+  assert.equal(db.list(id), undefined);
+  engine.close();
+});
+test("GitLab 多选独立分页取并集，跨范围只提醒一次，末项失败保留完整快照", async () => {
+  const { db, engine, id, time, notices } = fixture();
+  const paths: string[] = [];
+  let first = true,
+    fail = false;
+  const transport: Transport = async (raw) => {
+    const u = new URL(raw);
+    const path = u.pathname.slice("/git/api/v4".length);
+    const reviewer = u.searchParams.get("reviewer_id");
+    const assignee = u.searchParams.get("assignee_id");
+    assert.ok(!reviewer || !assignee);
+    paths.push(
+      reviewer ? "审核" + reviewer : assignee ? "指派" + assignee : path,
+    );
+    if (path === "/user") return Response.json({ id: 8, username: "demo" });
+    if (first) return Response.json([]);
+    const group = path.startsWith("/groups/");
+    const second = u.searchParams.get("page") === "2";
+    if (fail && group && second) return new Response(null, { status: 403 });
+    // 审核和指派重叠，群组第一页也命中同一 MR，第二页另有一个项目。
+    const project_id = second ? 4 : reviewer || group ? 1 : assignee ? 2 : 3;
+    const rows = assignee
+      ? [mr, { ...mr, project_id }]
+      : [{ ...mr, project_id }];
+    return Response.json(rows, {
+      headers: { "x-next-page": group && !second ? "2" : "" },
+    });
+  };
+  engine.register("gitlab", async (t, conn, key, ctx) =>
+    new Reader(conn, key, ctx, transport).collect(t, conn),
+  );
+  engine.save(
+    {
+      ...d,
+      scope: [
+        { kind: 3, target: "team" },
+        { kind: 0, target: "" },
+        { kind: 2, target: "team/web，team/web" },
+        { kind: 1, target: "" },
+      ],
+    },
+    id,
+  );
+  await ended(db, engine.trigger(id));
+  assert.deepEqual(db.list(id), []);
+  first = false;
+  paths.length = 0;
+  time.now = at("09:00");
+  engine.tick();
+  const result = await ended(
+    db,
+    db.snapshot().logs.find((r) => r.way === "定时")!.id,
+  );
+  assert.equal(
+    result.scope,
+    "指定我审核、指派给我、项目 · team/web，team/web、群组 · team",
+  );
+  assert.deepEqual(paths, [
+    "/user",
+    "审核8",
+    "指派8",
+    "/projects/team%2Fweb/merge_requests",
+    "/groups/team/merge_requests",
+    "/groups/team/merge_requests",
+  ]);
+  assert.equal(result.pages, 5);
+  assert.equal(result.n, 4);
+  assert.deepEqual(notices, [result.id]);
+  const before = db.list(id)!;
+  assert.deepEqual(
+    before.map((x) => x.key),
+    ["1:1", "2:1", "3:1", "4:1"],
+  );
+  const changes = db.snapshot().items;
+  assert.equal(changes.find((x) => x.key === "1:1")?.type, "新增审核");
+  assert.equal(changes.filter((x) => x.type === "新增关注").length, 3);
+  fail = true;
+  const failed = await ended(db, engine.trigger(id));
+  assert.equal(failed.result, "失败");
+  assert.match(failed.note, /群组 · team · 查询权限不足/);
+  assert.deepEqual(db.list(id), before);
+  assert.deepEqual(db.snapshot().items, changes);
+  engine.close();
+});
 test("GitLab 原单使用已验证的入口，保留安装路径和合并请求编号校验", async () => {
   const git = { ...c, host: "http://192.168.10.20:10001/git" };
   const path = "/git/team/docs/-/merge_requests/1";
