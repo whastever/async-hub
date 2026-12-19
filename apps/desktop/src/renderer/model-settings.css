@@ -1,0 +1,359 @@
+/* 只限制默认模型设置行，服务管理中的 Telegram 对话弹窗沿用全宽表单。 */
+.settings-row .model-select {
+  width: min(52%, 330px);
+}
+.settings-row .model-select select {
+  height: 36px;
+  padding-left: 7px;
+}
+/* 收起时保留供应商身份，长名称单独省略，给模型名留出空间。 */
+.model-select select[data-provider] {
+  gap: 8px;
+}
+.model-select select[data-provider]::before {
+  content: attr(data-provider);
+  flex: none;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--tint);
+  color: var(--accent);
+  font: 550 12px/21px var(--font);
+  padding-inline: 7px;
+  border-radius: 5px;
+}
+.select.model-select select::picker(select) {
+  width: max(anchor-size(width), 254px);
+  max-height: min(320px, 42vh);
+  padding-top: 0;
+  scroll-padding-top: 34px;
+}
+/* 原生分组标签不能单独吸顶。保留其语义，使用同一标签绘制随列表滚动的标题。 */
+.select.model-select select optgroup {
+  font-size: 0;
+  margin: 0;
+  padding: 0;
+}
+.model-select optgroup::before {
+  content: attr(label) / "";
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 10px;
+  font: 550 12px/18px var(--font);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--paper);
+}
+.connection-list {
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.connection-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.connection-row + .connection-row {
+  border-top: 1px solid var(--soft);
+}
+.connection-row > .flex strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.connection-row > .flex p,
+.provider-editor p {
+  font-size: 12px;
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+.connection-row > .flex p svg {
+  margin: 0 6px 1px 0;
+}
+.connection-row > .btn,
+.provider-editor .btn {
+  padding-inline: 11px;
+  height: 32px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.provider-tile {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.provider-settings img {
+  flex: none;
+  object-fit: contain;
+  border-radius: 4px;
+}
+/* 对话框仅滚动表单，名称、校验反馈与保存按钮始终可见。 */
+dialog.wide:has(.provider-editor) {
+  width: min(840px, calc(100vw - 48px));
+}
+dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.provider-editor {
+  container-type: inline-size;
+  font-size: 13px;
+}
+.provider-editor small {
+  font-size: 12px;
+  color: var(--sub);
+}
+.model-name .flex > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+}
+.provider-brand,
+.provider-actions,
+.provider-input,
+.project-access,
+.model-rates {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.provider-brand,
+.provider-actions {
+  flex-wrap: wrap;
+}
+.provider-brand {
+  margin-bottom: 16px;
+  font-weight: 530;
+}
+.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px 12px;
+}
+.provider-grid .field {
+  margin: 0;
+  min-width: 0;
+}
+.provider-grid .field > label:first-child {
+  margin-bottom: 5px;
+  color: var(--text);
+  font-size: 12px;
+}
+.provider-editor input,
+.provider-editor .select select {
+  height: 34px;
+  padding-inline-start: 10px;
+  font-size: 13px;
+}
+.provider-input .icon {
+  height: 34px;
+  width: 34px;
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.provider-input .btn {
+  height: 34px;
+  padding-inline: 8px;
+}
+.project-access {
+  height: 34px;
+  align-self: end;
+  cursor: pointer;
+  font-weight: 500;
+}
+.project-access input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.model-catalog {
+  margin-top: 17px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+.model-scope {
+  margin-top: 10px;
+  position: relative;
+}
+.model-scope > :first-child,
+.model-tools > div > :first-child {
+  pointer-events: none;
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+.model-scope .select {
+  width: 100%;
+}
+.model-scope .select select {
+  padding-left: 37px;
+  font-weight: 550;
+}
+.model-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) auto;
+  gap: 8px;
+  margin: 12px 0 10px;
+  align-items: center;
+}
+.model-tools > div {
+  position: relative;
+  color: var(--sub);
+}
+.model-tools > div:only-child {
+  grid-column: 1 / -1;
+}
+.model-tools input {
+  padding-left: 32px;
+}
+.model-rows,
+.model-found {
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+.model-rows {
+  overflow: auto;
+  max-height: 470px;
+  scrollbar-width: thin;
+}
+.model-rows > p {
+  padding: 20px 12px;
+  text-align: center;
+  margin: 0;
+}
+.model-found {
+  padding: 10px;
+  margin-bottom: 10px;
+}
+.model-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 152px;
+  overflow: auto;
+  margin-top: 8px;
+}
+.model-options button {
+  font: 12px var(--mono);
+  padding: 7px;
+  overflow-wrap: anywhere;
+  border-radius: 7px;
+  background: var(--fill);
+}
+.model-options button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.model-item + .model-item {
+  border-top: 1px solid var(--line);
+}
+.model-summary {
+  display: flex;
+  align-items: center;
+  padding: 0 7px 0 12px;
+  gap: 8px;
+}
+.model-summary:hover {
+  background: var(--fill);
+}
+.model-status {
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  color: var(--sub);
+  flex: none;
+}
+.model-status[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+}
+.model-name {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 0;
+  overflow-wrap: anywhere;
+}
+.model-name .flex span small {
+  flex: none;
+}
+.model-name .flex > small span {
+  display: inline-block;
+}
+.model-name .flex > small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.model-detail {
+  border-top: 1px solid var(--soft);
+  padding: 12px;
+  background: var(--fill);
+}
+.model-detail .between {
+  margin-top: 12px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.provider-note {
+  background: var(--fill);
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.provider-editor .provider-note {
+  margin: 12px 0 0;
+}
+.provider-editor .probe-hint {
+  margin: 13px 0 9px;
+}
+.provider-feedback {
+  flex: 1;
+  min-width: 0;
+  max-height: 72px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--sub);
+  font-size: 12px;
+}
+.provider-feedback .link {
+  margin-left: 10px;
+}
+.provider-settings .btn.danger {
+  border-color: color-mix(in srgb, var(--orange) 30%, var(--line));
+}
+@container (max-width: 520px) {
+  .provider-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .provider-brand .flex {
+    display: none;
+  }
+  .provider-brand,
+  .provider-actions {
+    gap: 6px;
+  }
+  .provider-brand .btn,
+  .provider-actions .btn {
+    padding-inline: 7px;
+  }
+  .project-access {
+    height: 25px;
+  }
+}

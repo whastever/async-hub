@@ -240,6 +240,8 @@ function App() {
     [query, setQuery] = useState("");
   const [restore, setRestore] = useState<ImportPlan & { data: Backup }>();
   const [rights, rightsSet] = useState<Replies["permission"]>();
+  // 仅注册离开确认，未保存的表单与密钥仍只属于供应商编辑区。
+  const confirmModelExit = useRef<((next: () => void) => void) | null>(null);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
@@ -356,10 +358,14 @@ function App() {
     document.addEventListener("keydown", hot);
     return () => document.removeEventListener("keydown", hot);
   }, [stack.length]);
-  /** 切换页面时重置局部筛选。 */
+  /** 切换页面时重置局部筛选。存在未保存的模型配置时，连同通知定位目标一起等待确认。 */
   function go(index: number, view?: number | SettingsSection, target?: string) {
     // 重按侧栏「设置」保留当前模块，离开设置再回来默认进入通用。
     const section = typeof view === "string" ? view : settingsSection;
+    if ((index !== 4 || section !== "models") && confirmModelExit.current) {
+      confirmModelExit.current(() => go(index, view, target));
+      return;
+    }
     setSettingsSection(index === 4 ? section : "general");
     focusBuild(index === 6 ? target : undefined);
     setRowFocus(index === 6 ? undefined : target);
@@ -1210,6 +1216,7 @@ function App() {
                     ),
                   ),
               }}
+              confirmModelExit={confirmModelExit}
               prefs={pref}
               rights={rights}
               change={preference}
