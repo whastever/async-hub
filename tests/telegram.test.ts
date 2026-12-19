@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import {
   setImmediate as turn,
+  setTimeout as delay,
 } from "node:timers/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ import {
   type Snapshot,
   type Replies,
   type DwsAuth,
+  type ChatChoice,
   request,
 } from "../packages/protocol/src";
 import { describeAction } from "../apps/desktop/src/main/recent";
@@ -277,6 +279,365 @@ function fixture(path = ":memory:", vault = new Map<string, string>()) {
     allow,
   };
 }
+
+/** 只替换模型 HTTP 入口，配对、私聊身份校验、上下文和对话落库都经过真实引擎。 */
+async function chatFixture(t: TestContext, f: ReturnType<typeof fixture>) {
+  const seen: {
+    messages: { role: string; content: string }[];
+    model: string;
+  }[] = [];
+  const signals: AbortSignal[] = [];
+  let response: string | null = "模型回答";
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://example.test/v1/chat/completions");
+    seen.push(JSON.parse(String(init.body)));
+    signals.push(init.signal!);
+    if (response === null)
+      return new Promise<Response>((_, reject) =>
+        init.signal!.addEventListener(
+          "abort",
+          () => reject(Error("cancelled")),
+          { once: true },
+        ),
+      );
+    if (!response) throw Error("模拟私有网关错误");
+    return Response.json({
+      choices: [{ message: { content: response }, finish_reason: "stop" }],
+    });
+  });
+  const config = {
+    host: "https://example.test/v1",
+    protocol: "chat" as const,
+    models: ["chat-A", "chat-B"],
+    enabled: true,
+    name: "测试模型",
+  };
+  const providerId = (await f.engine.handle({
+    op: "chatSaveProvider",
+    data: config,
+  })) as string;
+  const choice: ChatChoice = {
+    providerId,
+    model: "chat-A",
+    mode: "chat",
+    effort: "auto",
+    host: config.host,
+    protocol: config.protocol,
+  };
+  const id = await f.bind();
+  const enable = { op: "telegramChat" as const, id, choice };
+  await f.engine.handle(enable);
+  return {
+    id,
+    enable,
+    choice,
+    config,
+    signals,
+    seen,
+    respond: (text: string | null) => {
+      response = text;
+    },
+  };
+}
+
+test("Telegram 对话只接收已授权的本人私聊，引用、命令、旧消息和其他机器人不调用模型", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const c = await chatFixture(t, f);
+  await f.allow(c.id);
+  await f.bind(f.second);
+  assert.deepEqual(
+    (await f.state()).telegramBots.map((b) => [b.botId, b.chatEnabled]),
+    [
+      [1234567, true],
+      [7654321, false],
+    ],
+  );
+  const group = message("群聊内容");
+  group.message.chat.type = "group";
+  const old = message("开启前积压");
+  old.message.date -= 30;
+  await f.emit(
+    old,
+    group,
+    message("伪造", undefined, 777),
+    message("/start 模拟口令"),
+    message("失效引用", 987),
+  );
+  await f.second.emit(message("另一私聊", undefined, f.second.recipient));
+  assert.equal(c.seen.length, 0);
+  f.forward();
+  await turn();
+  const id = f.sent.length;
+  await f.emit(message("同意", id));
+  const key = f.sent.at(-1)!.reply_markup!.inline_keyboard[0][0].callback_data;
+  assert.equal(f.writes.length, 0);
+  await f.emit(click(key, id + 1));
+  assert.equal(f.writes.length, 1);
+  assert.equal(c.seen.length, 0);
+  await f.emit(message("私聊第一问"));
+  assert.equal(f.sent.at(-1)!.text, "模型回答");
+  await f.engine.handle({
+    op: "chatDefault",
+    id: c.choice.providerId,
+    model: "chat-B",
+  });
+  await f.emit(message("继续追问"));
+  assert.equal(c.seen[1].model, "chat-A");
+  assert.deepEqual(
+    c.seen[1].messages.slice(1).map((m) => m.content),
+    ["私聊第一问", "模型回答", "继续追问"],
+  );
+  const thread = f.db.chatThreads()[0];
+  assert.match(thread.title, /Telegram/);
+  assert.equal(f.db.chatTurns(thread.id).length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(c.seen),
+    /内部预览|同意|预览|模拟口令|伪造|另一私聊|失效引用/,
+  );
+  assert.doesNotMatch(
+    JSON.stringify([
+      await f.state(),
+      f.engine.export(),
+      describeAction(c.enable, null, false),
+    ]),
+    /私聊第一问|模型回答|chat-A|example.test\/v1/,
+  );
+  await f.emit(message("/new"));
+  await f.emit(message("下一段"));
+  assert.equal(f.db.chatThreads().length, 2);
+  assert.deepEqual(
+    c.seen
+      .at(-1)!
+      .messages.slice(1)
+      .map((m) => m.content),
+    ["下一段"],
+  );
+});
+
+test("Telegram 对话直接切换只影响目标机器人，保留旧历史，重启后不向新模型重放", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-tg-switch-"));
+  const path = join(dir, "data");
+  let f = fixture(path);
+  t.after(() => {
+    f.engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const c = await chatFixture(t, f);
+  const other = await f.bind(f.second);
+  const read = { op: "telegramChatChoice" as const, id: c.id };
+  assert.equal(await f.engine.handle({ ...read, id: other }), null);
+  await f.engine.handle({ ...c.enable, id: other });
+  await f.allow(c.id);
+  const auths = (await f.state()).dwsAuths;
+  const prior = { ...message("原模型的问题"), update_id: 7 };
+  prior.message.date = Math.floor(f.now() / 1000);
+  await f.emit(prior);
+  const thread = f.db.telegramChat(c.id)!.thread!;
+  assert.deepEqual(await f.engine.handle(read), c.choice);
+  assert.equal(describeAction(read, c.choice, false), undefined);
+
+  const choice = { ...c.choice, model: "chat-B" };
+  const change = { op: "telegramSwitchModel" as const, id: c.id, choice };
+  await f.engine.handle(change);
+  assert.deepEqual(await f.engine.handle(read), choice);
+  assert.deepEqual(await f.engine.handle({ ...read, id: other }), c.choice);
+  assert.deepEqual((await f.state()).dwsAuths, auths);
+  assert.ok((await f.state()).telegramBots.every((b) => b.chatEnabled));
+  assert.equal(f.db.chatProviders()[0].preferred, "chat-A");
+  assert.equal(f.db.telegramChat(c.id)!.thread, undefined);
+  assert.equal(f.db.chatTurns(thread)[0].reply, "模型回答");
+  const action = describeAction(change, null, false);
+  assert.equal(action?.title, "切换 Telegram 对话模型");
+  assert.equal(action?.id, c.id);
+  assert.doesNotMatch(
+    JSON.stringify([action, await f.state(), f.engine.export()]),
+    /chat-A|chat-B|example.test\/v1|原模型的问题/,
+  );
+
+  f.engine.close();
+  f = fixture(path, f.vault);
+  await turn();
+  assert.deepEqual(await f.engine.handle(read), choice);
+  await f.emit(prior);
+  assert.equal(c.seen.length, 1);
+  await f.emit({ ...message("下一条"), update_id: 8 });
+  assert.equal(c.seen[1].model, "chat-B");
+  assert.deepEqual(
+    c.seen[1].messages.slice(1).map((m) => m.content),
+    ["下一条"],
+  );
+  assert.notEqual(f.db.telegramChat(c.id)!.thread, thread);
+});
+
+test("Telegram 对话切换失败或重选不打断回复，切换同名模型后停止旧回复且不重开已关闭的授权", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const c = await chatFixture(t, f);
+  const providerId = (await f.engine.handle({
+    op: "chatSaveProvider",
+    data: { ...c.config, name: "另一供应商" },
+  })) as string;
+  const change = {
+    op: "telegramSwitchModel" as const,
+    id: c.id,
+    choice: c.choice,
+  };
+  const read = { op: "telegramChatChoice" as const, id: c.id };
+  c.respond(null);
+  await f.emit(message("生成中"));
+  const thread = f.db.telegramChat(c.id)!.thread!;
+  await f.engine.handle(change);
+  await assert.rejects(
+    f.engine.handle({
+      ...change,
+      choice: { ...c.choice, model: "不存在" },
+    }),
+    /模型配置已变化/,
+  );
+  for (const choice of [
+    null,
+    { ...c.choice, mode: "plan" },
+    { ...c.choice, effort: "high" },
+  ])
+    assert.equal(request.safeParse({ ...change, choice }).success, false);
+  assert.equal(f.db.telegramChat(c.id)!.thread, thread);
+  assert.equal(c.signals[0].aborted, false);
+  assert.deepEqual(await f.engine.handle(read), c.choice);
+  const choice = { ...c.choice, providerId };
+  await f.engine.handle({ ...change, choice });
+  await turn();
+  assert.ok(c.signals[0].aborted);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.db.chatTurns(thread)[0].status, "已停止");
+  assert.deepEqual(await f.engine.handle(read), choice);
+  await f.engine.handle({ ...c.enable, choice: null });
+  await assert.rejects(f.engine.handle(change), /对话模式已关闭/);
+  assert.equal(await f.engine.handle(read), null);
+  await f.engine.handle({ op: "telegramRemove", id: c.id });
+  await assert.rejects(f.engine.handle(read), /已移除/);
+  await assert.rejects(f.engine.handle(change), /已移除/);
+});
+
+test("Telegram 对话重启后不重放，桌面接续、归档和删除后均隔离旧上下文", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-tg-chat-"));
+  const path = join(dir, "data");
+  let f = fixture(path);
+  t.after(() => {
+    f.engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const c = await chatFixture(t, f);
+  const delivered = { ...message("原私聊"), update_id: 7 };
+  await f.emit(delivered);
+  const thread = f.db.telegramChat(c.id)!.thread!;
+  f.engine.close();
+  f = fixture(path, f.vault);
+  await turn();
+  await f.emit(delivered);
+  assert.equal(c.seen.length, 1);
+  await f.emit({ ...message("重启续聊"), update_id: 8 });
+  assert.equal(f.db.chatTurns(thread).length, 2);
+  await f.engine.handle({
+    op: "chatSend",
+    id: thread,
+    choice: c.choice,
+    input: { text: "桌面输入", files: [] },
+  });
+  await turn();
+  assert.equal(f.sent.length, 1);
+  await f.emit({ ...message("独立新问题"), update_id: 9 });
+  const other = f.db.telegramChat(c.id)!.thread!;
+  assert.notEqual(other, thread);
+  assert.deepEqual(
+    c.seen
+      .at(-1)!
+      .messages.slice(1)
+      .map((m) => m.content),
+    ["独立新问题"],
+  );
+  await f.engine.handle({
+    op: "chatUpdate",
+    id: other,
+    data: { archived: true },
+  });
+  await f.emit({ ...message("归档后"), update_id: 10 });
+  const third = f.db.telegramChat(c.id)!.thread!;
+  assert.notEqual(other, third);
+  await f.engine.handle({ op: "chatDelete", id: third });
+  await f.emit({ ...message("删除后"), update_id: 11 });
+  assert.deepEqual(
+    c.seen
+      .at(-1)!
+      .messages.slice(1)
+      .map((m) => m.content),
+    ["删除后"],
+  );
+  await f.engine.handle({ op: "telegramRemove", id: c.id });
+  assert.equal(f.db.telegramChat(c.id), undefined);
+});
+
+test("Telegram 对话生成不阻塞轮询，停止、撤销和解绑中止当前请求，失败不泄露错误或改投", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const c = await chatFixture(t, f);
+  c.respond(null);
+  await f.emit(message("耗时问题"));
+  await f.emit(message("第二条"));
+  assert.equal(c.seen.length, 1);
+  assert.match(f.sent.at(-1)!.text, /回复中/);
+  await f.emit(message("/stop"));
+  assert.ok(c.signals[0].aborted);
+  assert.equal(
+    f.db.chatTurns(f.db.telegramChat(c.id)!.thread!)[0].status,
+    "已停止",
+  );
+  c.respond("");
+  await f.emit(message("失败问题"));
+  assert.match(f.sent.at(-1)!.text, /未能完成/);
+  assert.doesNotMatch(JSON.stringify(f.sent), /模拟私有网关错误|example.test/);
+  c.respond(null);
+  await f.emit(message("撤销前"));
+  const count = f.sent.length;
+  await f.engine.handle({ ...c.enable, choice: null });
+  await turn();
+  assert.equal(f.sent.length, count);
+  assert.ok(c.signals.at(-1)!.aborted);
+  await f.emit(message("关闭后"));
+  assert.equal(c.seen.length, 3);
+  await f.engine.handle(c.enable);
+  await f.engine.handle({
+    op: "chatSaveProvider",
+    data: { ...c.config, id: c.choice.providerId, enabled: false },
+  });
+  await f.emit(message("禁用后"));
+  assert.match(f.sent.at(-1)!.text, /不可用/);
+  assert.equal(c.seen.length, 3);
+  await assert.rejects(f.engine.handle(c.enable), /模型配置已变化/);
+  await f.engine.handle({
+    op: "chatSaveProvider",
+    data: { ...c.config, id: c.choice.providerId },
+  });
+  await f.emit(message("解绑前"));
+  assert.equal(c.seen.length, 4);
+  await f.engine.handle({ op: "telegramRemove", id: c.id });
+  assert.ok(c.signals[3].aborted);
+});
+
+test("Telegram 对话长回答在表情边界分段，私聊收齐完整文本", async (t) => {
+  const f = fixture();
+  t.after(() => f.engine.close());
+  const c = await chatFixture(t, f);
+  const long = "段".repeat(3999) + "🙂之后";
+  c.respond(long);
+  await f.emit(message("长回答"));
+  assert.equal(f.sent.length, 1);
+  await delay(1050);
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.sent[0].text.length, 3999);
+  assert.ok(f.sent[1].text.startsWith("🙂"));
+  assert.equal(f.sent.map((p) => p.text).join(""), long);
+});
 
 test("Telegram 拒绝 Webhook、伪造口令、群聊、过期及未验证的绑定", async (t) => {
   const f = fixture();

@@ -169,6 +169,7 @@ export class Engine {
       db,
       host,
       dws,
+      this.chat,
       (id) => this.inbox.read(id),
       (id) => this.inbox.find(id),
       now,
@@ -833,6 +834,9 @@ export class Engine {
       case "telegramPrepare":
       case "telegramBind":
       case "telegramRename":
+      case "telegramChat":
+      case "telegramChatChoice":
+      case "telegramSwitchModel":
       case "telegramTest":
       case "telegramRemove":
       case "telegramRoute":

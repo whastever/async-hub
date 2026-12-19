@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { endpoint } from "./address";
 import {
+  chatChoice,
   chatRequests,
+  type ChatChoice,
   type ChatReplies,
 } from "./chat";
 import { Cron } from "croner";
@@ -333,11 +335,16 @@ export const botToken = z
   .string()
   .trim()
   .regex(/^[1-9]\d{4,19}:[A-Za-z0-9_-]{30,100}$/);
+// 开启和直接切换均只允许普通文本对话，不能通过私聊开启计划模式或指定推理强度。
+const telegramChoice = chatChoice.refine(
+  (c) => c.mode === "chat" && c.effort === "auto",
+);
 export type TelegramState = {
   id: string;
   // 本机服务名称独立于 Telegram 返回的用户名，未设置时沿用默认显示。
   name?: string;
   botId?: number;
+  chatEnabled?: boolean;
   username?: string;
   owner?: number;
   status: "连接中" | "在线" | "重连中" | "已停止";
@@ -482,6 +489,17 @@ export const request = z.discriminatedUnion("op", [
     .object({ op: z.literal("telegramRename"), id, name: name.nullable() })
     .strict(),
   z.object({ op: z.literal("telegramRemove"), id }).strict(),
+  z.strictObject({
+    op: z.literal("telegramChat"),
+    id,
+    choice: telegramChoice.nullable(),
+  }),
+  z.strictObject({ op: z.literal("telegramChatChoice"), id }),
+  z.strictObject({
+    op: z.literal("telegramSwitchModel"),
+    id,
+    choice: telegramChoice,
+  }),
   z.object({ op: z.literal("telegramTest"), id }).strict(),
   z.object({ op: z.literal("telegramRoute"), id, data: relayOptions }).strict(),
   z.object({ op: z.literal("dwsAccounts") }).strict(),
@@ -526,6 +544,7 @@ export type Replies = BuildReplies &
     dwsNoticeTest: string;
     telegramPrepare: { username: string; code: string };
     telegramBind: { id: string };
+    telegramChatChoice: ChatChoice | null;
     dwsAccounts: DwsAccount[];
     bindDws: DwsAuth;
     testDws: DwsAuth;
