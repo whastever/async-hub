@@ -599,8 +599,31 @@ kbd {
 .search-select > button {
   color: var(--sub);
   position: absolute;
-  right: 10px;
+  right: 11px;
   pointer-events: none;
+}
+.select > svg,
+.search-select > button svg {
+  stroke-width: 2;
+  transition:
+    transform 0.16s ease,
+    color 0.16s;
+}
+/* 表单内为箭头留出独立底色，对话工具栏和分页条维持紧凑尺寸。 */
+:where(.field, .settings-content) .select > select + svg,
+.search-select > button svg {
+  width: 22px;
+  height: 22px;
+  padding: 4px;
+  border-radius: 6px;
+  background: var(--fill);
+}
+:where(.field, .settings-content) .select > select + svg {
+  right: 7px;
+}
+:where(.field, .settings-content) .select > select:open + svg,
+.search-select input[aria-expanded="true"] + button svg {
+  background: var(--tint);
 }
 .select select {
   appearance: base-select;
@@ -612,7 +635,22 @@ kbd {
   text-overflow: ellipsis;
   height: 32px;
   font-size: 13px;
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s,
+    background 0.15s;
   cursor: pointer;
+}
+.select select:disabled {
+  color: var(--sub);
+  background: var(--fill);
+  box-shadow: none;
+  cursor: default;
+}
+.select select:disabled + svg {
+  opacity: 0.5;
 }
 .select select::picker-icon {
   display: none;
@@ -638,12 +676,16 @@ kbd {
   pointer-events: auto;
 }
 .select :where(input:enabled, select:enabled):hover {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+.select:hover select:enabled + svg,
+.search-select > button:hover svg {
+  color: var(--accent);
 }
 .select :is(input:focus, select:focus-visible, select:open) {
   outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 85%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent);
 }
 .select select:open + svg,
 .search-select input[aria-expanded="true"] + button svg {
@@ -652,7 +694,7 @@ kbd {
 }
 .select select::picker(select) {
   appearance: base-select;
-  min-width: anchor-size(width);
+  min-width: max(anchor-size(width), 144px);
   max-width: max(anchor-size(width), min(360px, 90vw));
 }
 /* 借助顶层浮层避开抽屉滚动区裁剪，空间不足时翻到输入框上方。 */
@@ -667,58 +709,88 @@ kbd {
 .select select::picker(select),
 .search-select [role="listbox"] {
   box-sizing: border-box;
-  margin: 5px 0;
-  padding: 5px;
-  max-height: min(264px, 42vh);
+  margin: 6px 0;
+  padding: 6px;
+  max-height: min(266px, 42vh);
+  scroll-padding-block: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--sub) 36%, transparent) transparent;
-  border-radius: 12px;
+  border-radius: 13px;
   border: 1px solid var(--line);
   color: var(--text);
   background: var(--paper);
   box-shadow:
-    0 10px 30px #0c17351c,
-    0 2px 6px #0c17350d;
+    0 12px 32px -8px #0c173532,
+    0 3px 10px -3px #0c17351a;
   font: 13px/1.45 var(--font);
 }
 .select option,
 .search-select [role="option"] {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  min-height: 35px;
+  gap: 10px;
+  padding: 8px 10px;
+  min-height: 36px;
   border-radius: 7px;
   cursor: pointer;
+  color: var(--text);
+  font: 13px/1.45 var(--font);
   white-space: normal;
   overflow-wrap: anywhere;
   outline: none;
 }
-.select option::checkmark {
-  order: 1;
-  margin-left: auto;
-}
 .select optgroup {
-  margin-top: 5px;
-  padding-top: 5px;
+  font: 550 12px/1.65 var(--font);
+  color: var(--sub);
+}
+.select optgroup:not(:first-child) {
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--soft);
 }
+.select option::checkmark,
 .search-select [role="option"] svg {
+  order: 1;
+  flex: none;
   margin-left: auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--paper);
 }
-.select option:is(:hover, :focus-visible),
+.select option::checkmark {
+  font: 700 11px/16px var(--font);
+  text-align: center;
+}
+.search-select [role="option"] svg {
+  padding: 2px;
+  stroke-width: 2.6;
+}
+.select option:disabled {
+  color: var(--hint);
+  cursor: default;
+}
+.select option:disabled::checkmark {
+  display: none;
+}
+.select option:enabled:is(:hover, :focus-visible),
 .search-select [role="option"]:hover,
 .search-select [data-active="true"] {
   background: var(--fill);
   color: var(--ink);
 }
-.select option:checked,
+.select option:enabled:checked,
 .search-select [aria-selected="true"] {
   color: var(--accent);
-  background: var(--tint);
-  font-weight: 550;
+  background: color-mix(in srgb, var(--tint) 76%, var(--paper));
+  font-weight: 600;
+}
+.select option:focus-visible:not(:checked),
+.search-select [data-active="true"]:not([aria-selected="true"]) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .search-select mark {
   color: var(--accent);
