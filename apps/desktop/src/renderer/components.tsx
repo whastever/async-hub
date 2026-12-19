@@ -452,6 +452,9 @@ export function PageBody({
   );
 }
 
+// 系统通知等外部跳转也必须先经过弹窗的未保存确认。
+export type ExitGuard = React.RefObject<((next: () => void) => void) | null>;
+
 /** 抽屉允许点击遮罩关闭，居中弹窗保留遮罩保护。所有关闭请求统一检查草稿。 */
 function Sheet({
   title,
@@ -462,6 +465,7 @@ function Sheet({
   back,
   wide = false,
   dirty = false,
+  exitGuard,
 }: {
   title: string;
   close: () => void;
@@ -471,17 +475,27 @@ function Sheet({
   wide?: boolean;
   center?: boolean;
   dirty?: boolean;
+  exitGuard?: ExitGuard;
 }) {
   const root = useRef<HTMLDialogElement>(null);
-  const [confirming, setConfirming] = useState(false);
-  useEffect(() => {
+  // 保存用户原本要执行的关闭或跳转动作，选择继续编辑时直接丢弃该动作。
+  const [pending, setPending] = useState<() => void>();
+  // 在移除对话框节点前关闭，让浏览器把键盘焦点还给打开它的按钮。
+  useLayoutEffect(() => {
     const d = root.current!;
     d.showModal();
     return () => d.close();
   }, []);
+  useEffect(() => {
+    if (!exitGuard || !dirty) return;
+    exitGuard.current = (next) => setPending(() => next);
+    return () => {
+      exitGuard.current = null;
+    };
+  }, [dirty, exitGuard]);
   /** 只拦截会丢弃输入的关闭操作，保存成功和表单内返回不走此入口。 */
   function requestClose() {
-    if (dirty) setConfirming(true);
+    if (dirty) setPending(() => close);
     else close();
   }
   const footer = typeof foot === "function" ? foot(requestClose) : foot;
@@ -493,6 +507,8 @@ function Sheet({
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
+        // React 会把内层确认框的取消事件传给外层，Esc 只能关闭当前一层。
+        e.stopPropagation();
         requestClose();
       }}
     >
@@ -510,17 +526,24 @@ function Sheet({
   return (
     <>
       {sheet}
-      {confirming && (
+      {pending && (
         <Sheet
           center
           title="放弃未保存的更改？"
-          close={() => setConfirming(false)}
+          close={() => setPending(undefined)}
           foot={
             <>
-              <button className="btn" onClick={() => setConfirming(false)}>
+              <button className="btn" onClick={() => setPending(undefined)}>
                 继续编辑
               </button>
-              <button className="btn danger" onClick={close}>
+              <button
+                className="btn danger"
+                onClick={() => {
+                  // 放行原跳转，避免主窗口再次触发同一确认。
+                  if (exitGuard) exitGuard.current = null;
+                  pending();
+                }}
+              >
                 放弃更改
               </button>
             </>

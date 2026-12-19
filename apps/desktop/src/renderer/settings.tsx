@@ -7,7 +7,9 @@ import {
 import {
   Bell,
   Blocks,
+  Boxes,
   ChevronRight,
+  Cpu,
   Database,
   Download,
   FileSliders,
@@ -27,7 +29,9 @@ import {
   PageBody,
   Seg,
   Toggle,
+  type ExitGuard,
 } from "./components";
+import { useModelSettings } from "./model-settings";
 import { ServiceList } from "./services";
 
 type SettingsProps = {
@@ -40,6 +44,7 @@ type SettingsProps = {
   section: SettingsSection;
   openSection: (section: SettingsSection) => void;
   services: ComponentProps<typeof ServiceList>;
+  confirmModelExit: ExitGuard;
 };
 
 /** 图标标识设置项，说明和操作沿用统一的选项行。 */
@@ -111,6 +116,32 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
   );
 }
 
+/** 仅在模型页读取供应商，默认展示已保存的连接。 */
+function ModelSettings({ confirmModelExit }: SettingsProps) {
+  const models = useModelSettings(confirmModelExit);
+  return (
+    <>
+      <SettingRow
+        icon={Cpu}
+        title="默认模型"
+        hint="用于新对话，保留已有对话的选择"
+      >
+        {models.select}
+      </SettingRow>
+      <section
+        id="setting-providers"
+        className="provider-settings"
+        aria-label="模型供应商"
+      >
+        <SettingRow icon={Boxes} title="模型供应商" hint={models.hint}>
+          {models.add}
+        </SettingRow>
+        {models.list}
+      </section>
+    </>
+  );
+}
+
 /** 文件选择器只在数据页挂载，导入预览和导出确认沿用原有流程。 */
 function DataSettings({ importData, openExport, rights }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
@@ -158,6 +189,7 @@ function ServiceSettings({ services }: SettingsProps) {
 // 目录与正文共用模块定义，切页只挂载选中模块。
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
+  models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "服务管理", icon: Blocks, Page: ServiceSettings },
 };
