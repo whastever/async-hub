@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Blocks,
   ChevronRight,
   History,
   Logs,
   Layers3,
   LayoutGrid,
   ListChecks,
+  MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
@@ -25,12 +25,12 @@ export const pages: Page[] = [
   { label: "工作台", icon: LayoutGrid },
   { label: "任务管理", icon: Layers3 },
   { label: "执行记录", icon: History },
-  { label: "服务管理", icon: Blocks },
+  { label: "对话", icon: MessagesSquare },
   { label: "设置", icon: Settings },
   { label: "构建任务", icon: ListChecks, parent: buildGroup },
   { label: "构建历史", icon: Logs, parent: buildGroup },
 ];
-const menuOrder = [0, 1, 5, 2];
+const menuOrder = [0, 3, 1, 5, 2];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
 const narrowWindow = window.matchMedia("(max-width: 1090px)");
 const preference = "sidebar.compact";
