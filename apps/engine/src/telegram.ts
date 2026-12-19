@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   Problem,
+  type ChatChoice,
   type DwsMessage,
   type RelayOptions,
   type Request,
@@ -15,6 +16,8 @@ import {
   type Update,
 } from "./telegram-api";
 import type { Dws, ReplyTarget } from "./dws";
+import type { Chat } from "./chat";
+import { TelegramChat } from "./telegram-chat";
 import type { Store } from "./store";
 import type { Host } from "./engine";
 
@@ -60,6 +63,7 @@ export class Telegram {
     private db: Store,
     private host: Host,
     private dws: Dws,
+    private chat: Chat,
     private read: (id: string) => void,
     private find: (id: string) => DwsMessage | undefined,
     private now: () => number,
@@ -79,6 +83,7 @@ export class Telegram {
     const bot = new TelegramBot(
       id,
       name,
+      new TelegramChat(id, this.db, this.chat, this.now),
       this.host,
       this.dws,
       this.read,
@@ -127,6 +132,18 @@ export class Telegram {
   }
   /** 管理操作按绑定编号定位，转发授权只修改指定来源与接收端。 */
   async handle(cmd: Command) {
+    if (cmd.op === "telegramChatChoice") {
+      // 仅在服务详情中按绑定读取，不向全局快照暴露模型、地址或会话编号。
+      this.get(cmd.id);
+      return this.db.telegramChat(cmd.id)?.choice ?? null;
+    }
+    if (cmd.op === "telegramChat" || cmd.op === "telegramSwitchModel") {
+      this.get(cmd.id).configureChat(
+        cmd.choice,
+        cmd.op === "telegramSwitchModel",
+      );
+      return;
+    }
     if (cmd.op === "telegramRename") {
       const bot = this.get(cmd.id);
       this.db.renameTelegram(cmd.id, cmd.name);
@@ -273,6 +290,7 @@ class TelegramBot {
   constructor(
     id: string,
     name: string | undefined,
+    private chat: TelegramChat,
     private host: Host,
     private dws: Dws,
     private read: (id: string) => void,
@@ -280,7 +298,7 @@ class TelegramBot {
     private now: () => number,
     private fetcher: BotFetch,
   ) {
-    this.state = { id, name, status: "连接中" };
+    this.state = { id, name, status: "连接中", chatEnabled: chat.enabled };
   }
   /** 仅复制界面所需的白名单字段。 */
   snapshot() {
@@ -289,6 +307,13 @@ class TelegramBot {
   /** 仅刷新本机名称，保留长轮询和待确认的引用回复。 */
   rename(name?: string) {
     this.update({ name });
+  }
+  /** 切换不能重新开启已关闭的授权。只有已恢复的绑定才能选择模型，停用始终允许。 */
+  configureChat(choice: ChatChoice | null, switching: boolean) {
+    if (switching && !this.chat.enabled) throw new Problem("对话模式已关闭");
+    if (choice && !this.session) throw new Problem("请先绑定 Telegram");
+    this.chat.configure(choice);
+    this.update({ chatEnabled: this.chat.enabled });
   }
   /** 单个绑定解密失败不停止其他接收端。 */
   unavailable(error: string) {
@@ -311,7 +336,9 @@ class TelegramBot {
     if (!s) throw new Problem("请先绑定 Telegram");
     await s.api.send(
       s.owner,
-      "Async Hub · 测试消息已到达。请引用钉钉转发消息进行回复。",
+      this.chat.enabled
+        ? "Async Hub · 测试消息已到达。直接发送文字即可提问。"
+        : "Async Hub · 测试消息已到达。请引用钉钉转发消息进行回复。",
     );
     if (this.session === s) this.update({ deliveryError: undefined });
   }
@@ -369,7 +396,12 @@ class TelegramBot {
             } catch {
               if (!signal.aborted)
                 this.update({
-                  deliveryError: "操作反馈失败，请先到钉钉核对结果",
+                  deliveryError:
+                    this.chat.enabled &&
+                    u.message &&
+                    !u.message.reply_to_message
+                      ? "对话操作未确认，请在 Hub「对话」查看"
+                      : "操作反馈失败，请先到钉钉核对结果",
                 });
             }
           }
@@ -462,11 +494,28 @@ class TelegramBot {
     const { api, owner } = s;
     const m = u.message;
     if (m?.from.id === owner) {
+      // 所有引用走原有钉钉路径。即使引用已过期，也不能把可能的钉钉回复交给模型。
+      if (this.chat.enabled && !m.reply_to_message) {
+        await this.chat.receive(
+          api,
+          owner,
+          this.state.name || "@" + this.state.username,
+          m,
+          u.update_id,
+          () =>
+            this.update({
+              deliveryError: "对话回复未送达，请在 Hub「对话」查看",
+            }),
+        );
+        return;
+      }
       const route = this.routes.get(m.reply_to_message?.message_id ?? 0);
       if (!route?.target || route.signal.aborted || !this.find(route.item.id)) {
         await api.send(
           owner,
-          "请引用当前运行期间允许回复的钉钉转发消息。",
+          this.chat.enabled
+            ? "请直接发文字向模型提问。引用仅用于回复当前有效的钉钉消息。"
+            : "请引用当前运行期间允许回复的钉钉转发消息。",
         );
         return;
       }
@@ -569,6 +618,7 @@ class TelegramBot {
   }
   /** 解绑或退出只中止当前绑定的会话及在途操作。 */
   close() {
+    this.chat.stop();
     this.session?.controller.abort();
     this.session = undefined;
     for (const id of this.sources.keys()) this.invalidate(id);

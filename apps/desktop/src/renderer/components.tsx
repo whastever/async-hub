@@ -121,6 +121,7 @@ function ServiceRow({
   account,
   usage,
   status,
+  onOpenChange,
   children,
 }: {
   id: string;
@@ -129,11 +130,14 @@ function ServiceRow({
   account: string;
   usage: ReactNode;
   status: ReactNode;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   return (
     <article className="service">
-      <details>
+      <details
+        onToggle={onOpenChange && ((e) => onOpenChange(e.currentTarget.open))}
+      >
         <summary id={"service-" + id} className="service-grid">
           <span className="service-name">
             {icon}

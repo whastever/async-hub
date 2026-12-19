@@ -63,11 +63,20 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
         failed ? cmd.id : undefined,
       );
     case "telegramPrepare":
+    case "telegramChatChoice":
       return;
     case "telegramBind":
       return row("service", "绑定 Telegram", saved);
     case "telegramRename":
       return row("service", "修改 Telegram 服务名称", cmd.id);
+    case "telegramChat":
+      return row(
+        "service",
+        cmd.choice ? "开启 Telegram 对话" : "关闭 Telegram 对话",
+        cmd.id,
+      );
+    case "telegramSwitchModel":
+      return row("service", "切换 Telegram 对话模型", cmd.id);
     case "telegramTest":
       return row("service", "测试 Telegram 消息", cmd.id);
     case "telegramRemove":

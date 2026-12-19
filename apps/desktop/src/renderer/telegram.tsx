@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Send, Trash2 } from "lucide-react";
+import { defaultModel, ModelSelect, usable } from "./model-settings";
 import {
   Badge,
   ServiceRow,
@@ -15,6 +16,7 @@ import {
   botToken,
   telegram,
   serviceNames,
+  type ChatChoice,
   type DwsAuth,
   type TelegramState,
   type Replies,
@@ -168,6 +170,78 @@ export function TelegramEditor({
   );
 }
 
+/** 只在展开已开启的机器人时读取绑定。失效的选择不能用全局默认模型替代。 */
+function TelegramModel({
+  id,
+  disabled,
+  change,
+}: {
+  id: string;
+  disabled: boolean;
+  change: (choice: ChatChoice) => Promise<boolean>;
+}) {
+  const [binding, setBinding] = useState<{
+    providers: Replies["chatProviders"];
+    choice: ChatChoice;
+  }>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError("");
+    void Promise.all([
+      call({ op: "telegramChatChoice", id }),
+      call({ op: "chatProviders" }),
+    ])
+      .then(([choice, providers]) => {
+        if (!active) return;
+        if (!choice) throw Error("对话模式已关闭");
+        setBinding({ choice, providers });
+      })
+      .catch((e) => {
+        if (active)
+          setError(e instanceof Error ? e.message : "无法读取对话模型");
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, attempt]);
+
+  if (error)
+    return (
+      <p role="alert" className="warn">
+        {error}
+        <button className="link" onClick={() => setAttempt(attempt + 1)}>
+          重试
+        </button>
+      </p>
+    );
+  if (!binding) return <p role="status">正在读取当前模型…</p>;
+  const { providers, choice } = binding;
+  return (
+    <Field title="当前模型">
+      <ModelSelect
+        label="当前模型"
+        providers={providers}
+        choice={choice}
+        disabled={disabled}
+        select={async (next) => {
+          // 保存成功后才替换显示值，失败时重新核对可选模型和原绑定。
+          if (await change(next)) setBinding({ providers, choice: next });
+          else setAttempt(attempt + 1);
+        }}
+      />
+      {usable(providers, choice) ? (
+        <p>切换会停止当前回复并开始新对话，原记录保留。</p>
+      ) : (
+        <p role="alert" className="danger wrap-anywhere">
+          {choice.model} 已不可用，请重新选择或在「模型与集成」中启用。
+        </p>
+      )}
+    </Field>
+  );
+}
+
 /** 在 Telegram 服务行展示接收目标与各账号独立的消息外发权限。 */
 export function TelegramCard({
   bot,
@@ -178,7 +252,10 @@ export function TelegramCard({
   accounts: DwsAuth[];
   sync: () => Promise<void>;
 }) {
-  const [action, setAction] = useState<"rename" | "remove">();
+  const [action, setAction] = useState<"rename" | "remove" | "chat">();
+  const [expanded, setExpanded] = useState(false);
+  const [providers, setProviders] = useState<Replies["chatProviders"]>([]);
+  const [choice, setChoice] = useState<ChatChoice>();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, feedback] = useState("");
@@ -192,6 +269,8 @@ export function TelegramCard({
           | "telegramRemove"
           | "telegramTest"
           | "telegramRoute"
+          | "telegramChat"
+          | "telegramSwitchModel"
           | "telegramRename";
       }
     >,
@@ -202,13 +281,30 @@ export function TelegramCard({
     try {
       await call(cmd);
       await sync();
-      if (cmd.op === "telegramRename")
+      if (cmd.op === "telegramRename" || cmd.op === "telegramChat")
         setAction(undefined);
       if (cmd.op === "telegramTest") feedback("Telegram 已接收测试消息");
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "操作失败");
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  /** 首次开启仍需确认默认选择，关闭立即中止本次绑定的生成。 */
+  async function toggleChat(enabled: boolean) {
+    if (!enabled) return run({ op: "telegramChat", id: bot.id, choice: null });
+    setBusy(true);
+    setError("");
+    feedback("");
+    try {
+      const models = await call({ op: "chatProviders" });
+      setProviders(models);
+      setChoice(defaultModel(models));
+      setAction("chat");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "无法读取模型配置");
     } finally {
       setBusy(false);
     }
@@ -221,6 +317,8 @@ export function TelegramCard({
   function close() {
     if (busy) return;
     setAction(undefined);
+    setProviders([]);
+    setChoice(undefined);
     setError("");
   }
   const renaming = action === "rename";
@@ -234,12 +332,19 @@ export function TelegramCard({
   return (
     <ServiceRow
       id={bot.id}
+      onOpenChange={setExpanded}
       icon={<Send size={23} color="var(--accent)" />}
       name={bot.name || serviceNames[telegram]}
       account={destination}
       usage={
         bot.deliveryError ? (
           <span className="danger">投递异常</span>
+        ) : bot.chatEnabled ? (
+          forwarding ? (
+            "对话 · " + forwarding + " 个账号转发"
+          ) : (
+            "对话模式"
+          )
         ) : forwarding ? (
           forwarding + " 个账号已启用转发"
         ) : (
@@ -280,8 +385,33 @@ export function TelegramCard({
           </p>
         )}
       </div>
-      {!!bot.owner && (
+      {(!!bot.owner || bot.chatEnabled) && (
         <div className="service-options">
+          <fieldset className="inbox-options" disabled={busy}>
+            <Option
+              title="对话模式"
+              hint={
+                bot.chatEnabled
+                  ? "直接发文字提问，/new 新建对话，/stop 停止回复。"
+                  : "让配对私聊直接调用大模型，引用钉钉消息仍需确认。"
+              }
+            >
+              <Toggle
+                label={destination + " 对话模式"}
+                on={!!bot.chatEnabled}
+                change={toggleChat}
+              />
+            </Option>
+            {expanded && bot.chatEnabled && (
+              <TelegramModel
+                id={bot.id}
+                disabled={busy || !bot.owner}
+                change={(choice) =>
+                  run({ op: "telegramSwitchModel", id: bot.id, choice })
+                }
+              />
+            )}
+          </fieldset>
           {!accounts.length && <p>如需转发钉钉消息，请先添加本机 DWS。</p>}
           {!!bot.owner &&
             accounts.map((a) => {
@@ -381,7 +511,56 @@ export function TelegramCard({
           }}
         />
       </div>
-      {action && (
+      {action === "chat" ? (
+        <Sheet
+          center
+          title="开启对话模式"
+          close={close}
+          foot={
+            <>
+              <button className="btn" disabled={busy} onClick={close}>
+                取消
+              </button>
+              <button
+                className="btn primary"
+                disabled={busy || !usable(providers, choice)}
+                onClick={() =>
+                  choice && run({ op: "telegramChat", id: bot.id, choice })
+                }
+              >
+                确认开启
+              </button>
+            </>
+          }
+        >
+          <p className="lead">
+            {destination} · 机器人 ID {bot.botId}
+          </p>
+          <Field title="对话模型">
+            <ModelSelect
+              providers={providers}
+              choice={choice}
+              select={setChoice}
+              label="对话模型"
+              disabled={busy}
+            />
+          </Field>
+          {choice ? (
+            <p className="note">
+              仅接收已配对账号直接发送的文字。提问和本段对话历史会发给所选模型，可能产生费用。回答会发回该私聊，并在
+              Hub「对话」中保存。钉钉转发和引用回复不会发给模型。
+            </p>
+          ) : (
+            <p className="warn">请先在「设置 → 模型与集成」启用一个模型。</p>
+          )}
+          {error && (
+            <p role="alert" className="danger">
+              {error}
+            </p>
+          )}
+        </Sheet>
+      ) : (
+        action && (
           <Sheet
             center
             title={renaming ? "修改服务名称" : "移除 Telegram"}
@@ -441,6 +620,7 @@ export function TelegramCard({
               </p>
             )}
           </Sheet>
+        )
       )}
     </ServiceRow>
   );
