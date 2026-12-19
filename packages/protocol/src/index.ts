@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { endpoint } from "./address";
+import {
+  chatRequests,
+  type ChatReplies,
+} from "./chat";
 import { Cron } from "croner";
 import {
   buildRequests,
@@ -448,6 +452,7 @@ export type ImportPlan = {
 };
 export const request = z.discriminatedUnion("op", [
   ...buildRequests,
+  ...chatRequests,
   z.object({ op: z.literal("state") }),
   z.object({ op: z.literal("save"), id: id.optional(), data: draft }),
   z.object({ op: z.literal("archive"), id, value: z.boolean() }),
@@ -508,33 +513,34 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = BuildReplies & {
-  state: Snapshot;
-  save: string;
-  run: string;
-  all: number;
-  list: Entry[];
-  test: string;
-  authenticate: Authentication;
-  addService: Connection;
-  dwsNoticeTest: string;
-  telegramPrepare: { username: string; code: string };
-  telegramBind: { id: string };
-  dwsAccounts: DwsAccount[];
-  bindDws: DwsAuth;
-  testDws: DwsAuth;
-  testAuth: string;
-  connect: Connection;
-  preview: Entry[];
-  export: Backup;
-  import: ImportPlan;
-  permission: {
-    system: boolean;
-    permission: string;
-    encrypted: boolean;
-    boot: boolean;
+export type Replies = BuildReplies &
+  ChatReplies & {
+    state: Snapshot;
+    save: string;
+    run: string;
+    all: number;
+    list: Entry[];
+    test: string;
+    authenticate: Authentication;
+    addService: Connection;
+    dwsNoticeTest: string;
+    telegramPrepare: { username: string; code: string };
+    telegramBind: { id: string };
+    dwsAccounts: DwsAccount[];
+    bindDws: DwsAuth;
+    testDws: DwsAuth;
+    testAuth: string;
+    connect: Connection;
+    preview: Entry[];
+    export: Backup;
+    import: ImportPlan;
+    permission: {
+      system: boolean;
+      permission: string;
+      encrypted: boolean;
+      boot: boolean;
+    };
   };
-};
 export type Result<T extends Request> = T["op"] extends keyof Replies
   ? Replies[T["op"]]
   : void;
@@ -542,7 +548,8 @@ export interface Bridge {
   call<T extends Request>(cmd: T): Promise<Result<T>>;
   listen(
     cb: (event: {
-      kind: "refresh" | "navigate" | "offline" | "online";
+      kind:
+        "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress";
       id?: string;
     }) => void,
   ): () => void;

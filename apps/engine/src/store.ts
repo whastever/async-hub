@@ -21,9 +21,17 @@ import {
   type Entry,
   type Change,
   type PendingItem,
+  type ModelProvider,
+  type ChatChoice,
+  type ChatProject,
+  type ChatThread,
+  type ChatTurn,
 } from "../../../packages/protocol/src";
 
 export type Secured = Authentication & { cipher: string };
+export type StoredProvider = Omit<ModelProvider, "hasKey"> & {
+  cipher?: string;
+};
 /** 高版本数据库需要更新应用才能打开，不能重试、覆盖或重新建库。 */
 export class NewerDatabaseError extends Problem {}
 // 只在迁移时读取旧版连接内的凭据，运行时统一使用独立认证表。
@@ -63,8 +71,13 @@ export class Store {
       "ci_inputs",
       "telegram_bots",
       "telegram_names",
+      "telegram_chats",
       "dws_receipts",
       "ci_favorites",
+      "chat_providers",
+      "chat_projects",
+      "chat_threads",
+      "chat_turns",
     ];
     const existingTables = new Set(
       this.db
@@ -95,6 +108,12 @@ export class Store {
  CREATE TABLE IF NOT EXISTS ci_favorites(data TEXT PRIMARY KEY NOT NULL);
  CREATE TABLE IF NOT EXISTS ci_runs(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS ci_inputs(id TEXT PRIMARY KEY REFERENCES ci_runs(id) ON DELETE CASCADE, cipher TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_providers(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_projects(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_threads(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS telegram_chats(bot TEXT PRIMARY KEY NOT NULL REFERENCES telegram_bots(id) ON DELETE CASCADE, choice TEXT NOT NULL, thread TEXT UNIQUE REFERENCES chat_threads(id) ON DELETE SET NULL, stamp INTEGER NOT NULL, last_update INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_turns(thread TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(thread,id));
+ CREATE INDEX IF NOT EXISTS chat_in_progress ON chat_turns(thread) WHERE json_extract(data,'$.status')='生成中';
  CREATE TABLE IF NOT EXISTS prefs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -136,6 +155,10 @@ export class Store {
       });
     }
     this.tx(() => {
+      // 非正常退出时不重发已提交的请求，允许用户在原会话手动重试。
+      this.write(
+        sql`UPDATE chat_turns SET data=json_set(data,'$.status','已停止') WHERE json_extract(data,'$.status')='生成中'`,
+      );
       // POST 期间意外退出时无法判断远端是否已受理，不能自动重发。
       this.write(
         sql`UPDATE ci_runs SET data=json_set(data,'$.status','提交未确认') WHERE json_extract(data,'$.status')='提交中'`,
@@ -182,6 +205,93 @@ export class Store {
       throw e;
     }
   }
+  /** 模型配置不进入任务快照或导出，密文只在引擎内解析。 */
+  chatProviders() {
+    return this.rows<StoredProvider>(
+      sql`SELECT data FROM chat_providers ORDER BY rowid`,
+    );
+  }
+  /** 保持供应商顺序，更新后仍能按原编号匹配已有对话。 */
+  putChatProvider(provider: StoredProvider) {
+    this.write(
+      sql`INSERT INTO chat_providers VALUES(${provider.id},${JSON.stringify(provider)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 删除供应商和密文，不删除历史对话。 */
+  removeChatProvider(id: string) {
+    this.write(sql`DELETE FROM chat_providers WHERE id=${id}`);
+  }
+  /** 读取本地分组，不解析任何文件系统目录。 */
+  chatProjects() {
+    return this.rows<ChatProject>(
+      sql`SELECT data FROM chat_projects ORDER BY json_extract(data,'$.pinned') DESC,rowid DESC`,
+    );
+  }
+  /** 保存项目名称与置顶状态。 */
+  putChatProject(project: ChatProject) {
+    this.write(
+      sql`INSERT INTO chat_projects VALUES(${project.id},${JSON.stringify(project)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 移除分组时保留所有对话，归档中的对话也解除关联。 */
+  removeChatProject(id: string) {
+    this.tx(() => {
+      this.write(
+        sql`UPDATE chat_threads SET data=json_remove(data,'$.projectId') WHERE json_extract(data,'$.projectId')=${id}`,
+      );
+      this.write(sql`DELETE FROM chat_projects WHERE id=${id}`);
+    });
+  }
+  /** 侧栏只取会话摘要，刷新时不传输消息和附件。 */
+  chatThreads() {
+    return this.rows<ChatThread>(
+      sql`SELECT data FROM chat_threads ORDER BY json_extract(data,'$.updated') DESC,rowid DESC`,
+    );
+  }
+  /** 按字面值检索本地标题、提问和回答。排除附件数据与配置字段。 */
+  searchChats(query: string) {
+    const { stmt, args } = this.compile(sql`
+      SELECT id FROM chat_threads WHERE instr(lower(json_extract(data,'$.title')),lower(${query}))
+      UNION SELECT thread FROM chat_turns WHERE instr(lower(json_extract(data,'$.input.text')),lower(${query}))
+      OR instr(lower(json_extract(data,'$.reply')),lower(${query}))`);
+    return stmt.all(...args).map((row) => String(row.id));
+  }
+  /** 打开、续聊和分支操作前确认会话仍存在。 */
+  chatThread(id: string) {
+    const thread = this.rows<ChatThread>(
+      sql`SELECT data FROM chat_threads WHERE id=${id}`,
+    )[0];
+    if (!thread) throw new Problem("对话已删除");
+    return thread;
+  }
+  /** 使用更新语义保留原行，避免替换时触发消息级联删除。 */
+  putChatThread(thread: ChatThread) {
+    this.write(
+      sql`INSERT INTO chat_threads VALUES(${thread.id},${JSON.stringify(thread)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+    );
+    if (thread.archived || thread.projectId)
+      this.detachTelegramThread(thread.id);
+  }
+  /** 仅删除指定会话及其消息，分支独立保留。 */
+  removeChatThread(id: string) {
+    this.write(sql`DELETE FROM chat_threads WHERE id=${id}`);
+  }
+  /** 同一会话串行写入，以插入顺序保留同毫秒内的多条消息。 */
+  chatTurns(thread: string) {
+    return this.rows<ChatTurn>(
+      sql`SELECT data FROM chat_turns WHERE thread=${thread} ORDER BY rowid`,
+    );
+  }
+  /** 生成期间只在内存追加，开始和终止时分别持久化一次。 */
+  putChatTurn(thread: string, turn: ChatTurn) {
+    this.write(
+      sql`INSERT INTO chat_turns VALUES(${thread},${turn.id},${JSON.stringify(turn)}) ON CONFLICT(thread,id) DO UPDATE SET data=excluded.data`,
+    );
+  }
+  /** 重试仅替换末尾未完成的轮次。 */
+  removeChatTurn(thread: string, id: string) {
+    this.write(sql`DELETE FROM chat_turns WHERE thread=${thread} AND id=${id}`);
+  }
   /** 在升级事务中原样搬迁密文。原绑定编号参与解密，授权也只能归属这一个编号。 */
   private migrateTelegram() {
     const saved = this.db
@@ -218,6 +328,48 @@ export class Store {
     }
     this.write(
       sql`INSERT INTO telegram_names(bot,name) VALUES(${id},${name}) ON CONFLICT(bot) DO UPDATE SET name=excluded.name`,
+    );
+  }
+  /** 授权目标只供引擎和绑定详情使用，专属会话编号不对外返回。 */
+  telegramChat(bot: string) {
+    const row = this.db
+      .prepare("SELECT choice,thread FROM telegram_chats WHERE bot=?")
+      .get(bot);
+    if (row)
+      return {
+        choice: JSON.parse(String(row.choice)) as ChatChoice,
+        thread: row.thread ? String(row.thread) : undefined,
+      };
+  }
+  /** 每次授权固定目标并开启新会话，不把旧的私聊上下文转交给另一个模型。 */
+  setTelegramChat(bot: string, choice: ChatChoice | null, now: number) {
+    if (!choice) {
+      this.write(sql`DELETE FROM telegram_chats WHERE bot=${bot}`);
+      return;
+    }
+    // 切换与最后一条消息可能发生在同一秒，保留该秒的消费进度，避免重投到新模型。
+    this.write(sql`INSERT INTO telegram_chats(bot,choice,stamp,last_update)
+      VALUES(${bot},${JSON.stringify(choice)},${Math.floor(now / 1000)},-1)
+      ON CONFLICT(bot) DO UPDATE SET choice=excluded.choice,thread=NULL,
+      stamp=MAX(stamp,excluded.stamp),last_update=CASE WHEN stamp<excluded.stamp THEN -1 ELSE last_update END`);
+  }
+  /** Telegram 可能在进程重启后重投更新。先记下时间和序号，避免同一提问重复计费。 */
+  claimTelegramChat(bot: string, date: number, update: number) {
+    const { stmt, args } = this
+      .compile(sql`UPDATE telegram_chats SET stamp=${date},last_update=${update}
+      WHERE bot=${bot} AND (stamp<${date} OR (stamp=${date} AND last_update<${update}))`);
+    return stmt.run(...args).changes === 1;
+  }
+  /** 只允许引擎关联自己为该私聊新建的会话，Telegram 不能指定桌面会话编号。 */
+  setTelegramThread(bot: string, thread: string | null) {
+    this.write(
+      sql`UPDATE telegram_chats SET thread=${thread} WHERE bot=${bot}`,
+    );
+  }
+  /** 桌面接续、归档或移入项目后，后续私聊不能带上本机输入和附件。 */
+  detachTelegramThread(thread: string) {
+    this.write(
+      sql`UPDATE telegram_chats SET thread=NULL WHERE thread=${thread}`,
     );
   }
   /** 仅撤销指向当前机器人的授权，保留同一来源对其它机器人的设置。 */

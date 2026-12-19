@@ -4,6 +4,7 @@ import { Inbox } from "./inbox";
 import { Telegram } from "./telegram";
 import type { BotFetch } from "./telegram-api";
 import { Builds } from "./builds";
+import { Chat } from "./chat";
 import { Store, type Secured } from "./store";
 import {
   collect,
@@ -55,6 +56,13 @@ export interface Host {
   telegramVault?: (
     action: "seal" | "unlock",
     id: string,
+    value: string,
+  ) => Promise<string>;
+  // 只通知变更的会话编号，窗口按需拉取正文。
+  chatChanged?: (kind: "chat" | "chatProgress", id: string) => void;
+  chatVault?: (
+    action: "seal" | "unlock",
+    target: string,
     value: string,
   ) => Promise<string>;
   refresh: () => void;
@@ -146,6 +154,7 @@ export class Engine {
   private inbox: Inbox;
   private telegram: Telegram;
   private builds: Builds;
+  private chat: Chat;
   /** 时钟可替换以验证休眠与错过的计划。 */
   constructor(
     readonly db: Store,
@@ -155,6 +164,7 @@ export class Engine {
     botFetch: BotFetch = fetch,
   ) {
     this.builds = new Builds(db, host, now);
+    this.chat = new Chat(db, host, now);
     this.telegram = new Telegram(
       db,
       host,
@@ -780,6 +790,27 @@ export class Engine {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
     switch (m.op) {
+      case "chatProviders":
+      case "chatModels":
+      case "chatCodexEfforts":
+      case "chatPrices":
+      case "chatTest":
+      case "chatSaveProvider":
+      case "chatRemoveProvider":
+      case "chatDefault":
+      case "chatList":
+      case "chatSearch":
+      case "chatRead":
+      case "chatProgress":
+      case "chatProject":
+      case "chatRemoveProject":
+      case "chatArchiveProject":
+      case "chatUpdate":
+      case "chatDelete":
+      case "chatFork":
+      case "chatSend":
+      case "chatStop":
+        return this.chat.handle(m);
       case "ciCatalog":
       case "ciDetails":
       case "ciHistory":
@@ -928,6 +959,7 @@ export class Engine {
   close() {
     if (this.stopped) return;
     this.stopped = true;
+    this.chat.close();
     this.builds.close();
     this.telegram.close();
     this.inbox.close();

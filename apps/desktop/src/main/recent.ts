@@ -123,6 +123,26 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
         ? row("task", "提交检查", cmd.op === "run" ? cmd.id : undefined)
         : undefined;
     case "state":
+    case "chatProviders":
+    case "chatModels":
+    case "chatCodexEfforts":
+    case "chatPrices":
+    case "chatTest":
+    case "chatSaveProvider":
+    case "chatRemoveProvider":
+    case "chatDefault":
+    case "chatList":
+    case "chatSearch":
+    case "chatRead":
+    case "chatProgress":
+    case "chatProject":
+    case "chatRemoveProject":
+    case "chatArchiveProject":
+    case "chatUpdate":
+    case "chatDelete":
+    case "chatFork":
+    case "chatSend":
+    case "chatStop":
     case "ciCatalog":
     case "ciDetails":
     case "ciHistory":
