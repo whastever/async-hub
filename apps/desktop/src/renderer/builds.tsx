@@ -595,7 +595,9 @@ export function BuildTasks({
         <div className="panel ci-intro">
           <Workflow size={30} />
           <h2>先接入 Jenkins</h2>
-          <p>在服务管理验证账号后，就能收藏任务、保存预设并手动构建。</p>
+          <p>
+            在「设置 → 服务管理」验证账号后，就能收藏任务、保存预设并手动构建。
+          </p>
           <button className="btn primary" onClick={services}>
             服务管理
           </button>

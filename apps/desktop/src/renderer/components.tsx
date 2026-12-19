@@ -428,21 +428,25 @@ function Select({
     </NativeSelect>
   );
 }
-// 每个主页面、抽屉和弹窗使用自己的底栏，避免嵌套列表把分页条放到外层。
+// 主页面、设置模块和弹层各自提供底栏，避免嵌套列表把分页条放到外层。
 export const PageFooter = React.createContext<HTMLDivElement | null>(null);
 
 /** 让深层列表把分页条放到滚动区外，正文和弹窗操作按钮均不被遮挡。 */
 export function PageBody({
   className,
   children,
+  ref,
 }: {
-  className: "content" | "sheetbody";
+  className: "content" | "sheetbody" | "settings-content";
   children: ReactNode;
+  ref?: React.Ref<HTMLElement>;
 }) {
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   return (
     <PageFooter.Provider value={host}>
-      <section className={className}>{children}</section>
+      <section className={className} ref={ref}>
+        {children}
+      </section>
       <div className="page-slot" ref={setHost} />
     </PageFooter.Provider>
   );

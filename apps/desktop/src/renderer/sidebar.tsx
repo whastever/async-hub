@@ -30,7 +30,7 @@ export const pages: Page[] = [
   { label: "构建任务", icon: ListChecks, parent: buildGroup },
   { label: "构建历史", icon: Logs, parent: buildGroup },
 ];
-const menuOrder = [0, 1, 5, 2, 3];
+const menuOrder = [0, 1, 5, 2];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
 const narrowWindow = window.matchMedia("(max-width: 1090px)");
 const preference = "sidebar.compact";

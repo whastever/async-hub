@@ -1485,39 +1485,39 @@ dialog.wide {
 .reset {
   margin: 0 20px 14px;
 }
+/* 先扣除工具栏和可能出现的离线提示，再把剩余高度分给目录与设置卡片。 */
+.content:has(> .settings) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 18px;
+}
 .settings {
+  /* 供应商列表按设置区剩余高度计算可见范围。 */
+  container-type: size;
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: clamp(166px, 15vw, 208px) minmax(0, 1fr);
+  grid-template-columns: clamp(152px, 14vw, 194px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   align-items: start;
   gap: clamp(16px, 2vw, 32px);
 }
 .settings-nav {
-  position: sticky;
-  top: 73px;
-  max-height: calc(100dvh - 90px);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  padding: 4px;
-}
-.settings-nav > div + div {
-  margin-top: 14px;
-  border-top: 1px solid var(--line);
-  padding-top: 14px;
+  display: grid;
+  gap: 4px;
+  padding-block: 4px;
 }
 .settings-nav button {
-  width: 100%;
-  min-height: 36px;
+  height: 40px;
   justify-content: flex-start;
   gap: 10px;
-  padding: 6px 12px;
-  border-radius: 7px;
-  font-size: 13px;
+  padding-inline: 12px;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--text);
-}
-.settings-nav .settings-group {
-  font-weight: 620;
-  color: var(--ink);
-  margin-bottom: 3px;
 }
 .settings-nav button:hover {
   background: var(--fill);
@@ -1527,48 +1527,71 @@ dialog.wide {
   font-weight: 600;
   background: var(--tint);
 }
+.settings-nav button[aria-current] svg:last-child {
+  margin-left: auto;
+}
+.settings-panel {
+  --settings-gutter: clamp(16px, 1.8vw, 24px);
+  --settings-title-height: 58px;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+}
+.settings-heading {
+  flex: 0 0 var(--settings-title-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: var(--settings-gutter);
+  border-bottom: 1px solid var(--soft);
+}
+.settings-heading h2 {
+  outline: none;
+}
+.settings-heading .btn {
+  height: 32px;
+  padding-inline: 12px;
+}
 .settings-content {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
+  flex: auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: 10px;
+  padding: 0 var(--settings-gutter) 8px;
 }
-.settings-content .panel {
-  padding: 20px clamp(16px, 1.8vw, 24px) 10px;
+/* 服务表头和行分隔线直接贴合设置卡片，分页条固定在本模块内。 */
+.settings-content:has(> .service-list) {
+  padding: 0;
 }
-.settings h2 {
-  margin-bottom: 6px;
+/* 末页记录较少时仍让翻页按钮留在原位，短清单继续按内容高度显示。 */
+.settings-panel:has(> .page-slot:not(:empty)) {
+  align-self: stretch;
 }
-.settings-row + .settings-row {
+.settings-panel > .page-slot > .pager {
+  padding-inline: var(--settings-gutter);
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.settings-row > svg {
+  color: var(--sub);
+}
+.settings-row + .settings-row,
+.settings-row + #setting-providers {
   border-top: 1px solid var(--soft);
 }
 .settings-row .option {
-  padding-block: 13px;
+  flex: 1;
+  min-width: 0;
+  padding-block: 15px;
 }
 .settings-row .seg,
 .settings-row .line {
   flex: none;
-}
-.settings-row,
-.settings-content .panel {
-  scroll-margin-top: 8px;
-}
-.settings [data-setting]:focus {
-  outline: none;
-}
-.settings [data-active] {
-  position: relative;
-}
-.settings [data-active]::before {
-  content: "";
-  position: absolute;
-  inset: 12% auto 12% -12px;
-  width: 3px;
-  border-radius: 3px;
-  background: var(--accent);
-}
-.settings [data-active] b,
-.settings h2[data-active] {
-  color: var(--accent);
 }
 .service .icon {
   margin-left: auto;
@@ -1746,16 +1769,20 @@ fieldset {
 .result p {
   margin: 5px 0 0;
 }
-/* 多页时只滚动正文，分页条单独占一行。设置页保留 main 滚动和目录定位。 */
+/* 分页列表和设置页各自管理内容滚动，主窗口不再产生第二条滚动条。 */
 main:has(> .page-slot:not(:empty)) ~ .toast {
   bottom: 48px;
 }
-main:has(> .page-slot:not(:empty)) {
+/* 设置卡片的分页条还需留出卡片与窗口底部的间距。 */
+main:has(.settings-panel > .page-slot:not(:empty)) ~ .toast {
+  bottom: 66px;
+}
+main:has(> .page-slot:not(:empty), > .content > .settings) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-main:has(> .page-slot:not(:empty)) > header {
+main:has(> .page-slot:not(:empty), > .content > .settings) > header {
   flex: none;
 }
 .content:has(+ .page-slot:not(:empty)) {
@@ -2025,6 +2052,9 @@ main:has(> .page-slot:not(:empty)) > header {
   }
   .service-columns {
     display: none;
+  }
+  .service-list .service:first-of-type {
+    border-top: none;
   }
   .service summary {
     padding-block: 12px;

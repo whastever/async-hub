@@ -353,7 +353,7 @@ async function click(name, scope = page) {
 /** 从工作台或服务管理一次保存认证和同名连接，失败不能遗留半条服务。 */
 async function connect(zen) {
   const name = zen ? "项目管理" : "代码托管";
-  if (zen) await page.getByTitle("服务管理", { exact: true }).click();
+  if (zen) await openServices();
   await click("添加服务");
   const dlg = page.getByRole("dialog", { name: "添加服务" });
   const type = dlg.getByRole("combobox", { name: "服务类型" });
@@ -404,7 +404,7 @@ async function inspectAuth(mode, refs) {
   await call("pref", { data: { mode } });
   const theme = mode === 1 ? "light" : "dark";
   await page.locator("html[data-theme=" + theme + "]").waitFor();
-  await page.getByTitle("服务管理", { exact: true }).click();
+  await openServices();
   const card = page.locator("article.service").filter({ hasText: "代码托管" });
   const summary = card.locator("summary");
   if (!(await card.locator("details").evaluate((e) => e.open)))
@@ -513,6 +513,37 @@ async function checkLinks() {
   console.log("两条 MR 和一条 Bug 的原单地址核对通过");
 }
 
+/** 通过设置目录切页，检查选中状态与唯一挂载的模块相符。 */
+async function openSettingsSection(name) {
+  const nav = page.getByRole("navigation", { name: "设置目录" });
+  await click(name, nav);
+  await page.getByRole("article", { name, exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".settings h2").allTextContents(), [
+    name,
+  ]);
+  assert.equal(await nav.locator('[aria-current="page"]').textContent(), name);
+}
+
+/** 服务入口只在设置目录中提供，列表和添加操作都属于同一张设置卡片。 */
+async function openServices() {
+  const sidebar = page.locator(".sidebar");
+  assert.equal(
+    await sidebar
+      .getByRole("button", { name: "服务管理", exact: true })
+      .count(),
+    0,
+  );
+  const settings = sidebar.getByRole("button", { name: "设置", exact: true });
+  await settings.click();
+  await openSettingsSection("服务管理");
+  assert.equal(await settings.getAttribute("aria-current"), "page");
+  assert.equal(await page.locator("main > header h1").textContent(), "设置");
+  await page
+    .getByRole("article", { name: "服务管理", exact: true })
+    .getByRole("button", { name: "添加服务", exact: true })
+    .waitFor();
+}
+
 /** 从设置页提交配置，验证空闲连接和重名冲突均不向服务发送认证信息。 */
 async function migrate(backup) {
   const initial = await call("state"),
@@ -528,13 +559,15 @@ async function migrate(backup) {
   async function submit(connections, tasks, preview) {
     writeFileSync(config, JSON.stringify({ ...backup, connections, tasks }));
     await page.getByTitle("设置", { exact: true }).click();
-    await page.locator("input[type=file]").setInputFiles(config);
+    await openSettingsSection("数据与迁移");
+    await page.locator('.settings input[accept=".json"]').setInputFiles(config);
     await dialog.getByText(preview).waitFor();
     await click("确认导入", dialog);
     await dialog.waitFor({ state: "hidden" });
   }
   await submit([connection], [], /将导入 0 个任务和 1 个连接/);
   const card = page
+    .getByRole("article", { name: "服务管理", exact: true })
     .locator("article.service")
     .filter({ hasText: connection.name });
   await card.getByText("待绑定", { exact: true }).waitFor();
@@ -556,7 +589,7 @@ async function migrate(backup) {
   assert.deepEqual(result.conns, after.conns);
   assert.equal(requests.length, count);
   assert.equal(result.logs.length, initial.logs.length);
-  await page.getByTitle("服务管理").click();
+  await openServices();
   await card.locator("summary").click();
   await click("绑定认证", card);
   const edit = page.getByRole("dialog", { name: "配置连接" });
@@ -669,13 +702,25 @@ try {
     scale: "css",
     path: "test-results/start.png",
   });
-  await page.getByTitle("服务管理", { exact: true }).click();
+  await openServices();
   await page
     .getByText("添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务")
     .waitFor();
   await page.getByTitle("工作台", { exact: true }).click();
   await connect(false);
   await connect(true);
+  // 最近执行直接进入所属设置模块，并按连接对应的认证展开服务行。
+  await page.getByTitle("工作台", { exact: true }).click();
+  await page
+    .locator("button.recent")
+    .filter({ hasText: "项目管理" })
+    .filter({ hasText: "添加服务" })
+    .click();
+  await page
+    .getByRole("article", { name: "服务管理", exact: true })
+    .locator("details[open] .service-name")
+    .getByText("项目管理", { exact: true })
+    .waitFor();
   await wizard(false);
   await wizard(true);
   await page.keyboard.press("Escape");
@@ -775,6 +820,7 @@ try {
   );
   assert.equal((await call("import", { data: backup, commit: false })).skip, 2);
   await page.getByTitle("设置", { exact: true }).click();
+  await openSettingsSection("数据与迁移");
   const config = join(dir, "settings.json");
   await app.evaluate(({ session }, path) => {
     session.defaultSession.once("will-download", (_, item) =>
@@ -785,9 +831,10 @@ try {
   await click("导出 JSON");
   for (let i = 0; i < 80 && !existsSync(config); i++) await sleep(50);
   assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), backup);
-  await page.locator("input[type=file]").setInputFiles(config);
+  await page.locator('.settings input[accept=".json"]').setInputFiles(config);
   await page.getByText(/跳过 2 个重名任务/).waitFor();
   await click("取消", page.getByRole("dialog"));
+  await openSettingsSection("通用");
   await click("跟随系统");
   await page.locator("html[data-theme=auto]").waitFor();
   await click("浅色");
