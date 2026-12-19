@@ -21,6 +21,12 @@ export type ActivityRow = Pick<
 
 /** 仅从当前快照解析名称。服务移除后不再展示旧账号或连接信息。 */
 export function serviceFor(state: Snapshot, id?: string) {
+  const bot = state.telegramBots.find((b) => b.id === id);
+  if (bot)
+    return {
+      id: bot.id,
+      name: bot.name || (bot.username ? "@" + bot.username : "Telegram Bot"),
+    };
   const connection = state.conns.find((c) => c.id === id);
   const key = connection?.authId || id;
   return (

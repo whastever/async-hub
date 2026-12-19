@@ -16,6 +16,7 @@ function snapshot(): Snapshot {
     builds: [],
     buildPresets: [],
     buildFavorites: [],
+    telegramBots: [],
     conns: [],
     dwsAuths: [],
     dwsMessages: [],
@@ -117,6 +118,48 @@ test("工作台操作摘要不记录凭据或响应，关联服务消失后回�
   state.conns = [];
   assert.equal(serviceFor(state, action.id), undefined);
   assert.equal(activities(state, true)[0].detail, "服务管理");
+});
+
+test("Telegram 最近操作只定位目标机器人，移除后不再显示账号", () => {
+  const state = snapshot();
+  state.telegramBots = [
+    { id: "a", username: "first_bot", status: "在线" },
+    { id: "b", username: "next_bot", status: "在线" },
+  ];
+  const bind = describeAction(
+    { op: "telegramBind", token: "mock-token", code: "mock-code" },
+    { id: "b" },
+    false,
+  );
+  const route = describeAction(
+    {
+      op: "telegramRoute",
+      id: "dws",
+      data: { bot: "b", direct: true, mention: false, reply: false },
+    },
+    undefined,
+    false,
+  );
+  assert.ok(bind && route);
+  state.recent = [bind, route];
+  assert.doesNotMatch(JSON.stringify(state.recent), /mock-|next_bot|dws/);
+  assert.deepEqual(
+    activities(state, true).map((a) => a.title),
+    ["@next_bot", "@next_bot"],
+  );
+  const rename = describeAction(
+    { op: "telegramRename", id: "b", name: "研发提醒" },
+    undefined,
+    false,
+  );
+  assert.ok(rename);
+  state.recent.push(rename);
+  state.telegramBots[1].name = "研发提醒";
+  assert.doesNotMatch(JSON.stringify(state.recent), /研发提醒/);
+  assert.ok(activities(state, true).every((a) => a.title === "研发提醒"));
+  state.telegramBots.pop();
+  assert.equal(serviceFor(state, route.id), undefined);
+  assert.ok(activities(state, true).every((a) => a.detail === "服务管理"));
 });
 
 test("工作台不重复记录检查或后台刷新，保留提交和续期失败", () => {

@@ -46,7 +46,7 @@ export function AuthEditor({
 }: {
   fixed?: boolean;
   create?: (connection: Connection) => Promise<void>;
-  onStandaloneSaved?: () => Promise<void>;
+  onStandaloneSaved?: (botId?: string) => Promise<void>;
   references?: number;
   initial: number;
   edit?: Authentication;
