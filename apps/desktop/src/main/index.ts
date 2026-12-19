@@ -371,6 +371,10 @@ function spawn() {
       case "refresh":
         refresh();
         break;
+      case "chat":
+      case "chatProgress":
+        emit(m.kind, m.id);
+        break;
       case "vault":
         void vault(child, m);
         break;

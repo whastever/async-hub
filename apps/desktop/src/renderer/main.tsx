@@ -308,6 +308,7 @@ function App() {
   }
   useEffect(() => {
     const off = window.hub.listen((e) => {
+      if (e.kind === "chat" || e.kind === "chatProgress") return;
       if (e.kind === "offline") {
         setOffline("引擎离线，正在尝试恢复");
         return;
