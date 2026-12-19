@@ -199,13 +199,20 @@ pnpm dev
 | `pnpm build`        | 类型检查、构建 Electron 主进程、预加载、前端与任务引擎，生成图标和平台资源 |
 | `pnpm start`        | 启动已构建的本地应用                                                       |
 | `pnpm test:desktop` | 构建后运行 Playwright 桌面测试，使用临时用户目录及本机 HTTP 和 HTTPS 服务  |
+| `node scripts/chat-smoke.mjs` | 构建后单独验证对话和模型设置，使用临时用户目录、凭据替身与本机模拟供应商 |
 | `pnpm pack:mac`     | 在 macOS 上为当前架构生成临时签名 DMG，签名阶段使用系统临时目录            |
 | `pnpm pack:win`     | 生成 Windows x64 NSIS 安装程序                                             |
 
 安装包输出到 `release/`。macOS 测试包使用本机临时签名，未做 Apple 公证。Windows 测试包未签名。当前优先验证 Apple Silicon，Windows 实机运行需单独验证。
 
+### 后台桌面测试
 
-可以把环境变量 `HUB_APP` 指向已打包的可执行文件来运行桌面测试。默认经过系统凭据保护。若反复重签名导致系统要求再次授权，可为测试命令设置 `HUB_TEST_VAULT=isolated`，仅在 Playwright 的临时进程内替换凭据服务。这个模式无法验证真实钥匙串。通知点击使用测试替身，不会发出真实的系统提醒。
+`pnpm test:desktop` 和 `node scripts/chat-smoke.mjs` 共用[测试启动脚本](./scripts/desktop-test.mjs)。默认隐藏窗口，Playwright 仍可操作页面和截图。每轮使用独立的临时目录和凭据，重开窗口、二次启动和重启均沿用本轮隔离配置。`pnpm dev`、`pnpm start` 和正常打开安装包的行为保持不变。
+
+需要观察窗口时，只为该次命令设置 `HUB_TEST_WINDOW=secondary`，例如 `HUB_TEST_WINDOW=secondary node scripts/chat-smoke.mjs`。预览只显示在能完整容纳窗口的副屏，不获取焦点，鼠标点击会穿透到下方应用。单屏、镜像、可用空间不足或副屏断开时保持隐藏，测试继续执行。
+
+桌面冒烟可设置 `HUB_APP` 指向已打包的可执行文件。通知点击使用替身。默认的临时凭据无法验证真实钥匙串，专项验证时可用 `HUB_TEST_VAULT=system pnpm test:desktop`，系统可能弹出授权提示。对话冒烟始终使用临时凭据。
+
 ## 工程结构
 
 | 目录                 | 职责                                                                     |
