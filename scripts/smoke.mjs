@@ -1,11 +1,11 @@
-import { _electron as electron } from "playwright";
+import { desktopTest } from "./desktop-test.mjs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   existsSync,
   readFileSync,
@@ -13,7 +13,6 @@ import {
   mkdtempSync,
   mkdirSync,
   rmSync,
-  realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -24,8 +23,7 @@ const dir = mkdtempSync(join(tmpdir(), "hub-e2e-"));
 const key = join(dir, "key.pem"),
   cert = join(dir, "ca.pem"),
   cfg = join(dir, "test.cnf");
-const profile = join(dir, "profile"),
-  token = randomUUID();
+const token = randomUUID();
 writeFileSync(
   cfg,
   "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\n",
@@ -51,9 +49,6 @@ execFileSync(
 );
 mkdirSync("test-results", { recursive: true });
 const executablePath = process.env.HUB_APP;
-// 重签名的测试包可独立验证其余流程，不访问系统钥匙串。仅测试驱动持有临时密钥。
-const isolatedVault = process.env.HUB_TEST_VAULT === "isolated";
-const testKey = randomUUID();
 const requests = [],
   errors = [];
 // 仅挂起隔离服务的特定一页，确保中断发生在引擎尚未提交快照时。
@@ -153,65 +148,17 @@ zenServer.listen(0, "127.0.0.1");
 await Promise.all([once(gitServer, "listening"), once(zenServer, "listening")]);
 const gitHost = "http://127.0.0.1:" + gitServer.address().port;
 const zenHost = "https://127.0.0.1:" + zenServer.address().port;
-const args = [
-  ...(executablePath ? [] : [resolve(".")]),
-  "--user-data-dir=" + profile,
-];
-const env = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
-delete env.ELECTRON_RUN_AS_NODE;
+const desktop = desktopTest({
+  parent: dir,
+  executablePath,
+  cert,
+  systemVault: process.env.HUB_TEST_VAULT === "system",
+});
+const { profile } = desktop;
 let app, page;
 /** 启动真实 Electron，并在任何写操作前核验数据目录。 */
 async function launch(login = false) {
-  app = await electron.launch({
-    args: login ? [...args, "--login-start"] : args,
-    env,
-    executablePath,
-    timeout: 25000,
-  });
-  const info = await app.evaluate(({ app }) => ({
-    dir: app.getPath("userData"),
-    pack: app.isPackaged,
-  }));
-  assert.equal(realpathSync(info.dir), realpathSync(profile));
-  assert.equal(info.pack, Boolean(executablePath));
-  if (isolatedVault) {
-    await app.evaluate(({ safeStorage }, password) => {
-      const crypto = process.getBuiltinModule("node:crypto");
-      const key = crypto.createHash("sha256").update(password).digest();
-      // 只替换本次 Playwright 启动的临时进程中的凭据服务，不修改分发的程序。
-      Object.defineProperties(safeStorage, {
-        isAsyncEncryptionAvailable: { value: async () => true },
-        encryptStringAsync: {
-          value: async (value) => {
-            const iv = crypto.randomBytes(12),
-              cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-            const data = Buffer.concat([
-              cipher.update(value, "utf8"),
-              cipher.final(),
-            ]);
-            return Buffer.concat([iv, cipher.getAuthTag(), data]);
-          },
-        },
-        decryptStringAsync: {
-          value: async (blob) => {
-            const cipher = crypto.createDecipheriv(
-              "aes-256-gcm",
-              key,
-              blob.subarray(0, 12),
-            );
-            cipher.setAuthTag(blob.subarray(12, 28));
-            return {
-              result: Buffer.concat([
-                cipher.update(blob.subarray(28)),
-                cipher.final(),
-              ]).toString("utf8"),
-            };
-          },
-        },
-      });
-    }, testKey);
-    console.log("测试替身 · 临时凭据服务");
-  }
+  app = await desktop.launch(login);
   if (login) {
     for (let i = 0; i < 100 && !(await engines()).length; i++) await sleep(50);
     assert.equal((await engines()).length, 1);
@@ -225,11 +172,11 @@ async function launch(login = false) {
       ),
       0,
     );
-    await secondLaunch();
+    await desktop.secondLaunch(app);
   }
   await ready(await app.firstWindow({ timeout: 18000 }));
   assert.equal((await engines()).length, 1);
-  console.log("已启动", info.pack ? "安装包" : "开发构建");
+  console.log("已启动", executablePath ? "安装包" : "开发构建");
 }
 /** 只定位当前隔离应用的任务子进程，排除其他应用及网络服务。 */
 async function engines() {
@@ -238,20 +185,6 @@ async function engines() {
       .getAppMetrics()
       .filter((m) => m.type === "Utility" && m.name === "Async Hub Engine")
       .map((m) => m.pid),
-  );
-}
-/** 第二次启动应立即退出，并让已有托盘实例显示主窗口。 */
-async function secondLaunch() {
-  const child = spawn(app.process().spawnfile, args, { env, stdio: "ignore" });
-  const [code] = await once(child, "exit", {
-    signal: AbortSignal.timeout(15000),
-  });
-  assert.equal(code, 0);
-  assert.equal(
-    await app.evaluate(
-      ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
-    ),
-    1,
   );
 }
 /** 在翻页时中止本次测试的专属引擎，验证重启和补查都不会破坏已完成的结果。 */
@@ -884,7 +817,7 @@ try {
   assert.equal((await call("state")).items.length, 3);
   assert.equal((await call("state")).logs.length, 7);
   console.log("导入导出、暂停、关窗后托盘执行与重开通过");
-  await secondLaunch();
+  await desktop.secondLaunch(app);
   // 使用与关窗前不同的尺寸，确保退出时更新了上次记录。
   const beforeQuit = await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows()[0];
