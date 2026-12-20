@@ -33,6 +33,7 @@ import {
 } from "../../../../packages/protocol/src";
 import { NativeSelect, Sheet } from "./components";
 import { reason } from "./auth";
+import { UpgradeSheet } from "./skill-upgrade";
 import { SkillCompare } from "./skill-compare";
 import "./flow-skills.css";
 const { call } = window.hub;
@@ -269,6 +270,7 @@ function SkillEditor({
   close: () => void;
 }) {
   const [x, set] = useState(initial),
+    [impact, see] = useState(false),
     [compare, show] = useState(false),
     [error, fail] = useState(""),
     [busy, lock] = useState(false);
@@ -387,6 +389,21 @@ function SkillEditor({
         </button>
         {compare && <SkillCompare book={book} draft={x} />}
         {initial.version > 0 && (
+          <button className="btn" onClick={() => see(true)}>
+            查看现有引用
+          </button>
+        )}
+        {impact && (
+          <UpgradeSheet
+            versions={book
+              .filter((s) => s.id === x.id)
+              .sort((a, b) => b.version - a.version)}
+            version={x.version}
+            viewOnly
+            close={() => see(false)}
+          />
+        )}
+        {initial.version > 0 && (
           <p>
             创建 v{horizon}{" "}
             后，已挂载的角色继续使用原版。可在智能体配置中切换版本。
@@ -420,6 +437,7 @@ export function SkillPage({
     [version, view] = useState<number | undefined>(
       locator?.[1] ? Number(locator[1]) : undefined,
     ),
+    [impact, see] = useState(false),
     [disabling, ask] = useState<FlowSkill>();
   const [adding, attach] = useState(false);
   const file = useRef<HTMLInputElement>(null);
@@ -555,6 +573,9 @@ export function SkillPage({
                 </small>
               </div>
               <div className="desk-actions">
+                <button className="btn" onClick={() => see(true)}>
+                  引用与升级
+                </button>
                 <button
                   className="link"
                   onClick={() => (s.disabled ? toggle(s) : ask(s))}
@@ -692,6 +713,13 @@ export function SkillPage({
             select(draft.id);
             view(undefined);
           }}
+        />
+      )}
+      {impact && s && (
+        <UpgradeSheet
+          versions={versions}
+          version={s.version}
+          close={() => see(false)}
         />
       )}
       {disabling && (

@@ -449,7 +449,32 @@ export type FlowHit = {
   name: string;
   hint: string;
 };
+/** 只返回当前可操作引用。历史运行与旧计划继续使用各自的技能快照。 */
+export type UpgradeItem = {
+  id: string;
+  title: string;
+  version: number;
+  paths: string[];
+  error?: string;
+  requires: string[];
+};
+export type SkillImpact = {
+  source: SkillRef;
+  target: SkillRef;
+  fingerprint: string;
+  roles: UpgradeItem[];
+  plans: UpgradeItem[];
+  mentions: string[];
+};
 export const flowRequests = [
+  z.strictObject({ op: z.literal("flowSkillImpact"), source: skillRef }),
+  z.strictObject({
+    op: z.literal("flowSkillUpgrade"),
+    source: skillRef,
+    fingerprint: z.string().length(64),
+    roles: z.array(key).max(500),
+    plans: z.array(id).max(500),
+  }),
   z.strictObject({
     op: z.literal("flowSearch"),
     query: z.string().trim().min(1).max(200),
@@ -541,6 +566,8 @@ export const flowRequests = [
 ] as const;
 export type FlowRequest = z.infer<(typeof flowRequests)[number]>;
 export type FlowReplies = {
+  flowSkillImpact: SkillImpact;
+  flowSkillUpgrade: { roles: number; plans: number };
   flowSearch: { hits: FlowHit[]; limited: boolean };
   flowAgentRead: AgentConfig;
   flowTrial: string;

@@ -753,7 +753,46 @@ async function checkCompare({ menu, p, call }) {
     1,
   );
 }
+/** 经由桌面保存新技能版本、预览旧引用并依次确认计划和配套角色，检查旧快照。 */
+async function checkUpgrade({ menu, p, call }) {
+  const plan = flowHelpers.examplePlan(["web"]);
+  plan.name = "升级测试计划";
+  plan.nodes[1].skills = [{ id: "review", version: 1 }];
+  plan.nodes[1].verify = "本人";
+  await call({ op: "flowSave", plan });
+  await menu("智能体编排", "技能管理");
+  await p.locator(".skill-nav").filter({ hasText: "MR 评审" }).click();
+  await p.getByText("编辑为新版").click();
+  const d = p.getByRole("dialog", { name: /编辑技能/ });
+  await d.getByLabel("执行说明", { exact: true }).fill("核对目标和讨论条目");
+  await d.getByText("查看现有引用").click();
+  const rev = p.getByRole("dialog", { name: /引用与升级/ });
+  await rev.getByText("升级测试计划 v1", { exact: true }).waitFor();
+  await rev.getByRole("button", { name: "关闭", exact: true }).click();
+  await d.getByText("保存技能 v2").click();
+  await d.waitFor({ state: "hidden" });
+  await p
+    .locator(".skill-nav")
+    .filter({ hasText: "MR 评审" })
+    .filter({ hasText: "v2" })
+    .click();
+  await p.getByText("引用与升级", { exact: true }).click();
+  await rev.getByLabel("查看引用的版本").selectOption("1");
+  const apply = rev.getByText("确认升级并另存新版");
+  await rev.getByRole("checkbox", { name: "升级测试计划 v1" }).check();
+  assert.ok(await apply.isDisabled());
+  await rev.getByRole("checkbox", { name: "代码评审 v1" }).check();
+  await apply.click();
+  await rev.getByText(/已另存 1 个角色和 1 份计划/).waitFor();
+  assert.equal((await call({ op: "flowPlan", id: plan.id })).version, 2);
+  assert.equal(
+    (await call({ op: "flowPlan", id: plan.id, version: 1 })).nodes[1].skills[0]
+      .version,
+    1,
+  );
+}
 const cases = {
+  "09-upgrade": [() => {}, checkUpgrade],
   "09-compare": [() => {}, checkCompare],
   "09-feedback": [() => {}, checkFeedback],
   "09-trials": [() => {}, checkRoles],
