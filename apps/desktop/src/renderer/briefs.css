@@ -1,0 +1,60 @@
+.brief-sources .dev-row label {
+  flex: 1;
+  min-width: 0;
+}
+.brief-sources .dev-row small {
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.brief-sources {
+  max-height: 320px;
+}
+.brief-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.brief-stats div {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+}
+.brief-stats strong {
+  display: block;
+  color: var(--ink);
+  font-size: 18px;
+  margin-block: 5px;
+}
+.brief-stats small {
+  color: var(--sub);
+  line-height: 1.5;
+}
+.brief pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  padding: 12px;
+  max-height: 400px;
+  overflow: auto;
+  user-select: text;
+}
+.dev-form {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.dev-form textarea {
+  width: 100%;
+  line-height: 1.6;
+}
+.brief-links {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+  color: var(--sub);
+  font-size: 12px;
+}
