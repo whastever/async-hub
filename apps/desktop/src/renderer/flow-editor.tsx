@@ -1,3 +1,4 @@
+import { PlanSuggestions } from "./plan-suggestions";
 import { ParitySetup, RecipePicker } from "./flow-compose";
 import {
   bindingIssues,
@@ -122,6 +123,7 @@ export function PlanEditor({
     [saving, busy] = useState(false),
     [preview, confirm] = useState<Preview>();
   const [approved, approve] = useState("");
+  const [suggestions, propose] = useState(false);
   const planBody = useRef<HTMLDivElement>(null);
   // 翻页后重置计划区域的滚动位置，避免跳过页首检查项。
   useLayoutEffect(() => {
@@ -406,6 +408,9 @@ export function PlanEditor({
               {i + 1}　{title}
             </button>
           ))}
+          <button className="btn" onClick={() => propose(true)}>
+            审阅节点变更
+          </button>
           <span className="flow-grow" />
           {tab === 1 && plan.free && (
             <div className="flow-naming">
@@ -1331,6 +1336,21 @@ export function PlanEditor({
           <div role="alert" className="warn plan-warning">
             {error}
           </div>
+        )}
+        {suggestions && (
+          <PlanSuggestions
+            plan={plan}
+            agents={activeRoles}
+            base={base}
+            book={book}
+            close={() => propose(false)}
+            adopt={(next) => {
+              propose(false);
+              set(next);
+              if (!next.nodes.some((n) => n.id === focus)) select("A");
+              show(1);
+            }}
+          />
         )}
         {preview && (
           <FlowConfirm

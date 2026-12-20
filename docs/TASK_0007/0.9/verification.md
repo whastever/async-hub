@@ -7,3 +7,7 @@
 ## 01 · B1 从来源选择模板并审阅拆解
 
 `node --import tsx --test --test-name-pattern='0.9 B1|0.7.2 草稿逐条|0.7.2 本版排除' tests/plan-suggestions.test.ts tests/seeds.test.ts` 4 项通过，`tsc --noEmit` 通过。删除 R2 能定位缺口，双端未补条件不能启动，自由计划无需模型便能出报告。临时构建 `scripts/next-smoke.mjs 09-source 072-plan 073-range` 三场景通过，覆盖切换、放弃、原文、保存和原提测路径。
+
+## 02 · B1 逐项采纳与独立模型确认
+
+`node --import tsx --test --test-name-pattern='0.9 B1 建议|0.6 模型只收到' tests/plan-suggestions.test.ts tests/flow.test.ts` 2 项与 `tsc --noEmit` 通过。覆盖手工布局、依赖环、交接类型、删减限制和越界字段。临时构建 `scripts/next-smoke.mjs 09-suggest` 通过。回环 HTTP 模型仅收到一次逐字核对的消息，无工具。调整了同时匹配按钮和状态提示的测试定位，验证读取、退回、采纳、撤销、重做和保存零运行。未调用真实模型。
