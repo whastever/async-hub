@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -1336,7 +1337,55 @@ async function checkUpdate({ app, p, test }) {
   await d.getByText(/文件大小和 SHA-256 一致/).waitFor({ timeout: 35000 });
   await d.getByText(/请勿安装/).waitFor();
 }
+/** 在新的工具进程打开故障库，核对退出信号，不让测试触发原生错误框或影响正常实例。 */
+async function checkUpgradeExit({ app, test }) {
+  const file = join(test.profile, "trial.sqlite");
+  const db = new Store(file);
+  fixtures.seedDelivery(db);
+  db.close();
+  const raw = new DatabaseSync(file);
+  raw.exec(
+    "DROP INDEX orbit_flow_space; CREATE TABLE orbit_flow_space(id TEXT)",
+  );
+  raw.close();
+  /** 仅向专用测试库发送初始化消息，意外启动成功时主动要求测试引擎退出。 */
+  async function open() {
+    return app.evaluate(
+      ({ app, utilityProcess }, file) =>
+        new Promise((resolve, reject) => {
+          const proc = utilityProcess.fork(
+            app.getAppPath() + "/out/main/engine.cjs",
+            [],
+            { serviceName: "Orbit upgrade test" },
+          );
+          const timeout = setTimeout(() => {
+            proc.kill();
+            reject(new Error("等待超时"));
+          }, 8000);
+          proc.on("exit", (code) => {
+            clearTimeout(timeout);
+            resolve(code);
+          });
+          proc.on("message", (m) => {
+            if (m.kind === "ready") proc.postMessage({ kind: "stop" });
+          });
+          proc.postMessage({ kind: "init", file, version: app.getVersion() });
+        }),
+      file,
+    );
+  }
+  assert.equal(await open(), protocol.migrationFailedExit);
+  const before = new DatabaseSync(file);
+  try {
+    assert.equal(before.prepare("SELECT COUNT(*) AS n FROM tasks").get().n, 2);
+    before.exec("PRAGMA user_version=99");
+  } finally {
+    before.close();
+  }
+  assert.equal(await open(), protocol.newerDatabaseExit);
+}
 const cases = {
+  "10-upgrade": [() => {}, checkUpgradeExit],
   "10-update": [fixtures.seedDelivery, checkUpdate],
   "10-diagnostic": [seedDiagnostic, checkDiagnostic],
   "10-clean": [seedClean, checkCleanup],

@@ -1,11 +1,13 @@
 import { net } from "electron";
 import { randomUUID } from "node:crypto";
-import { NewerDatabaseError, Store } from "./store";
+import { DatabaseUpgradeError, NewerDatabaseError, Store } from "./store";
 import { Engine } from "./engine";
 import {
   jenkins,
   message,
   newerDatabaseExit,
+  backupFailedExit,
+  migrationFailedExit,
   Problem,
   type Authentication,
   type Credentials,
@@ -93,6 +95,8 @@ port.on("message", async ({ data: m }) => {
     port.postMessage({ kind: "reply", id: m.id, data });
   } catch (e) {
     if (m.kind === "init") {
+      if (e instanceof DatabaseUpgradeError)
+        process.exit(e.protectedCopy ? migrationFailedExit : backupFailedExit);
       process.exit(e instanceof NewerDatabaseError ? newerDatabaseExit : 1);
     }
     port.postMessage({ kind: "reply", id: m.id, error: message(e) });

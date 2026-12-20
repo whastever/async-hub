@@ -37,6 +37,8 @@ import {
   detectEnvironment,
   mappingKey,
   newerDatabaseExit,
+  backupFailedExit,
+  migrationFailedExit,
   supportsServiceOrigin,
   type Request,
   type Snapshot,
@@ -466,6 +468,17 @@ function spawn() {
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
     jobs.clear();
     if (quitting) {
+      app.quit();
+      return;
+    }
+    // 有明确恢复步骤时不反复重试，避免多次复制故障库占满磁盘。
+    if (code === backupFailedExit || code === migrationFailedExit) {
+      dialog.showErrorBox(
+        productName + " 数据升级已停止",
+        code === backupFailedExit
+          ? "无法创建升级前保护副本，尚未开始迁移。保留整个数据目录，检查磁盘空间和目录写入权限后重新启动。"
+          : "数据升级未完成，已保留 hub.sqlite.backup-时间戳 副本。退出后保留整个数据目录。请按操作手册在独立目录核对升级前副本和兼容版本，勿直接覆盖原库。",
+      );
       app.quit();
       return;
     }
