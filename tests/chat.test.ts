@@ -459,6 +459,7 @@ test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完�
   });
   assert.equal((await end(id)).reply, "本机回复");
   const first = messages.findLast((m) => m.method === "thread/start")!.params;
+  assert.match(String(first.baseInstructions), /Orbit/);
   assert.match(String(first.developerInstructions), /计划模式/);
   assert.equal(first.isolatedDynamicTools, true);
   assert.deepEqual(first.dynamicTools, []);
@@ -717,6 +718,7 @@ test("对话计划、多轮上下文、分支、跨项目搜索、分组归档�
   });
   const second = await end(id);
   assert.equal(seen[0].body.reasoning_effort, "high");
+  assert.match(JSON.stringify(seen[0].body), /Orbit/);
   assert.match(JSON.stringify(seen[0].body), /计划模式/);
   assert.doesNotMatch(JSON.stringify(seen[1].body), /计划模式/);
   const fork = await call({

@@ -166,7 +166,7 @@ async function withCodex<T>(
   try {
     await once(child, "spawn");
     await call("initialize", {
-      clientInfo: { name: "async_hub", title: "Async Hub", version },
+      clientInfo: { name: "async_hub", title: "Orbit", version },
       capabilities: { experimentalApi: true },
     });
     child.stdin.write('{"method":"initialized","params":{}}\n');
@@ -210,7 +210,7 @@ async function start(client: Client, model: string, instructions: string) {
       environments: [],
       sandbox: "read-only",
       approvalPolicy: "never",
-      baseInstructions: "你是 Async Hub 的对话助手。",
+      baseInstructions: "你是 Orbit 的对话助手。",
       developerInstructions: instructions,
     }),
   );
@@ -302,7 +302,7 @@ function parts(input: PromptInput) {
   return data;
 }
 
-/** 按 Hub 的完成轮次恢复角色与附件，不复用或查找用户原有的 Codex 线程。 */
+/** 按 Orbit 的完成轮次恢复角色与附件，不复用或查找用户原有的 Codex 线程。 */
 function context(history: ChatTurn[]) {
   return history
     .filter((t) => t.status === "已完成")
