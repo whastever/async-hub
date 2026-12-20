@@ -463,6 +463,8 @@ export const flowRequests = [
   z.strictObject({
     op: z.literal("flowTrial"),
     agent: agentConfig,
+    task: z.enum(nodeTypes).optional(),
+    sample: z.enum(["符合", "缺证", "阻塞"]).optional(),
     tool: z.enum(flowTools),
   }),
   z.strictObject({ op: z.literal("flowAgentRemove"), id: key }),

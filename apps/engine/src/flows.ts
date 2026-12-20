@@ -1,9 +1,9 @@
+import { agentTrial } from "./agent-trial";
 import { capture, flushActivity } from "./activity";
 import { SkillLibrary, skillUsage } from "./skills";
 import {
   agentSkillIssues,
   nodeGuides,
-  resolveSkills,
   type SkillUsage,
 } from "../../../packages/protocol/src";
 import { Templates } from "./templates";
@@ -20,8 +20,6 @@ import {
   redact,
   builtinAgents,
   requiredExceptions,
-  releasePlan,
-  newSubject,
   ancestors,
   impacted,
   inspectPlan,
@@ -1561,69 +1559,8 @@ export class Flows {
           next: (runs ?? plans)?.next,
         };
       }
-      case "flowTrial": {
-        if (!m.agent.tools.includes(m.tool))
-          throw new Problem("超出该角色的可用工具");
-        const book = this.skills.list();
-        const issues = agentSkillIssues(m.agent, book);
-        if (issues.length) throw new Problem(issues.join("，"));
-        const active = resolveSkills(book, m.agent.skills).items.filter((x) =>
-          x.tools.some((t) => t === m.tool),
-        );
-        const subject = {
-          ...newSubject("demo/web", "web"),
-          sha: "abc",
-          branch: "main",
-          job: "web/test",
-        };
-        const plan = { ...releasePlan([subject]), product: "1", story: "42" };
-        const kind =
-          m.tool === "禅道"
-            ? "缺陷"
-            : m.tool === "GitLab"
-              ? "审核"
-              : m.tool === "模型"
-                ? "分析"
-                : "构建";
-        const proof: Proof = {
-          citation: "内置示例",
-          facts: "模拟输入",
-          version: "abc",
-          branch: "main",
-          approved: true,
-          open: 1,
-          job: "web/test",
-          environment: "TEST",
-          number: "12",
-          status: "成功",
-          story: "42",
-          product: "1",
-          complete: true,
-          blockers: ["#10"],
-        };
-        const node = { ...plan.nodes[1], kind } as FlowNode;
-        const result = assess(plan, node, proof);
-        const example =
-          kind === "审核"
-            ? "main，已批准，仍有 1 个讨论"
-            : kind === "缺陷"
-              ? "产品 1，需求 42，阻塞 #10"
-              : kind === "分析"
-                ? "待核对的分析文字"
-                : "web/test #12，TEST，abc，构建成功";
-        return [
-          "仅使用内置示例，未联网或调用模型",
-          "输入　" + example,
-          "执行者　" + m.agent.name + " · " + m.tool,
-          ...active.map(
-            (s) =>
-              "可选技能　" + s.name + " v" + s.version + " · " + s.description,
-          ),
-          "交付格式　" + m.agent.format,
-          "限制　" + m.agent.verification,
-          "本机判断　" + result.grade + " " + result.why.join("、"),
-        ].join("\n");
-      }
+      case "flowTrial":
+        return agentTrial(m, this.skills.list());
       case "flowAgent": {
         const issues = agentSkillIssues(m.agent, this.skills.list());
         if (issues.length) throw new Problem(issues.join("，"));

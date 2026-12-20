@@ -259,3 +259,31 @@ export function parseSkillFile(
     instructions: body,
   };
 }
+
+/** 人工举证是执行方式，先按角色职责选择默认任务，同时允许有相同能力的角色交叉试用。 */
+export function trialTasks(
+  agent: AgentConfig,
+  tool: FlowNode["tool"],
+): FlowNode["kind"][] {
+  if (tool === "模型") return ["分析"];
+  if (tool === "Jenkins") return ["构建"];
+  if (tool === "GitLab") return ["审核"];
+  if (tool === "禅道") return ["缺陷"];
+  const preferred: Record<string, FlowNode["kind"]> = {
+    reviewer: "审核",
+    builder: "构建",
+    tester: "缺陷",
+    person: "补充验证",
+    planner: "范围",
+    judge: "组合验收",
+    writer: "报告",
+  };
+  const items: FlowNode["kind"][] =
+    tool === "本机规则"
+      ? ["范围", "组合验收", "报告"]
+      : ["补充验证", "审核", "构建", "缺陷", "单端检查"];
+  const first = preferred[agent.id];
+  return first && items.includes(first)
+    ? [first, ...items.filter((x) => x !== first)]
+    : items;
+}
