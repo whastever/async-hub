@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -558,7 +560,86 @@ async function checkStarter({ p, call, menu }) {
   assert.equal(result.plans.length, 1);
   assert.ok((await call({ op: "flowPlan", id: result.plans[0].id })).free);
 }
+/** 只用临时回环服务验证模型预览与实际发出的消息一致，响应由本地样例生成。 */
+async function checkSuggestions({ p, call, menu }) {
+  const received = [];
+  const reply = JSON.stringify([
+    { ...protocol.localSuggestion(protocol.freePlan()), name: "人工复查订单" },
+  ]);
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    received.push(JSON.parse(text));
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(
+      "data: " +
+        JSON.stringify({ choices: [{ delta: { content: reply } }] }) +
+        "\n\ndata: [DONE]\n\n",
+    );
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await call({
+      op: "chatSaveProvider",
+      data: {
+        name: "本机示例",
+        host: "http://127.0.0.1:" + server.address().port + "/v1",
+        models: ["test"],
+        protocol: "chat",
+        enabled: true,
+      },
+    });
+    await menu("智能体编排", "任务编排");
+    await p.getByText("打开示例画布", { exact: true }).click();
+    await p.getByText("审阅节点变更", { exact: true }).click();
+    const d = p.getByRole("dialog", { name: "审阅节点变更" });
+    await d.getByText("预览模型请求").click();
+    const modal = p.getByRole("dialog", { name: "核对模型与外发材料" });
+    const exact = await modal.getByLabel("实际发送内容").inputValue();
+    assert.equal(received.length, 0);
+    assert.equal(
+      await modal.getByText("确认发送", { exact: true }).isEnabled(),
+      false,
+    );
+    await modal.getByLabel(/我已核对本次材料/).check();
+    await modal.getByText("确认发送", { exact: true }).click();
+    await modal.waitFor({ state: "hidden" });
+    await p.waitForFunction(async () => {
+      const list = await window.hub.call({ op: "chatList" });
+      return list.threads.length === 1 && !list.running.length;
+    });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].messages.at(-1).content, exact);
+    assert.equal(received[0].tools, undefined);
+    await d.getByRole("button", { name: "读取首轮建议", exact: true }).click();
+    await d.getByText(/已读取首轮建议/).waitFor();
+    assert.equal(await d.getByLabel("建议 JSON 数组").inputValue(), reply);
+    await d.getByRole("button", { name: "解析建议", exact: true }).click();
+    await d.getByRole("button", { name: "选入此项", exact: true }).click();
+    await d.getByRole("button", { name: "退回此项", exact: true }).click();
+    assert.equal(
+      await d.getByRole("button", { name: /采纳所选/ }).isEnabled(),
+      false,
+    );
+    await d.getByRole("button", { name: "选入此项", exact: true }).click();
+    await d.getByRole("button", { name: /采纳所选/ }).click();
+    await d.waitFor({ state: "hidden" });
+    await p.getByRole("button", { name: "撤销", exact: true }).click();
+    await p.getByRole("button", { name: "重做", exact: true }).click();
+    await p.getByRole("button", { name: "保存草稿", exact: true }).click();
+    await p.locator("dialog[open]").waitFor({ state: "hidden" });
+    const info = await call({ op: "flowIndex" });
+    assert.equal(info.runs.length, 0);
+    const plan = await call({ op: "flowPlan", id: info.plans[0].id });
+    assert.ok(plan.nodes.some((n) => n.name === "人工复查订单"));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
 const cases = {
+  "09-suggest": [() => {}, checkSuggestions],
   "09-source": [fixtures.seedDelivery, checkStarter],
   "08-assets": [fixtures.seedDelivery, checkAssets],
   "08-report": [fixtures.seedDelivery, checkReport],

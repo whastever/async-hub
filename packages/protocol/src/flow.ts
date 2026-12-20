@@ -112,6 +112,8 @@ export const flowNode = z.strictObject({
   id: key,
   name: title,
   parent: key.optional(),
+  /** 手动采纳的拆解建议所依据的原始要求，不能替代原有必需项。 */
+  basis: key.optional(),
   subject: key.optional(),
   kind: z.enum(nodeTypes),
   agent: key,
