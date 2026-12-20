@@ -1,3 +1,4 @@
+export * from "./automation";
 import { briefRequests, type BriefReplies } from "./brief";
 export * from "./brief";
 import { workspaceRequests, type WorkspaceReplies } from "./workspace";

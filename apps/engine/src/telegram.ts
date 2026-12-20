@@ -1,3 +1,4 @@
+import type { RuleRelay } from "../../../packages/protocol/src";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -253,6 +254,12 @@ export class Telegram {
           ?.forward(item, auth.name, route.reply ? target : undefined);
     }
   }
+  /** 研发通知单独核对机器人与私聊，不复用钉钉转发规则或开放回复。 */
+  async research(target: RuleRelay, text: string, signal: AbortSignal) {
+    const bot = this.bots.get(target.bot);
+    if (!bot) throw new Problem("机器人已解绑");
+    await bot.research(target, text, signal);
+  }
   /** 同一条 Orbit 消息在多个私聊出现时，各自更新原卡片。 */
   markRead(localId: string) {
     for (const bot of this.bots.values()) bot.markRead(localId);
@@ -329,6 +336,19 @@ class TelegramBot {
       return;
     this.state = { ...this.state, ...patch };
     this.host.refresh();
+  }
+  /** 旧授权不能用于另一个私聊或身份发生变化的机器人。 */
+  async research(target: RuleRelay, text: string, signal: AbortSignal) {
+    const s = this.session;
+    if (
+      !s ||
+      this.state.botId !== target.botId ||
+      s.owner !== target.owner ||
+      this.state.status !== "在线"
+    )
+      throw new Problem("机器人或私聊已变化，请重新授权");
+    signal.throwIfAborted();
+    await s.api.send(s.owner, text, [], signal);
   }
   /** 仅发送至当前绑定的接收私聊。 */
   async test() {
