@@ -1,0 +1,427 @@
+import {
+  recipeRef as recipeBinding,
+  grades,
+  condition,
+  parityCase,
+  fieldRecord,
+  alternative,
+  transfer,
+  type Handoff,
+} from "./blocks";
+import { z } from "zod";
+import {
+  skillSpec,
+  skillRef,
+  canvasPoint,
+  type FlowSkill,
+  type SkillRef,
+} from "./skill-types";
+import { chatChoice } from "./chat";
+import type { SourceRef } from "./brief";
+const id = z.string().uuid();
+const key = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(/^[\w.-]+$/)
+  .refine((v) => !Object.hasOwn(Object.prototype, v));
+const title = z.string().trim().min(1).max(180);
+const text = z.string().max(4000);
+const note = z.string().trim().min(1).max(4000);
+const version = z.number().int().nonnegative();
+export const flowTools = [
+  "本机规则",
+  "人工举证",
+  "GitLab",
+  "Jenkins",
+  "禅道",
+  "模型",
+] as const;
+export const nodeTypes = [
+  "范围",
+  "审核",
+  "构建",
+  "缺陷",
+  "单端检查",
+  "补充验证",
+  "分析",
+  "组合验收",
+  "报告",
+] as const;
+export { grades };
+export type Grade = (typeof grades)[number];
+export const agentConfig = z.strictObject({
+  id: key,
+  name: title,
+  duty: note,
+  skills: z.array(skillRef).max(64).optional(),
+  tools: z.array(z.enum(flowTools)).min(1).max(6),
+  choice: chatChoice.optional(),
+  format: note,
+  verification: note,
+});
+export type AgentConfig = z.infer<typeof agentConfig>;
+export const subject = z.strictObject({
+  id: key,
+  name: title,
+  sha: z.string().trim().max(128),
+  branch: z.string().trim().max(240),
+  environment: z.string().trim().max(100),
+  job: z.string().trim().max(2048),
+  mergeSha: z.string().trim().max(128),
+  mergeProof: text,
+  recipe: recipeBinding.optional(),
+});
+export type Subject = z.infer<typeof subject>;
+// 草稿允许新项目尚未填写的条件，运行前由 inspectPlan 拦截。
+export const criterion = z.strictObject({
+  id: key,
+  title: z.string().trim().max(180),
+  required: z.boolean(),
+});
+export type Criterion = z.infer<typeof criterion>;
+export const flowNode = z.strictObject({
+  id: key,
+  name: title,
+  parent: key.optional(),
+  subject: key.optional(),
+  kind: z.enum(nodeTypes),
+  agent: key,
+  tool: z.enum(flowTools),
+  verify: z.enum(["规则", "本人"]),
+  input: text,
+  output: z.string().max(200),
+  check: text,
+  criteria: z.array(key).max(100),
+  deps: z.array(key).max(160),
+  // 仅本节点选中的技能及其依赖可以进入材料与复核。
+  skills: z.array(skillRef).max(24).optional(),
+  required: z.boolean(),
+  failure: z.enum(["继续汇总", "等待补充"]),
+  recipe: recipeBinding.extend({ slot: key }).optional(),
+  when: condition.optional(),
+  transfers: z.array(transfer).max(60).optional(),
+  mr: z.string().max(2048).optional(),
+  build: id.optional(),
+  logs: z.boolean().optional(),
+  auth: id.optional(),
+});
+export type FlowNode = z.infer<typeof flowNode>;
+export const flowPlan = z.strictObject({
+  id,
+  version,
+  name: title,
+  goal: note,
+  scope: text,
+  inputs: text,
+  delivery: text,
+  space: id.optional(),
+  // 固定需求所在的禅道实例，账号本身不代表授权。
+  spaceAuth: id.optional(),
+  seed: id.optional(),
+  // 未设置时沿用已有提测或跨端计划。布局单独存放，不参与节点授权与证据比较。
+  free: z.literal(true).optional(),
+  layout: z.array(canvasPoint).max(160).optional(),
+  // 独立通用子流程不虚构仓库。相同版本可在一张画布上展开多次，按节点集合隔离。
+  fragments: z
+    .array(
+      z.strictObject({
+        source: recipeBinding,
+        nodes: z.array(key).min(1).max(60),
+      }),
+    )
+    .max(160)
+    .optional(),
+  product: z.string().max(180),
+  story: z.string().max(30),
+  parity: parityCase.optional(),
+  alternatives: z.array(alternative).max(50).optional(),
+  subjects: z.array(subject).max(40),
+  criteria: z.array(criterion).max(100),
+  nodes: z.array(flowNode).max(160),
+  requireSignature: z.boolean(),
+  block: z.array(z.enum(["P1", "P2", "P3", "P4", "未设置"])).max(5),
+  requireDiscussion: z.boolean(),
+  limits: z.strictObject({
+    minutes: z.number().int().min(1).max(10080),
+    attempts: z.number().int().min(1).max(100),
+    calls: z.number().int().min(0).max(100),
+    cost: z.number().min(0).optional(),
+  }),
+});
+export type FlowPlan = z.infer<typeof flowPlan>;
+export type SavedPlan = FlowPlan & {
+  agents: AgentConfig[];
+  updated: number;
+  skillBook?: FlowSkill[];
+};
+export const proof = z.strictObject({
+  citation: note,
+  facts: text,
+  version: z.string().max(240).optional(),
+  branch: z.string().max(240).optional(),
+  approved: z.boolean().optional(),
+  open: z.number().int().nonnegative().optional(),
+  job: z.string().max(2048).optional(),
+  number: z.string().max(80).optional(),
+  environment: z.string().max(100).optional(),
+  status: z.string().max(100).optional(),
+  product: z.string().max(180).optional(),
+  story: z.string().max(30).optional(),
+  complete: z.boolean().optional(),
+  blockers: z.array(z.string().max(120)).max(1000).optional(),
+  pending: z.array(z.string().max(120)).max(1000).optional(),
+  unknown: z.boolean().optional(),
+  manual: z.enum(grades).optional(),
+  condition: z.string().trim().max(600).optional(),
+  component: z.string().trim().max(180).optional(),
+  submission: z.string().trim().max(600).optional(),
+  fields: z.array(fieldRecord).max(60).optional(),
+});
+export type Proof = z.infer<typeof proof>;
+export type Outcome = { grade: Grade; why: string[]; warnings: string[] };
+export type Finding = Outcome & {
+  id: string;
+  expected: string;
+  actual: string;
+  source: string;
+  actor: string;
+  reviewer: string;
+  time: number;
+  start: number;
+  proof?: Proof;
+  ref?: SourceRef;
+  thread?: string;
+  version: number;
+};
+export type Consent = {
+  node: string;
+  title: string;
+  scope: string;
+  fields: string[];
+  identity: string;
+  recipient: string;
+  tool: FlowNode["tool"];
+  logs: boolean;
+  error?: string;
+  changed?: boolean;
+};
+export type Grant = Consent & {
+  at: number;
+  expires: number;
+  binding: string;
+  run: string;
+};
+export type StepState =
+  | "等待依赖"
+  | "待授权"
+  | "执行中"
+  | "待举证"
+  | "待发送"
+  | "待复核"
+  | "已完成"
+  | "受阻"
+  | "已失效"
+  | "已跳过";
+export type Step = {
+  epoch: string;
+  id: string;
+  state: StepState;
+  /** 供进度和重跑使用，提示文案变化不改变分支行为。 */
+  skip?: "等价" | "条件" | "试跑范围外" | "取消";
+  grant?: Grant;
+  attempts: Finding[];
+  current?: Finding;
+  received?: Handoff[];
+  token?: string;
+  start?: number;
+  error?: string;
+  thread?: string;
+  reused?: string;
+  /** 多次重新规划也不得延长最初的证据复用期限。 */
+  reuseUntil?: number;
+};
+export type Audit = {
+  time: number;
+  action: string;
+  node?: string;
+  note: string;
+};
+export type Conclusion = Outcome & {
+  time: number;
+  body: string;
+  rows: Finding[];
+  states?: Pick<Step, "id" | "state" | "error">[];
+  version: number;
+  partial: boolean;
+};
+export type FlowRun = {
+  id: string;
+  plan: SavedPlan;
+  phase: "运行中" | "已暂停" | "待确认" | "已结束" | "已取消";
+  started: number;
+  deadline: number;
+  updated: number;
+  calls: number;
+  steps: Step[];
+  audit: Audit[];
+  history: Conclusion[];
+  report?: Conclusion;
+  parent?: string;
+  selected?: string[];
+  trial?: string;
+  signed?: {
+    time: number;
+    by: string;
+    reason: string;
+    version: number;
+    exceptions: string[];
+  };
+  stale?: string;
+};
+export type FlowIssue = { node?: string; reason: string };
+export type RunSummary = Pick<
+  FlowRun,
+  "id" | "phase" | "started" | "updated" | "stale" | "calls"
+> & {
+  name: string;
+  space?: string;
+  plan: string;
+  version: number;
+  grade?: Grade;
+  pending: number;
+  blocked: number;
+};
+export type PlanSummary = Pick<
+  SavedPlan,
+  "id" | "version" | "name" | "space" | "updated" | "goal"
+>;
+export type Preview = {
+  token: string;
+  plan: SavedPlan;
+  issues: FlowIssue[];
+  permissions: Consent[];
+  reuse: string[];
+  reuseUntil?: number;
+  impact: string[];
+  calls: number;
+  expires: number;
+};
+export type SkillUsage = {
+  // 用标题和版本引用区分同一次运行中的多项任务，不重复存放输入、说明或证据。
+  title?: string;
+  skills?: SkillRef[];
+  run?: string;
+  node?: string;
+  agent: string;
+  kind: FlowNode["kind"];
+  tool: FlowNode["tool"];
+  state: StepState;
+  grade?: Grade;
+};
+export type FlowIndex = {
+  plans: PlanSummary[];
+  runs: RunSummary[];
+  agents: AgentConfig[];
+};
+const approvals = z
+  .array(z.strictObject({ id: key, logs: z.boolean() }))
+  .max(160);
+const run = { id },
+  step = { id, node: key };
+export const flowRequests = [
+  z.strictObject({ op: z.literal("flowIndex") }),
+  z.strictObject({ op: z.literal("flowSkills") }),
+  z.strictObject({ op: z.literal("flowSkillSave"), data: skillSpec }),
+  z.strictObject({
+    op: z.literal("flowSkillToggle"),
+    id: key,
+    disabled: z.boolean(),
+  }),
+  z.strictObject({ op: z.literal("flowFeedback") }),
+  z.strictObject({ op: z.literal("flowAgent"), agent: agentConfig }),
+  z.strictObject({
+    op: z.literal("flowTrial"),
+    agent: agentConfig,
+    tool: z.enum(flowTools),
+  }),
+  z.strictObject({ op: z.literal("flowAgentRemove"), id: key }),
+  z.strictObject({
+    op: z.literal("flowPlan"),
+    id,
+    version: version.optional(),
+  }),
+  z.strictObject({ op: z.literal("flowSave"), plan: flowPlan }),
+  z.strictObject({
+    op: z.literal("flowPreview"),
+    id,
+    version,
+    prior: id.optional(),
+    baseline: id.optional(),
+    branch: key.optional(),
+    run: id.optional(),
+  }),
+  z.strictObject({ op: z.literal("flowStart"), token: id, grants: approvals }),
+  z.strictObject({ op: z.literal("flowRead"), ...run }),
+  z.strictObject({
+    op: z.literal("flowControl"),
+    ...run,
+    action: z.enum(["暂停", "继续", "取消"]),
+  }),
+  z.strictObject({
+    op: z.literal("flowStep"),
+    epoch: id,
+    ...step,
+    action: z.enum(["撤销", "重跑", "人工接管", "驳回"]),
+    reason: note,
+  }),
+  z.strictObject({ op: z.literal("flowProof"), epoch: id, ...step, proof }),
+  z.strictObject({
+    op: z.literal("flowReview"),
+    epoch: id,
+    ...step,
+    decision: z.enum(grades),
+    reason: note,
+    reviewer: title,
+  }),
+  z.strictObject({ op: z.literal("flowModelPreview"), ...step }),
+  z.strictObject({
+    op: z.literal("flowModel"),
+    ticket: id,
+    ...step,
+    choice: chatChoice,
+    text: z.string().min(1).max(100000),
+  }),
+  z.strictObject({
+    op: z.literal("flowSign"),
+    ...run,
+    by: title,
+    reason: note,
+    at: version,
+    exceptions: z.array(key).max(160),
+  }),
+] as const;
+export type FlowRequest = z.infer<(typeof flowRequests)[number]>;
+export type FlowReplies = {
+  flowTrial: string;
+  flowSkills: FlowSkill[];
+  flowSkillSave: FlowSkill;
+  flowFeedback: SkillUsage[];
+  flowIndex: FlowIndex;
+  flowPlan: SavedPlan;
+  flowSave: SavedPlan;
+  flowPreview: Preview;
+  flowStart: FlowRun;
+  flowRead: FlowRun;
+  flowControl: FlowRun;
+  flowStep: FlowRun;
+  flowProof: FlowRun;
+  flowReview: FlowRun;
+  flowModelPreview: {
+    ticket: string;
+    choice: z.infer<typeof chatChoice>;
+    text: string;
+  };
+  flowModel: FlowRun;
+  flowSign: FlowRun;
+};
