@@ -638,7 +638,34 @@ async function checkSuggestions({ p, call, menu }) {
     server.close();
   }
 }
+/** 同是人工举证，从界面分别回读四种职责的默认样例与切换后的结论。 */
+async function checkRoles({ menu, p, call }) {
+  await menu("智能体编排", "智能体管理");
+  for (const [role, kind] of [
+    ["代码评审", "审核"],
+    ["构建检查", "构建"],
+    ["缺陷检查", "缺陷"],
+    ["本人", "补充验证"],
+  ]) {
+    const card = p
+      .locator("section.dev-card")
+      .filter({ has: p.getByText(role, { exact: true }) });
+    await card.getByText("配置与试运行", { exact: true }).first().click();
+    const d = p.getByRole("dialog", { name: "配置智能体" });
+    assert.equal(await d.getByLabel("试运行任务").inputValue(), kind);
+    await d.getByText("本机示例试运行").click();
+    await d.getByText(/与预期一致/).waitFor();
+    await d.getByLabel("试运行样例").selectOption("符合");
+    await d.getByText(/与预期一致/).waitFor({ state: "hidden" });
+    await d.getByText("本机示例试运行").click();
+    await d.getByText(/预期结论.*通过/).waitFor();
+    await p.keyboard.press("Escape");
+    await d.waitFor({ state: "hidden" });
+  }
+  assert.deepEqual(await call({ op: "flowFeedback" }), []);
+}
 const cases = {
+  "09-trials": [() => {}, checkRoles],
   "09-suggest": [() => {}, checkSuggestions],
   "09-source": [fixtures.seedDelivery, checkStarter],
   "08-assets": [fixtures.seedDelivery, checkAssets],

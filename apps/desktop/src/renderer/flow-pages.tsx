@@ -7,6 +7,8 @@ import {
   freePlan,
   exampleWorkflow,
   agentSkillIssues,
+  trialTasks,
+  type FlowNode,
   resolveSkills,
   skillKey,
   type FlowSkill,
@@ -57,6 +59,12 @@ function AgentSheet({
   }, []);
   // 试运行只代表对应配置和工具的示例，改动后不继续展示旧示例。
   useEffect(() => trial(""), [agent, tool]);
+  const tasks = trialTasks(agent, tool);
+  const [task, setTask] = useState<FlowNode["kind"]>();
+  const current = task && tasks.includes(task) ? task : tasks[0];
+  const [scenario, setScenario] = useState<"符合" | "缺证" | "阻塞">();
+  const example = scenario ?? (current === "构建" ? "缺证" : "阻塞");
+  useEffect(() => trial(""), [current, example]);
   const source = builtinAgents.find((x) => x.id === initial.id);
   /** 使用示例验证角色与工具约束，保存时另行核对字段。 */
   async function submit(action: "save" | "test" | "remove") {
@@ -77,7 +85,15 @@ function AgentSheet({
       }
       fail("");
       if (action === "test") {
-        trial(await call({ op: "flowTrial", agent, tool }));
+        trial(
+          await call({
+            op: "flowTrial",
+            agent,
+            tool,
+            task: current,
+            sample: example,
+          }),
+        );
         return;
       }
       await call({ op: "flowAgent", agent });
@@ -190,6 +206,24 @@ function AgentSheet({
             onChange={(e) => select(e.target.value as typeof tool)}
           >
             {agent.tools.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            aria-label="试运行任务"
+            value={current}
+            onChange={(e) => setTask(e.target.value as FlowNode["kind"])}
+          >
+            {tasks.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            aria-label="试运行样例"
+            value={example}
+            onChange={(e) => setScenario(e.target.value as typeof example)}
+          >
+            {["符合", "缺证", "阻塞"].map((x) => (
               <option key={x}>{x}</option>
             ))}
           </NativeSelect>

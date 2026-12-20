@@ -11,3 +11,7 @@
 ## 02 · B1 逐项采纳与独立模型确认
 
 `node --import tsx --test --test-name-pattern='0.9 B1 建议|0.6 模型只收到' tests/plan-suggestions.test.ts tests/flow.test.ts` 2 项与 `tsc --noEmit` 通过。覆盖手工布局、依赖环、交接类型、删减限制和越界字段。临时构建 `scripts/next-smoke.mjs 09-suggest` 通过。回环 HTTP 模型仅收到一次逐字核对的消息，无工具。调整了同时匹配按钮和状态提示的测试定位，验证读取、退回、采纳、撤销、重做和保存零运行。未调用真实模型。
+
+## 03 · B2 按任务选择试运行样例
+
+`node --import tsx --test --test-name-pattern='0.9 B2 每类' tests/role-feedback.test.ts` 核对 27 种组合、4 种人工角色、工具不兼容拒绝和零运行、零对话、零反馈。`tsc --noEmit` 和临时构建 `scripts/next-smoke.mjs 09-trials` 通过，逐个打开四个角色，改选样例时清除旧结果。
