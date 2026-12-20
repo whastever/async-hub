@@ -9,6 +9,8 @@ import {
   eventStamp,
   type HistoryQuery,
   type DeskSummary,
+  actionableRuns,
+  type RunSummary,
   type Follow,
   type Policy,
   Problem,
@@ -915,6 +917,17 @@ export class Store {
     }
     return [...items.values()];
   }
+  /** 工作台只取前四项与独立计数，不携带证据、角色和历史执行正文。 */
+  flowHome() {
+    const all = this.records<RunSummary>("flowSummary"),
+      active = actionableRuns(all);
+    return {
+      total: all.length,
+      waiting: active.length,
+      nodes: active.reduce((n, r) => n + r.pending, 0),
+      rows: active.slice(0, 4),
+    };
+  }
   /** 只向管理界面提供脱敏连接和展示字段。 */
   snapshot(compact = false): Snapshot {
     const checklist = this.checklist(),
@@ -925,6 +938,7 @@ export class Store {
       policy: this.record<Policy>("settings", "policy") ?? defaultPolicy,
       builds,
       followedBuilds: this.followedBuilds(builds),
+      flowHome: this.flowHome(),
       buildMappings: this.records("ciMapping"),
       buildPresets: this.buildPresets(),
       buildFavorites: this.buildFavorites(),

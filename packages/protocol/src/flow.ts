@@ -313,7 +313,8 @@ export type Conclusion = Outcome & {
 export type FlowRun = {
   id: string;
   plan: SavedPlan;
-  phase: "运行中" | "已暂停" | "待确认" | "已结束" | "已取消";
+  phase: "运行中" | "已暂停" | "待确认" | "已结束" | "已取消" | "已超期";
+  archived?: { time: number; reason: string; replacement?: string };
   started: number;
   deadline: number;
   updated: number;
@@ -337,7 +338,16 @@ export type FlowRun = {
 export type FlowIssue = { node?: string; reason: string };
 export type RunSummary = Pick<
   FlowRun,
-  "id" | "phase" | "started" | "updated" | "stale" | "calls"
+  | "id"
+  | "phase"
+  | "started"
+  | "updated"
+  | "stale"
+  | "calls"
+  | "deadline"
+  | "archived"
+  | "parent"
+  | "trial"
 > & {
   name: string;
   space?: string;
@@ -346,6 +356,9 @@ export type RunSummary = Pick<
   grade?: Grade;
   pending: number;
   blocked: number;
+  signedAt?: number;
+  action?: { title: string; reason: string; node?: string; rank: number };
+  due?: number;
 };
 export type PlanSummary = Pick<
   SavedPlan,
@@ -421,7 +434,7 @@ export const flowRequests = [
   z.strictObject({
     op: z.literal("flowControl"),
     ...run,
-    action: z.enum(["暂停", "继续", "取消"]),
+    action: z.enum(["暂停", "继续", "取消", "归档", "取消归档"]),
   }),
   z.strictObject({
     op: z.literal("flowStep"),

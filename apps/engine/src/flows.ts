@@ -28,6 +28,8 @@ import {
   stepOf,
   flowPlan,
   candidates,
+  runSummary,
+  overdue,
   mrDrift,
   sourceMR,
   seedTrace,
@@ -173,7 +175,12 @@ export class Flows {
       now,
       () => this.skills.list(),
     );
-    for (const row of this.summaries())
+    for (const row of this.summaries()) {
+      // 兼容 0.7.3 之前的摘要，只补索引，保留原报告和原更新时间。
+      if (row.deadline === undefined) {
+        const old = db.record<FlowRun>("flow", row.id);
+        if (old) db.putRecord("flowSummary", row.id, runSummary(old));
+      }
       if (row.phase === "运行中") {
         const run = this.read(row.id);
         for (const s of run.steps)
@@ -188,6 +195,7 @@ export class Flows {
         this.audit(run, "恢复", "上次运行中断，未重新发起外部请求");
         this.persist(run, false);
       }
+    }
   }
   /** 索引只含展示所需的标题和计数，不复制历史证据。 */
   summaries() {
@@ -311,32 +319,15 @@ export class Flows {
   private persist(run: FlowRun, refresh = true, inTransaction = false) {
     if (this.stopped) return;
     run.updated = this.now();
-    const { id, plan, started, updated, phase, stale, calls } = run;
-    const summary: RunSummary = {
-      id,
-      name: plan.name,
-      version: plan.version,
-      plan: plan.id,
-      space: plan.space,
-      phase,
-      grade: run.report?.grade,
-      started,
-      updated,
-      stale,
-      calls,
-      pending: run.steps.filter((x) =>
-        ["待授权", "待复核", "待举证", "待发送"].includes(x.state),
-      ).length,
-      blocked: run.steps.filter((x) => ["受阻", "已失效"].includes(x.state))
-        .length,
-    };
+    const { id, plan } = run,
+      summary = runSummary(run);
     /** 将运行和来源、反馈索引放在同一笔事务。 */
     const write = () => {
       this.db.putRecord("flow", id, run);
       this.db.putRecord("flowSummary", id, summary);
       this.db.putRecord("flowUse", id, skillUsage(run));
       const keys =
-        run.phase === "已取消"
+        run.phase === "已取消" || run.archived || run.phase === "已超期"
           ? []
           : plan.nodes
               .filter((n) => {
@@ -350,10 +341,44 @@ export class Flows {
               .filter(Boolean);
       if (keys.length) this.db.putRecord("flowSources", id, { id, keys });
       else this.db.dropRecord("flowSources", id);
+      // 仅明确重新规划且完成交付时替代直接前序。运行中、同名独立运行和分支试跑不受影响。
+      if (
+        run.parent &&
+        !run.archived &&
+        !run.selected &&
+        run.phase === "已结束" &&
+        (run.signed || (!plan.requireSignature && run.report?.grade === "通过"))
+      ) {
+        const parent = this.db.record<FlowRun>("flow", run.parent);
+        if (
+          parent &&
+          !parent.archived &&
+          !parent.selected &&
+          parent.plan.id === plan.id &&
+          parent.plan.version <= plan.version &&
+          ["已超期", "待确认", "已暂停", "已结束"].includes(parent.phase)
+        ) {
+          this.archive(
+            parent,
+            "由计划 v" + plan.version + " 的正式结果替代",
+            run.id,
+          );
+          this.persist(parent, false, true);
+        }
+      }
     };
     if (inTransaction) write();
     else this.db.tx(write);
     if (refresh) this.host.refresh();
+  }
+  /** 归档保留全部证据和报告。清除可用授权，避免归档后恢复外部执行。 */
+  private archive(run: FlowRun, reason: string, replacement?: string) {
+    run.archived = { time: this.now(), reason, replacement };
+    for (const s of run.steps) {
+      delete s.grant;
+      this.sends.delete(s.epoch);
+    }
+    this.audit(run, "归档", reason);
   }
   /** 生成一次性预览，确认时再次比较身份与精确资源，选分支只展示实际依赖。 */
   preview(m: Lease["request"]) {
@@ -370,6 +395,14 @@ export class Flows {
         (m.run && prior.plan.version !== plan.version))
     )
       throw new Problem("运行和目标计划不符");
+    if (
+      m.run &&
+      prior &&
+      (prior.archived ||
+        prior.phase === "已超期" ||
+        prior.deadline <= this.now())
+    )
+      throw new Problem("已归档或超期，请重新规划");
     const branch = m.branch
       ? ancestors(plan, [m.branch])
       : m.run
@@ -470,6 +503,8 @@ export class Flows {
       throw new Problem("上次运行的证据已变化，请重新核对");
     if (preview.reuseUntil !== undefined && preview.reuseUntil <= now)
       throw new Problem("原运行的复核期限已过，请重新预览并采集证据");
+    if (request.run && (prior?.archived || prior?.phase === "已超期"))
+      throw new Problem("已归档或超期，请重新规划");
     if (request.run && prior?.phase === "已取消")
       throw new Problem("已取消的任务不可恢复");
     if (new Set(grants.map((x) => x.id)).size !== grants.length)
@@ -887,7 +922,7 @@ export class Flows {
         const run = this.read(key);
         if (run.phase !== "运行中") continue;
         if (run.deadline <= this.now()) {
-          this.freeze(run, "已暂停", "执行时间已用完，请按新计划重新授权");
+          this.freeze(run, "已超期", "执行时间已用完，请按新计划重新授权");
           continue;
         }
         this.expireReused(run);
@@ -1012,7 +1047,11 @@ export class Flows {
     );
   }
   /** 暂停和取消均保留已完成产物，已发出的模型请求不会在继续时重放。 */
-  private freeze(run: FlowRun, phase: "已暂停" | "已取消", reason: string) {
+  private freeze(
+    run: FlowRun,
+    phase: "已暂停" | "已取消" | "已超期",
+    reason: string,
+  ) {
     run.phase = phase;
     for (const s of run.steps) {
       this.sends.delete(s.epoch);
@@ -1026,7 +1065,7 @@ export class Flows {
         s.skip = "取消";
         s.error = "已取消";
       }
-      if (phase === "已取消") delete s.grant;
+      if (phase === "已取消" || phase === "已超期") delete s.grant;
     }
     this.audit(run, phase, reason);
     this.persist(run);
@@ -1121,16 +1160,27 @@ export class Flows {
     }
     return this.read(run.id);
   }
-  /** 只消费本任务专用会话的首轮，断流与空回复不能算作有效产物。 */
+  /** 扫描运行中的工作和已到期的待确认、暂停任务，关闭外部能力但保留原报告。 */
   tick() {
     if (this.stopped) return;
-    for (const row of this.summaries().filter((x) => x.phase === "运行中")) {
+    for (const row of this.summaries().filter(
+      (x) =>
+        !x.archived &&
+        (x.phase === "运行中" || (x.due !== undefined && x.due <= this.now())),
+    )) {
       const run = this.read(row.id);
       if (run.deadline <= this.now()) {
-        this.freeze(run, "已暂停", "时间预算已耗尽");
+        this.freeze(run, "已超期", "授权或签收时间已到，请重新规划或归档");
         continue;
       }
       let changed = this.expireReused(run);
+      if (run.phase !== "运行中") {
+        if (changed) {
+          run.phase = "已暂停";
+          this.persist(run);
+        }
+        continue;
+      }
       for (const s of run.steps.filter(
         (x) => x.state === "执行中" && x.thread,
       )) {
@@ -1180,7 +1230,8 @@ export class Flows {
     for (const ref of this.db.records<SourceIndex>("flowSources")) {
       if (!ref.keys.some((k) => changes.has(k))) continue;
       const run = this.read(ref.id);
-      if (run.phase === "已取消") continue;
+      if (run.phase === "已取消" || run.archived || run.phase === "已超期")
+        continue;
       const ids = run.plan.nodes
         .filter((n) => {
           const s = stepOf(run, n.id),
@@ -1214,7 +1265,13 @@ export class Flows {
   changedScope(id: string) {
     const reason = "关联需求已变更或移除，请重新选择需求并保存新计划";
     for (const row of this.summaries()) {
-      if (row.space !== id || row.phase === "已取消" || row.stale === reason)
+      if (
+        row.space !== id ||
+        row.phase === "已取消" ||
+        row.archived ||
+        row.phase === "已超期" ||
+        row.stale === reason
+      )
         continue;
       const run = this.read(row.id);
       this.invalidate(
@@ -1510,6 +1567,25 @@ export class Flows {
     }
     const run = this.read(m.id);
     if (run.phase === "已取消") throw new Problem("已取消的运行仅可查看");
+    if (overdue(run, this.now()))
+      this.freeze(run, "已超期", "授权或签收时间已到");
+    if (
+      m.op === "flowControl" &&
+      (m.action === "归档" || m.action === "取消归档")
+    ) {
+      if (run.phase !== "已超期" || run.archived?.replacement)
+        throw new Problem("只能调整未被替代的超期运行");
+      if (m.action === "归档" && !run.archived)
+        this.archive(run, "本人归档超期运行");
+      else if (m.action === "取消归档" && run.archived) {
+        delete run.archived;
+        this.audit(run, "取消归档", "恢复超期提示，未恢复授权");
+      }
+      this.persist(run);
+      return run;
+    }
+    if (run.archived || run.phase === "已超期")
+      throw new Problem("已归档或超期，仅可查看或重新规划");
     if (m.op !== "flowControl" || m.action === "继续")
       this.checkScope(run.plan);
     if (run.phase !== "已结束" && this.expireReused(run)) {
