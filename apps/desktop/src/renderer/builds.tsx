@@ -990,7 +990,11 @@ export function BuildHistory({
   const history = usePagination(runs.length, criteria, targetIndex);
   useRowFocus(targetIndex >= 0 ? "ci-" + focus : undefined);
   const currentRuns = history.slice(runs);
-  const detail = builds.find((b) => b.id === detailId);
+  const detail =
+    builds.find((b) => b.id === detailId) ??
+    state.followedBuilds?.find((b) => b.id === detailId);
+  // 同一页再次定位时更新抽屉，不能沿用上一次跟进的编号。
+  useEffect(() => showDetail(focus === "failed" ? "" : (focus ?? "")), [focus]);
   // 旧记录按可见范围串行补查。刷新快照或筛选时保留本页已尝试的编号，避免失败后循环请求。
   const attempted = useRef(new Set<string>());
   const pendingFeedback = currentRuns
@@ -1099,6 +1103,7 @@ export function BuildHistory({
       </div>
       {detail && (
         <RunDrawer
+          outside={!builds.some((b) => b.id === detail.id)}
           key={detail.id}
           presets={state.buildPresets}
           run={detail}

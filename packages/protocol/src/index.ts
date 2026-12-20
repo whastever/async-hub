@@ -445,6 +445,8 @@ export type Snapshot = {
   buildMappings?: EnvironmentMapping[];
   buildFavorites: BuildTarget[];
   builds: BuildRun[];
+  // 供需求和跟进详情定位，构建历史和参数保留窗口仍按原规则计算。
+  followedBuilds?: BuildRun[];
   recent?: RecentAction[];
   telegramBots: TelegramState[];
   dwsMessages: DwsMessage[];

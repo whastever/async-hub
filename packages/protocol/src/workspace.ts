@@ -192,7 +192,7 @@ export function matchesStory(value: string | undefined, number: string) {
 }
 /** 工作区中已关联的预设，其后续本机执行继续归入原需求。 */
 export function belongs(
-  space: Workspace,
+  space: Pick<Workspace, "runs" | "presets">,
   run: { id: string; presetId?: string },
 ) {
   return (

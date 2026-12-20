@@ -28,9 +28,18 @@ import {
   repository,
 } from "./repositories";
 /** 从跟踪中的本机构建和禅道成功结果生成可独立跟进的事项。 */
-export function extraTodos(db: Store) {
+export function extraTodos(db: Store, identity?: string) {
   const result: LocalTodo[] = [];
-  for (const x of db.builds())
+  // 打开跟进抽屉后窗口仍可能滚动，保存时也要独立确认原对象。
+  const single = identity?.startsWith("ci:"),
+    exact = single ? db.build(identity!.slice(3)) : undefined,
+    recent = single ? [] : db.builds(),
+    builds = single
+      ? exact
+        ? [exact]
+        : []
+      : [...recent, ...db.followedBuilds(recent)];
+  for (const x of builds)
     if (["失败", "不稳定"].includes(x.status))
       result.push({
         s: 3,
@@ -44,31 +53,32 @@ export function extraTodos(db: Store) {
         status: x.status,
         time: x.time,
       });
-  for (const x of db.records<SpaceRecord>("workspace")) {
-    const story = db.record<StoryInfo>("story", x.id);
-    if (!story || !x.authId) continue;
-    const account = db.auth(x.authId).user;
-    for (const task of story.tasks)
-      if (
-        !["done", "closed", "cancel", "已关闭", "已完成", "已取消"].includes(
-          task.status,
+  if (!single)
+    for (const x of db.records<SpaceRecord>("workspace")) {
+      const story = db.record<StoryInfo>("story", x.id);
+      if (!story || !x.authId) continue;
+      const account = db.auth(x.authId).user;
+      for (const task of story.tasks)
+        if (
+          !["done", "closed", "cancel", "已关闭", "已完成", "已取消"].includes(
+            task.status,
+          )
         )
-      )
-        result.push({
-          s: 1,
-          identity: "task:" + x.authId + ":" + task.id,
-          space: x.id,
-          key: task.id,
-          account,
-          who: task.account || task.owner,
-          code: "#" + task.id,
-          repo: x.name,
-          title: task.name,
-          status: task.status,
-          due: task.due,
-          time: story.time,
-        });
-  }
+          result.push({
+            s: 1,
+            identity: "task:" + x.authId + ":" + task.id,
+            space: x.id,
+            key: task.id,
+            account,
+            who: task.account || task.owner,
+            code: "#" + task.id,
+            repo: x.name,
+            title: task.name,
+            status: task.status,
+            due: task.due,
+            time: story.time,
+          });
+    }
   for (const x of result) {
     const f = db.record<Follow>("follow", x.identity);
     if (f)

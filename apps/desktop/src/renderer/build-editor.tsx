@@ -122,11 +122,13 @@ export function Feedback({ data }: { data?: BuildFeedback }) {
 
 /** 显示提交时的实际参数，区分无参任务、旧记录缺失和远端回填。 */
 export function RunDrawer({
+  outside,
   presets,
   run,
   service,
   close,
 }: {
+  outside: boolean;
   presets: BuildPreset[];
   run: BuildRun;
   service?: string;
@@ -142,6 +144,8 @@ export function RunDrawer({
     let active = true;
     setError("");
     setInputs(undefined);
+    // 通过待办查看窗口外的摘要时，不自动读取远端参数。
+    if (outside && !rev) return;
     void call({ op: "ciRunInputs", id })
       .then((result) => {
         if (active) setInputs(result);
@@ -152,7 +156,7 @@ export function RunDrawer({
     return () => {
       active = false;
     };
-  }, [id, rev]);
+  }, [id, rev, outside]);
   /** 允许补查构建结束后才写入的描述，不重发构建。 */
   async function refresh() {
     setBusy(true);
@@ -195,6 +199,13 @@ export function RunDrawer({
             重试
           </button>
         </div>
+      ) : outside && !rev ? (
+        <p>
+          已超出历史窗口，保留本机摘要。
+          <button className="link" disabled={!service} onClick={() => retry(1)}>
+            按原账号查询参数
+          </button>
+        </p>
       ) : inputs === undefined ? (
         <p>正在读取参数…</p>
       ) : inputs === null ? (
