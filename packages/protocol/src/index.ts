@@ -3,6 +3,7 @@ export * from "./assets";
 import { templatesRequests, type TemplatesReplies } from "./templates";
 export * from "./templates";
 export * from "./planning";
+export * from "./proposals";
 export * from "./mr-scope";
 export * from "./flow-status";
 export * from "./actions";

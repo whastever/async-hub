@@ -1,3 +1,4 @@
+import { PlanStarter } from "./plan-starter";
 import { TemplatePage } from "./template-page";
 import { useState, useEffect } from "react";
 import { Plus, Network, Bot, Blocks, Workflow } from "lucide-react";
@@ -16,6 +17,7 @@ import {
   agentConfig,
   type AgentConfig,
   type Recipe,
+  type TaskSeed,
   type ModelProvider,
   type FlowPlan,
   type SavedPlan,
@@ -268,6 +270,12 @@ export function FlowLinks({
         >
           创建提测检查
         </button>
+        <button
+          className="link"
+          onClick={() => go(12, undefined, "suggest-space:" + space)}
+        >
+          审阅拆解建议
+        </button>
         <button className="link" onClick={() => go(14)}>
           所有运行
         </button>
@@ -353,6 +361,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       (value) => plan({ plan: value, canvas: value.free }),
       (e) => fail(reason(e)),
     );
+  const [starter, suggest] = useState<{ release: FlowPlan; seed?: TaskSeed }>();
   const [opened, setOpened] = useState(false);
   useEffect(() => {
     if (!target?.startsWith("locate:") || (page !== 12 && page !== 13)) return;
@@ -378,9 +387,10 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       active = false;
     };
   }, [target, page]);
-  const space = target?.startsWith("space:")
-    ? dev.data.spaces.find((x) => x.id === target.slice(6))
-    : undefined;
+  const space =
+    target?.startsWith("space:") || target?.startsWith("suggest-space:")
+      ? dev.data.spaces.find((x) => x.id === target.split(":")[1])
+      : undefined;
   useEffect(() => {
     if (page !== 14 || !target) return;
     let current = true;
@@ -405,15 +415,23 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       !index
     )
       return;
-    if (target.startsWith("space:") && !space) return;
+    if (
+      (target.startsWith("space:") || target.startsWith("suggest-space:")) &&
+      !space
+    )
+      return;
     setOpened(true);
-    if (target.startsWith("seed:"))
+    if (target.startsWith("suggest-space:"))
+      suggest({ release: seedPlan(dev, space!.id) });
+    else if (target.startsWith("seed:") || target.startsWith("suggest-seed:"))
       void call({ op: "taskSeeds" }).then(
         (list) => {
-          const x = list.find((t) => t.id === target.slice(5));
+          const x = list.find((t) => t.id === target.split(":")[1]);
           if (!x) return fail("任务草稿已移除");
           try {
-            plan({ plan: seedPlan(dev, undefined, x) });
+            if (target.startsWith("suggest-seed:"))
+              suggest({ release: seedPlan(dev), seed: x });
+            else plan({ plan: seedPlan(dev, undefined, x) });
           } catch (e) {
             fail(reason(e) + "，请回研发助手编辑草稿");
           }
@@ -913,6 +931,18 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
             index.runs.map((x) => <RunRow key={x.id} run={x} go={go} />)}
           {bar}
         </section>
+      )}
+      {starter && (
+        <PlanStarter
+          {...starter}
+          agents={index.agents}
+          book={book}
+          close={() => suggest(undefined)}
+          adopt={(next) => {
+            suggest(undefined);
+            plan({ plan: next, canvas: true });
+          }}
+        />
       )}
       {draft && (
         <PlanEditor
