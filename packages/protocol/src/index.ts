@@ -439,7 +439,12 @@ export type RecentAction = {
     | "messages"
     | "settings"
     | "pending"
-    | "change";
+    | "change"
+    | "flow"
+    | "plan"
+    | "agent"
+    | "skill"
+    | "recipe";
   id?: string;
   outcome: "完成" | "已提交" | "失败";
 };

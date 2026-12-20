@@ -51,6 +51,7 @@ export const nodeTypes = [
 export { grades };
 export type Grade = (typeof grades)[number];
 export const agentConfig = z.strictObject({
+  revision: z.number().int().positive().optional(),
   id: key,
   name: title,
   duty: note,
@@ -361,6 +362,7 @@ export type RunSummary = Pick<
   blocked: number;
   signedAt?: number;
   mode?: "提测" | "自由" | "双端";
+  story?: string;
   unavailable?: string;
   action?: { title: string; reason: string; node?: string; rank: number };
   due?: number;
@@ -419,7 +421,31 @@ const approvals = z
   .max(160);
 const run = { id },
   step = { id, node: key };
+export const lookupKinds = [
+  "编排计划",
+  "编排运行",
+  "智能体",
+  "技能",
+  "子流程",
+] as const;
+export type FlowHit = {
+  kind: (typeof lookupKinds)[number];
+  id: string;
+  version: number;
+  name: string;
+  hint: string;
+};
 export const flowRequests = [
+  z.strictObject({
+    op: z.literal("flowSearch"),
+    query: z.string().trim().min(1).max(200),
+    kind: z.enum(lookupKinds).optional(),
+  }),
+  z.strictObject({
+    op: z.literal("flowAgentRead"),
+    id: key,
+    revision: version.optional(),
+  }),
   z.strictObject({ op: z.literal("flowIndex"), page: flowPage.optional() }),
   z.strictObject({ op: z.literal("flowSkills") }),
   z.strictObject({ op: z.literal("flowSkillSave"), data: skillSpec }),
@@ -493,6 +519,8 @@ export const flowRequests = [
 ] as const;
 export type FlowRequest = z.infer<(typeof flowRequests)[number]>;
 export type FlowReplies = {
+  flowSearch: { hits: FlowHit[]; limited: boolean };
+  flowAgentRead: AgentConfig;
   flowTrial: string;
   flowSkills: FlowSkill[];
   flowSkillSave: FlowSkill;

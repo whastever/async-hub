@@ -386,17 +386,23 @@ export function RecipeEditor({
 }
 /** 默认展示最新版，并允许明确选择旧版本来创建全新实例。 */
 export function TemplatePage({
+  locator,
   book,
   list,
   launch,
 }: {
   list: Recipe[];
   book: FlowSkill[];
+  locator?: string[];
   launch: (r: Recipe) => void;
 }) {
   const [editing, edit] = useState<Recipe>(),
-    [chosen, select] = useState<Record<string, string>>({});
-  const ids = [...new Set(list.map((x) => x.id))];
+    [chosen, select] = useState<Record<string, string>>(
+      locator ? { [locator[0]]: locator[0] + "@" + locator[1] } : {},
+    );
+  const ids = [...new Set(list.map((x) => x.id))].sort(
+    (a, b) => Number(b === locator?.[0]) - Number(a === locator?.[0]),
+  );
   return (
     <>
       <section className="dev-card">

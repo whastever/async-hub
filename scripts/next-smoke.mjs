@@ -411,7 +411,44 @@ async function checkDelivery({ menu, p, call }, { space, plan }) {
     signed.report,
   );
 }
+/** 只点搜索和近期记录，核对定位版本、角色和实际运行，事件总量不应增加。 */
+async function checkSearch({ p, call }, { plan }) {
+  const signed = await signDemo(call, plan);
+  await call({ op: "flowSave", plan: protocol.editable(signed.plan) });
+  const count = (await call({ op: "state" })).recent.length;
+  await p.getByText("查看全部", { exact: true }).first().click();
+  const modal = p.locator("dialog[open]").last();
+  await modal.getByText("编排", { exact: true }).click();
+  await modal.getByText("签收编排", { exact: true }).waitFor();
+  await p.keyboard.press("Escape");
+  /** 输入版本与分类定位指定本机对象。 */
+  async function locate(kind, text) {
+    await p.getByLabel("搜索任务、动态", { exact: true }).click();
+    await modal.getByLabel("搜索分类").selectOption(kind);
+    await modal.locator("input").first().fill(text);
+    await modal.locator(".dev-hit").filter({ hasText: kind }).first().click();
+  }
+  await locate("编排计划", "5635 v1");
+  await modal.getByText(/定位 · 双端退款提测 v1/).waitFor();
+  await p.keyboard.press("Escape");
+  await locate("智能体", "代码评审 v1");
+  await modal.getByText(/定位 · 代码评审 v1/).waitFor();
+  await p.keyboard.press("Escape");
+  await locate("子流程", "单端检查 v1");
+  await p.getByLabel("单端检查版本").waitFor();
+  await locate("技能", protocol.builtinSkills[0].name);
+  await p
+    .locator(".flow-page")
+    .getByText(protocol.builtinSkills[0].name, { exact: true })
+    .first()
+    .waitFor();
+  await locate("编排运行", "双端退款");
+  await p.getByText("← 所有运行").waitFor();
+  assert.equal((await call({ op: "state" })).recent.length, count);
+  assert.equal((await call({ op: "flowIndex" })).runs.length, 1);
+}
 const cases = {
+  "08-search": [fixtures.seedDelivery, checkSearch],
   "08-delivery": [fixtures.seedDelivery, checkDelivery],
   "08-merge": [fixtures.seedMRs, checkMerge],
   "08-daily": [fixtures.seedMRs, checkDaily],

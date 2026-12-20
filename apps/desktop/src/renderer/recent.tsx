@@ -16,10 +16,15 @@ import { Seg, Empty } from "./components";
 import { activities, type ActivityRow } from "./activity";
 
 const sources = {
+  flow: ["编排", Workflow],
+  plan: ["编排", Workflow],
+  agent: ["编排", Blocks],
+  recipe: ["编排", Blocks],
+  skill: ["编排", Blocks],
   build: ["构建", Workflow],
-  task: ["任务", ClipboardList],
-  tasks: ["任务", ClipboardList],
-  log: ["任务", History],
+  task: ["监控", ClipboardList],
+  tasks: ["监控", ClipboardList],
+  log: ["监控", History],
   service: ["服务", Blocks],
   settings: ["设置", Settings],
   messages: ["消息", MessageCircle],
@@ -40,7 +45,7 @@ export function Recent({
   more: () => void;
 }) {
   const [filter, setFilter] = useState(0);
-  const tabs = ["全部", "任务", "构建", "服务", "消息", "设置"];
+  const tabs = ["全部", "监控", "编排", "构建", "服务", "消息", "设置"];
   // 切换筛选、更新时钟时复用同一份快照，避免重复整理历史执行。
   const history = useMemo(
     () => activities(state, !expanded),

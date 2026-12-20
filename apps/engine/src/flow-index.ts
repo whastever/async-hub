@@ -116,6 +116,41 @@ export class SummaryIndex {
       rows: this.actions(4),
     };
   }
+  /** 全版本只检索明确列出的元数据。旧运行从对应已存计划补需求号，证据与输入不进入结果。 */
+  search(plans: boolean, words: string[], version?: number) {
+    const filters = words.map(
+      () => "instr(lower(concat_ws(' ',name,story,id,'v'||version)),?)>0",
+    );
+    const args: SQLInputValue[] = [...words];
+    if (version !== undefined) {
+      filters.push("version=?");
+      args.push(version);
+    }
+    const query =
+      "WITH info AS (SELECT json_extract(s.data,'$.id') id,json_extract(s.data,'$.version') version, json_extract(s.data,'$.updated') updated," +
+      "json_extract(s.data,'$.name') name,json_extract(s.data,'$.phase') phase," +
+      (plans
+        ? "json_extract(s.data,'$.story')"
+        : "coalesce(json_extract(s.data,'$.story'),json_extract(p.data,'$.story'))") +
+      " story FROM orbit_records s " +
+      (plans
+        ? "WHERE s.kind='plan'"
+        : "LEFT JOIN orbit_records p ON p.kind='plan' AND p.id=json_extract(s.data,'$.plan')||':'||json_extract(s.data,'$.version') WHERE s.kind='flowSummary'") +
+      ") SELECT * FROM info " +
+      (filters.length ? "WHERE " + filters.join(" AND ") : "") +
+      " ORDER BY updated DESC,id,version DESC LIMIT 101";
+    return this.db
+      .prepare(query)
+      .all(...args)
+      .map((x) => ({
+        id: String(x.id),
+        name: String(x.name),
+        version: Number(x.version),
+        updated: Number(x.updated),
+        story: String(x.story ?? ""),
+        phase: String(x.phase ?? ""),
+      }));
+  }
   /** 按更新时刻和不可变 ID 定位。先对全量匹配计数，再按游标取一页加一条。 */
   page(q: FlowPageQuery) {
     const plans = q.scope === "计划";

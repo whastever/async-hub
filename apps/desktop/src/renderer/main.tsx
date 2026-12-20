@@ -655,6 +655,17 @@ function App() {
   function visit(row: ActivityRow) {
     const { id, target } = row;
     switch (target) {
+      case "plan":
+      case "flow":
+      case "agent":
+      case "skill":
+      case "recipe": {
+        const index = { plan: 12, flow: 14, agent: 13, skill: 16, recipe: 15 }[
+          target
+        ];
+        go(index, undefined, id && target !== "flow" ? "locate:" + id : id);
+        break;
+      }
       case "build":
         go(6);
         focusBuild(id);

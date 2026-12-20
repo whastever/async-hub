@@ -18,6 +18,7 @@ import {
   type Recipe,
   type ModelProvider,
   type FlowPlan,
+  type SavedPlan,
   type FlowRun,
   type RunSummary,
   type Snapshot,
@@ -290,6 +291,10 @@ type Draft = {
 /** 分页管理角色、计划和执行，工作区及任务草稿只预填内容。 */
 export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
   const { state, go, target } = dev;
+  const locator = target?.startsWith("locate:")
+    ? target.slice(7).split("/")
+    : undefined;
+  const [located, locate] = useState<SavedPlan | AgentConfig>();
   const [report, showFeedback] = useState<AgentConfig>();
   const [agent, edit] = useState<AgentConfig>(),
     [draft, plan] = useState<Draft>(),
@@ -349,6 +354,30 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       (e) => fail(reason(e)),
     );
   const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (!target?.startsWith("locate:") || (page !== 12 && page !== 13)) return;
+    const [id, rev] = target.slice(7).split("/");
+    let active = true;
+    const request =
+      page === 12
+        ? call({ op: "flowPlan", id, version: Number(rev) })
+        : call({
+            op: "flowAgentRead",
+            id,
+            revision: rev ? Number(rev) : undefined,
+          });
+    void request.then(
+      (x) => {
+        if (active) locate(x);
+      },
+      (e) => {
+        if (active) fail(reason(e));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [target, page]);
   const space = target?.startsWith("space:")
     ? dev.data.spaces.find((x) => x.id === target.slice(6))
     : undefined;
@@ -368,7 +397,14 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
     };
   }, [page, target, state]);
   useEffect(() => {
-    if (page !== 12 || !target || opened || !index) return;
+    if (
+      page !== 12 ||
+      !target ||
+      target.startsWith("locate:") ||
+      opened ||
+      !index
+    )
+      return;
     if (target.startsWith("space:") && !space) return;
     setOpened(true);
     if (target.startsWith("seed:"))
@@ -439,8 +475,87 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
           {error || message}
         </p>
       )}
+      {located && (
+        <Sheet
+          center
+          wide
+          title={
+            "定位 · " +
+            located.name +
+            " v" +
+            ("nodes" in located ? located.version : (located.revision ?? 1))
+          }
+          close={() => locate(undefined)}
+        >
+          <div className="dev-detail">
+            <small>只读查看 · {located.id}</small>
+            {"nodes" in located ? (
+              <>
+                <h3>{located.goal}</h3>
+                <p>
+                  需求 {located.story || "未关联"} · {label(located.updated)} ·{" "}
+                  {located.nodes.length} 个节点
+                </p>
+                {located.nodes.map((n) => (
+                  <div className="dev-row" key={n.id}>
+                    <span>
+                      <b>{n.name}</b>
+                      <small>
+                        {located.agents.find((a) => a.id === n.agent)?.name ||
+                          n.agent}{" "}
+                        · {n.tool} · 依赖 {n.deps.join("、") || "无"}
+                      </small>
+                    </span>
+                  </div>
+                ))}
+                <button
+                  className="btn"
+                  onClick={() => {
+                    plan({
+                      plan: editable(located),
+                      frozen: located.agents,
+                      canvas: true,
+                    });
+                    locate(undefined);
+                  }}
+                >
+                  查看该版画布
+                </button>
+                <p className="note">
+                  旧版本保存受版本检查保护，修改请从最新版开始。
+                </p>
+              </>
+            ) : (
+              <>
+                <h3>{located.duty}</h3>
+                <p>工具 · {located.tools.join("、")}</p>
+                <p>交付 · {located.format}</p>
+                <p>复核 · {located.verification}</p>
+                {resolveSkills(book, located.skills).items.map((s) => (
+                  <p key={skillKey(s)}>
+                    {s.name} v{s.version}
+                  </p>
+                ))}
+                <button
+                  className="btn"
+                  onClick={() => {
+                    filter(
+                      index.agents.find((x) => x.id === located.id)?.name ||
+                        located.name,
+                    );
+                    locate(undefined);
+                  }}
+                >
+                  定位当前配置
+                </button>
+              </>
+            )}
+          </div>
+        </Sheet>
+      )}
       {page === 16 && (
         <SkillPage
+          locator={locator}
           book={book}
           agents={index.agents}
           configure={(a, attached) => {
@@ -461,7 +576,12 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
         />
       )}
       {page === 15 && (
-        <TemplatePage list={recipes} launch={launch} book={book} />
+        <TemplatePage
+          locator={locator}
+          list={recipes}
+          launch={launch}
+          book={book}
+        />
       )}
       {page === 12 && (
         <>
@@ -708,7 +828,8 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
                         <Bot size={16} /> {x.name}
                       </b>
                       <small>
-                        {x.tools.join(" · ")}　{x.choice?.model}
+                        v{x.revision ?? 1} · {x.tools.join(" · ")}　
+                        {x.choice?.model}
                       </small>
                     </span>
                     <button className="link" onClick={() => edit(x)}>

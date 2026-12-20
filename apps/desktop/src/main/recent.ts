@@ -28,6 +28,50 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     };
   }
   switch (cmd.op) {
+    case "flowStart":
+      return row("flow", "启动编排", saved, "已提交");
+    case "flowControl":
+      return row("flow", cmd.action + "编排", cmd.id);
+    case "flowStep":
+    case "flowProof":
+    case "flowReview":
+    case "flowModel":
+      return row(
+        "flow",
+        cmd.op === "flowProof"
+          ? "编排举证"
+          : cmd.op === "flowReview"
+            ? "编排复核"
+            : cmd.op === "flowModel"
+              ? "提交编排材料"
+              : "编排节点 · " + cmd.action,
+        cmd.id + "/" + cmd.node,
+        cmd.op === "flowModel" ? "已提交" : "完成",
+      );
+    case "flowSign":
+      return row("flow", "签收编排", cmd.id);
+    case "flowSave":
+      return row(
+        "plan",
+        "保存编排计划",
+        saved ? saved + "/" + (cmd.plan.version + 1) : undefined,
+      );
+    case "flowAgent":
+      return row("agent", "保存智能体", cmd.agent.id);
+    case "flowAgentRemove":
+      return row("agent", "移除智能体配置", cmd.id);
+    case "flowSkillSave":
+      return row(
+        "skill",
+        "保存技能",
+        saved ? saved + "/" + (cmd.data.version + 1) : undefined,
+      );
+    case "recipeSave":
+      return row(
+        "recipe",
+        "保存子流程",
+        saved ? saved + "/" + (cmd.data.version + 1) : undefined,
+      );
     case "save":
       return row(
         "task",
@@ -181,26 +225,14 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "serviceStop":
     case "flowSkills":
     case "flowFeedback":
-    case "flowSkillSave":
     case "flowSkillToggle":
     case "flowIndex":
     case "flowTrial":
-    case "flowAgent":
-    case "flowAgentRemove":
     case "flowPlan":
-    case "flowSave":
     case "flowPreview":
-    case "flowStart":
     case "flowRead":
-    case "flowControl":
-    case "flowStep":
-    case "flowProof":
-    case "flowReview":
     case "flowModelPreview":
-    case "flowModel":
-    case "flowSign":
     case "recipeIndex":
-    case "recipeSave":
     case "recipeExtract":
     case "recipePlan":
     case "flowReplay":
@@ -245,6 +277,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "reminderIndex":
     case "reminderReview":
     case "workDelivery":
+    case "flowSearch":
+    case "flowAgentRead":
     case "dwsAccounts":
       return;
     default:

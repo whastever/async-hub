@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import {
+  lookupKinds,
+  type FlowHit,
   belongs,
   matchesStory,
   mappingKey,
@@ -73,6 +75,7 @@ export const categories = [
   "构建预设",
   "构建历史",
   "资料",
+  ...lookupKinds,
   "对话标题",
   "对话正文",
 ];
@@ -116,6 +119,41 @@ export function useMoreSearch(
       clearTimeout(timer);
     };
   }, [active, q, category]);
+  const [flows, found] = useState<{
+    q: string;
+    category: string;
+    hits: FlowHit[];
+    note?: string;
+  }>();
+  useEffect(() => {
+    const kind = lookupKinds.find((x) => x === category);
+    if (!active || !q || (!kind && category !== "全部")) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void call({ op: "flowSearch", query: q, kind }).then(
+        (result) => {
+          if (live)
+            found({
+              q,
+              category,
+              hits: result.hits,
+              note: result.limited
+                ? "编排结果每类先列 100 项，请增加需求号、名称或 v 版本号缩小范围。"
+                : undefined,
+            });
+        },
+        (e) => {
+          if (live) found({ q, category, hits: [], note: reason(e) });
+        },
+      );
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [active, q, category, state]);
+  const matches =
+    flows?.q === q && flows.category === category ? flows : undefined;
   const hits: SearchHit[] = [];
   if (!active) return { hits };
   /** 只按指定类别和显示内容匹配；不用服务凭据与附件构建检索字符串。 */
@@ -153,6 +191,27 @@ export function useMoreSearch(
       () => go(5, undefined, p.id),
     );
   if (!q) return { hits };
+  for (const x of matches?.hits ?? []) {
+    const page = {
+      编排计划: 12,
+      编排运行: 14,
+      智能体: 13,
+      技能: 16,
+      子流程: 15,
+    }[x.kind];
+    add(
+      x.kind,
+      x.name,
+      x.hint,
+      () =>
+        go(
+          page,
+          undefined,
+          page === 14 ? x.id : "locate:" + x.id + "/" + x.version,
+        ),
+      true,
+    );
+  }
   for (const x of data.spaces) {
     const open = () => go(7, undefined, x.id);
     add(
@@ -220,7 +279,7 @@ export function useMoreSearch(
       (a, b) => categories.indexOf(a.kind) - categories.indexOf(b.kind),
     ),
     error:
-      category === "对话正文" && text?.query === q ? text.error : undefined,
+      category === "对话正文" && text?.query === q ? text.error : matches?.note,
   };
 }
 export const relationNames = {
