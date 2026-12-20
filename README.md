@@ -227,6 +227,8 @@ pnpm dev
 | `pnpm start`        | 启动已构建的本地应用                                                       |
 | `pnpm test:desktop` | 构建后运行 Playwright 桌面测试，使用临时用户目录及本机 HTTP 和 HTTPS 服务  |
 | `node scripts/chat-smoke.mjs` | 构建后单独验证对话和模型设置，使用临时用户目录、凭据替身与本机模拟供应商 |
+| `node --import tsx scripts/iteration-smoke.mjs 0.7` | 构建后在隐藏窗口单独复核指定版本，末尾可选 0.2 至 0.7，0.5 会启动并停止临时示范项目的服务 |
+| `node --import tsx scripts/canvas-smoke.mjs` | 构建后在隐藏窗口复核智能体、技能挂载、拖放、交接、签收与本机模拟模型。加 `--capture` 将合成样例截图写入 `test-results/canvas/` |
 | `pnpm pack:mac`     | 在 macOS 上为当前架构生成临时签名 DMG，签名阶段使用系统临时目录            |
 | `pnpm pack:win`     | 生成 Windows x64 NSIS 安装程序                                             |
 
