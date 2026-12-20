@@ -37,3 +37,9 @@
 
 - `node --import tsx --test --test-name-pattern='0.8 A2|工作台操作摘要|技能 只选节点|画布 保存新版' tests/flow-search.test.ts tests/activity.test.ts tests/canvas.test.ts` 共 5 条通过。输入、证据、角色职责和响应不参与检索，旧版智能体可定位，已移除会提示。`tsc --noEmit`、副本构建通过。
 - `node --import tsx scripts/next-smoke.mjs 08-search` 在隔离桌面分别查找五类，先签收 v1，再保存 v2，按 `5635 v1` 打开指定版本。查阅最近执行和原运行后，仍为一次运行，近期操作数量不变。
+
+## 06 · A4 提醒时间线与回执边界
+
+`node --import tsx --test --test-name-pattern='0.8 A4|按任务隔离基准|0.2 跨任务合并|0.5 两次相同|0.5 免打扰|0.7.1 到期预约' tests/engine.test.ts tests/automation.test.ts tests/reminders.test.ts` 命中 10 项并通过。混合投递首次测试因缺少第二项最新快照被保护逻辑拦截，补齐同部署路径的快照后通过。覆盖重复时钟、规则撤销、回执超时与迟到、重启不重发和显式失败重试。`tsc --noEmit` 通过。
+
+隔离构建 `scripts/next-smoke.mjs 08-notice` 在隐藏窗口通过。时间线刷新不改投递记录，关闭后未保存跟进仍在。系统投递用替身，未调用真实私聊或确认系统横幅。

@@ -4,6 +4,13 @@ import { handleBrief } from "./brief";
 import { actionHome, dailyActions } from "../../../packages/protocol/src";
 import { extraTodos, WorkspaceService } from "./workspace";
 import type { JobView } from "../../../packages/protocol/src";
+import {
+  requested,
+  recoverNotices,
+  noticeReceipt,
+  trace,
+  type Route,
+} from "./notice-trail";
 import { prepareNotices, flushNotices } from "./notices";
 import {
   invalidateReminder,
@@ -238,9 +245,10 @@ export class Engine {
   start() {
     void this.telegram.start();
     for (const auth of this.db.dwsAuths()) this.inbox.configure(auth);
+    recoverNotices(this.db, this.now());
+    for (const r of this.db.pending()) this.deliver(r);
     this.tick();
     this.timer = setInterval(() => this.tick(), 5000);
-    for (const r of this.db.pending()) this.deliver(r);
   }
   /** 每次唤醒根据持久化计划至多补查一次。 */
   tick() {
@@ -497,8 +505,8 @@ export class Engine {
       }
       this.db.tx(() => {
         this.db.replace(t.id, enriched);
-        prepareNotices(this.db, c, r, visible, r.end!);
-        this.rules.observe(current, c, r, previous, enriched);
+        const covered = prepareNotices(this.db, c, r, visible, r.end!);
+        this.rules.observe(current, c, r, previous, enriched, covered, visible);
         if (events.some((x) => x.read)) {
           const currentKeys = new Set(
             this.db.checklist().map((row) => row.identity),
@@ -576,35 +584,51 @@ export class Engine {
   /** 发送通知前再次应用静音偏好，通知故障不影响检查结果。 */
   private deliver(r: Run) {
     if (!r.summary) return;
+    const routes = this.db.record<Route[]>("noticeRoutes", r.id) ?? [
+      { channel: "基础通知" as const, run: r.id, range: r.range },
+    ];
     if (!this.db.settings().alerts || !this.db.task(r.task).notify) {
+      for (const route of routes)
+        trace(this.db, route, this.now(), "静音", "提交前全局或任务通知已关闭");
       this.db.putRun({ ...r, delivery: "静音" });
       return;
     }
+    this.db.tx(() => requested(this.db, r.id, routes, this.now()));
     this.host.notify(r.id, r.summary);
   }
   /** 回执仅变更通知状态。 */
-  receipt(id: string, ok: boolean) {
+  receipt(id: string, ok: boolean | undefined) {
+    const delivery = ok === undefined ? "结果未知" : ok ? "已提交" : "投递失败";
     if (this.stopped) return;
-    if (id.startsWith("desk:")) {
-      if (reminderReceipt(this.db, id, ok, this.now())) this.host.refresh();
+    if (id.startsWith("desk:") && !id.startsWith("desk:digest:")) {
+      if (
+        reminderReceipt(this.db, id, ok ?? false, this.now()) ||
+        this.db.tx(() => noticeReceipt(this.db, id, ok, this.now()))
+      )
+        this.host.refresh();
       return;
     }
     const batch = this.db.record<string[]>("batch", id);
     if (batch) {
       this.db.tx(() => {
+        noticeReceipt(this.db, id, ok, this.now());
         for (const key of batch) {
           const run = this.db.run(key);
-          if (run.delivery === "待投递")
-            this.db.putRun({ ...run, delivery: ok ? "已提交" : "投递失败" });
+          if (run.delivery === "待投递") this.db.putRun({ ...run, delivery });
         }
         this.db.dropRecord("batch", id);
       });
       this.host.refresh();
       return;
     }
+    if (id.startsWith("desk:")) return;
     const r = this.db.run(id);
     if (r.delivery !== "待投递") return;
-    this.db.putRun({ ...r, delivery: ok ? "已提交" : "投递失败" });
+    this.db.tx(() => {
+      noticeReceipt(this.db, id, ok, this.now());
+      this.db.putRun({ ...r, delivery });
+      if (ok !== false) this.db.dropRecord("noticeRoutes", id);
+    });
     this.host.refresh();
   }
   /** 对于用户主动试查，不写任务快照且允许快速报错。 */
@@ -1011,6 +1035,7 @@ export class Engine {
           number: b.number,
         });
       }
+      case "noticeTrail":
       case "ruleIndex":
       case "rulePreview":
       case "ruleSave":

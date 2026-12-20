@@ -329,7 +329,14 @@ export type Run = {
   tries: number;
   n: number;
   count?: number;
-  delivery?: "待投递" | "已提交" | "投递失败" | "静音" | "已合并" | "待汇总";
+  delivery?:
+    | "待投递"
+    | "已提交"
+    | "投递失败"
+    | "静音"
+    | "已合并"
+    | "待汇总"
+    | "结果未知";
   summary?: string;
 };
 export const preferences = z.object({

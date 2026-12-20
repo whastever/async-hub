@@ -1,3 +1,4 @@
+import { TraceButton } from "./notice-trail";
 import { DailyPanel } from "./daily";
 import { FlowPage } from "./flow-pages";
 import { AutomationPage } from "./automation";
@@ -368,6 +369,8 @@ function App() {
       if (e.kind === "navigate") {
         if (e.id === "desk:palette") {
           if (!document.querySelector("dialog[open]")) show("search");
+        } else if (e.id?.startsWith("desk:digest:")) {
+          setStack([{ kind: "log", id: e.id.slice("desk:digest:".length) }]);
         } else if (e.id?.startsWith("desk:rule:")) {
           go(11, undefined, e.id.slice("desk:rule:".length));
         } else if (e.id === "desk:todos" || e.id?.startsWith("desk:todos:")) {
@@ -1764,6 +1767,7 @@ function App() {
             title="执行详情"
             foot={
               <>
+                <TraceButton by="run" id={r.id} />
                 {r.delivery === "投递失败" && (
                   <button
                     className="btn"

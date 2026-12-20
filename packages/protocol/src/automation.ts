@@ -61,6 +61,7 @@ export type RuleEvent = {
   status: string;
   where: SourceRef;
   task?: string;
+  run?: string;
   range?: number;
   who?: string;
   job?: string;
@@ -83,7 +84,22 @@ export type RuleLog = {
   event?: string;
   stage?: string;
 };
+export type NoticeTrace = {
+  id: string;
+  time: number;
+  channel: "基础通知" | "规则" | "到期提醒" | "私聊" | "规则通知";
+  phase: string;
+  reason: string;
+  key?: string;
+  rule?: string;
+  revision?: string;
+  event?: string;
+  run?: string;
+  range?: number;
+  code?: string;
+};
 export type RuleReview = {
+  event?: string;
   hit: boolean;
   why: string;
   time: number;
@@ -117,6 +133,11 @@ export const accelerator = z.enum([
   ]),
 ]);
 export const automationRequests = [
+  z.strictObject({
+    op: z.literal("noticeTrail"),
+    by: z.enum(["rule", "event", "key", "run"]),
+    id: z.string().min(1).max(4096),
+  }),
   z.strictObject({ op: z.literal("ruleIndex") }),
   z.strictObject({
     op: z.literal("rulePreview"),
@@ -143,6 +164,7 @@ export const automationRequests = [
 ] as const;
 export type AutomationRequest = z.infer<(typeof automationRequests)[number]>;
 export type AutomationReplies = {
+  noticeTrail: NoticeTrace[];
   ruleIndex: { rules: Rule[]; logs: RuleLog[]; services: ServiceSpec[] };
   rulePreview: RuleReview[];
   shortcutGet: { key: string; error?: string };
