@@ -1,0 +1,377 @@
+/* 智能体与技能共用目录、版本与依赖标签。文字沿用工作台的主题，操作与说明始终分区。 */
+.skill-head,
+.skill-pick-top,
+.skill-choice,
+.skill-attach button,
+.skill-search,
+.skill-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.skill-head {
+  flex-wrap: wrap;
+}
+.skill-head h2 {
+  margin: 0;
+}
+.skill-head h2 small {
+  display: inline;
+  margin-left: 6px;
+  font-weight: 450;
+  letter-spacing: 0.02em;
+  font-size: 12px;
+}
+.skill-head p,
+.skill-attach small,
+.skill-auto {
+  color: var(--sub);
+}
+.flow-start > .desk-actions {
+  padding-top: 14px;
+  margin: 12px 0 0;
+  border-top: 1px solid var(--soft);
+}
+.skill-library {
+  display: grid;
+  grid-template-columns: clamp(226px, 27%, 320px) minmax(0, 1fr);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: clip;
+  align-items: stretch;
+  min-height: 510px;
+  box-shadow: var(--shadow);
+}
+.skill-library > aside {
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  padding: 14px;
+  background: var(--rail);
+}
+.skill-search {
+  border-radius: 9px;
+  padding: 0 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--sub);
+  margin-bottom: 12px;
+  gap: 0;
+}
+.skill-search:focus-within {
+  border-color: var(--accent);
+}
+.skill-library .skill-search input:not([type="checkbox"]) {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+}
+.skill-nav {
+  width: 100%;
+  text-align: left;
+  color: var(--sub);
+  padding: 11px 10px;
+  border-radius: 9px;
+  margin-block: 4px;
+  gap: 10px;
+}
+.skill-nav:where(:hover) {
+  background: var(--paper);
+}
+.skill-nav[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.skill-nav[aria-pressed="true"] b {
+  color: var(--accent);
+}
+.skill-nav i {
+  border-radius: 8px;
+  width: 31px;
+  height: 31px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  display: grid;
+  place-content: center;
+}
+.skill-nav[aria-pressed="true"] i {
+  color: var(--paper);
+  background: var(--accent);
+  border-color: transparent;
+}
+.skill-nav > span,
+.skill-choice label > span,
+.skill-attach button span {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.skill-nav b,
+.skill-nav small,
+.skill-choice label small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.skill-library > section {
+  padding: 24px 28px;
+  min-width: 0;
+}
+.flow-page .skill-library > section > p {
+  margin: 16px 0 8px;
+}
+.skill-library > section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 26px;
+  font-size: 14px;
+}
+.skill-library h3 svg {
+  color: var(--sub);
+}
+.skill-library pre,
+.skill-pick pre,
+.saved-guides pre {
+  white-space: pre-wrap;
+  background: var(--fill);
+  color: var(--text);
+  border: 1px solid var(--soft);
+  font: 13px/1.8 var(--font);
+  margin: 6px 0 10px;
+  padding: 14px;
+  border-radius: 9px;
+  user-select: text;
+  max-height: 280px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.skill-chain,
+.skill-tags,
+.skill-versions,
+.skill-auto {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.skill-tags {
+  margin: 10px 0;
+}
+.skill-chain span,
+.skill-tags span,
+.skill-choice em {
+  background: var(--fill);
+  font-size: 12px;
+  color: var(--text);
+  border-radius: 5px;
+  padding: 3px 8px;
+}
+.skill-chain {
+  gap: 10px 25px;
+}
+.skill-chain span {
+  padding: 6px 10px;
+  color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 9%, var(--paper));
+  position: relative;
+}
+.skill-chain span + span:before {
+  content: "→";
+  position: absolute;
+  left: -18px;
+  color: var(--sub);
+}
+.skill-chain span:last-child,
+.skill-versions [aria-pressed="true"],
+.skill-choice em {
+  background: var(--tint);
+  color: var(--accent);
+}
+.skill-attach,
+.skill-pick {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.skill-attach button {
+  background: var(--fill);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.skill-attach button:enabled:hover {
+  background: var(--tint);
+}
+.skill-attach small {
+  font-size: 12px;
+  display: block;
+  line-height: 1.6;
+  margin-top: 4px;
+}
+.skill-rows {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  max-height: 210px;
+  overflow: auto;
+  padding: 0 10px;
+  scrollbar-width: thin;
+}
+.skill-choice {
+  padding: 8px 0;
+  gap: 6px;
+}
+.skill-choice + .skill-choice {
+  border-top: 1px solid var(--soft);
+}
+.skill-choice code {
+  font: 11px var(--mono);
+  color: var(--sub);
+}
+.skill-choice em {
+  margin-left: 4px;
+  font: 11px var(--font);
+  padding: 1px 4px;
+}
+.skill-choice > .select {
+  width: 68px;
+  flex: none;
+}
+.skill-choice > .select select {
+  padding: 4px 16px 4px 6px;
+  min-height: 28px;
+}
+.desk-form .skill-choice label,
+.skill-choice label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  letter-spacing: normal;
+  font-size: 13px;
+}
+.skill-edit .desk-actions label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.skill-choice input[type="checkbox"],
+.skill-edit input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin: 0;
+}
+.skill-choice label small,
+.skill-pick-top small {
+  font-size: 11px;
+  color: var(--sub);
+}
+.skill-choice label:has(:checked) b {
+  color: var(--accent);
+}
+.skill-auto svg {
+  vertical-align: middle;
+}
+.flow-page .skill-warning,
+.skill-pick .skill-warning,
+.desk-form .skill-warning,
+.skill-warning {
+  color: var(--orange);
+  line-height: 1.6;
+}
+.saved-guides {
+  padding-block: 6px;
+  min-width: 0;
+}
+.saved-guides summary,
+.skill-pick summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12px;
+}
+@media (max-width: 820px) {
+  .skill-library {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .skill-library > aside {
+    max-height: 250px;
+    overflow: auto;
+    border-bottom: 1px solid var(--line);
+  }
+  .skill-library > section {
+    padding: 16px;
+  }
+}
+
+.flow-page .agent-toolbar {
+  padding-top: 0;
+  border: none;
+}
+.flow-page .agent-toolbar h2 small {
+  display: inline;
+  font-weight: 400;
+  margin-left: 6px;
+}
+.flow-page .agent-toolbar input[aria-label] {
+  width: min(226px, 100%);
+  min-width: 0;
+}
+.flow-page .agent-directory {
+  align-items: stretch;
+}
+.agent-directory .dev-card {
+  display: flex;
+  flex-direction: column;
+}
+.agent-directory .dev-row {
+  padding-top: 0;
+  border: none;
+}
+.agent-directory .dev-row b {
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.agent-directory .dev-row svg {
+  color: var(--accent);
+  flex: none;
+}
+.agent-directory .dev-card strong {
+  font-weight: 500;
+  color: var(--text);
+}
+.agent-directory .agent-stats {
+  margin-top: auto;
+  border-top: 1px solid var(--soft);
+  padding-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.agent-directory .skill-tags {
+  margin: 12px 0;
+}
+.agent-directory .skill-tags span {
+  color: var(--accent);
+  background: var(--tint);
+}
+@media (max-width: 1120px) {
+  .flow-page .agent-toolbar > span:first-child {
+    flex: 1 0 100%;
+  }
+  .flow-page .agent-toolbar input[aria-label] {
+    flex: 1;
+  }
+}
