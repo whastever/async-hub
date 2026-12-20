@@ -286,6 +286,17 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowSkillUpgrade":
     case "flowSignView":
     case "flowRecheck":
+    case "portableStatus":
+    case "portableWrite":
+    case "portableStop":
+    case "portableInspect":
+    case "portableApply":
+    case "portableCancel":
+    case "portableJobs":
+    case "portableBind":
+    case "portableDiscard":
+    case "portableHistory":
+    case "portableRead":
     case "dwsAccounts":
       return;
     default:

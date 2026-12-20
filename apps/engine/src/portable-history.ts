@@ -196,6 +196,10 @@ export function capturePortable(
           );
     }
   }
+  for (const { category, item } of db.priorArchives(selected)) {
+    const rows = category === "drafts" ? data.drafts?.follows : data[category];
+    if (rows) add(rows, item.key, item.title, item.time, item.body, item.file);
+  }
   // 用户文稿中常见的显式令牌也遮盖。位图和用户明确选择的原附件内容保持字节不变。
   const safe = JSON.parse(
     JSON.stringify(data, function (key, value) {

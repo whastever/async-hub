@@ -1,3 +1,4 @@
+import { PortableService } from "./portable-service";
 import { Flows } from "./flows";
 import { Rules } from "./rules";
 import { handleBrief } from "./brief";
@@ -66,6 +67,13 @@ import {
 } from "../../../packages/protocol/src";
 
 export interface Host {
+  // 应用版本由桌面读取，周期备份使用独立的系统凭据用途。
+  version?: string;
+  backupVault?: (
+    action: "seal" | "unlock",
+    id: string,
+    value: string,
+  ) => Promise<string>;
   // 保护服务密钥的工作由主进程负责，任务引擎仅在请求期间解密。
   seal: (c: Credentials) => Promise<string>;
   unlock: (c: Secured) => Promise<string>;
@@ -181,6 +189,7 @@ export class Engine {
   private telegram: Telegram;
   private builds: Builds;
   private chat: Chat;
+  private portable: PortableService;
   private flows: Flows;
   private workspace: WorkspaceService;
   private rules: Rules;
@@ -192,6 +201,7 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
+    this.portable = new PortableService(db, host, now);
     recoverReminders(db, now());
     this.workspace = new WorkspaceService(db, host, now, (id) =>
       this.flows.changedScope(id),
@@ -256,6 +266,7 @@ export class Engine {
     this.flows.tick();
     this.builds.tick();
     if (this.db.settings().pause) return;
+    void this.portable.tick();
     const now = this.now();
     this.rules.tick();
     flushNotices(
@@ -919,7 +930,7 @@ export class Engine {
       throw new Problem("请先在常用构建中取消此账号的任务收藏");
   }
   /** 只处理约定的业务操作，所有跨进程输入须再次校验。 */
-  async handle(input: Request): Promise<unknown> {
+  async handle(input: Request, selectedPath?: string): Promise<unknown> {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
     switch (m.op) {
@@ -1202,6 +1213,18 @@ export class Engine {
         this.db.mark(m.value, m.id);
         this.host.refresh();
         return;
+      case "portableStatus":
+      case "portableWrite":
+      case "portableStop":
+      case "portableInspect":
+      case "portableApply":
+      case "portableCancel":
+      case "portableJobs":
+      case "portableBind":
+      case "portableDiscard":
+      case "portableHistory":
+      case "portableRead":
+        return this.portable.handle(m, selectedPath);
       case "assetList":
         return this.db.assets.read(this.db);
       case "export":
@@ -1236,6 +1259,7 @@ export class Engine {
   close() {
     if (this.stopped) return;
     this.stopped = true;
+    this.portable.close();
     this.rules.close();
     this.workspace.close();
     this.flows.close();

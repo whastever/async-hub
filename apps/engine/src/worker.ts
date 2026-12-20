@@ -23,7 +23,7 @@ function secret(
   auth:
     | Credentials
     | Authentication
-    | { s: "telegram" | "build-inputs" | "model"; host: string },
+    | { s: "telegram" | "build-inputs" | "model" | "portable"; host: string },
   value: string,
 ) {
   // Jenkins 的用户名也参与 Basic 认证，密文需要绑定到该账号；保留旧服务的数字标识。
@@ -43,6 +43,9 @@ port.on("message", async ({ data: m }) => {
         {
           seal: (c) => secret("seal", c, c.token),
           unlock: (c) => secret("unlock", c, c.cipher),
+          version: m.version,
+          backupVault: (action, id, value) =>
+            secret(action, { s: "portable", host: id }, value),
           buildVault: (action, id, value) =>
             secret(action, { s: "build-inputs", host: id }, value),
           chatVault: (action, host, value) =>
@@ -86,7 +89,7 @@ port.on("message", async ({ data: m }) => {
       return;
     }
     if (m.kind !== "call") return;
-    const data = await engine.handle(m.command);
+    const data = await engine.handle(m.command, m.selectedPath);
     port.postMessage({ kind: "reply", id: m.id, data });
   } catch (e) {
     if (m.kind === "init") {

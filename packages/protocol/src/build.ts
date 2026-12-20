@@ -32,7 +32,11 @@ export type BuildTarget = Pick<
   z.infer<typeof preset>,
   "authId" | "user" | "job"
 >;
-export type BuildPreset = z.infer<typeof preset> & { id: string };
+// 换机仅恢复预设名称。显式补齐参数并通过服务校验后才可按预设构建。
+export type BuildPreset = z.infer<typeof preset> & {
+  id: string;
+  needsSetup?: boolean;
+};
 export const environments = [
   "PROD",
   "TEST",

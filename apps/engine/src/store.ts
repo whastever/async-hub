@@ -718,6 +718,40 @@ export class Store {
   add(x: Change) {
     this.write(sql`INSERT INTO changes VALUES(${x.id},${JSON.stringify(x)})`);
   }
+  /** 归档列表按标题检索和分页，只在点选详情时单独读取正文。 */
+  archivePage(
+    filter: Extract<
+      import("../../../packages/protocol/src").MigrationRequest,
+      { op: "portableHistory" }
+    >,
+  ) {
+    const where =
+      " FROM orbit_records WHERE kind='archive' AND (? IS NULL OR json_extract(data,'$.category')=?) AND instr(lower(json_extract(data,'$.item.title')), lower(?))>0";
+    const args = [
+      filter.category ?? null,
+      filter.category ?? null,
+      filter.query.trim(),
+    ];
+    const count = Number(
+      this.db.prepare("SELECT count(*) n" + where).get(...args)!.n,
+    );
+    const rows = this.db
+      .prepare(
+        "SELECT id,json_extract(data,'$.category') category,json_extract(data,'$.item.time') time,json_extract(data,'$.item.title') title" +
+          where +
+          " ORDER BY time DESC,id LIMIT 30 OFFSET ?",
+      )
+      .all(...args, filter.offset);
+    return { count, rows };
+  }
+  /** 再次换机时保留已恢复的只读资料，未勾选的类别不读取。 */
+  *priorArchives(categories: string[]) {
+    const q = this.db.prepare(
+      "SELECT data FROM orbit_records WHERE kind='archive' AND json_extract(data,'$.category') IN (SELECT value FROM json_each(?))",
+    );
+    for (const row of q.iterate(JSON.stringify(categories)))
+      yield JSON.parse(String(row.data)) as import("./restore").StoredArchive;
+  }
   /** 比较归档只取标识，不为冲突预览载入历史正文或附件。 */
   archiveIds() {
     return this.db

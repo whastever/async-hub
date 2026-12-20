@@ -15,3 +15,7 @@
 ## 03 · 临时库演练与整批恢复
 
 `node --import tsx --test --test-name-pattern='1.0 试恢复|1.0 恢复取消|1.0 同机保护|0.6 计划校验|1.0 换机清单' tests/restore.test.ts tests/flow.test.ts tests/portable-data.test.ts` 5 项及类型检查通过。临时 SQLite 复查旧版计划和角色修订、归档未进入业务表、取消、超时、重复导入、同名变化、缺失引用。向写任务和保护副本注入失败，分别验证整批回滚、阻止应用。重开原库与保护副本核对数据。
+
+## 04 · 手动与周期备份、恢复接口和预设绑定
+
+`node --import tsx --test --test-name-pattern='1.0 周期备份|1.0 桌面路径|Jenkins 场景预设' tests/portable-service.test.ts tests/builds.test.ts` 3 项和类型检查通过。新增不可写保护后复跑周期用例和类型检查通过。模拟系统凭据、时钟越过 8 天、重复触发、单次不改计划、失败与停用。完整临时文件读写、恢复、绑定、禁止提交缺参数预设、二次导出归档通过。系统凭据为替身。
