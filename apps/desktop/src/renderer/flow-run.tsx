@@ -1,7 +1,8 @@
+import { TraceSheet } from "./flow-trace";
 import { RunVersions } from "./flow-replay";
 import { ParityView } from "./flow-parity";
 import type { Recipe } from "../../../../packages/protocol/src";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   label,
   expectedResult,
@@ -46,7 +47,13 @@ export function GradeTag({ value }: { value?: Grade }) {
   ) : null;
 }
 /** 逐次比较本地报告，原始版本与处理原因可以回查。 */
-function Reports({ run }: { run: FlowRun }) {
+function Reports({
+  run,
+  trace,
+}: {
+  run: FlowRun;
+  trace: (id: string) => void;
+}) {
   const [message, notify] = useState("");
   const active = run.report;
   return (
@@ -85,6 +92,17 @@ function Reports({ run }: { run: FlowRun }) {
               关注　{s}
             </p>
           ))}
+          <button
+            className="link"
+            onClick={() =>
+              trace(
+                run.plan.nodes.find((x) => x.kind === "报告")?.id ??
+                  run.plan.nodes[0].id,
+              )
+            }
+          >
+            从报告追溯依据
+          </button>
           <details className="dev-lines">
             <summary>完整报告与依据</summary>
             <pre>{active.body}</pre>
@@ -122,6 +140,8 @@ function Reports({ run }: { run: FlowRun }) {
 /** 刷新时保留选中的节点和处理弹窗，异步回写前的证据使用打开时的快照。 */
 export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
   const { plan, id, phase } = run;
+  const [tracing, trace] = useState<string>();
+  const canvas = useRef<HTMLDivElement>(null);
   const [focus, select] = useState(
     () =>
       (initialFocus && run.steps.find((x) => x.id === initialFocus)?.id) ||
@@ -424,7 +444,7 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
           </button>
         )}
       </div>
-      <div className="flow-split">
+      <div className="flow-split" ref={canvas}>
         <FlowCanvas
           plan={plan}
           agents={plan.agents}
@@ -444,6 +464,9 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
             {s.attempts.length + (s.state === "执行中" ? 1 : 0)} 次
             {time != null ? " · 用时 " + time + " 毫秒" : ""}
           </p>
+          <button className="link" onClick={() => trace(n.id)}>
+            追踪字段与补验范围
+          </button>
           <p>预期　{expectedResult(plan, n)}</p>
           <SavedGuides plan={plan} node={n} />
           {s.state === "等待依赖" && (
@@ -612,8 +635,24 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
           ))}
         </section>
       </div>
-      <ParityView run={run} />
-      <Reports run={run} />
+      <ParityView run={run} trace={trace} />
+      <Reports run={run} trace={trace} />
+      {tracing && (
+        <TraceSheet
+          key={tracing}
+          run={run}
+          id={tracing}
+          choose={trace}
+          close={() => trace(undefined)}
+          locate={(id) => {
+            select(id);
+            trace(undefined);
+            requestAnimationFrame(() =>
+              canvas.current?.scrollIntoView({ block: "start" }),
+            );
+          }}
+        />
+      )}
       <RunVersions
         run={run}
         recipes={recipes}

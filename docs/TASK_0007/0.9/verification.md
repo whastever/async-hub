@@ -31,3 +31,7 @@
 ## 07 · B3 最小补验与复用边界
 
 `node --import tsx --test --test-name-pattern='0.9 B3|改 H5 复用 Web|改单仓目标|原授权在预览|连续重新规划|节点坐标独立|后续任务只取得' tests/composition.test.ts tests/flow.test.ts tests/canvas.test.ts` 8 项通过。`tsc --noEmit` 通过。隔离构建后隐藏运行 `09-reuse`，在授权页只重取 H5 构建，回读 Web 仍引用原运行及有效期。
+
+## 08 · B3 从差异定位证据与影响
+
+`node --import tsx --test --test-name-pattern='0.9 B3 追溯|单端子流程使用|0.6 完整快照' tests/composition.test.ts tests/flow.test.ts` 3 项通过。`tsc --noEmit` 通过。隔离桌面 `09-trace` 用两端单项通过、汇合失败的退款示例，从差异回 H5 并定位画布，再从报告追到 Web，确认没有新运行。

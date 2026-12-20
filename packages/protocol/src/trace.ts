@@ -1,5 +1,6 @@
-import { impacted } from "./planning";
-import type { Preview, FlowRequest } from "./flow";
+import { exchange } from "./blocks";
+import { ancestors, rerunImpact, impacted } from "./planning";
+import type { FlowRun, Proof, Preview, FlowRequest } from "./flow";
 
 /** 预览界面和启动逻辑共用一次推演。拒绝、收窄授权或要求重取都让该证据及其下游退出复用。 */
 export function reuseSelection(
@@ -30,5 +31,100 @@ export function reuseSelection(
       : keep.length
         ? view.reuseUntil
         : undefined,
+  };
+}
+
+/** 仅显示结构化、已经过引擎清理的证据。缺失、空值、零和否都保留各自含义。 */
+function proofValues(proof?: Proof) {
+  const line = new Map<string, string>();
+  if (!proof) return line;
+  const names: Partial<Record<keyof Proof, string>> = {
+    ...Object.fromEntries(
+      Object.entries(exchange).map(([k, [text]]) => [k, text]),
+    ),
+    citation: "证据出处",
+    component: "组件",
+    manual: "人工判断",
+    product: "产品",
+    story: "需求",
+    unknown: "范围未知",
+  };
+  for (const key of Object.keys(proof) as (keyof Proof)[]) {
+    const value = proof[key];
+    if (value === undefined) continue;
+    if (key === "fields") {
+      line.set("字段顺序", JSON.stringify(proof.fields?.map((x) => x.name)));
+      proof.fields?.forEach((x, i) =>
+        line.set(
+          "字段 " + (i + 1) + " · " + x.name,
+          [
+            x.visible ? "显示" : "隐藏",
+            x.required ? "必填" : "选填",
+            "默认 " + JSON.stringify(x.initial),
+          ].join(" · "),
+        ),
+      );
+    } else
+      line.set(
+        names[key] ?? key,
+        typeof value === "boolean"
+          ? value
+            ? "是"
+            : "否"
+          : Array.isArray(value)
+            ? JSON.stringify(value)
+            : value === ""
+              ? "空字符串"
+              : String(value),
+      );
+  }
+  return line;
+}
+/** 查阅当前与上次实际记录。只沿当前图的依赖关系追踪，不把分支尝试或后来发生的父运行变动当成本次输入。 */
+export function traceEvidence(run: FlowRun, id: string, parent?: FlowRun) {
+  const node = run.plan.nodes.find((n) => n.id === id),
+    s = run.steps.find((x) => x.id === id);
+  if (!node || !s) return;
+  const prior =
+    parent?.id === run.parent && parent?.plan.id === run.plan.id
+      ? parent.steps.find((x) => x.id === id)
+      : undefined;
+  const history =
+    s.attempts.at(s.current ? -2 : -1) ??
+    (prior?.current && prior.current.time <= run.started
+      ? prior.current
+      : undefined);
+  const old = proofValues(history?.proof),
+    now = proofValues(s.current?.proof);
+  const fields = [...new Set([...now.keys(), ...old.keys()])].map((key) => ({
+    key,
+    previous: old.get(key),
+    current: now.get(key),
+    changed: !!history && old.get(key) !== now.get(key),
+  }));
+  const upstream = ancestors(run.plan, [id]).filter((x) => x !== id);
+  const affected = rerunImpact(run, [id]);
+  const fresh = run.plan.nodes
+    .filter((n) => affected.includes(n.id) && n.tool !== "本机规则")
+    .map((n) => n.id);
+  const local = run.plan.nodes
+    .filter((n) => affected.includes(n.id) && n.tool === "本机规则")
+    .map((n) => n.id);
+  const separate = run.steps
+    .filter(
+      (x) =>
+        !affected.includes(x.id) && x.state === "已完成" && x.current?.proof,
+    )
+    .map((x) => x.id);
+  return {
+    node,
+    s,
+    history,
+    fields,
+    upstream,
+    affected,
+    fresh,
+    local,
+    separate,
   };
 }
