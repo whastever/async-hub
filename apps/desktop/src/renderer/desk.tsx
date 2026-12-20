@@ -1,3 +1,4 @@
+import { TraceButton } from "./notice-trail";
 import { useState } from "react";
 import {
   Bell,
@@ -313,6 +314,7 @@ export function FollowEditor({
           onChange={(e) => time(e.target.value)}
         />
         {error && <div className="warn">{error}</div>}
+        <TraceButton by="key" id={row.identity} />
         {more}
       </div>
     </Sheet>

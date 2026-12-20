@@ -447,7 +447,34 @@ async function checkSearch({ p, call }, { plan }) {
   assert.equal((await call({ op: "state" })).recent.length, count);
   assert.equal((await call({ op: "flowIndex" })).runs.length, 1);
 }
+/** 事项跟进草稿与子抽屉互不覆盖。时间线的打开和刷新均不改变投递信息。 */
+async function checkNotice({ p, call, menu }, { id, key }) {
+  await menu("研发工作区", "个人待办");
+  await p.getByLabel("需求筛选").selectOption(id);
+  await p
+    .locator(".dev-row")
+    .filter({ hasText: "web/refund" })
+    .getByText("跟进", { exact: true })
+    .click();
+  const note = p.locator("dialog[open] textarea");
+  await note.fill("尚未保存的跟进");
+  const query = { op: "noticeTrail", by: "key", id: key };
+  const before = await call(query);
+  assert.ok(before.some((x) => x.phase === "结果未知"));
+  await p.getByText("提醒时间线", { exact: true }).click();
+  const trail = p
+    .locator("dialog[open]")
+    .filter({ hasText: "为什么没提醒" })
+    .last();
+  await trail.getByText("到期提醒 · 结果未知").waitFor();
+  await trail.getByText("刷新记录").click();
+  assert.deepEqual(await call(query), before);
+  await p.keyboard.press("Escape");
+  await p.getByText("为什么没提醒").waitFor({ state: "hidden" });
+  assert.equal(await note.inputValue(), "尚未保存的跟进");
+}
 const cases = {
+  "08-notice": [seedReminder, checkNotice],
   "08-search": [fixtures.seedDelivery, checkSearch],
   "08-delivery": [fixtures.seedDelivery, checkDelivery],
   "08-merge": [fixtures.seedMRs, checkMerge],

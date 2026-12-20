@@ -10,6 +10,7 @@ import {
   type RuleLog,
   type SpaceRecord,
   type BuildRun,
+  defaultPolicy,
   defaults,
   initialRule,
   request,
@@ -18,6 +19,13 @@ import { Store } from "../apps/engine/src/store";
 import { WorkspaceService } from "../apps/engine/src/workspace";
 import type { Host } from "../apps/engine/src/engine";
 import { Reader } from "../apps/engine/src/reader";
+import {
+  recoverNotices,
+  noticeReceipt,
+  requested,
+  timeline,
+} from "../apps/engine/src/notice-trail";
+import { prepareNotices } from "../apps/engine/src/notices";
 import { Rules } from "../apps/engine/src/rules";
 import {
   observed,
@@ -362,4 +370,119 @@ test("0.5 工作日到点生成一次本地日报，全局暂停期间不积压"
   rules.pause();
   rules.tick();
   assert.equal(db.records("brief").length, 1);
+});
+
+test("0.8 A4 规则与模拟共用事件，免打扰只记一次，撤销和未命中可解释，查询不补发", async (t) => {
+  const { db, rules, sent, messages } = fixture(t);
+  const input = {
+    ...initialRule("新增审核", randomUUID()),
+    task: task.id,
+    relay,
+    quietFrom: "09:00",
+    quietTo: "11:00",
+  };
+  await rules.handle({ op: "ruleSave", data: input, enabled: true });
+  const byRule = { op: "noticeTrail", by: "rule", id: input.id } as const;
+  assert.equal(timeline(db, byRule)[0].phase, "未采集");
+  rules.observe(task, conn, run, undefined, [item]);
+  rules.observe({ ...task, id: randomUUID() }, conn, run, [], [item]);
+  rules.observe(task, conn, run, [], [item]);
+  rules.tick();
+  rules.tick();
+  const preview = await rules.handle({
+    op: "rulePreview",
+    data: input,
+    from: time - 1,
+    to: time + 1,
+  });
+  assert.ok(
+    Array.isArray(preview) &&
+      preview.length === 1 &&
+      "event" in preview[0] &&
+      preview[0].event,
+  );
+  const query = {
+    op: "noticeTrail",
+    by: "event",
+    id: preview[0].event,
+  } as const;
+  assert.deepEqual(
+    timeline(db, query).map((x) => x.phase),
+    ["免打扰", "待提醒"],
+  );
+  await rules.handle({ op: "ruleDisable", id: input.id });
+  assert.deepEqual(
+    timeline(db, query).map((x) => x.phase),
+    ["已失效", "免打扰", "待提醒"],
+  );
+  assert.ok(timeline(db, byRule).some((x) => x.phase === "未命中"));
+  assert.deepEqual(await rules.handle(query), timeline(db, query));
+  assert.equal(
+    db.records("ruleQueue").length + messages.length + sent.length,
+    0,
+  );
+});
+test("0.8 A4 同批变化的基础通知和规则按事项合并，保留实际回执和未确认边界", async (t) => {
+  const { db, rules, messages } = fixture(t);
+  const input = { ...initialRule("新增审核", randomUUID()), task: task.id };
+  await rules.handle({ op: "ruleSave", data: input, enabled: true });
+  db.putRecord("settings", "policy", {
+    ...defaultPolicy,
+    modes: { 新提交: "静音" },
+  });
+  const r: Run = { ...run, delivery: "待投递" };
+  const changes = ["新增审核", "新提交"].map((type, i) => ({
+    ...item,
+    key: "1:" + (5 + i),
+    code: "!" + (5 + i),
+    id: randomUUID(),
+    read: false,
+    time,
+    task: task.id,
+    run: r.id,
+    type,
+  }));
+  db.replace(task.id, changes);
+  const covered = prepareNotices(db, conn, r, changes, time);
+  db.putRun(r);
+  assert.deepEqual([...covered], [changes[0].key]);
+  rules.observe(task, conn, r, [], changes, covered, changes);
+  rules.tick();
+  await turn();
+  assert.equal(messages.length, 1);
+  const queue = db.records<{ id: string }>("noticePending");
+  assert.equal(queue.length, 1);
+  assert.ok(noticeReceipt(db, queue[0].id, true, time + 1));
+  assert.equal(noticeReceipt(db, queue[0].id, false, time + 2), false);
+  const phases = changes.map((x) =>
+    timeline(db, { op: "noticeTrail", by: "event", id: x.id }).map(
+      (e) => e.phase,
+    ),
+  );
+  assert.ok(phases[0].includes("已合并"));
+  assert.ok(phases[1].includes("静音") && phases[1].includes("系统已接收"));
+  const key = JSON.stringify([conn.s, conn.host, conn.uid, changes[1].key]);
+  assert.deepEqual(
+    timeline(db, { op: "noticeTrail", by: "key", id: key }).map((x) => x.phase),
+    phases[1],
+  );
+  requested(
+    db,
+    r.id,
+    [{ channel: "基础通知", run: r.id, event: changes[0].id }],
+    time + 1,
+  );
+  const untouched = randomUUID();
+  db.putRun({ ...r, id: untouched });
+  recoverNotices(db, time + 2);
+  recoverNotices(db, time + 3);
+  assert.equal(db.run(untouched).delivery, "待投递");
+  assert.equal(db.run(r.id).delivery, "结果未知");
+  assert.equal(
+    timeline(db, { op: "noticeTrail", by: "run", id: r.id }).filter(
+      (x) => x.phase === "结果未知",
+    ).length,
+    1,
+  );
+  assert.equal(db.records("noticePending").length, 0);
 });

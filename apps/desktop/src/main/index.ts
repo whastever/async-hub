@@ -347,14 +347,14 @@ async function notify(id: string, text: string) {
   const permission = await authorization();
   if (source !== worker || quitting) return;
   let settled = false;
-  // 系统未回执时标记失败，避免每次启动重复发送同一条摘要。
+  // 未回执不能判定失败。区分结果未知，避免重复发送已展示的摘要。
   const timer = setTimeout(() => {
-    receipt(false);
+    receipt(undefined);
     notices.delete(id);
   }, 15000);
   timer.unref();
   /** 把系统通知状态传回引擎，禁止通知失败引起新的查询。 */
-  function receipt(ok: boolean) {
+  function receipt(ok: boolean | undefined) {
     if (settled || source !== worker || quitting) return;
     settled = true;
     clearTimeout(timer);

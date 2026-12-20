@@ -1,3 +1,4 @@
+import { TraceButton } from "./notice-trail";
 import { useEffect, useState } from "react";
 import {
   accelerator,
@@ -246,6 +247,7 @@ export function AutomationPage(props: DevProps) {
                     · {label(r.since)}
                   </small>
                 </span>
+                <TraceButton by="rule" id={r.id} />
                 <button className="btn" onClick={() => edit(asInput(r))}>
                   {r.enabled ? "修改与预览" : "预览与启用"}
                 </button>
@@ -293,6 +295,10 @@ export function AutomationPage(props: DevProps) {
                   </small>
                   {x.stage && <small>{x.stage}</small>}
                 </span>
+                <TraceButton
+                  by={x.event ? "event" : "rule"}
+                  id={x.event ?? x.rule}
+                />
                 {x.where && (
                   <button className="link" onClick={() => visit(x.where!)}>
                     {x.where.kind === "构建" ? "日志与分析" : "查看来源"}

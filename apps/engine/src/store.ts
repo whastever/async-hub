@@ -740,6 +740,25 @@ export class Store {
       .get(kind, id);
     return row ? JSON.parse(String(row.data)) : undefined;
   }
+  /** 只允许固定的几种追踪维度。时间线按写入顺序倒查，旧事项不受最近操作窗口限制。 */
+  traces(by: "key" | "event" | "rule" | "run", id: string) {
+    const column = (
+      { key: "key", event: "event", rule: "rule", run: "run" } as const
+    )[by];
+    return this.db
+      .prepare(
+        "SELECT data FROM orbit_records WHERE kind='noticeTrail' AND json_extract(data,'$." +
+          column +
+          "')=? ORDER BY rowid DESC LIMIT 300",
+      )
+      .all(id)
+      .map(
+        (x) =>
+          JSON.parse(
+            String(x.data),
+          ) as import("../../../packages/protocol/src").NoticeTrace,
+      );
+  }
   /** 只列出指定业务域的记录。 */
   records<T>(kind: string): T[] {
     return this.rows<T>(

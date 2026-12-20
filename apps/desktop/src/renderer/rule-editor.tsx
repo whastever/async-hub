@@ -1,3 +1,4 @@
+import { TraceButton } from "./notice-trail";
 import { useState } from "react";
 import {
   label,
@@ -403,9 +404,16 @@ export function RuleEditor({
             <p>模拟命中 {results.filter((x) => x.hit).length} 项</p>
             <div className="dev-choices">
               {results.map((x, i) => (
-                <p key={i}>
-                  {x.hit ? "命中" : "跳过"} · {label(x.time)} · {x.why}
-                </p>
+                <div key={i}>
+                  {x.hit ? "命中" : "跳过"} · {label(x.time)} · {x.why}{" "}
+                  {x.event && (
+                    <TraceButton
+                      by="event"
+                      id={x.event}
+                      comparison={(x.hit ? "命中" : "跳过") + " · " + x.why}
+                    />
+                  )}
+                </div>
               ))}
             </div>
           </>

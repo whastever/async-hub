@@ -1822,3 +1822,19 @@ test("0.2 v3 增表前备份一次，重启后原任务、基准和本机跟进�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("0.8 A4 系统回执超时后晚到，保留未知且不能按明确失败重发", async () => {
+  const { db, engine, notices, id } = fixture();
+  let rows = [row];
+  engine.register("gitlab", async () => rows);
+  await ended(db, engine.trigger(id));
+  rows = [{ ...row, sha: "new" }];
+  const change = await ended(db, engine.trigger(id));
+  engine.receipt(change.id, undefined);
+  engine.receipt(change.id, true);
+  assert.equal(db.run(change.id).delivery, "结果未知");
+  assert.equal(db.traces("run", change.id)[0].phase, "结果未知");
+  await assert.rejects(engine.handle({ op: "retryNotice", id: change.id }));
+  assert.deepEqual(notices, [change.id]);
+  engine.close();
+});

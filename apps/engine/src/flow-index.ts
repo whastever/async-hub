@@ -17,6 +17,12 @@ const newest = "json_extract(data,'$.updated') DESC,id DESC";
 const priority =
   "json_extract(data,'$.action.rank'),json_extract(data,'$.deadline'),json_extract(data,'$.updated') DESC,id";
 export const summaryIndexes: Record<string, string> = {
+  ...Object.fromEntries(
+    ["key", "event", "rule", "run"].map((field) => [
+      "orbit_notice_" + field,
+      "(json_extract(data,'$." + field + "')) WHERE kind='noticeTrail'",
+    ]),
+  ),
   orbit_flow_active: "(" + newest + ") WHERE " + active,
   orbit_flow_due: "(json_extract(data,'$.due')) WHERE " + due,
   orbit_flow_actions:

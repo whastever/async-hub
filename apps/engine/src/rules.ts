@@ -18,8 +18,10 @@ import {
   type Run,
   type Task,
   type Entry,
+  type Change,
 } from "../../../packages/protocol/src";
 import { dailyDraft } from "./brief";
+import { forRule, trace, requested, timeline } from "./notice-trail";
 import { available } from "./notices";
 import { validDirectory, repository } from "./repositories";
 import type { WorkspaceService } from "./workspace";
@@ -42,6 +44,7 @@ type Pending = {
   rule: string;
   revision: string;
   event: RuleEvent;
+  deferred?: boolean;
 };
 type Relay = (
   target: RuleRelay,
@@ -95,6 +98,18 @@ export class Rules {
       stage,
     };
     this.db.putRecord("ruleLog", id, row);
+    // 规则日志保留最新状态。时间线另外保存状态变化，不复制通知标题、日志片段或私聊内容。
+    const safe =
+      result === "已触发" || result === "已合并"
+        ? result === "已合并"
+          ? "沿用本机既有提醒"
+          : "已执行获准的动作"
+        : result === "失败"
+          ? "动作失败或送达未确认，未自动重试"
+          : result === "已失效"
+            ? "队列已撤销或授权、范围、最新状态发生变化"
+            : why;
+    trace(this.db, forRule(rule, e), row.time, result, safe);
   }
   /** 停用、改范围或暂停时丢弃旧队列并阻断正在核验的动作。 */
   private invalidate(rule: Rule) {
@@ -150,18 +165,41 @@ export class Rules {
   }
   /** 仅允许明确启用后的新事件，任务重新绑定前的授权不可自动扩展。 */
   private take(rule: Rule, event: RuleEvent) {
+    if (rule.kind !== event.kind) return;
+    const route = forRule(rule, event);
     if (
       !matchesRule(this.db, rule, event) ||
       event.time < rule.since ||
       this.db.settings().pause
-    )
+    ) {
+      if (event.kind !== "日报草稿")
+        trace(
+          this.db,
+          route,
+          this.now(),
+          "未命中",
+          this.db.settings().pause
+            ? "全局调度暂停"
+            : event.time < rule.since
+              ? "早于当前规则启用时间"
+              : "任务、需求、Job 范围或审核时长不符",
+        );
       return;
+    }
     if (
       event.kind === "审核超时" &&
       event.since &&
       event.since + rule.hours * 3600000 < rule.since
-    )
+    ) {
+      trace(
+        this.db,
+        route,
+        this.now(),
+        "未命中",
+        "审核期限早于当前规则启用时间",
+      );
       return;
+    }
     const key = JSON.stringify([rule.id, event.tag]);
     if (event.skip) {
       if (event.status === "重新激活") {
@@ -182,8 +220,17 @@ export class Rules {
       this.log(rule, "已跳过", event.skip, event);
       return;
     }
-    if (this.db.record("ruleSeen", key) || this.db.record("ruleQueue", key))
+    if (this.db.record("ruleSeen", key) || this.db.record("ruleQueue", key)) {
+      if (event.kind !== "日报草稿")
+        trace(
+          this.db,
+          route,
+          this.now(),
+          "已合并",
+          "同一业务事件已在排队或已领取，未重复请求",
+        );
       return;
+    }
     const item: Pending = {
       id: randomUUID(),
       rule: rule.id,
@@ -201,9 +248,31 @@ export class Rules {
     run: Run,
     previous: Entry[] | undefined,
     rows: Entry[],
+    covered?: Set<string>,
+    changes?: Change[],
   ) {
     const rules = this.enabled();
-    const events = observed(this.db, task, conn, run, previous, rows, rules);
+    const events = observed(
+      this.db,
+      task,
+      conn,
+      run,
+      previous,
+      rows,
+      rules,
+      covered,
+      changes,
+    );
+    if (!previous)
+      for (const rule of rules)
+        if (rule.task === task.id)
+          trace(
+            this.db,
+            { ...forRule(rule), run: run.id, range: run.range },
+            this.now(),
+            "未采集",
+            "首次完整同步只建立基准，未生成历史变化",
+          );
     for (const e of events) {
       this.db.putRecord("sample", e.id, e);
       for (const r of rules) this.take(r, e);
@@ -374,21 +443,58 @@ export class Rules {
         rule.notify &&
         this.db.settings().alerts &&
         (!e.task || this.db.task(e.task).notify);
-      if (notify && !e.merged && !this.db.record("ruleNotice", e.tag)) {
-        this.db.putRecord("ruleNotice", e.tag, true);
+      const merged = e.merged || !!this.db.record("ruleNotice", e.tag);
+      const route = forRule(rule, e);
+      if (notify && !merged) {
+        this.db.tx(() => {
+          this.db.putRecord("ruleNotice", e.tag, true);
+          requested(
+            this.db,
+            "desk:rule:" + p.id,
+            [{ ...route, channel: "规则通知" }],
+            this.now(),
+          );
+        });
         this.host.notify("desk:rule:" + p.id, redact(title));
-      }
+      } else if (!notify)
+        trace(
+          this.db,
+          route,
+          this.now(),
+          "静音",
+          !rule.notify ? "规则未选择本机通知" : "全局或来源通知已关闭",
+        );
       if (rule.relay) {
         verify();
-        await this.relay(rule.relay, relayText(rule.relay, e), signal);
-        signal.throwIfAborted();
+        const remote = { ...route, channel: "私聊" as const };
+        trace(
+          this.db,
+          remote,
+          this.now(),
+          "已请求",
+          "已提交到授权通道，未确认接收",
+        );
+        try {
+          await this.relay(rule.relay, relayText(rule.relay, e), signal);
+          signal.throwIfAborted();
+          trace(this.db, remote, this.now(), "服务已确认", "未确认本人已读");
+        } catch (err) {
+          trace(
+            this.db,
+            remote,
+            this.now(),
+            "结果未知",
+            "外发未获确认，未自动重发",
+          );
+          throw err;
+        }
       }
       this.log(
         rule,
-        notify && e.merged ? "已合并" : "已触发",
+        notify && merged ? "已合并" : "已触发",
         title +
           " · " +
-          (notify ? (e.merged ? "沿用已有提醒" : "已请求本机提醒") : "仅记录") +
+          (notify ? (merged ? "沿用已有提醒" : "已请求本机提醒") : "仅记录") +
           (rule.relay ? " · 已发送到所选私聊" : ""),
         e,
         p.id,
@@ -439,8 +545,21 @@ export class Rules {
       if (
         p.event.kind !== "日报草稿" &&
         (!available(policy, now) || ruleQuiet(rule, now))
-      )
+      ) {
+        if (!p.deferred) {
+          this.db.putRecord("ruleQueue", p.key, { ...p, deferred: true });
+          trace(
+            this.db,
+            forRule(rule, p.event),
+            now,
+            "免打扰",
+            ruleQuiet(rule, now)
+              ? "等待离开规则免打扰时段"
+              : "等待全局可提醒时段",
+          );
+        }
         continue;
+      }
       const controller = new AbortController();
       this.db.tx(() => {
         this.db.dropRecord("ruleQueue", p.key);
@@ -454,6 +573,8 @@ export class Rules {
   /** 仅注册脚本引用，执行命令与本机快捷键保留在主进程。 */
   async handle(m: AutomationRequest) {
     switch (m.op) {
+      case "noticeTrail":
+        return timeline(this.db, m);
       case "ruleIndex":
         return {
           rules: this.db.records<Rule>("rule"),

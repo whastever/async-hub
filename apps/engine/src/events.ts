@@ -7,6 +7,7 @@ import {
   belongs,
   localDay,
   type Entry,
+  type Change,
   type RuleRelay,
   type RuleEvent,
   type Task,
@@ -111,7 +112,11 @@ export function observed(
   previous: Entry[] | undefined,
   rows: Entry[],
   rules: RuleInput[],
+  covered?: Set<string>,
+  changes?: Change[],
 ) {
+  // 只有真实的审核、指派事件复用本次变化编号。超时复核独立留痕。
+  const origins = new Map(changes?.map((x) => [x.key, x.id]));
   const result: RuleEvent[] = [],
     old = new Map(previous?.map((x) => [x.key, x])),
     time = run.end!;
@@ -123,7 +128,8 @@ export function observed(
     const prev = old.get(row.key),
       identity = JSON.stringify([c.s, c.host, c.uid, row.key]);
     const base = {
-      id: randomUUID(),
+      id: origins.get(row.key) ?? randomUUID(),
+      run: run.id,
       time,
       project: redact(row.repo),
       code: row.code,
@@ -140,7 +146,7 @@ export function observed(
         result.push({
           ...base,
           kind: "新增审核",
-          merged,
+          merged: covered?.has(row.key) ?? merged,
           status: "指定我审核",
           tag: JSON.stringify([identity, "review", row.sha, row.updated]),
         });
@@ -175,7 +181,7 @@ export function observed(
       result.push({
         ...base,
         kind: "P1 指派",
-        merged,
+        merged: covered?.has(row.key) ?? merged,
         status: "P1 · 截止 " + (row.deadline || "未知"),
         tag: JSON.stringify([identity, "p1", row.activations, row.updated]),
       });
@@ -333,6 +339,7 @@ export function simulate(
     const result =
       reason || (ruleQuiet(r, e.time) ? "免打扰后处理 · " : "") + e.status;
     list.push({
+      event: e.kind === "日报草稿" ? undefined : e.id,
       hit: !reason,
       time: e.time,
       why: e.project + " " + e.code + " · " + result,
