@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
+  FolderKanban,
+  BookOpenText,
+  ListTodo,
+  GitBranch,
   History,
   Logs,
   Layers3,
@@ -19,6 +23,11 @@ import { Icon, Logo, Mark } from "./components";
 import "./sidebar.css";
 
 // 分组只关联独立页面，默认入口为第一个子页面。筛选和栏目由各页面自行管理。
+const devGroup = {
+  label: "研发工作区",
+  icon: FolderKanban,
+  children: [7, 8, 9],
+};
 const buildGroup = { label: "构建管理", icon: Workflow, children: [5, 6] };
 type Page = { label: string; icon: LucideIcon; parent?: typeof buildGroup };
 export const pages: Page[] = [
@@ -29,8 +38,12 @@ export const pages: Page[] = [
   { label: "设置", icon: Settings },
   { label: "构建任务", icon: ListChecks, parent: buildGroup },
   { label: "构建历史", icon: Logs, parent: buildGroup },
+  { label: "需求工作区", icon: FolderKanban, parent: devGroup },
+  { label: "个人待办", icon: ListTodo, parent: devGroup },
+  { label: "多仓库", icon: GitBranch, parent: devGroup },
+  { label: "研发助手", icon: BookOpenText },
 ];
-const menuOrder = [0, 3, 1, 5, 2];
+const menuOrder = [0, 7, 10, 3, 1, 5, 2];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
 const narrowWindow = window.matchMedia("(max-width: 1090px)");
 const preference = "sidebar.compact";

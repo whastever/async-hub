@@ -1,3 +1,6 @@
+import { BriefContext } from "./brief-context";
+import { useContext } from "react";
+import { parseSeed } from "../../../../packages/protocol/src";
 import {
   memo,
   useEffect,
@@ -135,6 +138,7 @@ export function Attachments({
 }
 
 type Props = {
+  thread?: string;
   turns: ChatTurn[];
   archived: boolean;
   fork: (t: ChatTurn, edit: boolean) => void;
@@ -143,7 +147,15 @@ type Props = {
 };
 
 /** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
-export function Timeline({ turns, archived, fork, retry, adopt }: Props) {
+export function Timeline({
+  thread,
+  turns,
+  archived,
+  fork,
+  retry,
+  adopt,
+}: Props) {
+  const edit = useContext(BriefContext);
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
   const last = turns.at(-1);
@@ -236,6 +248,24 @@ export function Timeline({ turns, archived, fork, retry, adopt }: Props) {
                       {t.providerName} · {t.choice.model}
                     </span>
                   </div>
+                  {t.status === "已完成" && t.choice.mode === "plan" && (
+                    <button
+                      className="btn chat-adopt"
+                      onClick={() =>
+                        edit({
+                          seed: {
+                            id: crypto.randomUUID(),
+                            thread,
+                            turn: t.id,
+                            time: Date.now(),
+                            ...parseSeed(t.input.text, t.reply),
+                          },
+                        })
+                      }
+                    >
+                      转为任务草稿
+                    </button>
+                  )}
                   {t.status === "已完成" &&
                     t.choice.mode === "plan" &&
                     last === t &&

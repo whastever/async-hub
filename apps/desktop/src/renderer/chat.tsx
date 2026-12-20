@@ -437,6 +437,7 @@ export default function ChatPage({ session, settings }: Props) {
           <>
             {turns.length > 0 ? (
               <Timeline
+                thread={active}
                 key={"timeline:" + active}
                 turns={turns}
                 archived={archive}

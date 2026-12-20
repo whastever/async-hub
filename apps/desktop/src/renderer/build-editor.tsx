@@ -1,3 +1,4 @@
+import { CiInspect } from "./inspectors";
 import { usePagination } from "./pagination";
 import { useEffect, useState } from "react";
 import { ExternalLink, GitBranch, Play, Save } from "lucide-react";
@@ -121,10 +122,12 @@ export function Feedback({ data }: { data?: BuildFeedback }) {
 
 /** 显示提交时的实际参数，区分无参任务、旧记录缺失和远端回填。 */
 export function RunDrawer({
+  presets,
   run,
   service,
   close,
 }: {
+  presets: BuildPreset[];
   run: BuildRun;
   service?: string;
   close: () => void;
@@ -246,6 +249,7 @@ export function RunDrawer({
           {busy ? "正在读取…" : "刷新 Jenkins 回填"}
         </button>
       )}
+      <CiInspect run={run} presets={presets} inputs={inputs} />
       {refreshError && (
         <div role="alert" className="warn">
           {refreshError}

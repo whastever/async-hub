@@ -1100,6 +1100,7 @@ export function BuildHistory({
       {detail && (
         <RunDrawer
           key={detail.id}
+          presets={state.buildPresets}
           run={detail}
           service={service(detail)}
           close={() => showDetail("")}

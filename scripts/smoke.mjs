@@ -667,7 +667,14 @@ try {
   await page.getByTitle("工作台", { exact: true }).click();
   const pending = page.getByRole("region", { name: "待处理事项" });
   await pending.getByRole("button", { name: /更新文档目录.*!1/ }).waitFor();
-  assert.equal(await pending.getByRole("button").count(), 1);
+  // 按事项单独核对原单入口与跟进按钮，筛选及编排入口不参与清单计数。
+  const pendingOpen = pending.locator("button.pending-row");
+  const pendingFollow = pending.getByRole("button", {
+    name: "跟进",
+    exact: true,
+  });
+  assert.equal(await pendingOpen.count(), 1);
+  assert.equal(await pendingFollow.count(), 1);
   await app.evaluate(({ shell }) => {
     shell.openExternal = async (url) => {
       globalThis.openedPending = url;
@@ -695,7 +702,8 @@ try {
   await pending
     .getByRole("button", { name: /窗口缩小时标签换行.*#7/ })
     .waitFor();
-  assert.equal(await pending.getByRole("button").count(), 3);
+  assert.equal(await pendingOpen.count(), 3);
+  assert.equal(await pendingFollow.count(), 3);
   await click("最新动态");
   await page.locator(".change").first().waitFor();
   await page.locator(".toast").waitFor({ state: "hidden" });
