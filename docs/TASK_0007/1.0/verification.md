@@ -11,3 +11,7 @@
 ## 02 · 13 类资产的导出边界
 
 `node --import tsx --test --test-name-pattern='1.0 换机清单|1.0 历史与证据' tests/portable-data.test.ts` 两项及类型检查通过。用双端退款、角色修订、构建规则、112 次历史构建、执行报告和附件核对默认和完整清单。只选附件无对话正文，只选对话无附件。未知版本、类别不符、注入字段和开启态任务均拒绝。
+
+## 03 · 临时库演练与整批恢复
+
+`node --import tsx --test --test-name-pattern='1.0 试恢复|1.0 恢复取消|1.0 同机保护|0.6 计划校验|1.0 换机清单' tests/restore.test.ts tests/flow.test.ts tests/portable-data.test.ts` 5 项及类型检查通过。临时 SQLite 复查旧版计划和角色修订、归档未进入业务表、取消、超时、重复导入、同名变化、缺失引用。向写任务和保护副本注入失败，分别验证整批回滚、阻止应用。重开原库与保护副本核对数据。

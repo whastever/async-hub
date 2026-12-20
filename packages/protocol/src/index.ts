@@ -1,5 +1,6 @@
 import { assetRequests, type AssetReplies } from "./assets";
 export * from "./assets";
+export * from "./migration";
 import { templatesRequests, type TemplatesReplies } from "./templates";
 export * from "./templates";
 export * from "./planning";

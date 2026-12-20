@@ -231,6 +231,11 @@ export function RuleEditor({
                 onChange={(e) => patch({ job: e.target.value || undefined })}
               >
                 <option value="">全部跟踪的 Job</option>
+                {r.job && !jobs.some(([key]) => key === r.job) && (
+                  <option value={r.job} disabled>
+                    来源已解除，请重选 Job
+                  </option>
+                )}
                 {jobs.map(([key, j]) => (
                   <option key={key} value={key}>
                     {state.auths.find((a) => a.id === j.authId)?.name} ·{" "}

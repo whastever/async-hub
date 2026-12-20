@@ -37,7 +37,7 @@ export function migrationFixture(db: Store) {
   db.putRecord("ruleQueue", "temp", { data: "临时授权" });
   const other = {
     ...initialRule("验收提醒", randomUUID()),
-    task: task.id,
+    task: more.bug.id,
     space: space.id,
     enabled: true,
     revision: randomUUID(),
@@ -96,7 +96,7 @@ export function migrationFixture(db: Store) {
   };
   db.putRecord("skill", skillKey(skill), skill);
   const role = {
-    ...builtinAgents[0],
+    ...builtinAgents[1],
     id: "sample",
     name: "协助人",
     revision: 2,

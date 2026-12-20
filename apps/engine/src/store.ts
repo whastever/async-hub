@@ -62,7 +62,7 @@ export class Store {
   readonly summaries: SummaryIndex;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
-  constructor(path: string) {
+  constructor(private path: string) {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
     this.summaries = new SummaryIndex(this.db);
@@ -225,6 +225,20 @@ export class Store {
   private rows<T>(query: SQL): T[] {
     const { stmt, args } = this.compile(query);
     return stmt.all(...args).map((row) => JSON.parse(String(row.data)));
+  }
+  /** 批量应用换机资料前，保留本机完整数据库。空闲同名保护文件绝不覆盖。 */
+  protect() {
+    if (this.path === ":memory:") return;
+    let time = Date.now();
+    while (existsSync(this.path + ".backup-" + time)) time++;
+    try {
+      this.db.prepare("VACUUM INTO ?").run(this.path + ".backup-" + time);
+      return time;
+    } catch {
+      throw new Problem(
+        "无法生成本机保护副本，未应用任何变更，请检查目录和空间",
+      );
+    }
   }
   /** 提交一轮执行时保持日志、快照、变化与通知一致。 */
   tx<T>(work: () => T) {
@@ -703,6 +717,13 @@ export class Store {
   /** 写入本机变化记录，不包含原始响应。 */
   add(x: Change) {
     this.write(sql`INSERT INTO changes VALUES(${x.id},${JSON.stringify(x)})`);
+  }
+  /** 比较归档只取标识，不为冲突预览载入历史正文或附件。 */
+  archiveIds() {
+    return this.db
+      .prepare("SELECT id FROM orbit_records WHERE kind='archive'")
+      .all()
+      .map((r) => String(r.id));
   }
   /** 仅在导出时流式读完整历史，不复用界面分页上限，不开放任意表名或 SQL。 */
   *archiveRows<K extends "runs" | "changes" | "ci_runs" | "flow" | "turns">(

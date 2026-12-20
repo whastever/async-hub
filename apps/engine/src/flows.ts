@@ -373,6 +373,14 @@ export class Flows {
     if (m.run && (m.prior || m.branch))
       throw new Problem("补充授权不能变更原执行范围");
     const plan = this.plan(m.id, m.version);
+    const imported = this.db.record<{ version: number }>(
+      "importedPlan",
+      plan.id,
+    );
+    if (imported && plan.version <= imported.version)
+      throw new Problem(
+        "换机计划请先核对身份、输入和执行对象，修改并保存新版本后再运行",
+      );
     this.checkScope(plan);
     if (!m.run && this.plan(m.id).version !== m.version)
       throw new Problem("计划已变化，请先检查新版");
