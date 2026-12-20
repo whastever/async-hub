@@ -19,3 +19,7 @@
 ## 04 · 手动与周期备份、恢复接口和预设绑定
 
 `node --import tsx --test --test-name-pattern='1.0 周期备份|1.0 桌面路径|Jenkins 场景预设' tests/portable-service.test.ts tests/builds.test.ts` 3 项和类型检查通过。新增不可写保护后复跑周期用例和类型检查通过。模拟系统凭据、时钟越过 8 天、重复触发、单次不改计划、失败与停用。完整临时文件读写、恢复、绑定、禁止提交缺参数预设、二次导出归档通过。系统凭据为替身。
+
+## 05 · 桌面备份中心与只读资料
+
+`node --import tsx scripts/next-smoke.mjs 10-transfer` 在临时副本通过。隐藏实例验证两份独立数据、输入不一致、取消选目录、周期启停、错误口令、预览取消后任务数仍为零、正式恢复、附件查阅和 Jenkins 重绑。窗口全程不可见且无渲染异常。系统凭据和对话框为替身。`node --import tsx --test --test-name-pattern='0.8 R9|1.0 桌面路径' tests/asset-list.test.ts tests/portable-service.test.ts` 3 项及类型检查通过。

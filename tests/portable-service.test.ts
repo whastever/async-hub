@@ -166,6 +166,12 @@ test("1.0 桌面路径之外禁止导入；重新绑定只生成待补参数草�
     id: page.rows[0].id,
   })) as ArchiveDetail;
   assert.equal(item.file?.data, "仅附件");
+  const inventory = b.db.assets.read(b.db);
+  assert.equal(
+    inventory.rows.find((x) => x.name === "只读归档 · 对话附件")?.count,
+    1,
+  );
+  assert.equal(inventory.rows.find((x) => x.category === "build")?.count, 2);
   const next = capturePortable(b.db, ["history", "files"], "1.0.0", 100);
   assert.equal(next.data.files![0].file!.data, "仅附件");
   assert.equal(next.data.history!.length, 2);

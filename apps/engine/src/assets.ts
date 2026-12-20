@@ -208,8 +208,10 @@ export class AssetCatalog {
       "workspace",
       "repo",
     );
-    add(assetNames.build, "build", "预设可能含参数值，普通配置不含预设", [
+    add(assetNames.build, "build", "收藏与预设。换机不带参数值", [
       "ci_presets",
+      "ci_favorites",
+      "orbit_records WHERE kind='pendingBuild'",
     ]);
     record("automation", "须重新确认数据源和动作", "rule");
     record(
@@ -249,6 +251,26 @@ export class AssetCatalog {
       count: Number(files.n),
       bytes: Number(files.b),
     });
+    for (const category of [
+      "history",
+      "chat",
+      "files",
+      "evidence",
+      "drafts",
+    ] as const) {
+      const start = rows.length;
+      add(
+        "只读归档 · " + assetNames[category],
+        category,
+        "再次换机时按原类别选入",
+        [
+          "orbit_records WHERE kind='archive' AND json_extract(data,'$.category')='" +
+            category +
+            "'",
+        ],
+      );
+      if (!rows[start].count) rows.pop();
+    }
     return {
       rows,
       refs: references(db),

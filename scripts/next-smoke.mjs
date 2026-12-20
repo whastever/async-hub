@@ -3,6 +3,9 @@ import { once } from "node:events";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
+import migration from "../tests/portable-fixture.ts";
+import portableHistory from "../apps/engine/src/portable-history.ts";
+import portableFile from "../apps/engine/src/portable-file.ts";
 import { join } from "node:path";
 import { desktopTest } from "./desktop-test.mjs";
 import flowHelpers from "../tests/flow-fixture.ts";
@@ -1099,7 +1102,102 @@ async function checkGroups({ menu, p, call }, { auth, build, sample }) {
   assert.equal(protocol.stepOf(run, "C.web").grant.logs, false);
   assert.equal(protocol.stepOf(run, "B.h5").state, "待举证");
 }
+/** 新电脑只有另一套测试 Jenkins。源环境由独立内存库生成。 */
+function seedTransfer(db) {
+  const source = new Store(":memory:");
+  try {
+    const { ci } = migration.migrationFixture(source);
+    db.putAuth({ ...ci, id: randomUUID(), name: "新环境 Jenkins" });
+    return portableHistory.capturePortable(
+      source,
+      [...protocol.categories],
+      "1.0.0",
+      Date.now(),
+    );
+  } finally {
+    source.close();
+  }
+}
+/** 模拟系统选取器返回本次实例目录。无原生对话框，也不会接触用户的运行配置。 */
+async function selectFile(app, path) {
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({
+      filePaths: path ? [path] : [],
+      canceled: !path,
+    });
+  }, path);
+}
+/** 统一到设置中的数据迁移入口。 */
+async function openData(p) {
+  await p.getByTitle("设置", { exact: true }).click();
+  await p
+    .getByRole("navigation", { name: "设置目录" })
+    .getByText("数据与迁移")
+    .click();
+}
+/** 验证口令、选择器取消、周期、只读资料、恢复与 Jenkins 待绑定流程。 */
+async function checkTransfer({ app, p, test, call }, pack) {
+  const password = "演练口令-2026-10";
+  const saved = await portableFile.writePortable(test.profile, password, pack);
+  await openData(p);
+  await p.getByText("管理备份与恢复", { exact: true }).click();
+  const d = p.locator("dialog[open]").last();
+  const press = (name) => d.getByRole("button", { name, exact: true }).click();
+  await press("新建加密备份");
+  assert(!(await d.getByLabel("对话附件").isChecked()));
+  await press("每天");
+  await d.getByLabel("备份口令", { exact: true }).fill(password);
+  await d.getByLabel("确认口令").fill(password + "X");
+  assert(await d.getByText("选择目录并备份").isDisabled());
+  await d.getByLabel("确认口令").fill(password);
+  await selectFile(app, "");
+  await press("选择目录并备份");
+  await d.getByText("选择目录并备份").waitFor();
+  assert.equal((await call({ op: "portableStatus" })).receipts.length, 0);
+  await selectFile(app, test.profile);
+  await press("选择目录并备份");
+  await d.getByText(/周期计划已生效/).waitFor();
+  await press("停止周期备份");
+  await press("确认停止");
+  await d.getByText("已停止，旧文件保留").waitFor();
+  await selectFile(app, join(test.profile, saved.name));
+  await press("恢复演练");
+  await d.getByLabel("恢复口令").fill(password + "!");
+  await press("选择文件并演练");
+  await d.getByText(/口令错误或备份/).waitFor();
+  for (const apply of [false, true]) {
+    if (apply) await press("恢复演练");
+    await d.getByLabel("恢复口令").fill(password);
+    await press("选择文件并演练");
+    await d.getByText(/临时库演练通过/).waitFor();
+    assert(await d.getByText("保护本机并应用").isDisabled());
+    if (!apply) {
+      await press("取消恢复");
+      assert.equal((await call({ op: "state" })).tasks.length, 0);
+    } else {
+      await d.getByLabel(/已核对范围/).check();
+      await press("保护本机并应用");
+      await d.getByText(/本机保护副本时间/).waitFor();
+    }
+  }
+  await d.getByRole("button", { name: /只读资料 [1-9]/ }).click();
+  await d.getByLabel("资料类别").selectOption("files");
+  await d.getByText(/附件 · 说明/).click();
+  await d.getByText("仅附件", { exact: true }).waitFor();
+  await press("关闭");
+  await press("关闭");
+  await press("待绑定 1");
+  await d.getByLabel("目标 Jenkins").selectOption({ index: 1 });
+  await press("确认绑定");
+  await d.getByText(/未提交构建/).waitFor();
+  const state = await call({ op: "state" });
+  assert(state.tasks.length === 2 && state.tasks.every((x) => !x.on));
+  assert.equal(state.buildPresets[0].needsSetup, true);
+  assert.equal(state.builds.length, 0);
+  assert.equal((await call({ op: "portableStatus" })).pending, 0);
+}
 const cases = {
+  "10-transfer": [seedTransfer, checkTransfer],
   "09-groups": [seedRecheck, checkGroups],
   "09-exception": [() => {}, checkException],
   "09-recheck": [seedRecheck, checkRecheck],
