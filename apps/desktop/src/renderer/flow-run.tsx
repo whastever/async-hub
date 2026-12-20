@@ -488,7 +488,8 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
               <p>{out.warnings.join("。")}</p>
               <small>
                 计划 v{out.version} · {out.source} · {out.proof?.citation} ·
-                复核 {out.reviewer} · {label(out.time)}
+                复核 {out.reviewer} · {label(out.time)}{" "}
+                {out.adoption && " · 证据评价 " + out.adoption}
               </small>
               {source && (
                 <button

@@ -664,7 +664,77 @@ async function checkRoles({ menu, p, call }) {
   }
   assert.deepEqual(await call({ op: "flowFeedback" }), []);
 }
+/** 发现真实业务异议的角色仍可获得采纳。通过反馈入口核对版本和原始证据。 */
+async function checkFeedback({ menu, p, call }) {
+  const plan = flowHelpers.examplePlan(["web"]);
+  plan.nodes[1].verify = "本人";
+  plan.nodes[1].skills = [{ id: "review", version: 1 }];
+  const saved = await call({ op: "flowSave", plan }),
+    pre = await call({
+      op: "flowPreview",
+      id: saved.id,
+      version: saved.version,
+    });
+  const r = await call({
+    op: "flowStart",
+    token: pre.token,
+    grants: pre.permissions.map((x) => ({ id: x.node, logs: false })),
+  });
+  const key = {
+    id: r.id,
+    node: "B.web",
+    epoch: protocol.stepOf(r, "B.web").epoch,
+  };
+  await call({
+    op: "flowProof",
+    ...key,
+    proof: {
+      facts: "未解决一条讨论",
+      citation: "!7",
+      approved: true,
+      version: "web-v1",
+      branch: "main",
+      open: 1,
+    },
+  });
+  await call({
+    op: "flowReview",
+    ...key,
+    reviewer: "本人",
+    decision: "不通过",
+    adoption: "采纳",
+    reason: "确认讨论未解决",
+  });
+  await menu("智能体编排", "智能体管理");
+  const card = p
+    .locator("section.dev-card")
+    .filter({ has: p.getByText("代码评审", { exact: true }) });
+  await card
+    .getByText(/查看执行反馈/)
+    .first()
+    .click();
+  const d = p.locator(".agent-feedback");
+  await d.getByText(/采纳 1\/1.*业务阻塞 1/).waitFor();
+  await d.getByText(/实际 .*evidence/).waitFor();
+  await d
+    .getByRole("button")
+    .filter({ hasText: /业务阻塞.*采纳/ })
+    .first()
+    .click();
+  await p
+    .getByRole("button", { name: "驳回", exact: true })
+    .first()
+    .waitFor({ state: "attached", timeout: 2200 })
+    .catch(
+      async () =>
+        await p
+          .getByText(/确认讨论未解决/)
+          .first()
+          .waitFor(),
+    );
+}
 const cases = {
+  "09-feedback": [() => {}, checkFeedback],
   "09-trials": [() => {}, checkRoles],
   "09-suggest": [() => {}, checkSuggestions],
   "09-source": [fixtures.seedDelivery, checkStarter],

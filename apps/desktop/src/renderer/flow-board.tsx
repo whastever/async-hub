@@ -815,8 +815,7 @@ export function FlowBoard({
               )}
               <b>匹配智能体</b>
               <small>
-                按工具、技能和默认分工推荐。统计同类任务与工具
-                {n.skills?.length ? "且使用所选技能版本" : ""}的执行结果。
+                按工具、技能和默认分工推荐。只比较同任务、工具、角色修订、技能与依赖版本。业务通过和证据采纳分开。
               </small>
               {error && <small className="skill-warning">{error}</small>}
               {scores.map((x) => (
@@ -837,6 +836,7 @@ export function FlowBoard({
                   </b>
                   <small>{x.why}</small>
                   {!x.errors.length && <small>{x.agent.duty}</small>}
+                  <small>{x.summary}</small>
                   {x.total > 0 && (
                     <small>
                       近期执行 {x.total} 项 · 通过 {x.passed} 项

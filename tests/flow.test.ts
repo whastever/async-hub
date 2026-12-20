@@ -960,3 +960,44 @@ test("0.6 禅道分页明确返回其他产品的同号需求时不采信缺陷�
   assert.match(stepOf(run, "D").error || "", /产品与授权不一致/);
   assert.equal(stepOf(run, "B.web").current?.grade, "通过");
 });
+
+test("0.9 B2 远端主读取失败、缺少讨论证据和构建失败分类独立，接管不重复计数", async (t) => {
+  const f = flowFixture(t),
+    { plan } = useRemote(f);
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/products/1/bugs")) throw Error("读取中断");
+    if (path.endsWith("/discussions"))
+      return new Response(null, { status: 403 });
+    if (path.endsWith("/42/api/json"))
+      return Response.json({
+        number: 42,
+        queueId: 5,
+        building: false,
+        result: "FAILURE",
+        actions: [{ lastBuiltRevision: { SHA1: "web-v1" } }],
+      });
+    return response(path);
+  });
+  const done = await f.wait(
+    (await f.start(await f.preview(plan))).id,
+    (x) => !!x.report,
+  );
+  const rows = await f.call({ op: "flowFeedback" });
+  assert.equal(rows.find((x) => x.node === "B.web")?.outcome, "材料缺失");
+  assert.equal(rows.find((x) => x.node === "C.web")?.outcome, "业务阻塞");
+  assert.equal(rows.find((x) => x.node === "D")?.outcome, "工具失败");
+  await f.call({
+    op: "flowStep",
+    id: done.id,
+    node: "D",
+    epoch: stepOf(done, "D").epoch,
+    action: "人工接管",
+    reason: "改由负责人核对",
+  });
+  const after = (await f.call({ op: "flowFeedback" })).filter(
+    (x) => x.node === "D",
+  );
+  assert.equal(after.length, 1);
+  assert.equal(after[0].outcome, "工具失败");
+});
