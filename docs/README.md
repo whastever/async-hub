@@ -1,11 +1,12 @@
 # Orbit 任务目录
 
-[Orbit 使用说明](../README.md) · [0.2–0.7 版本索引](TASK_0005.md#分版本实施记录) · [交付复核与未测范围](TASK_0005/verification.md)
+[Orbit 使用说明](../README.md) · [0.7.0 迭代后评审](TASK_0006.md) · [0.2–0.7 版本索引](TASK_0005.md#分版本实施记录) · [交付复核与未测范围](TASK_0005/verification.md)
 
 ## 按任务编号
 
 | 任务 | 查阅内容 |
 | --- | --- |
+| [TASK_0006 Orbit 0.7.0 迭代后评审](TASK_0006.md) | [产品复评](TASK_0006/product.md)、[桌面实测](TASK_0006/walkthrough.md)、[工程评价](TASK_0006/engineering.md)、[下一轮版本建议](TASK_0006/roadmap.md) |
 | [TASK_0005 产品评审与版本实施](TASK_0005.md) | 0.2–0.7 逐版交付、智能体与画布、0.1.8 评审和 1.0 规划 |
 | [TASK_0004 Orbit 品牌更名](TASK_0004.md) | Async Hub 更名、应用标识、数据目录与升级兼容 |
 | [TASK_0003 桌面测试后台运行](TASK_0003.md) | 隐藏窗口、隔离配置、副屏预览及验证 |
@@ -16,6 +17,7 @@
 
 | 主题 | 相关记录 |
 | --- | --- |
+| 0.7.0 改进建议 | [待办与提醒](TASK_0006/actions.md) · [任务拆解与验收范围](TASK_0006/coverage.md) · [智能体与技能反馈](TASK_0006/agents.md) · [复现证据](TASK_0006/evidence.md) |
 | 智能体与 Skill | [技能依赖与执行反馈](TASK_0005/orchestration/agents-skills.md) · [画布拆解与运行](TASK_0005/orchestration/canvas.md) · [授权和验收](TASK_0005/orchestration/acceptance.md) |
 | 任务组合 | [提测检查](TASK_0005/versions/0.6-orchestration.md) · [子流程与跨端比对](TASK_0005/versions/0.7-composition.md) |
 | 需求与研发助手 | [多仓库与需求关联](TASK_0005/versions/0.3-workspace.md) · [日报、评审与草稿](TASK_0005/versions/0.4-assistant.md) · [自动化规则](TASK_0005/versions/0.5-automation.md) |
