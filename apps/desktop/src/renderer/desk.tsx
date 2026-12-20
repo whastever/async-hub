@@ -1,3 +1,4 @@
+import { Diagnostic } from "./diagnostic";
 import { TraceButton } from "./notice-trail";
 import { useState } from "react";
 import {
@@ -366,10 +367,17 @@ export function Health({
   go: (id: string) => void;
   log: (id: string) => void;
 }) {
+  const [diagnostic, show] = useState(false);
   const [data, set] = useState(state.policy ?? defaultPolicy),
     [hint, msg] = useState("");
   return (
     <div className="health">
+      <button className="btn" onClick={() => show(true)}>
+        本机诊断与导出
+      </button>
+      {diagnostic && (
+        <Diagnostic state={state} close={() => show(false)} go={go} log={log} />
+      )}
       <details>
         <summary>服务与监听状态</summary>
         {state.auths.map((a) => (

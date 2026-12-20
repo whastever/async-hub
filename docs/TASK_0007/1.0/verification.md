@@ -35,3 +35,7 @@
 ## 08 · 启动时保护残缺的规则队列
 
 `node --import tsx --test --test-name-pattern='1.0 规则队列|0.5 两次相同|0.5 免打扰|0.5 工作日|1.0 换机清单' tests/automation.test.ts tests/portable-data.test.ts` 五项及类型检查通过。首次修订与既有审核检查方法重名，复测暴露后修正。隐藏诊断实例重新启动成功。
+
+## 09 · 故障分类与诊断导出
+
+`node --import tsx --test --test-name-pattern='1.0 诊断' tests/diagnostic.test.ts`、`tsc --noEmit` 和隔离副本 `node --import tsx scripts/next-smoke.mjs 10-diagnostic` 通过。核对网络、证书、权限、认证、格式分类与注入字段拒绝，过期票据不可用。取消一次后导出临时文件并逐字比对，测试用内部地址、任务名、错误内容、令牌和附件均未进入报告。

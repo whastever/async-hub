@@ -1,3 +1,5 @@
+import { DiagnosticPreview } from "./diagnostic";
+import { release } from "node:os";
 import { LocalServices, scripts } from "./services";
 import { accelerator, redact } from "../../../../packages/protocol/src";
 import {
@@ -507,6 +509,7 @@ async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
 
 // 工作台最多保留本次运行的 100 项操作，关窗到托盘仍可查看，退出应用后释放。
 const recent: RecentAction[] = [];
+const diagnostics = new DiagnosticPreview();
 /** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
 async function perform(cmd: Request) {
   if (cmd.op === "state") return { data: { ...(await call(cmd)), recent } };
@@ -551,6 +554,52 @@ async function dispatch(cmd: Request) {
     if (win !== target || target.isDestroyed() || worker !== source)
       throw new Problem("窗口或引擎已变化，请重新选择");
     return { data: await call(cmd, result.filePaths[0]) };
+  }
+  if (cmd.op === "diagnosticPreview") {
+    const facts = await call({ op: "diagnosticFacts" });
+    return {
+      data: diagnostics.create(
+        facts,
+        {
+          version: app.getVersion(),
+          packaged: app.isPackaged,
+          system: process.platform + " " + release() + " " + process.arch,
+          runtime: process.versions.electron,
+          permission: await authorization(),
+          encrypted: await safeStorage.isAsyncEncryptionAvailable(),
+          boot:
+            app.isPackaged &&
+            app.getLoginItemSettings(mac ? {} : { args: [bootArg] })
+              .openAtLogin,
+          services: services.list().filter((x) => services.inUse(x.id)).length,
+        },
+        Date.now(),
+      ),
+    };
+  }
+  if (cmd.op === "diagnosticExport") {
+    if (!win) throw new Problem("请打开主窗口");
+    diagnostics.read(cmd.ticket, Date.now());
+    const result = await dialog.showSaveDialog(win, {
+      title: "导出脱敏诊断",
+      defaultPath: "Orbit-diagnostics-" + Date.now() + ".txt",
+      filters: [{ name: "文本", extensions: ["txt"] }],
+    });
+    if (result.canceled || !result.filePath) return { data: false };
+    if (!result.filePath.toLowerCase().endsWith(".txt"))
+      throw new Problem("请选择 .txt 文件");
+    const report = diagnostics.read(cmd.ticket, Date.now());
+    try {
+      writeFileSync(result.filePath, report, {
+        flag: "wx",
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    } catch {
+      throw new Problem("导出失败，请更换文件名并核对目录权限");
+    }
+    diagnostics.clear(cmd.ticket);
+    return { data: true };
   }
   if (cmd.op === "shortcutGet")
     return { data: { key: acceleratorKey, error: shortcutError } };

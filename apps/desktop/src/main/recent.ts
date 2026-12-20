@@ -300,6 +300,9 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "cleanupInspect":
     case "cleanupCancel":
     case "cleanupApply":
+    case "diagnosticFacts":
+    case "diagnosticPreview":
+    case "diagnosticExport":
     case "dwsAccounts":
       return;
     default:
