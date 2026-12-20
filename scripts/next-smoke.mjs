@@ -817,7 +817,92 @@ async function checkReuse({ menu, p, call }) {
   assert.equal(protocol.stepOf(r, "C.web").reused, signed.id);
   assert.equal(protocol.stepOf(r, "C.web").reuseUntil, signed.deadline);
 }
+/** 生成本机演练案例，Web 与 H5 各自通过，在汇合处才发现必填差异。 */
+async function parityDemo(call) {
+  const plan = await call({
+    op: "recipePlan",
+    ref: { id: "component", version: 1 },
+  });
+  plan.name = "双端退款 · 表单一致性";
+  plan.parity.condition = "审批 P03，自采，退回后重提";
+  plan.parity.fields = ["举证", "备注"];
+  plan.subjects.forEach((s) => (s.sha = s.id + "-v1"));
+  const saved = await call({ op: "flowSave", plan });
+  const view = await call({
+    op: "flowPreview",
+    id: saved.id,
+    version: saved.version,
+  });
+  assert.deepEqual(view.issues, []);
+  let run = await call({
+    op: "flowStart",
+    token: view.token,
+    grants: view.permissions.map((x) => ({ id: x.node, logs: false })),
+  });
+  for (const s of plan.subjects) {
+    const node = "S." + s.id;
+    run = await call({
+      op: "flowProof",
+      id: run.id,
+      node,
+      epoch: protocol.stepOf(run, node).epoch,
+      proof: {
+        citation: s.name + " 测试报告",
+        component: s.name,
+        version: s.sha,
+        environment: s.environment,
+        submission: "保存并提交成功",
+        condition: plan.parity.condition,
+        fields: [
+          {
+            name: "举证",
+            visible: true,
+            initial: "",
+            required: s.id === "web",
+          },
+          { name: "备注", visible: true, initial: "", required: false },
+        ],
+        facts: "退回后重提，按相同条件实测",
+        complete: true,
+        manual: "通过",
+      },
+    });
+  }
+  assert.equal(run.report.grade, "不通过");
+  return run;
+}
+/** 直接从汇合差异跳转到 H5 原始证据，然后返回画布和报告上游。 */
+async function checkTrace({ menu, p, call }) {
+  const r = await parityDemo(call);
+  await menu("智能体编排", "运行与验收");
+  await p
+    .locator(".dev-click")
+    .filter({ hasText: r.plan.name })
+    .first()
+    .click();
+  await p.getByText("追溯 H5 · 举证", { exact: true }).click();
+  const d = p.getByRole("dialog", { name: /结果追踪/ });
+  await d
+    .getByText(/显示 · 选填/)
+    .first()
+    .waitFor();
+  await d.getByText(/本次不受影响的已有证据.*Web/).waitFor();
+  await d.getByText("在画布定位").click();
+  await d.waitFor({ state: "hidden" });
+  await p.getByText("从报告追溯依据").click();
+  await d.getByText("更早的来源").waitFor();
+  await d
+    .getByRole("button", { name: /Web.*通过/ })
+    .first()
+    .click();
+  await d
+    .getByText(/显示 · 必填/)
+    .first()
+    .waitFor();
+  assert.equal((await call({ op: "flowIndex" })).count, 1);
+}
 const cases = {
+  "09-trace": [() => {}, checkTrace],
   "09-reuse": [() => {}, checkReuse],
   "09-upgrade": [() => {}, checkUpgrade],
   "09-compare": [() => {}, checkCompare],

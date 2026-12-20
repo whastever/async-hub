@@ -27,6 +27,7 @@ import {
   type FlowRun,
   type Proof,
 } from "../packages/protocol/src";
+import { traceEvidence } from "../packages/protocol/src";
 import { replay } from "../apps/engine/src/templates";
 type Fixture = ReturnType<typeof flowFixture>;
 /** 两端由同一个子流程创建，只有实例的名称、版本和实测证据不同。 */
@@ -538,4 +539,45 @@ test("0.7 复制保留依赖、条件分支和字段映射，私有规范和等�
   next.criteria.at(-1)!.title = "新项目验收标准";
   c.check = d.check = "重新核实结果";
   assert.deepEqual(inspectPlan(next, builtinAgents), []);
+});
+
+test("0.9 B3 追溯差异时保留两端实测值、历史与补验路径，不触发新运行", async (t) => {
+  const f = flowFixture(t),
+    plan = await prepare(f);
+  const a = await both(f, await f.start(await f.preview(plan)), false);
+  const review = traceEvidence(a, "S.h5")!;
+  assert.deepEqual(review.affected, ["S.h5", "E", "F"]);
+  assert.deepEqual(review.separate, ["S.web"]);
+  assert.match(
+    review.fields.find((x) => x.key.includes("举证"))!.current!,
+    /选填.*默认 ""/,
+  );
+  assert.deepEqual(traceEvidence(a, "F")!.upstream.sort(), [
+    "A",
+    "E",
+    "S.h5",
+    "S.web",
+  ]);
+  const next = editable(a.plan);
+  next.subjects[1].sha = "h5-v2";
+  const b = await both(f, await f.start(await f.preview(next, a.id)));
+  const after = traceEvidence(b, "S.h5", a)!;
+  assert.equal(after.history?.version, 1);
+  assert.deepEqual(
+    after.fields
+      .filter((x) => x.changed)
+      .map((x) => x.key)
+      .sort(),
+    ["字段 1 · 举证", "实际版本"].sort(),
+  );
+  assert.equal(
+    after.fields.find((x) => x.key === "实际版本")?.current,
+    "h5-v2",
+  );
+  const invalid = await f.retry(b.id, "S.h5");
+  const gone = traceEvidence(invalid, "S.h5")!;
+  assert.equal(gone.s.current, undefined);
+  assert.equal(gone.history?.proof?.version, "h5-v2");
+  assert.ok(gone.fields.every((x) => x.current === undefined));
+  assert.equal(f.db.records("flow").length, 2);
 });

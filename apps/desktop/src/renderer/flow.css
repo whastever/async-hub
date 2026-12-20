@@ -190,3 +190,42 @@ dialog.modal:has(.flow-plan) > .sheet > .sheetfoot .select {
     grid-template-columns: 1fr;
   }
 }
+
+.flow-trace {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.flow-trace table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  font-size: 13px;
+  user-select: text;
+}
+.flow-trace caption {
+  font-weight: 600;
+  text-align: left;
+  margin: 8px 0;
+}
+.flow-trace :is(th, td) {
+  text-align: left;
+  vertical-align: top;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  white-space: pre-wrap;
+}
+.flow-trace th {
+  background: var(--fill);
+}
+.flow-trace th small {
+  display: block;
+  color: var(--accent);
+}
+.flow-trace .btn {
+  white-space: normal;
+  min-height: 32px;
+  height: auto;
+}
+.flow-confirm .flow-evidence-note {
+  color: var(--teal);
+}

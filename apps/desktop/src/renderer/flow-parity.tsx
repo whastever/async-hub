@@ -174,7 +174,13 @@ export function SideEvidence({
   );
 }
 /** 用同一条件下的实测值展示差异。缺证或版本不符时不印出一致性承诺。 */
-export function ParityView({ run }: { run: FlowRun }) {
+export function ParityView({
+  run,
+  trace,
+}: {
+  run: FlowRun;
+  trace: (id: string) => void;
+}) {
   const { plan, steps } = run;
   if (!plan.parity) return null;
   const rows = differences(plan, steps);
@@ -219,6 +225,25 @@ export function ParityView({ run }: { run: FlowRun }) {
             <small>
               {x.left} → {x.right}
             </small>
+            <span className="desk-actions">
+              {plan.subjects.map((s) => {
+                const n = plan.nodes.find(
+                  (n) =>
+                    n.required && n.subject === s.id && n.kind === "单端检查",
+                );
+                return (
+                  n && (
+                    <button
+                      className="link"
+                      key={n.id}
+                      onClick={() => trace(n.id)}
+                    >
+                      追溯 {s.name} · {x.field}
+                    </button>
+                  )
+                );
+              })}
+            </span>
           </span>
           {x.basis ? (
             <small>约定　{x.basis}</small>
