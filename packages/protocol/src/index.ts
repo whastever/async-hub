@@ -249,6 +249,9 @@ export type Entry = {
   draft?: boolean;
   // 同一 MR 也可能命中项目或群组，保留审核来源才能准确标记新增审核。
   reviewRequested?: boolean;
+  assigned?: boolean;
+  // 首次读到范围标识时只补基准，避免升级集中误报。
+  matches?: string[];
   from?: string;
   to?: string;
   priority?: string;

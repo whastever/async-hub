@@ -1603,3 +1603,50 @@ test("服务管理一次保存认证和连接，重名或核验失败不产生�
   assert.deepEqual(db.snapshot(), before);
   engine.close();
 });
+
+test("0.2 混合范围新增审核与指派，旧快照补基准，取消后重新指定", async () => {
+  const { db, engine, id, notices } = fixture();
+  let review = false,
+    assigned = false;
+  const transport: Transport = async (raw) => {
+    const u = new URL(raw);
+    if (u.pathname.endsWith("/user"))
+      return Response.json({ id: 8, username: "demo" });
+    return Response.json(
+      (u.searchParams.has("reviewer_id") && !review) ||
+        (u.searchParams.has("assignee_id") && !assigned)
+        ? []
+        : [mr],
+    );
+  };
+  engine.register("gitlab", async (t, conn, token, ctx) =>
+    new Reader(conn, token, ctx, transport).collect(t, conn),
+  );
+  engine.save(
+    {
+      ...d,
+      scope: [
+        { kind: 0, target: "" },
+        { kind: 1, target: "" },
+        { kind: 2, target: "docs" },
+      ],
+    },
+    id,
+  );
+  const check = () => ended(db, engine.trigger(id));
+  assert.equal((await check()).n, 0);
+  review = true;
+  assigned = true;
+  assert.equal((await check()).n, 1);
+  assert.equal(db.snapshot().items[0].type, "新增审核 · 新增指派");
+  assert.equal(db.list(id)?.[0].matches?.length, 3);
+  assert.equal((await check()).n, 0);
+  review = false;
+  await check();
+  review = true;
+  assert.equal((await check()).n, 1);
+  assert.equal(notices.length, 2);
+  db.replace(id, [{ ...row, sha: "abc" }]);
+  assert.equal((await check()).n, 0);
+  engine.close();
+});
