@@ -34,7 +34,24 @@ export function migrationFixture(db: Store) {
     relay: { bot: randomUUID(), botId: 1234, owner: 3456, fields: ["编号"] },
   };
   db.putRecord("rule", rule.id, rule);
-  db.putRecord("ruleQueue", "temp", { data: "临时授权" });
+  const stale = randomUUID(),
+    key = JSON.stringify([stale, "已过期"]);
+  db.putRecord("ruleQueue", key, {
+    key,
+    rule: stale,
+    id: randomUUID(),
+    revision: randomUUID(),
+    event: {
+      id: randomUUID(),
+      time: 1,
+      kind: "构建失败",
+      tag: "已过期",
+      where: { kind: "构建", id: randomUUID() },
+      code: "1",
+      project: "临时授权",
+      status: "失败",
+    },
+  });
   const other = {
     ...initialRule("验收提醒", randomUUID()),
     task: more.bug.id,
