@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
+  Zap,
   FolderKanban,
   BookOpenText,
   ListTodo,
@@ -42,8 +43,9 @@ export const pages: Page[] = [
   { label: "个人待办", icon: ListTodo, parent: devGroup },
   { label: "多仓库", icon: GitBranch, parent: devGroup },
   { label: "研发助手", icon: BookOpenText },
+  { label: "自动化", icon: Zap },
 ];
-const menuOrder = [0, 7, 10, 3, 1, 5, 2];
+const menuOrder = [0, 7, 10, 3, 1, 5, 11, 2];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
 const narrowWindow = window.matchMedia("(max-width: 1090px)");
 const preference = "sidebar.compact";

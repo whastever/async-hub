@@ -1,3 +1,4 @@
+import { AutomationPage } from "./automation";
 import { BriefContext, type Editor } from "./brief-context";
 import { AssistantPage, Editing } from "./briefs";
 import { NativeSelect } from "./components";
@@ -365,6 +366,8 @@ function App() {
       if (e.kind === "navigate") {
         if (e.id === "desk:palette") {
           if (!document.querySelector("dialog[open]")) show("search");
+        } else if (e.id?.startsWith("desk:rule:")) {
+          go(11, undefined, e.id.slice("desk:rule:".length));
         } else if (e.id === "desk:todos") {
           go(8);
         } else if (e.id?.startsWith("desk:")) {
@@ -1346,6 +1349,7 @@ function App() {
               <div className="warn">{data.error}</div>
             )}
             {page === 10 && <AssistantPage {...dev} />}
+            {page === 11 && <AutomationPage {...dev} />}
             {page === 7 && (
               <WorkspacePage
                 props={dev}

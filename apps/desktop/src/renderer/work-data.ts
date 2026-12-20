@@ -139,6 +139,7 @@ export function useMoreSearch(
   );
   add("动作", "查看今日 Bug", "今天首次发现", () => go(8, undefined, "@bugs"));
   add("动作", "新建对话", "保留未发送草稿", () => go(3, 3));
+  add("动作", "管理自动化", "查看规则与本地服务", () => go(11));
   for (const p of state.buildPresets)
     add(
       "动作",
