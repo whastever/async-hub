@@ -4,6 +4,8 @@ import {
   redact,
   belongs,
   briefDraft,
+  reviseSeed,
+  taskSeed,
   type Material,
   type BriefQuery,
   type BriefDraft,
@@ -451,14 +453,12 @@ export async function facts(
   if (items.length > 500)
     gaps.push("只展示前 500 条明细，请按时间或需求缩小范围");
   return {
-    items: items
-      .slice(0, 500)
-      .map((x) => ({
-        ...x,
-        label: redact(x.label),
-        text: redact(x.text),
-        group: x.group && redact(x.group),
-      })),
+    items: items.slice(0, 500).map((x) => ({
+      ...x,
+      label: redact(x.label),
+      text: redact(x.text),
+      group: x.group && redact(x.group),
+    })),
     stats: summary,
     gaps: gaps.map(redact),
   };
@@ -548,15 +548,33 @@ export async function handleBrief(
       throw new Problem("请通过桌面端选择位置");
     case "taskSeed": {
       const seed = m.data;
-      db.putRecord("seed", seed.id, {
-        ...seed,
-        time: now,
-        goal: redact(seed.goal),
-        scope: redact(seed.scope),
-        inputs: redact(seed.inputs),
-        output: redact(seed.output),
-        criteria: redact(seed.criteria),
-      });
+      const previous = db.record<TaskSeed>("seed", seed.id);
+      if ((previous?.revision ?? 0) !== (seed.revision ?? 0))
+        throw new Problem("草稿已更新或移除，请重新打开");
+      const next = reviseSeed(
+        {
+          ...seed,
+          thread: previous ? previous.thread : seed.thread,
+          turn: previous ? previous.turn : seed.turn,
+          original: previous
+            ? previous.original
+            : seed.original === undefined
+              ? undefined
+              : redact(seed.original),
+          constraints: redact(seed.constraints ?? ""),
+          review: redact(seed.review ?? ""),
+          time: now,
+          goal: redact(seed.goal),
+          scope: redact(seed.scope),
+          inputs: redact(seed.inputs),
+          output: redact(seed.output),
+          criteria: redact(seed.criteria),
+        },
+        previous,
+      );
+      if (!taskSeed.safeParse(next).success)
+        throw new Problem("草稿过长，请拆分后保存");
+      db.putRecord("seed", seed.id, next);
       refresh();
       return;
     }

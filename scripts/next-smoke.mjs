@@ -90,7 +90,37 @@ async function checkReminder({ p, menu, call }, { id, key }) {
   assert(await detail.getByText("按原账号查询参数").isDisabled());
 }
 
+/** 模拟计划对话转草稿，核对原文、超长提示、保存与再次编辑。 */
+async function checkDraft({ p, call }) {
+  const s = {
+    id: randomUUID(),
+    time: 1,
+    ...protocol.parseSeed(
+      "验证",
+      "目标：验证退款\n范围：Web、H5\n约束：只读\n验收：Web 必填\n验收：H5 必填",
+    ),
+  };
+  await call({ op: "taskSeed", data: s });
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await p.getByText("编辑", { exact: true }).first().click();
+  const form = p.locator("dialog[open]");
+  assert.equal(
+    await form.getByLabel("范围", { exact: true }).inputValue(),
+    "Web、H5",
+  );
+  assert.equal(await form.getByLabel("约束与限制").inputValue(), "只读");
+  await form.getByText("对照原文", { exact: false }).click();
+  assert((await form.locator("pre").innerText()).includes("5　验收：H5 必填"));
+  await form.getByLabel("验收条件").fill("甲".repeat(4000) + "仍在末尾");
+  await form.getByText("第 4001 字符起", { exact: false }).waitFor();
+  await form.getByText("保存任务草稿").click();
+  await form.waitFor({ state: "hidden" });
+  assert((await call({ op: "taskSeeds" }))[0].criteria.endsWith("仍在末尾"));
+  await p.getByText("转为编排计划").click();
+  await form.getByText("保存任务草稿").waitFor();
+}
 const cases = {
+  "072-draft": [() => {}, checkDraft],
   "071-history": [seedReminder, checkReminder],
 };
 /** 每个场景单独创建配置、核对工作窗口隐藏、捕获渲染异常，最后关闭本轮实例。 */
