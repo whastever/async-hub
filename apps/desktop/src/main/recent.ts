@@ -135,6 +135,12 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
       return failed
         ? row("task", "提交检查", cmd.op === "run" ? cmd.id : undefined)
         : undefined;
+    case "readScope":
+      return row("change", cmd.source ? "当前来源已读" : "所有来源已读");
+    case "history":
+    case "detail":
+    case "monitor":
+    case "trayState":
     case "state":
     case "chatProviders":
     case "chatModels":

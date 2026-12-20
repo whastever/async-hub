@@ -1651,6 +1651,66 @@ test("0.2 混合范围新增审核与指派，旧快照补基准，取消后重�
   assert.equal((await check()).n, 0);
   engine.close();
 });
+test("0.2 历史分页固定快照，筛选跨页已读不波及其他来源和新到动态", async () => {
+  const { db, engine, id } = fixture();
+  for (let i = 0; i < 125; i++) {
+    const key = randomUUID();
+    db.putRun({ ...run, id: key, task: id, time: 1, end: 5 });
+    db.add({
+      ...row,
+      s: i % 2 ? 0 : 1,
+      id: key,
+      run: key,
+      type: "新进入列表",
+      task: id,
+      time: 1,
+      read: false,
+    });
+  }
+  const s = db.snapshot(true);
+  assert.equal(s.logs.length, 100);
+  assert.deepEqual(s.summary?.unread, [125, 62, 63]);
+  const q = {
+    op: "history" as const,
+    kind: "changes" as const,
+    offset: 0,
+    limit: 10,
+    before: s.summary?.changeMax,
+    source: 1,
+  };
+  const first = db.history(q);
+  const recent = randomUUID();
+  db.add({
+    ...row,
+    id: recent,
+    run: recent,
+    type: "新增审核",
+    task: id,
+    time: 2,
+    read: false,
+  });
+  const second = db.history({ ...q, offset: 10 });
+  assert.equal(second.total, 62);
+  assert.equal(
+    new Set([...first.items, ...second.items].map((x) => x.id)).size,
+    20,
+  );
+  await engine.handle({ op: "readScope", through: q.before!, source: 1 });
+  assert.deepEqual(db.unread(), [64, 1, 63]);
+  assert.equal(db.change(recent).read, false);
+  assert.equal(db.history({ ...q, needle: "!1", unread: true }).total, 0);
+  assert.equal(
+    db.history({
+      ...q,
+      kind: "logs",
+      before: s.summary?.logMax,
+      needle: "审核",
+      offset: 120,
+    }).logs.length,
+    5,
+  );
+  engine.close();
+});
 test("0.2 构建环境映射、冲突和明确生产标记", () => {
   const mapping = {
     authId: c.id,

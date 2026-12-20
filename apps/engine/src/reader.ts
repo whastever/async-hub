@@ -70,6 +70,7 @@ const bug = z.object({
   pri: scalar,
   assignedTo: z.union([z.string(), person]).nullish(),
   activatedCount: numeric.optional(),
+  deadline: z.string().nullish(),
   lastEditedDate: z.string().nullish(),
   openedDate: z.string().optional(),
 });
@@ -499,9 +500,15 @@ export class Reader {
             code: "#" + b.id,
             title: b.title,
             repo: p.name,
+            assigned: owner === account,
+            productId: String(p.id),
             who: owner || "未指派",
             status: state,
             priority,
+            deadline:
+              b.deadline && b.deadline !== "0000-00-00"
+                ? b.deadline
+                : undefined,
             story,
             updated: b.lastEditedDate || b.openedDate || "",
             activations:

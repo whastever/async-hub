@@ -421,7 +421,20 @@ export class Engine {
       r.result = "成功";
       r.end = this.now();
       r.count = rows.length;
-      const events = compare(previous, rows, r);
+      const prior = new Map(previous?.map((x) => [x.key, x]));
+      const enriched = rows.map((x) => {
+        const old = prior.get(x.key);
+        if (!x.matches && !x.s) return x;
+        return {
+          ...x,
+          discovered: old?.discovered ?? r.end,
+          reviewSince:
+            x.reviewRequested && !x.draft
+              ? (old?.reviewSince ?? r.end)
+              : undefined,
+        };
+      });
+      const events = compare(previous, enriched, r);
       const visible = events.filter((e) => !e.read);
       r.n = visible.length;
       r.note =
@@ -440,8 +453,21 @@ export class Engine {
           current.notify && this.db.settings().alerts ? "待投递" : "静音";
       }
       this.db.tx(() => {
-        this.db.replace(t.id, rows);
-        for (const event of events) this.db.add(event);
+        this.db.replace(t.id, enriched);
+        if (events.some((x) => x.read)) {
+          const currentKeys = new Set(
+            this.db.checklist().map((row) => row.identity),
+          );
+          for (const x of events.filter((x) => x.read)) {
+            const key = JSON.stringify([c.s, c.host, c.uid, x.key]);
+            if (!currentKeys.has(key)) this.db.dropRecord("follow", key);
+          }
+        }
+        for (const event of events)
+          this.db.add({
+            ...event,
+            identity: JSON.stringify([c.s, c.host, c.uid, event.key]),
+          });
         this.db.putTask({
           ...current,
           last: r.end,
@@ -830,6 +856,25 @@ export class Engine {
       case "ciStopTracking":
       case "ciSubmit":
         return this.builds.handle(m);
+      case "readScope":
+        this.db.readScope(m.source, m.through);
+        this.host.refresh();
+        return;
+      case "history":
+        return this.db.history(m);
+      case "detail":
+        return m.kind === "log"
+          ? { log: this.db.run(m.id) }
+          : { item: this.db.change(m.id) };
+      case "monitor":
+        return this.db.monitor();
+      case "trayState":
+        return {
+          prefs: this.db.settings(),
+          unread:
+            this.db.unread()[0] +
+            this.inbox.snapshot().dwsMessages.filter((x) => !x.read).length,
+        };
       case "state":
         return {
           ...this.db.snapshot(),
