@@ -1,0 +1,27 @@
+# Orbit 任务目录
+
+[Orbit 使用说明](../README.md) · [0.2–0.7 版本索引](TASK_0005.md#分版本实施记录) · [交付复核与未测范围](TASK_0005/verification.md)
+
+## 按任务编号
+
+| 任务 | 查阅内容 |
+| --- | --- |
+| [TASK_0005 产品评审与版本实施](TASK_0005.md) | 0.2–0.7 逐版交付、智能体与画布、0.1.8 评审和 1.0 规划 |
+| [TASK_0004 Orbit 品牌更名](TASK_0004.md) | Async Hub 更名、应用标识、数据目录与升级兼容 |
+| [TASK_0003 桌面测试后台运行](TASK_0003.md) | 隐藏窗口、隔离配置、副屏预览及验证 |
+| [TASK_0002 对话与自定义模型供应商](TASK_0002.md) | 对话、模型供应商、本地 Codex、Telegram 选模型 |
+| [TASK_0001 第三方认证统一管理](TASK_0001.md) | 认证与服务、钉钉消息、Jenkins、Telegram 和早期桌面交互 |
+
+## 按功能查找
+
+| 主题 | 相关记录 |
+| --- | --- |
+| 智能体与 Skill | [技能依赖与执行反馈](TASK_0005/orchestration/agents-skills.md) · [画布拆解与运行](TASK_0005/orchestration/canvas.md) · [授权和验收](TASK_0005/orchestration/acceptance.md) |
+| 任务组合 | [提测检查](TASK_0005/versions/0.6-orchestration.md) · [子流程与跨端比对](TASK_0005/versions/0.7-composition.md) |
+| 需求与研发助手 | [多仓库与需求关联](TASK_0005/versions/0.3-workspace.md) · [日报、评审与草稿](TASK_0005/versions/0.4-assistant.md) · [自动化规则](TASK_0005/versions/0.5-automation.md) |
+| 认证与提醒 | [GitLab 与禅道](TASK_0001.md#gitlab-与禅道实现和验证) · [MR 范围多选](TASK_0001.md#2026-12-18-gitlab-mr-关注范围多选) · [审核、指派和已读范围](TASK_0005/versions/0.2-desk.md) |
+| 钉钉与 Telegram | [DWS 续期](TASK_0001.md#dws-手动检查时自动续期) · [未读恢复](TASK_0001.md#2026-12-17-钉钉未读恢复与去重) · [消息中转](TASK_0001.md#2026-12-17-telegram-bot-与钉钉双向消息中转) · [多机器人](TASK_0001.md#2026-12-18-telegram-bot-多机器人绑定) |
+| Jenkins | [构建预设](TASK_0001.md#jenkins-构建管理与场景预设) · [快捷构建参数](TASK_0001.md#2026-12-18-jenkins-快捷构建按参数类型适配) · [构建历史](TASK_0001.md#2026-12-18-jenkins-构建历史详情与回填) |
+| 对话与模型 | [供应商配置](TASK_0002.md#2026-12-19-模型供应商独立弹窗) · [Codex 推理档位](TASK_0002.md#2026-12-19-本地-codex-按模型读取推理档位) · [机器人切换模型](TASK_0002.md#2026-12-19-telegram-机器人直接切换对话模型) |
+| 桌面布局 | [侧栏](TASK_0001.md#2026-12-17-侧栏折叠与二级导航) · [分页](TASK_0001.md#2026-12-18-长列表固定底部分页) · [抽屉与草稿](TASK_0001.md#2026-12-18-抽屉遮罩关闭与未保存更改确认) · [服务管理](TASK_0001.md#2026-12-19-服务管理迁入设置) |
+| 升级与测试 | [旧版兼容](TASK_0004.md#兼容性) · [后台测试](TASK_0003.md#验证) · [分版验证](TASK_0005/verification.md#分版本验证) · [1.0 恢复计划](TASK_0005/review/1.0-plan.md) |
