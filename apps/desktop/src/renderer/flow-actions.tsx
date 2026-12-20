@@ -5,7 +5,7 @@ import { useState } from "react";
 import {
   grades,
   expectedResult,
-  requiredExceptions,
+  exceptionPoints,
   stepOf,
   rerunImpact,
   proof,
@@ -347,13 +347,14 @@ export function Decision({
     [decision, choose] = useState<Grade>("待验证"),
     [ready, allowSigning] = useState(false),
     [adoption, rate] = useState<"采纳" | "需补证">(),
+    [remarks, remark] = useState<Record<string, string>>({}),
     [exceptions, select] = useState<string[]>([]);
   const [error, fail] = useState(""),
     [saving, busy] = useState(false);
   const sign = action === "签收",
     review = action === "复核",
     current = stepOf(run, n.id).current;
-  const failed = sign ? requiredExceptions(run) : [];
+  const failed = sign ? exceptionPoints(run) : [];
   const affected = rerunImpact(run, [n.id]);
   /** 仅对当前展示的版本处理，签收另行绑定报告生成时间。 */
   async function save() {
@@ -367,7 +368,17 @@ export function Decision({
             ...base,
             by,
             at: run.report!.time,
-            exceptions,
+            exceptions: [
+              ...new Set(
+                failed
+                  .filter((x) => exceptions.includes(x.key))
+                  .map((x) => x.node),
+              ),
+            ],
+            remarks: failed.map((x) => ({
+              key: x.key,
+              reason: remarks[x.key]?.trim() || note,
+            })),
           })
         : review
           ? await call({
@@ -402,7 +413,13 @@ export function Decision({
       close={() => {
         if (!saving) close();
       }}
-      dirty={!!note || !!by || !!exceptions.length || !!adoption}
+      dirty={
+        !!note ||
+        !!by ||
+        !!exceptions.length ||
+        !!adoption ||
+        Object.values(remarks).some(Boolean)
+      }
       foot={
         <button
           className="btn primary"
@@ -411,7 +428,7 @@ export function Decision({
             !note.trim() ||
             ((sign || review) && !by.trim()) ||
             (sign && !ready) ||
-            failed.some((x) => !exceptions.includes(x.id))
+            failed.some((x) => !exceptions.includes(x.key))
           }
           onClick={save}
         >
@@ -430,23 +447,36 @@ export function Decision({
               签收仅适用这一版。接受例外会保留原始判断，无权触发构建或发布。
             </p>
             <SignReview run={run} ready={allowSigning} />
-            {failed.map((x) => (
-              <label key={x.id}>
-                <input
-                  type="checkbox"
-                  checked={exceptions.includes(x.id)}
-                  onChange={(e) =>
-                    select(
-                      e.target.checked
-                        ? [...exceptions, x.id]
-                        : exceptions.filter((id) => id !== x.id),
-                    )
-                  }
-                />
-                接受例外 · {x.name} ·{" "}
-                {stepOf(run, x.id).current?.why.join("，") ||
-                  stepOf(run, x.id).error}
-              </label>
+            {failed.map((x, i) => (
+              <div className="flow-box" key={x.key}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={exceptions.includes(x.key)}
+                    onChange={(e) =>
+                      select(
+                        e.target.checked
+                          ? [...exceptions, x.key]
+                          : exceptions.filter((id) => id !== x.key),
+                      )
+                    }
+                  />
+                  接受例外 · {x.description}
+                </label>
+                {exceptions.includes(x.key) && (
+                  <label>
+                    本项意见（留空沿用本次签收理由）
+                    <input
+                      aria-label={"例外意见 " + (i + 1)}
+                      maxLength={4000}
+                      value={remarks[x.key] ?? ""}
+                      onChange={(e) =>
+                        remark({ ...remarks, [x.key]: e.target.value })
+                      }
+                    />
+                  </label>
+                )}
+              </div>
             ))}
           </>
         ) : (

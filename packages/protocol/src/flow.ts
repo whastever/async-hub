@@ -311,7 +311,15 @@ export type Audit = {
   node?: string;
   note: string;
 };
+/** 签收意见固化到原报告。节点、差异和版本由引擎按当前证据生成。 */
+export type ExceptionPoint = {
+  key: string;
+  node: string;
+  description: string;
+  match?: string;
+};
 export type Conclusion = Outcome & {
+  accepted?: (ExceptionPoint & { reason: string })[];
   time: number;
   body: string;
   rows: Finding[];
@@ -615,6 +623,10 @@ export const flowRequests = [
     reason: note,
     at: version,
     exceptions: z.array(key).max(160),
+    remarks: z
+      .array(z.strictObject({ key: z.string().min(1).max(200), reason: note }))
+      .max(640)
+      .optional(),
   }),
 ] as const;
 export type FlowRequest = z.infer<(typeof flowRequests)[number]>;

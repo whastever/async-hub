@@ -27,7 +27,7 @@ import {
   type FlowRun,
   type Proof,
 } from "../packages/protocol/src";
-import { traceEvidence } from "../packages/protocol/src";
+import { exceptionPoints, traceEvidence } from "../packages/protocol/src";
 import { replay } from "../apps/engine/src/templates";
 type Fixture = ReturnType<typeof flowFixture>;
 /** 两端由同一个子流程创建，只有实例的名称、版本和实测证据不同。 */
@@ -580,4 +580,52 @@ test("0.9 B3 追溯差异时保留两端实测值、历史与补验路径，不�
   assert.equal(gone.history?.proof?.version, "h5-v2");
   assert.ok(gone.fields.every((x) => x.current === undefined));
   assert.equal(f.db.records("flow").length, 2);
+});
+
+test("0.9 B4 例外逐字段签收，拒绝漏项、过期和伪造，补验保留原意见", async (t) => {
+  const f = flowFixture(t),
+    plan = await prepare(f);
+  const run = await f.start(await f.preview(plan));
+  await f.post(run.id, "S.web", side(plan, "web"));
+  const h5 = side(plan, "h5", false);
+  h5.fields![0].initial = "选项";
+  const ready = await f.post(run.id, "S.h5", h5);
+  const points = exceptionPoints(ready);
+  assert.equal(points.length, 2);
+  assert.ok(
+    points.every(
+      (x) => x.node === "E" && x.match && x.description.includes("h5-v1"),
+    ),
+  );
+  const sign = {
+    op: "flowSign" as const,
+    id: run.id,
+    at: ready.report!.time,
+    exceptions: ["E"],
+    by: "验收人",
+    reason: "仅本次试点",
+  };
+  const remarks = points.map((x, i) => ({
+    key: x.key,
+    reason: "逐项意见" + i,
+  }));
+  await assert.rejects(f.call(sign), /明细/);
+  await assert.rejects(f.call({ ...sign, remarks: remarks.slice(1) }), /明细/);
+  await assert.rejects(
+    f.call({ ...sign, remarks: [remarks[0], remarks[0]] }),
+    /明细/,
+  );
+  const signed = await f.call({ ...sign, remarks });
+  assert.equal(signed.report?.grade, "不通过");
+  assert.equal(signed.report?.accepted?.[1].reason, "逐项意见1");
+  assert.match(signed.report!.body, /仅本版.*逐项意见0/);
+  const again = await f.retry(signed.id, "S.h5");
+  assert.equal(again.signed, undefined);
+  const next = await f.post(run.id, "S.h5", h5);
+  await assert.rejects(
+    f.call({ ...sign, remarks, at: next.report!.time }),
+    /明细/,
+  );
+  assert.equal(next.report!.accepted, undefined);
+  assert.equal(next.history.at(-1)?.accepted?.length, 2);
 });

@@ -88,6 +88,11 @@ function Reports({
           {active.why.map((s, i) => (
             <p key={i}>{s}</p>
           ))}
+          {active.accepted?.map((x) => (
+            <p key={x.key}>
+              仅本版接受例外　{x.description} · {x.reason}
+            </p>
+          ))}
           {active.warnings.map((s, i) => (
             <p className="note" key={i}>
               关注　{s}
