@@ -967,7 +967,7 @@ export class Engine {
       }
       case "state":
         return {
-          ...this.db.snapshot(),
+          ...this.db.snapshot(true),
           ...this.inbox.snapshot(),
           telegramBots: this.telegram.snapshot(),
         };
