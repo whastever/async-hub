@@ -662,6 +662,16 @@ export class Store {
   add(x: Change) {
     this.write(sql`INSERT INTO changes VALUES(${x.id},${JSON.stringify(x)})`);
   }
+  /** 报表与规则只读指定时间窗口，超出展示容量由调用方标明，不将原始 URL 传给模型。 */
+  period(from: number, to: number) {
+    const changes = this.rows<Change>(
+      sql`SELECT data FROM changes WHERE json_extract(data,'$.time')>=${from} AND json_extract(data,'$.time')<${to} ORDER BY json_extract(data,'$.time') DESC, rowid DESC LIMIT 10001`,
+    );
+    const builds = this.rows<BuildRun>(
+      sql`SELECT data FROM ci_runs WHERE json_extract(data,'$.time')>=${from} AND json_extract(data,'$.time')<${to} ORDER BY rowid DESC LIMIT 10001`,
+    );
+    return { changes, builds };
+  }
   /** 从可信快照取原单链接，界面不能直接传任意地址。 */
   change(id: string) {
     const x = this.rows<Change>(
