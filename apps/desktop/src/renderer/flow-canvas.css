@@ -1,0 +1,1006 @@
+/* 编辑区为一张可缩放的工作面，工具和节点属性固定在视口外。 */
+dialog.modal:has(.flow-plan.is-canvas) {
+  width: 97vw;
+  height: 96vh;
+  max-height: 96vh;
+}
+dialog.modal:has(.flow-plan.is-canvas) > .sheet {
+  height: 100%;
+  max-height: none;
+}
+dialog.modal:has(.flow-plan.is-canvas) :is(.sheethead, .sheetfoot) {
+  padding: 12px 20px;
+}
+dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
+  padding: 0 16px 12px;
+}
+.flow-plan.is-canvas {
+  margin: 0;
+  max-width: none;
+  gap: 9px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.flow-plan.is-canvas > .flow-tabs {
+  position: relative;
+  top: 0;
+  margin: 0;
+  flex: none;
+  padding: 10px 0;
+  gap: 8px;
+  z-index: auto;
+}
+.flow-plan.is-canvas > .flow-tabs > .btn {
+  padding-inline: 12px;
+}
+.flow-naming {
+  display: flex;
+  min-width: 220px;
+  max-width: 620px;
+  flex: 6;
+  align-items: center;
+  gap: 6px;
+}
+.flow-naming input {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px var(--font);
+  flex: 1;
+}
+.flow-naming input:first-child {
+  font-weight: 600;
+}
+.flow-naming input + input {
+  flex: 2;
+}
+.canvas-tools,
+.canvas-tools button,
+.inspector-header,
+.inspector-header button,
+.inspector-skills,
+.inspector-skills span,
+.connection-title,
+.connection-caption,
+.canvas-message,
+.canvas-controls,
+.canvas-controls button,
+.canvas-card-title,
+.canvas-owner,
+.canvas-owner span:last-child,
+.canvas-status,
+.flow-neighbours button,
+.live-totals,
+.live-totals > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.canvas-tools {
+  flex: none;
+  flex-wrap: wrap;
+}
+.canvas-tools .btn,
+.canvas-tools > button:not(.btn) {
+  padding: 7px 10px;
+  font-size: 12px;
+  background: var(--paper);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  height: 32px;
+}
+.canvas-tools button[draggable="true"] {
+  cursor: grab;
+}
+.canvas-tools button[draggable="true"]:active {
+  cursor: grabbing;
+}
+.canvas-tools button:enabled:hover,
+.canvas-controls button:hover,
+.canvas-controls button[aria-pressed="true"],
+.tree-menu button:hover,
+.tree-menu button[aria-pressed="true"],
+.inspector-tabs button[aria-pressed="true"],
+.flow-neighbours button:hover {
+  background: var(--tint);
+  color: var(--accent);
+}
+.canvas-tools > button:nth-child(1) svg {
+  color: var(--accent);
+}
+.canvas-tools > button:nth-child(2) svg {
+  color: var(--violet);
+}
+.flow-board,
+.flow-split {
+  display: grid;
+  gap: 13px;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 394px);
+  min-width: 0;
+  align-items: stretch;
+}
+.flow-board {
+  flex: 1;
+  min-height: 360px;
+}
+.flow-split {
+  height: clamp(460px, 65vh, 820px);
+}
+.flow-split > section.dev-card,
+.flow-board > .canvas-inspector {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  align-content: start;
+  min-width: 0;
+  padding: 0 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  gap: 12px;
+  background: var(--paper);
+  height: 100%;
+}
+.flow-board > .canvas-inspector {
+  /* 属性较多时由外层滚动，避免浏览器把勾选列表的高度挤为零。 */
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+}
+.flow-split > section.dev-card {
+  padding-top: 14px;
+}
+.canvas-inspector label,
+.canvas-inspector > .dev-pair {
+  min-width: 0;
+}
+.flow-board .dev-choices,
+.connection-info .dev-choices {
+  max-height: 185px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.inspector-tabs {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  gap: 4px;
+}
+.inspector-tabs button {
+  font-weight: 500;
+  color: var(--sub);
+  border-radius: 7px;
+  font-size: 12px;
+  padding: 7px 9px;
+}
+.inspector-header,
+.inspector-skills {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.inspector-header button,
+.inspector-skills svg {
+  flex: none;
+}
+.inspector-skills {
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  text-align: left;
+}
+.agent-choice {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  text-align: left;
+  white-space: normal;
+}
+.agent-choice:enabled:hover,
+.agent-choice[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
+  opacity: 1;
+}
+.agent-choice[aria-pressed="true"] b {
+  color: var(--accent);
+}
+.flow-plan.is-canvas > .plan-issues,
+.flow-plan.is-canvas > .plan-warning {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  padding: 12px 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: 0 -6px 20px #17213d0c;
+  border-radius: 10px;
+  max-height: 170px;
+  flex: none;
+  overflow: auto;
+}
+.plan-issues .link:first-child {
+  justify-self: end;
+  position: absolute;
+  right: 14px;
+}
+.plan-issues p {
+  margin: 0;
+  padding-right: 64px;
+}
+.flow-neighbours {
+  display: grid;
+  gap: 8px;
+  padding-block: 6px;
+}
+.flow-neighbours > div > b {
+  color: var(--sub);
+  font-size: 12px;
+}
+.flow-neighbours button {
+  width: 100%;
+  text-align: left;
+  background: var(--fill);
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 12px;
+  padding: 7px 10px;
+  margin-top: 5px;
+}
+.flow-neighbours span {
+  flex: 1;
+  min-width: 0;
+}
+.flow-neighbours em {
+  font-style: normal;
+}
+.flow-neighbours svg {
+  flex: none;
+}
+.orbit-scene {
+  --dot: color-mix(in srgb, var(--hint) 26%, transparent);
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background-color: var(--rail);
+  background-image: radial-gradient(circle, var(--dot) 1px, transparent 1px);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  outline-offset: -2px;
+  container-type: inline-size;
+}
+.orbit-scene:focus:not(:focus-visible) {
+  outline: none;
+}
+.orbit-scene:active {
+  cursor: grabbing;
+}
+.orbit-scene.is-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  min-height: 100dvh;
+  border-radius: 0;
+}
+.canvas-world,
+.canvas-lines,
+.canvas-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+.canvas-lines {
+  overflow: visible;
+  pointer-events: none;
+}
+.flow-edge {
+  pointer-events: auto;
+  cursor: pointer;
+  outline: none;
+}
+.edge-wire {
+  opacity: 0.5;
+}
+.edge-hit {
+  pointer-events: stroke;
+}
+.flow-edge.adjacent .edge-wire,
+.flow-edge:hover .edge-wire,
+.flow-edge:focus .edge-wire,
+.flow-edge.selected .edge-wire {
+  opacity: 1;
+}
+.flow-edge:hover .edge-wire,
+.flow-edge:focus .edge-wire,
+.flow-edge.selected .edge-wire {
+  stroke: var(--accent);
+  stroke-width: 3.5px;
+}
+.flow-edge text {
+  font-size: 12px;
+  font-weight: 550;
+}
+.flow-edge.active .edge-wire {
+  stroke-dasharray: 6 5;
+  animation: orbit-stream 1s linear infinite;
+}
+@keyframes orbit-stream {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+.canvas-tile {
+  display: block;
+  z-index: 1;
+  cursor: grab;
+}
+.canvas-tile.muted {
+  opacity: 0.66;
+}
+.canvas-tile.muted:hover {
+  opacity: 1;
+}
+.canvas-tile.is-focus,
+.canvas-tile:hover,
+.canvas-tile:focus-within {
+  z-index: 2;
+}
+.canvas-tile .flow-node {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  text-align: left;
+  color: inherit;
+  line-height: 1.3;
+  overflow: hidden;
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1.5px solid color-mix(in srgb, var(--hint) 28%, var(--line));
+  border-radius: 14px;
+  box-shadow: 0 3px 9px #1824480a;
+  cursor: inherit;
+}
+.flow-split .flow-node {
+  cursor: pointer;
+}
+.canvas-tile:where(.is-focus, .source) .flow-node,
+.canvas-tile .flow-node:hover {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent),
+    0 4px 14px #25325612;
+}
+.canvas-tile.moving .flow-node {
+  box-shadow: var(--float);
+  cursor: grabbing;
+}
+/* 适配视图缩小卡片时保住文字可读性，使用省略号和标题提示处理长名称。 */
+.canvas-world.medium .canvas-card-title {
+  font-size: 17px;
+}
+.canvas-world.medium .canvas-owner,
+.canvas-world.medium .canvas-status,
+.canvas-world.medium .canvas-status small {
+  font-size: 14px;
+}
+.canvas-world.compact .canvas-tile .flow-node {
+  padding: 9px 12px;
+}
+.canvas-world.compact .canvas-card-title {
+  font-size: 20px;
+}
+.canvas-world.compact .canvas-owner,
+.canvas-world.compact .canvas-status {
+  font-size: 17px;
+}
+.canvas-world.compact .canvas-status small {
+  font-size: 15px;
+}
+.canvas-world.compact .canvas-status {
+  gap: 4px;
+  white-space: nowrap;
+}
+.canvas-world.compact .canvas-owner svg,
+.canvas-world.compact .canvas-card-title svg {
+  width: 19px;
+  height: 19px;
+}
+.canvas-world.compact .canvas-port:before {
+  width: 14px;
+  height: 14px;
+}
+.canvas-card-title {
+  font-size: 15px;
+  letter-spacing: -0.012em;
+}
+.canvas-card-title i {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, currentColor 11%, var(--paper));
+  flex: none;
+}
+.canvas-card-title b,
+.canvas-owner > span:first-of-type {
+  color: var(--ink);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.canvas-owner {
+  font-size: 13px;
+  color: var(--sub);
+}
+.canvas-owner > span:first-of-type {
+  color: var(--text);
+  display: block;
+  flex: 1;
+}
+.canvas-owner span:last-child {
+  gap: 4px;
+}
+.canvas-status {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sub);
+  line-height: 1.3;
+}
+.canvas-status em {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  background: currentColor;
+  border-radius: 100%;
+}
+.canvas-status[data-live="true"] em {
+  box-shadow: 0 0 0 4px var(--tint);
+}
+.flow-node .canvas-status small {
+  margin: 0 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--sub);
+  font-weight: 450;
+}
+[data-tone="good"] {
+  color: var(--good);
+}
+[data-tone="orange"] {
+  color: var(--orange);
+}
+[data-tone="accent"] {
+  color: var(--accent);
+}
+[data-tone="sub"] {
+  color: var(--sub);
+}
+.canvas-port {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  cursor: crosshair;
+}
+.canvas-port.in {
+  left: -14px;
+}
+.canvas-port.out {
+  right: -14px;
+}
+.canvas-port:before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--hint);
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 0.12s;
+}
+.canvas-port.out:before {
+  background: var(--accent);
+  border-color: var(--paper);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.canvas-port:hover:before,
+.wiring .canvas-port.in:before {
+  border-color: var(--accent);
+  transform: scale(1.45);
+}
+.wiring,
+.wiring .flow-node {
+  cursor: crosshair;
+}
+.canvas-controls,
+.canvas-overlay,
+.connection-info {
+  display: flex;
+  position: absolute;
+  z-index: 4;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  padding: 4px;
+  box-shadow: 0 3px 10px #1c2b4710;
+  cursor: default;
+}
+.canvas-controls button,
+.canvas-overlay button,
+.connection-title button {
+  color: var(--text);
+  font: 12px var(--font);
+  padding: 7px 8px;
+  border-radius: 6px;
+}
+.canvas-controls code {
+  font: 11px var(--mono);
+  min-width: 34px;
+}
+.scene-top {
+  left: 14px;
+  top: 14px;
+}
+.scene-right {
+  top: 14px;
+  right: 14px;
+}
+.scene-bottom {
+  bottom: 14px;
+  left: 14px;
+}
+.canvas-tip {
+  position: absolute;
+  right: 15px;
+  bottom: 24px;
+  pointer-events: none;
+  color: var(--sub);
+  font-size: 12px;
+  background: var(--rail);
+  border-radius: 4px;
+}
+.tree-menu,
+.connection-info {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  top: 62px;
+  max-height: calc(100% - 130px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.tree-menu {
+  left: 14px;
+  width: min(270px, 90%);
+}
+.tree-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+}
+.tree-menu small {
+  flex-shrink: 0;
+}
+.connection-info {
+  right: 14px;
+  z-index: 5;
+  padding: 12px 14px;
+  width: min(300px, 90%);
+  font-size: 12px;
+  gap: 8px;
+  box-shadow: var(--float);
+  user-select: text;
+}
+.connection-info > * {
+  flex-shrink: 0;
+}
+.connection-info .select {
+  max-width: 100%;
+}
+.connection-title button {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+}
+.connection-caption {
+  justify-content: space-between;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--fill);
+}
+.connection-caption svg {
+  flex: none;
+}
+.connection-caption button {
+  font-size: 12px;
+  color: var(--accent);
+  text-align: left;
+}
+.connection-info p {
+  margin: 0;
+}
+.connection-info label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.canvas-message {
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90%;
+  padding-left: 12px;
+  color: var(--orange);
+  gap: 8px;
+  font-size: 12px;
+}
+.live-totals {
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.live-totals > div {
+  flex: 1;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.live-totals progress {
+  width: clamp(100px, 15vw, 240px);
+  height: 8px;
+  accent-color: var(--accent);
+}
+@container (max-width:500px) {
+  .canvas-tip {
+    display: none;
+  }
+}
+@media (max-width: 970px) {
+  .flow-plan.is-canvas > .flow-tabs > small {
+    display: none;
+  }
+  .flow-split {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .flow-split .orbit-scene {
+    height: 470px;
+  }
+  .flow-split > section.dev-card {
+    height: auto;
+    overflow: visible;
+  }
+}
+@media (max-width: 820px) {
+  .flow-board {
+    grid-template-columns: minmax(0, 1fr);
+    flex: none;
+  }
+  .flow-board .orbit-scene {
+    height: 430px;
+  }
+  .flow-board > .canvas-inspector {
+    height: auto;
+    max-height: 460px;
+  }
+  .flow-naming {
+    order: 2;
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-edge.active .edge-wire {
+    animation: none;
+  }
+  .canvas-port:before {
+    transition: none;
+  }
+}
+
+/* 从角色起步时提供与任务工具栏相同的点击、拖动入口。 */
+.agent-palette {
+  position: relative;
+}
+.agent-palette > .btn {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: var(--tint);
+}
+.agent-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  display: grid;
+  gap: 8px;
+  background: var(--paper);
+  border-radius: 12px;
+  box-shadow: var(--float);
+  border: 1px solid var(--line);
+  z-index: 5;
+  min-width: 320px;
+  max-width: min(360px, 75vw);
+  padding: 12px;
+}
+.agent-menu.dragging {
+  opacity: 0.05;
+  pointer-events: none;
+}
+.agent-menu > input {
+  background: var(--fill);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 9px 10px;
+  font: 13px var(--font);
+}
+.agent-menu > div {
+  max-height: min(41vh, 380px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.agent-menu > div button {
+  width: 100%;
+  text-align: left;
+  padding: 9px;
+  border-radius: 8px;
+  cursor: grab;
+  color: var(--text);
+  font: 13px var(--font);
+  white-space: normal;
+}
+.agent-menu > div button > svg {
+  flex: none;
+  color: var(--sub);
+}
+.agent-menu > div button + button {
+  border-top: 1px solid var(--soft);
+}
+.start-help {
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 6px 14px;
+  font-size: 13px;
+  width: max-content;
+  max-width: 90%;
+}
+.start-help button {
+  color: var(--accent);
+  font-weight: 500;
+}
+.flow-page.live-flow {
+  max-width: 1500px;
+}
+.flow-board .agent-choice {
+  display: grid;
+  justify-items: start;
+  gap: 1px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  text-align: left;
+}
+.flow-board .agent-choice:disabled {
+  opacity: 1;
+}
+.flow-board .agent-choice:disabled[aria-pressed="false"] {
+  background: var(--fill);
+  border-color: transparent;
+}
+.flow-board .agent-choice:disabled[aria-pressed="false"] b {
+  color: var(--text);
+}
+.flow-board .agent-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.flow-board .agent-choice small {
+  white-space: normal;
+  color: var(--sub);
+}
+.flow-board .skill-pick {
+  grid-template-columns: minmax(0, 1fr);
+}
+.canvas-inspector .skill-rows,
+.skill-edit .skill-rows {
+  scrollbar-gutter: stable;
+}
+.canvas-inspector button.link {
+  font-size: 12px;
+  text-align: left;
+}
+.canvas-inspector > .link {
+  justify-self: start;
+}
+.canvas-inspector button.inspector-skills {
+  display: flex;
+  justify-content: space-between;
+}
+.flow-split > section.dev-card {
+  scroll-padding-top: 12px;
+}
+.canvas-inspector {
+  scroll-padding-top: 62px;
+}
+.flow-plan .canvas-inspector .agent-choice {
+  height: auto;
+  white-space: normal;
+}
+.canvas-inspector .agent-choice b {
+  white-space: normal;
+}
+.canvas-inspector .agent-choice[aria-pressed="true"] small {
+  color: var(--text);
+}
+@media (max-width: 1110px) {
+  .canvas-tools .btn {
+    padding-inline: 7px;
+  }
+  .canvas-tools {
+    gap: 4px;
+  }
+}
+
+.canvas-world.compact.overview .canvas-card-title {
+  font-size: 24px;
+}
+.canvas-world.compact.overview .canvas-status,
+.canvas-world.compact.overview .canvas-owner {
+  font-size: 20px;
+}
+.canvas-world.compact.overview .canvas-status {
+  letter-spacing: -0.03em;
+}
+.canvas-world.compact.overview .flow-edge text {
+  font-size: 16px;
+}
+.canvas-world.compact.overview .canvas-owner span:has(svg) {
+  font-size: 17px;
+}
+.canvas-world.compact.overview .canvas-owner svg {
+  height: 22px;
+  width: 22px;
+}
+/* 窄窗口适配全图时缩减装饰，占用的空间留给任务名、负责人和状态。 */
+.canvas-world.tiny .canvas-card-title i,
+.canvas-world.tiny .canvas-owner > svg,
+.canvas-world.tiny .canvas-status small {
+  display: none;
+}
+.canvas-world.compact.overview.tiny .flow-node {
+  padding: 6px 14px;
+  line-height: 1.1;
+}
+.canvas-world.compact.overview.tiny .canvas-card-title {
+  font-size: 29px;
+}
+.canvas-world.compact.overview.tiny .canvas-owner {
+  font-size: 25px;
+}
+.canvas-world.compact.overview.tiny .canvas-status {
+  font-size: 23px;
+  line-height: 1.12;
+}
+.canvas-world.tiny .canvas-port:before {
+  width: 20px;
+  height: 20px;
+}
+.canvas-world.tiny .canvas-port {
+  width: 42px;
+  height: 42px;
+}
+.canvas-world.tiny .canvas-port.in {
+  left: -21px;
+}
+.canvas-world.tiny .canvas-port.out {
+  right: -21px;
+}
+@media (max-width: 1000px) {
+  .canvas-tools > button[draggable] svg {
+    display: none;
+  }
+  .flow-board .canvas-tools > .select {
+    width: 112px;
+  }
+}
+.flow-plan.is-canvas .flow-board > .canvas-inspector {
+  padding-bottom: 24px;
+}
+
+.canvas-tools > .select {
+  width: 130px;
+  min-width: 0;
+}
+.canvas-tools > .select select {
+  min-height: 32px;
+  padding: 6px 22px 6px 8px;
+  font-size: 12px;
+}
+
+/* 首屏优先展示执行画布和反馈。流程切换不影响页面其余区域的滚动。 */
+.live-flow > .dev-card:first-child {
+  padding: 10px 18px 12px;
+}
+.live-flow > .dev-card:first-child .dev-row {
+  padding: 4px 0;
+}
+.live-flow > .dev-card:first-child h2 {
+  margin: 5px 0;
+}
+.live-flow > .dev-card:first-child > .note {
+  padding: 5px 0 0;
+  margin: 0;
+  background: none;
+}
+.live-flow > .dev-card:first-child > p:not(.note) {
+  margin-bottom: 0;
+}
+.live-flow .flow-split {
+  height: clamp(400px, calc(100dvh - 310px), 860px);
+}
+.live-flow .flow-split > .dev-card {
+  scrollbar-gutter: stable;
+}
+.live-totals progress {
+  appearance: none;
+  overflow: hidden;
+  border-radius: 8px;
+}
+.live-totals progress::-webkit-progress-bar {
+  background: var(--soft);
+}
+.live-totals progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 8px;
+}
+.flow-neighbours details {
+  padding-top: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+.flow-neighbours summary {
+  font-size: 12px;
+  cursor: pointer;
+}
+.agent-feedback small {
+  display: block;
+  color: var(--sub);
+  line-height: 1.65;
+}
+@media (max-width: 970px) {
+  .live-flow .flow-split {
+    height: auto;
+  }
+}
