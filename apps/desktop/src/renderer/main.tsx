@@ -335,7 +335,7 @@ function App() {
     if (problems.length) return problems.length + " 个任务异常";
     if (unbound.length) return unbound.length + " 个任务待绑定";
     if (pause) return "调度已暂停";
-    if (!active.length) return "暂无任务";
+    if (!active.length) return "未设监控任务";
     if (busy.size) return busy.size + " 个任务检查中";
     if (!enabled.length) return "任务已暂停";
     if (enabled.some((t) => !t.last)) return "待首次检查";
@@ -942,36 +942,41 @@ function App() {
             )}
             {!page && (
               <>
-                {!active.length && !offline && workbenchView !== 2 && (
-                  <div className="welcome">
-                    <div className="line">
-                      <Mark s={0} size={32} />
-                      <Mark s={1} size={32} />
+                {!active.length &&
+                  !state.flowHome?.total &&
+                  !offline &&
+                  workbenchView !== 2 && (
+                    <div className="welcome">
+                      <div className="line">
+                        <Mark s={0} size={32} />
+                        <Mark s={1} size={32} />
+                      </div>
+                      <div>
+                        <h2>
+                          {conns.length
+                            ? "创建第一个检查任务"
+                            : "连接你的开发工具"}
+                        </h2>
+                        <p>
+                          {conns.length
+                            ? "选择范围和工作时段，试查后保存任务。"
+                            : "添加 GitLab 或禅道连接，集中查看待审核的 MR 和指派给你的 Bug。"}
+                        </p>
+                      </div>
+                      <button
+                        className="btn primary"
+                        onClick={() =>
+                          show(conns.some((c) => c.active) ? "wizard" : "auth")
+                        }
+                      >
+                        {conns.some((c) => c.active) ? "创建任务" : "添加服务"}
+                        <ArrowRight size={15} />
+                      </button>
                     </div>
-                    <div>
-                      <h2>
-                        {conns.length
-                          ? "创建第一个检查任务"
-                          : "连接你的开发工具"}
-                      </h2>
-                      <p>
-                        {conns.length
-                          ? "选择范围和工作时段，试查后保存任务。"
-                          : "添加 GitLab 或禅道连接，集中查看待审核的 MR 和指派给你的 Bug。"}
-                      </p>
-                    </div>
-                    <button
-                      className="btn primary"
-                      onClick={() =>
-                        show(conns.some((c) => c.active) ? "wizard" : "auth")
-                      }
-                    >
-                      {conns.some((c) => c.active) ? "创建任务" : "添加服务"}
-                      <ArrowRight size={15} />
-                    </button>
-                  </div>
-                )}
-                {(active.length > 0 || state.builds.length > 0) && (
+                  )}
+                {(active.length > 0 ||
+                  state.builds.length > 0 ||
+                  !!state.flowHome?.total) && (
                   <>
                     <div className="brief-links">
                       <button
@@ -1018,7 +1023,7 @@ function App() {
                     <div className="between panelhead">
                       <Seg
                         list={[
-                          "待处理 " + allPending.length,
+                          "MR 与 Bug " + allPending.length + " 条",
                           "最新动态",
                           "钉钉消息" +
                             (unreadMessages.length
@@ -1100,9 +1105,7 @@ function App() {
                             v={workFilter}
                             set={setWorkFilter}
                           />
-                          <small>
-                            共 {pendingItems.length} 条 · 按责任与优先级
-                          </small>
+                          <small>MR 与 Bug · {pendingItems.length} 条</small>
                         </div>
                         {inbox.slice(pendingItems).map((x) => (
                           <WorkRow
@@ -1115,15 +1118,16 @@ function App() {
                           />
                         ))}
                         {inbox.bar}
-                        {!pendingItems.length && (
-                          <Empty
-                            title={
-                              active.some((t) => t.last !== undefined)
-                                ? "暂无待处理事项"
-                                : "首次检查成功后会显示待处理事项"
-                            }
-                          />
-                        )}
+                        {!pendingItems.length &&
+                          (active.length > 0 || !state.flowHome?.total) && (
+                            <Empty
+                              title={
+                                active.some((t) => t.last !== undefined)
+                                  ? "此筛选下没有 MR 或 Bug"
+                                  : "监控任务首次检查成功后会显示 MR 与 Bug"
+                              }
+                            />
+                          )}
                       </section>
                     ) : (
                       <>

@@ -150,11 +150,11 @@ export function RunView({
     s = stepOf(run, n.id),
     out = s.current,
     role = plan.agents.find((x) => x.id === n.agent);
-  const cancelled = phase === "已取消",
-    active = phase === "运行中",
-    expired = Date.now() >= run.deadline,
+  const cancelled = phase === "已取消" || !!run.archived,
+    expired = phase === "已超期" || Date.now() >= run.deadline,
+    active = !cancelled && !expired && phase === "运行中",
     core = n.tool === "本机规则";
-  const canChange = !cancelled && s.state !== "已跳过";
+  const canChange = !cancelled && !expired && s.state !== "已跳过";
   const counts = progress(run);
   const events = run.audit.filter((x) => x.node === n.id).reverse();
   const problems =
@@ -202,7 +202,7 @@ export function RunView({
     }
   }
   /** 统一处理暂停、恢复与取消后的页面状态。 */
-  const control = (action: "暂停" | "继续" | "取消") =>
+  const control = (action: "暂停" | "继续" | "取消" | "归档" | "取消归档") =>
     perform(async () => {
       updated(await call({ op: "flowControl", id, action }));
       ask(false);
@@ -221,7 +221,9 @@ export function RunView({
               {plan.name}　<GradeTag value={run.report?.grade} />
             </h2>
             <small>
-              计划 v{plan.version} · {phase} · {label(run.started)} 启动 ·{" "}
+              计划 v{plan.version} ·{" "}
+              {run.trial ? "分支试跑 · " + name(run.trial) : "正式运行"} ·{" "}
+              {run.archived ? "已归档" : phase} · {label(run.started)} 启动 ·{" "}
               {expired ? "授权已到期" : "授权至 " + label(run.deadline)}
             </small>
           </span>
@@ -235,7 +237,7 @@ export function RunView({
                 暂停
               </button>
             )}
-            {phase === "已暂停" && (
+            {!cancelled && phase === "已暂停" && (
               <button
                 className="btn"
                 disabled={busy || expired}
@@ -244,7 +246,7 @@ export function RunView({
                 继续
               </button>
             )}
-            {(active || phase === "已暂停") && (
+            {!cancelled && (active || phase === "已暂停") && (
               <button className="btn" onClick={() => ask(true)}>
                 取消运行
               </button>
@@ -275,7 +277,16 @@ export function RunView({
             >
               重新规划
             </button>
-            {phase === "待确认" && (
+            {phase === "已超期" && !run.archived?.replacement && (
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => control(run.archived ? "取消归档" : "归档")}
+              >
+                {run.archived ? "取消归档" : "归档超期运行"}
+              </button>
+            )}
+            {!cancelled && !expired && phase === "待确认" && (
               <button
                 className="btn primary"
                 disabled={expired}
@@ -287,6 +298,33 @@ export function RunView({
           </div>
         </div>
         <p>{plan.goal}</p>
+        {run.archived ? (
+          <p className="note">
+            已归档 · {label(run.archived.time)} · {run.archived.reason}{" "}
+            {run.archived.replacement && (
+              <button
+                className="link"
+                onClick={() => dev.go(14, undefined, run.archived!.replacement)}
+              >
+                打开替代运行
+              </button>
+            )}
+          </p>
+        ) : (
+          phase === "已超期" && (
+            <p className="warn">
+              本轮已超期，原报告和证据可回查。请重新规划，或将本轮归档。
+            </p>
+          )
+        )}
+        {run.parent && (
+          <button
+            className="link"
+            onClick={() => dev.go(14, undefined, run.parent)}
+          >
+            查看重新规划前的运行
+          </button>
+        )}
         <p className="note">
           模型已申请 {run.calls} / {plan.limits.calls} 次 ·{" "}
           {run.calls ? "费用以服务商账单为准" : "无模型调用"} · 单项限{" "}
@@ -363,11 +401,11 @@ export function RunView({
           {!!counts.blocked && (
             <span data-tone="orange">受阻或失效 {counts.blocked}</span>
           )}
-          {!!counts.attention && (
-            <span data-tone="orange">待处理 {counts.attention}</span>
+          {!cancelled && !expired && !!counts.attention && (
+            <span data-tone="orange">待处理节点 {counts.attention} 项</span>
           )}
         </div>
-        {!cancelled && !!(counts.attention || counts.blocked) && (
+        {!cancelled && !expired && !!(counts.attention || counts.blocked) && (
           <button
             className="link"
             onClick={() => {
