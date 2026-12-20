@@ -144,6 +144,18 @@ export function FlowConfirm({
             : "模型费用未知，发送前另行确认。"}
           预览最长有效 10 分钟。
         </p>
+        {!!value.delivery?.length && (
+          <details className="dev-lines">
+            <summary>本机交付范围 · {value.delivery.length} 项</summary>
+            <small>仅作范围对照，不为这些对象新增读取授权。</small>
+            {value.delivery.map((x) => (
+              <p key={x.kind + x.id}>
+                {x.kind} · {x.title} · {x.detail}
+                {x.unknown ? " · 待核实" : ""}
+              </p>
+            ))}
+          </details>
+        )}
         <details className="dev-lines">
           <summary>目标、验收条件与输入</summary>
           {plan.subjects.map((s) => (

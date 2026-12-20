@@ -144,7 +144,45 @@ export type WorkIndex = {
   stories: Record<string, StoryInfo>;
   jobs: BuildTarget[];
 };
+/** 只保存交付范围中可展示的业务编号与版本。不保存文件正文、构建参数或服务凭据。 */
+export type DeliveryItem = {
+  id: string;
+  kind: "仓库" | "MR" | "Bug" | "构建" | "预设" | "关联项";
+  title: string;
+  detail: string;
+  version: string;
+  unknown?: boolean;
+  pending?: boolean;
+};
+export type DeliveryView = {
+  items: DeliveryItem[];
+  reports: {
+    id: string;
+    name: string;
+    time: number;
+    version: number;
+    grade?: string;
+    accepted?: number;
+    signed?: number;
+    phase: string;
+  }[];
+  compared?: string;
+  changes: string[];
+  targets: {
+    id: string;
+    name: string;
+    review: string;
+    build: string;
+    expected: string;
+    actual: string;
+    reviewId?: string;
+    buildId?: string;
+  }[];
+  next?: string;
+  current: boolean;
+};
 export const workspaceRequests = [
+  z.strictObject({ op: z.literal("workDelivery"), id, run: id.optional() }),
   z.strictObject({ op: z.literal("workIndex") }),
   z.strictObject({ op: z.literal("workMatch"), url: reference.shape.url }),
   z.strictObject({ op: z.literal("workSave"), data: workspace }),
@@ -176,6 +214,7 @@ export const workspaceRequests = [
 ] as const;
 export type WorkspaceRequest = z.infer<(typeof workspaceRequests)[number]>;
 export type WorkspaceReplies = {
+  workDelivery: DeliveryView;
   workIndex: WorkIndex;
   workMatch: string[];
   workSave: Workspace;

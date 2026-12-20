@@ -27,3 +27,8 @@
 
 - `node --import tsx --test --test-name-pattern='0.8 A3' tests/coverage.test.ts` 两条与 `0.7.3` 的 `tests/mr-scope.test.ts` 三条通过。用人工举证覆盖 3 个独立审核、2 次构建。更换 Web 版本使两条 MR 同时不通过。跨仓、旧依据、缺少关联证明、链式共享、定制节点分别被拦截。
 - `tsc --noEmit`、副本构建、隐藏桌面 `node --import tsx scripts/next-smoke.mjs 08-merge 073-range` 通过。手动选择同仓共享、保存后回读 2 条审核和 1 个构建，未启动运行。合并记录由本人提供，未联调真实 GitLab、Jenkins。
+
+## 04 · A3 交付清单与签收范围
+
+- `node --import tsx --test --test-name-pattern='0.8 A3 工作区|0.8 A3 预览|0.6 同号需求' tests/coverage.test.ts tests/flow.test.ts` 三条通过。另复核前一节点共享构建与 0.7.3 预览后变化。预览后移除缺陷阻止执行，签收前新增仓库拒绝旧结论。签收后出现新 MR、更换本地提交、解除构建均单列差异，原报告未改变。
+- `tsc --noEmit`、副本构建、`node --import tsx scripts/next-smoke.mjs 08-delivery` 通过。隔离桌面在真实渲染与引擎之间完成 3 条审核、2 条构建和 1 个待验证缺陷的本机人工材料签收，解绑后检查范围警示和原报告。未向外部服务发送任何请求。

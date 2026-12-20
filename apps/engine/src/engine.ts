@@ -977,6 +977,7 @@ export class Engine {
         return;
       }
       case "workMatch":
+      case "workDelivery":
       case "workIndex":
       case "workSave":
       case "workRemove":

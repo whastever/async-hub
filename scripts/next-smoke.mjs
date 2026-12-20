@@ -360,7 +360,59 @@ async function checkMerge({ menu, p, call }) {
   assert.equal(plan.nodes.filter((x) => x.kind === "构建").length, 1);
   assert.deepEqual(protocol.mrGaps(plan), []);
 }
+/** 利用真机 IPC 提交本机样例的人工证据，不调用企业服务。 */
+async function signDemo(call, plan) {
+  const data = await call({ op: "flowSave", plan }),
+    preview = await call({
+      op: "flowPreview",
+      id: data.id,
+      version: data.version,
+    });
+  assert.deepEqual(preview.issues, []);
+  const run = await call({
+    op: "flowStart",
+    token: preview.token,
+    grants: preview.permissions.map((x) => ({ id: x.node, logs: false })),
+  });
+  const ready = await flowHelpers.supply(run, async (id, node, proof) =>
+    call({
+      op: "flowProof",
+      id,
+      node,
+      epoch: protocol.stepOf(await call({ op: "flowRead", id }), node).epoch,
+      proof: node === "D" ? { ...proof, pending: ["#43"] } : proof,
+    }),
+  );
+  return call({
+    op: "flowSign",
+    id: ready.id,
+    at: ready.report.time,
+    by: "示例负责人",
+    reason: "核对范围与证据",
+    exceptions: [],
+  });
+}
+/** 检查实际覆盖数、待验证缺陷、解除关联和回看原运行。 */
+async function checkDelivery({ menu, p, call }, { space, plan }) {
+  const signed = await signDemo(call, plan);
+  await menu("研发工作区", "需求工作区");
+  const card = p.getByLabel("交付清单", { exact: true });
+  await card.getByText(/3 条 MR · 2 次构建 · 1 个待验证缺陷/).waitFor();
+  await card.getByText(/本机范围与记录一致/).waitFor();
+  assert.equal(await card.getByText("审核节点").count(), 3);
+  await card.getByText(/共用 !21/).waitFor();
+  await call({ op: "workSave", data: { ...space, runs: space.runs.slice(1) } });
+  await card.getByText(/已解除关联/).waitFor();
+  await card.getByText(/当前交付需核对/).waitFor();
+  await card.getByText("查看运行").click();
+  await p.getByText("← 所有运行").waitFor();
+  assert.deepEqual(
+    (await call({ op: "flowRead", id: signed.id })).report,
+    signed.report,
+  );
+}
 const cases = {
+  "08-delivery": [fixtures.seedDelivery, checkDelivery],
   "08-merge": [fixtures.seedMRs, checkMerge],
   "08-daily": [fixtures.seedMRs, checkDaily],
   "08-history": [seedPages, checkPages],

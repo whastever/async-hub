@@ -1,3 +1,4 @@
+import { DeliveryCard } from "./delivery";
 import { ActionRow } from "./daily";
 import { usePagination } from "./pagination";
 import { FlowLinks } from "./flow-pages";
@@ -505,6 +506,7 @@ export function WorkspacePage({
               <p className="note">暂无已核实的任务与工时</p>
             )}
           </section>
+          <DeliveryCard key={x.id} space={x.id} dev={props} />
           <FlowLinks state={state} go={go} space={x.id} />
           <section className="dev-card" id="dev-issues">
             <h3>MR 与 Bug · {members.length}</h3>
