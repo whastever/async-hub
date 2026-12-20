@@ -183,7 +183,7 @@ async function engines() {
   return app.evaluate(({ app }) =>
     app
       .getAppMetrics()
-      .filter((m) => m.type === "Utility" && m.name === "Async Hub Engine")
+      .filter((m) => m.type === "Utility" && m.name === "Orbit Engine")
       .map((m) => m.pid),
   );
 }
@@ -801,6 +801,11 @@ try {
   );
   assert.equal(proc.exitCode, null);
   const count = requests.length;
+  assert.ok(
+    await app.evaluate(() =>
+      globalThis.testMenu.items.some((item) => item.label === "退出 Orbit"),
+    ),
+  );
   await app.evaluate(() => globalThis.testMenu.items[1].click());
   for (let i = 0; i < 80 && requests.length < count + 3; i++) await sleep(50);
   assert.ok(requests.length >= count + 3, "关窗后托盘检查仍应执行");
@@ -851,6 +856,10 @@ try {
     const failId = await call("run", { id: git.id });
     await until((s) =>
       s.logs.some((r) => r.id === failId && r.delivery === "已提交"),
+    );
+    assert.equal(
+      await app.evaluate(() => globalThis.testNotice.title),
+      "Orbit",
     );
     await app.evaluate(() => globalThis.testNotice.emit("click"));
     await page.getByRole("dialog", { name: "执行详情" }).waitFor();
