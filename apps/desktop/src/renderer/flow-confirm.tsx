@@ -1,0 +1,267 @@
+import { SavedGuides } from "./flow-skills";
+import { useState } from "react";
+import {
+  label,
+  impacted,
+  reviewRequired,
+  type FlowRun,
+  type Preview,
+} from "../../../../packages/protocol/src";
+import { Sheet } from "./components";
+import { reason } from "./auth";
+const { call } = window.hub;
+/** 本机节点始终随计划确认，其他账号、人工或模型动作均逐项选择，补授权只选变化项。 */
+export function FlowConfirm({
+  value,
+  close,
+  open,
+  renew,
+}: {
+  value: Preview;
+  close: () => void;
+  open: (x: FlowRun) => void;
+  renew?: FlowRun;
+}) {
+  const { plan, permissions, token, issues } = value;
+  const [picked, pick] = useState<string[]>(() =>
+    renew
+      ? []
+      : permissions
+          .filter((p) => !p.error && ["本机规则", "人工举证"].includes(p.tool))
+          .map((p) => p.node),
+  );
+  const [logs, allow] = useState<string[]>([]),
+    [error, fail] = useState(""),
+    [loading, busy] = useState(false);
+  const refused = permissions.filter(
+    (p) =>
+      !picked.includes(p.node) &&
+      (!renew || !renew.steps.find((s) => s.id === p.node)?.grant),
+  );
+  const affect = impacted(
+    plan,
+    refused.map((x) => x.node),
+  );
+  const selectable = permissions.filter(
+    (p) => !p.error && p.tool !== "本机规则" && p.tool !== "模型",
+  );
+  const calls = permissions.filter(
+    (p) =>
+      p.tool === "模型" &&
+      picked.includes(p.node) &&
+      !value.reuse.includes(p.node),
+  ).length;
+  /** 用计划中的任务名解释复用和重查清单。 */
+  const name = (id: string) => plan.nodes.find((n) => n.id === id)?.name || id;
+  /** 一次性令牌和计划版本由引擎复核，失败后不按新身份自动重发。 */
+  async function confirm() {
+    if (loading) return;
+    busy(true);
+    fail("");
+    try {
+      open(
+        await call({
+          op: "flowStart",
+          token,
+          grants: picked.map((id) => ({ id, logs: logs.includes(id) })),
+        }),
+      );
+    } catch (e) {
+      fail(reason(e));
+    } finally {
+      busy(false);
+    }
+  }
+  return (
+    <Sheet
+      center
+      wide
+      title={renew ? "补充本次授权" : "核对本次运行"}
+      close={() => {
+        if (!loading) close();
+      }}
+      foot={
+        <>
+          <span className="flow-grow">
+            {picked.length} 项 · 预计模型调用 {calls} 次
+          </span>
+          <button className="btn" disabled={loading} onClick={close}>
+            返回
+          </button>
+          <button
+            className="btn primary"
+            disabled={loading || !picked.length || !!issues.length}
+            onClick={confirm}
+          >
+            {renew ? "确认补充授权" : "确认授权并运行"}
+          </button>
+        </>
+      }
+    >
+      <div className="dev-detail flow-confirm">
+        <h3>
+          {plan.name} · v{plan.version}
+        </h3>
+        <b>{plan.goal}</b>
+        <p>{plan.scope}</p>
+        <p>
+          本次授权到 {label(value.expires)}。每项最多 {plan.limits.attempts}{" "}
+          次尝试，模型总计最多 {plan.limits.calls} 次。
+          {plan.limits.cost != null
+            ? "当前模型无法保证金额上限，外发将被阻止。"
+            : "模型费用未知，发送前另行确认。"}
+          预览最长有效 10 分钟。
+        </p>
+        <details className="dev-lines">
+          <summary>目标、验收条件与输入</summary>
+          {plan.subjects.map((s) => (
+            <p key={s.id}>
+              {s.name} · {s.branch} · {s.sha} → {s.job} / {s.environment}
+              {s.mergeSha
+                ? " · 合并 " + s.mergeSha + " 依据 " + s.mergeProof
+                : ""}
+            </p>
+          ))}
+          {plan.criteria.map((c) => (
+            <p key={c.id}>
+              {c.required ? "必需" : "参考"} · {c.title}
+            </p>
+          ))}
+          <pre>{plan.inputs || "无额外输入"}</pre>
+        </details>
+        {!!issues.length && (
+          <div className="warn">
+            {issues.map((x, i) => (
+              <p key={i}>{x.reason}</p>
+            ))}
+          </div>
+        )}
+        {!!value.impact.length && !renew && (
+          <div className="flow-box">
+            重新核对　{value.impact.map(name).join("、")}
+            <p>
+              可复用　{value.reuse.map(name).join("、") || "无"}
+              {value.reuseUntil && " · 有效期最早到 " + label(value.reuseUntil)}
+              。需重新同意使用对应材料，日志授权缩小时重新采集。
+            </p>
+          </div>
+        )}
+        {renew ? (
+          <p>
+            仅勾选需要新增或变更的授权。未勾选的既有授权保持不变。撤销请返回节点操作。
+          </p>
+        ) : (
+          <div className="desk-actions">
+            <button
+              className="btn"
+              onClick={() =>
+                pick([
+                  ...new Set([...picked, ...selectable.map((x) => x.node)]),
+                ])
+              }
+            >
+              选择列出的只读检查和人工举证
+            </button>
+            <button
+              className="link"
+              onClick={() => {
+                pick(
+                  permissions
+                    .filter((x) => x.tool === "本机规则")
+                    .map((x) => x.node),
+                );
+                allow([]);
+              }}
+            >
+              只留本机规则
+            </button>
+          </div>
+        )}
+        {permissions.map((p) => {
+          const node = plan.nodes.find((n) => n.id === p.node)!;
+          const active = picked.includes(p.node),
+            old = renew?.steps.find((s) => s.id === p.node);
+          return (
+            <section className="flow-grant" key={p.node}>
+              <label>
+                <input
+                  type="checkbox"
+                  aria-label={p.title}
+                  disabled={p.tool === "本机规则" || !!p.error}
+                  checked={active}
+                  onChange={(e) => {
+                    pick(
+                      e.target.checked
+                        ? [...picked, p.node]
+                        : picked.filter((id) => id !== p.node),
+                    );
+                    allow(logs.filter((id) => id !== p.node));
+                  }}
+                />
+                <b>{p.title}</b>
+                <span className="flow-tag">{p.tool}</span>
+                {reviewRequired(plan, node) && (
+                  <span className="flow-tag">需本人复核</span>
+                )}
+                {p.changed && <span className="flow-tag risk">权限变化</span>}
+              </label>
+              <p>
+                {p.identity} → {p.recipient}
+              </p>
+              <p>
+                {p.scope} · {p.fields.join("、")}
+              </p>
+              <SavedGuides plan={plan} node={node} />
+              {p.error ? (
+                <div className="warn">{p.error}</div>
+              ) : (
+                ["GitLab", "Jenkins", "禅道"].includes(p.tool) && (
+                  <small>
+                    账号已配置，资源读取权在执行时核对。仅本次只读。
+                  </small>
+                )
+              )}
+              {old && (
+                <p>
+                  原状态　{old.state} · {old.grant?.identity || "未授权"}
+                  {old.grant?.logs ? " · 含失败日志" : ""}
+                </p>
+              )}
+              {p.logs && (
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={!active}
+                    checked={logs.includes(p.node)}
+                    onChange={(e) =>
+                      allow(
+                        e.target.checked
+                          ? [...logs, p.node]
+                          : logs.filter((id) => id !== p.node),
+                      )
+                    }
+                  />
+                  另行同意读取此构建的失败日志片段
+                </label>
+              )}
+            </section>
+          );
+        })}
+        {!!refused.length && (
+          <p className="warn">
+            以下分支可能缺少证据，报告会保留缺口。
+            {affect
+              .filter((id) => permissions.some((p) => p.node === id))
+              .map(name)
+              .join("、")}
+          </p>
+        )}
+        {error && (
+          <div role="alert" className="warn">
+            {error}。请返回重新预览。
+          </div>
+        )}
+      </div>
+    </Sheet>
+  );
+}
