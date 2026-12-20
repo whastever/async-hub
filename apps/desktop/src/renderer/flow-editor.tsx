@@ -12,6 +12,14 @@ import {
   flowPlan,
   inspectPlan,
   setRequirement,
+  sourceMR,
+  syncMRs,
+  candidates,
+  mrDrift,
+  chooseMR,
+  mrDecisions,
+  splitMR,
+  type MRCandidate,
   requirementGaps,
   withSubjects,
   editable,
@@ -35,22 +43,16 @@ const { call } = window.hub;
 /** 仅从本机已关联的 MR 和仓库生成候选目标。不会自动安排账号、模型或读取权限。 */
 export function seedPlan(dev: DevProps, id?: string, seed?: TaskSeed) {
   const space = dev.data.spaces.find((x) => x.id === id);
-  const items = (dev.state.checklist ?? []).filter(
-    (x) => !x.s && space?.members.includes(x.identity),
-  );
+  const rows = space ? candidates(space, dev.state.checklist ?? []) : [];
   const subjects: Subject[] = [];
-  for (const x of items)
-    if (!subjects.some((s) => s.name === x.repo))
-      subjects.push({
-        ...newSubject(x.repo),
-        sha: x.sha || "",
-        branch: x.to || "",
-      });
   for (const x of dev.data.repos.filter((x) => space?.roots.includes(x.id)))
-    if (!subjects.some((s) => s.name.split("/").at(-1) === x.name))
+    if (
+      !rows.some((r) => r.repo.split("/").at(-1) === x.name) &&
+      !subjects.some((s) => s.name.split("/").at(-1) === x.name)
+    )
       subjects.push({ ...newSubject(x.name), sha: x.sha });
   const plan = releasePlan(
-    subjects.length ? subjects : [newSubject("仓库 1")],
+    subjects.length || rows.length ? subjects : [newSubject("仓库 1")],
     seed,
   );
   if (space) {
@@ -65,7 +67,7 @@ export function seedPlan(dev: DevProps, id?: string, seed?: TaskSeed) {
     plan.goal =
       "判断需求 " + space.number + " 是否具备提测条件，标出缺口与阻塞";
   }
-  return plan;
+  return space ? syncMRs(plan, rows, true) : plan;
 }
 type Props = {
   dev: DevProps;
@@ -179,6 +181,11 @@ export function PlanEditor({
   /** 保留未编辑的计划字段并支持撤销。 */
   const patch = (x: Partial<FlowPlan>) => set({ ...plan, ...x });
   const bound = dev.data.spaces.find((x) => x.id === plan.space);
+  const currentMRs =
+    bound && !plan.free && !plan.parity
+      ? candidates(bound, dev.state.checklist ?? [])
+      : [];
+  const drift = mrDrift(plan, currentMRs);
   const changedSpace =
     plan.space &&
     (!bound ||
@@ -188,7 +195,8 @@ export function PlanEditor({
   /** 切换需求后要求重新选择禅道身份，避免同编号沿用原站点的凭据。 */
   function linkSpace(id: string) {
     const x = dev.data.spaces.find((s) => s.id === id);
-    patch({
+    const linked: FlowPlan = {
+      ...plan,
       space: x?.id,
       spaceAuth: x?.authId,
       product: x?.product ?? plan.product,
@@ -196,7 +204,44 @@ export function PlanEditor({
       nodes: plan.nodes.map((n) =>
         n.tool === "禅道" ? { ...n, auth: undefined } : n,
       ),
-    });
+    };
+    if (linked.free || linked.parity) set(linked);
+    else
+      set(
+        syncMRs(
+          linked,
+          x ? candidates(x, dev.state.checklist ?? []) : [],
+          true,
+        ),
+      );
+  }
+  /** 拆分不自动启动，保留当前编辑稿。原计划单独保存以确认剩余范围。 */
+  async function split(x: MRCandidate) {
+    if (saving) return;
+    busy(true);
+    try {
+      const draft = await call({
+        op: "flowSave",
+        plan: splitMR(plan, x.identity),
+      });
+      const next = chooseMR(plan, x.identity, "另行计划");
+      set({
+        ...next,
+        mrs: next.mrs?.map((r) =>
+          r.identity === x.identity
+            ? {
+                ...r,
+                reason: "转至 " + draft.name + " · v" + draft.version,
+                split: draft.id,
+              }
+            : r,
+        ),
+      });
+    } catch (e) {
+      fail(reason(e));
+    } finally {
+      busy(false);
+    }
   }
   /** 仓库更名时一并更新对应节点。 */
   const input = (id: string, data: Partial<Subject>) => {
@@ -209,6 +254,7 @@ export function PlanEditor({
     const result = [
       ...inspectPlan(plan, activeRoles, branch || undefined, book),
       ...bindingIssues(plan, recipes),
+      ...drift.map((reason) => ({ reason })),
       ...(changedSpace
         ? [{ reason: "关联需求已变更或移除，请在目标与范围重新选择" }]
         : []),
@@ -525,6 +571,108 @@ export function PlanEditor({
               />
             ) : (
               <>
+                {bound && (currentMRs.length > 0 || !!plan.mrs?.length) && (
+                  <section className="flow-box">
+                    <div className="between">
+                      <b>
+                        MR 范围 ·{" "}
+                        {plan.mrs?.filter((x) => x.decision === "待确认")
+                          .length ?? 0}{" "}
+                        项待确认
+                      </b>
+                      <button
+                        className="btn"
+                        onClick={() => set(syncMRs(plan, currentMRs))}
+                      >
+                        刷新 MR 候选
+                      </button>
+                    </div>
+                    <p className="note">
+                      候选来自本机清单。同仓多项需逐条选择。合并覆盖仍要填写合并提交与依据，并分别审核。刷新后请复核发生变更的目标。拆出只新建独立提测草稿，原计划另行保存。
+                    </p>
+                    {drift.map((d, i) => (
+                      <p className="warn" key={i}>
+                        {d}
+                      </p>
+                    ))}
+                    {plan.mrs?.map((x) => (
+                      <div key={x.identity} className="flow-box">
+                        <div className="between">
+                          <b>
+                            {x.repo} {x.code} {x.draft ? " · 草稿" : ""}
+                          </b>
+                          <NativeSelect
+                            aria-label={"范围决定 " + x.code + " " + x.host}
+                            value={x.decision}
+                            onChange={(e) =>
+                              set(
+                                chooseMR(
+                                  plan,
+                                  x.identity,
+                                  e.target.value as MRCandidate["decision"],
+                                ),
+                              )
+                            }
+                          >
+                            {mrDecisions.map((t) => (
+                              <option
+                                key={t}
+                                disabled={
+                                  x.missing &&
+                                  (t === "本次目标" || t === "合并覆盖")
+                                }
+                              >
+                                {t}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                        <small>
+                          {x.host} · {x.account || "账号待核对"} ·{" "}
+                          {x.missing
+                            ? "不在当前清单"
+                            : (x.branch || "目标分支未知") +
+                              " · " +
+                              (x.sha || "提交未知")}
+                        </small>
+                        {["本次排除", "合并覆盖", "另行计划"].includes(
+                          x.decision,
+                        ) && (
+                          <label>
+                            决定依据
+                            <input
+                              aria-label={"决定依据 " + x.code}
+                              maxLength={4000}
+                              value={x.reason}
+                              onChange={(e) =>
+                                patch({
+                                  mrs: plan.mrs?.map((t) =>
+                                    t === x
+                                      ? { ...t, reason: e.target.value }
+                                      : t,
+                                  ),
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                        {x.split ? (
+                          <small>已拆出草稿 · {x.split}</small>
+                        ) : (
+                          !x.missing && (
+                            <button
+                              className="link"
+                              disabled={saving || !!drift.length}
+                              onClick={() => void split(x)}
+                            >
+                              为 {x.code} 新建独立计划
+                            </button>
+                          )
+                        )}
+                      </div>
+                    ))}
+                  </section>
+                )}
                 <div className="dev-row">
                   <span>
                     <b>目标仓库</b>
@@ -539,6 +687,7 @@ export function PlanEditor({
                       onClick={() => {
                         const more = seedPlan(dev, plan.space).subjects.filter(
                           (s) =>
+                            !s.mrLabel &&
                             s.name !== "仓库 1" &&
                             !subjects.some((y) => y.name === s.name),
                         );
@@ -584,10 +733,11 @@ export function PlanEditor({
                   <section className="flow-box" key={s.id}>
                     <div className="desk-actions">
                       <b>
-                        {i + 1}　{s.name || "待命名"}
+                        {i + 1}　{s.name || "待命名"} {s.mrLabel}
                       </b>
                       <span className="flow-grow" />
                       <NativeSelect
+                        disabled={!!sourceMR(plan, s.id)}
                         aria-label={"从清单填入 " + (i + 1)}
                         value=""
                         onChange={(e) => {
@@ -634,7 +784,7 @@ export function PlanEditor({
                       </NativeSelect>
                       <button
                         className="link"
-                        disabled={subjects.length < 2}
+                        disabled={subjects.length < 2 || !!sourceMR(plan, s.id)}
                         onClick={() =>
                           set(
                             withSubjects(
@@ -659,6 +809,10 @@ export function PlanEditor({
                           {title}
                           <input
                             aria-label={title + " " + (i + 1)}
+                            readOnly={
+                              !!sourceMR(plan, s.id) &&
+                              ["name", "sha", "branch"].includes(key)
+                            }
                             value={s[key]}
                             onChange={(e) =>
                               input(s.id, { [key]: e.target.value })

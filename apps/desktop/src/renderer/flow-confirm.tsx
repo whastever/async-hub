@@ -2,6 +2,7 @@ import { SavedGuides } from "./flow-skills";
 import { useState } from "react";
 import {
   label,
+  mrText,
   impacted,
   reviewRequired,
   type FlowRun,
@@ -104,6 +105,14 @@ export function FlowConfirm({
         </h3>
         <b>{plan.goal}</b>
         <p>{plan.scope}</p>
+        {!!plan.mrs?.length && (
+          <section className="flow-box">
+            <b>本版 MR 范围</b>
+            {plan.mrs.map((x) => (
+              <p key={x.identity}>{mrText(x)}</p>
+            ))}
+          </section>
+        )}
         {plan.seedTrace && (
           <section className="flow-box">
             <b>

@@ -61,9 +61,34 @@ export const agentConfig = z.strictObject({
   verification: note,
 });
 export type AgentConfig = z.infer<typeof agentConfig>;
+export const mrDecisions = [
+  "待确认",
+  "本次目标",
+  "合并覆盖",
+  "另行计划",
+  "本次排除",
+] as const;
+export const mrCandidate = z.strictObject({
+  identity: z.string().min(1).max(2048),
+  host: z.string().max(2048),
+  account: z.string().max(500),
+  repo: z.string().max(1200),
+  code: z.string().max(120),
+  sha: z.string().max(128),
+  branch: z.string().max(240),
+  missing: z.boolean(),
+  draft: z.boolean(),
+  decision: z.enum(mrDecisions),
+  reason: text,
+  subject: key.optional(),
+  split: id.optional(),
+});
+export type MRCandidate = z.infer<typeof mrCandidate>;
 export const subject = z.strictObject({
   id: key,
   name: title,
+  // 多条同路径 MR 的展示标记。资源校验只使用候选身份和仓库原路径。
+  mrLabel: z.string().max(180).optional(),
   sha: z.string().trim().max(128),
   branch: z.string().trim().max(240),
   environment: z.string().trim().max(100),
@@ -118,6 +143,7 @@ export const flowPlan = z.strictObject({
   space: id.optional(),
   // 固定需求所在的禅道实例，账号本身不代表授权。
   spaceAuth: id.optional(),
+  mrs: z.array(mrCandidate).max(2000).optional(),
   seed: id.optional(),
   // 固化来源，排除决定随计划版本保存。正文不依赖之后可能被编辑、删除的对话。
   seedTrace: z

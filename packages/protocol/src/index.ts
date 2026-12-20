@@ -1,6 +1,7 @@
 import { templatesRequests, type TemplatesReplies } from "./templates";
 export * from "./templates";
 export * from "./planning";
+export * from "./mr-scope";
 import { flowRequests, type FlowReplies } from "./flow";
 export * from "./flow";
 export * from "./skill-types";

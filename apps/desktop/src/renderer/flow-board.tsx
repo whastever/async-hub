@@ -2,6 +2,7 @@ import { RoutingPanel } from "./flow-compose";
 import { useState } from "react";
 import {
   ancestors,
+  sourceMR,
   reviewRequired,
   appendTask,
   insertFragment,
@@ -155,9 +156,13 @@ export function FlowBoard({
       !ancestors(plan, n.deps).includes(x.id) &&
       !ancestors(plan, x.deps).includes(n.id),
   );
+  const boundMR = sourceMR(plan, n?.subject);
   const repos =
     state.checklist?.filter(
-      (x) => !x.s && (plan.free || x.repo === current?.name),
+      (x) =>
+        !x.s &&
+        (plan.free || x.repo === current?.name) &&
+        (!boundMR || boundMR.identity === x.identity),
     ) ?? [];
   const builds = state.builds.filter(
     (b) => !!b.number && (plan.free || b.job.join("/") === current?.job),
@@ -471,7 +476,7 @@ export function FlowBoard({
                           ? n.agent
                           : agents.find((x) => x.tools.includes(next))?.id ||
                             n.agent,
-                        mr: undefined,
+                        mr: next === "GitLab" ? boundMR?.identity : undefined,
                         build: undefined,
                         auth: undefined,
                         logs: undefined,

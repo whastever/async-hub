@@ -27,6 +27,9 @@ import {
   rerunImpact,
   stepOf,
   flowPlan,
+  candidates,
+  mrDrift,
+  sourceMR,
   seedTrace,
   seedLimits,
   type TaskSeed,
@@ -96,6 +99,7 @@ function nodeStamp(plan: SavedPlan, n: FlowNode) {
     plan.spaceAuth,
     plan.free,
     nodeGuides(plan, n),
+    sourceMR(plan, n.subject),
     plan.product,
     plan.story,
     plan.goal,
@@ -216,6 +220,16 @@ export class Flows {
       throw new Problem(
         "关联需求的账号、产品或编号已变化，请在目标与范围重新选择需求",
       );
+  }
+  /** 编排与授权之间不锁定清单，按稳定身份回查增删及提交变化。 */
+  private mrChanges(plan: FlowPlan) {
+    if (!plan.space || plan.free || plan.parity) return [];
+    const space = this.db.record<{ members: string[] }>(
+      "workspace",
+      plan.space,
+    );
+    if (!space) return ["需求已移除"];
+    return mrDrift(plan, candidates(space, this.db.checklist()));
   }
   /** 每次修改都形成新版本，旧窗口不能覆盖后保存的目标。 */
   save(input: FlowPlan) {
@@ -366,7 +380,10 @@ export class Flows {
       plan.agents,
       m.run ? prior?.trial : m.branch,
     );
-    issues.push(...bindingIssues(plan, this.templates.list()));
+    issues.push(
+      ...bindingIssues(plan, this.templates.list()),
+      ...this.mrChanges(plan).map((reason) => ({ reason })),
+    );
     const nodes = plan.nodes.filter((n) => !branch || branch.includes(n.id));
     const access = nodes.map((n) => permission(this.db, plan, n));
     const reuse =
@@ -434,6 +451,8 @@ export class Flows {
       now = this.now();
     this.checkScope(plan);
     if (preview.issues.length) throw new Problem("计划仍有未解决的问题");
+    if (this.mrChanges(plan).length)
+      throw new Problem("MR 范围已变化，请刷新候选并重新预览");
     if (
       !request.run &&
       preview.permissions.some(
@@ -802,7 +821,7 @@ export class Flows {
         const outcome =
           n.kind === "范围"
             ? { grade: "通过" as const, why: [], warnings: [] }
-            : combine(run);
+            : combine(run, this.mrChanges(run.plan));
         const content =
           n.kind === "范围"
             ? run.plan.goal +
@@ -893,6 +912,7 @@ export class Flows {
           run.report = conclusion(
             run,
             Math.max(this.now(), (run.history.at(-1)?.time ?? 0) + 1),
+            this.mrChanges(run.plan),
           );
           run.phase =
             run.plan.requireSignature && !run.selected ? "待确认" : "已结束";
@@ -1352,6 +1372,8 @@ export class Flows {
       this.now() >= run.deadline
     )
       throw new Problem("报告已变化、超期或不可签收");
+    const mrIssue = this.mrChanges(run.plan)[0];
+    if (mrIssue) throw new Problem(mrIssue + "，请刷新 MR 范围并重新验证");
     const failed = requiredExceptions(run).map((n) => n.id);
     if (
       run.report.grade !== "通过" &&
