@@ -1,3 +1,5 @@
+import { assetRequests, type AssetReplies } from "./assets";
+export * from "./assets";
 import { templatesRequests, type TemplatesReplies } from "./templates";
 export * from "./templates";
 export * from "./planning";
@@ -526,6 +528,7 @@ export type ImportPlan = {
 export const request = z.discriminatedUnion("op", [
   ...workspaceRequests,
   ...briefRequests,
+  ...assetRequests,
   ...automationRequests,
   ...flowRequests,
   ...templatesRequests,
@@ -609,7 +612,8 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = TemplatesReplies &
+export type Replies = AssetReplies &
+  TemplatesReplies &
   FlowReplies &
   AutomationReplies &
   BriefReplies &

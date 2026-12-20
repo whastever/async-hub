@@ -53,3 +53,7 @@
 ## 08 · A5 拆分测试文件
 
 `git diff --exit-code 4123fd7 -- tests/activity.test.ts` 为空。按工作台、Telegram 最近操作及 0.8 A5 选择两份测试文件，5 项原用例与 2 项新用例均通过，`tsc --noEmit` 通过。
+
+## 09 · R9 资产清单与版本收口
+
+`node --import tsx --test --test-name-pattern='0.8 R9|技能 只选节点' tests/asset-list.test.ts tests/canvas.test.ts` 3 项通过。`tsc --noEmit` 和临时构建后 `scripts/next-smoke.mjs 08-assets` 通过。核对旧版与依赖、停用和缺失、同机保护文件筛选、双端提测计划与运行的资产数量及按名称检索。清单不返回认证密文、技能正文和备份路径。

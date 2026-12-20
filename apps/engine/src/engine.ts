@@ -1197,6 +1197,8 @@ export class Engine {
         this.db.mark(m.value, m.id);
         this.host.refresh();
         return;
+      case "assetList":
+        return this.db.assets.read(this.db);
       case "export":
         return this.export();
       case "import":

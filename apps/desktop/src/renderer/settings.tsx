@@ -1,5 +1,7 @@
+import { AssetViewer } from "./assets";
 import {
   useLayoutEffect,
+  useState,
   useRef,
   type ChangeEventHandler,
   type ComponentProps,
@@ -156,12 +158,13 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
 /** 文件选择器只在数据页挂载，导入预览和导出确认沿用原有流程。 */
 function DataSettings({ importData, openExport, rights }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
+  const [assets, showAssets] = useState(false);
   return (
     <>
       <SettingRow
         icon={FileSliders}
         title="任务配置"
-        hint="导出未归档的任务、连接地址与通知规则，不包含令牌和历史"
+        hint="仅未归档任务、连接地址与通知总开关，不含令牌、自动化规则和历史"
       >
         <div className="line">
           <input
@@ -179,6 +182,16 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
           </button>
         </div>
       </SettingRow>
+      <SettingRow
+        icon={Database}
+        title="资产与引用"
+        hint="核对容量、版本依赖、迁移保护和配置导出缺口"
+      >
+        <button className="btn" onClick={() => showAssets(true)}>
+          查看资产清单
+        </button>
+      </SettingRow>
+      {assets && <AssetViewer close={() => showAssets(false)} />}
       <SettingRow
         icon={ShieldCheck}
         title="本机凭据保护"

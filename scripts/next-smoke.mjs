@@ -503,7 +503,30 @@ async function checkReport({ p, call }, { plan }) {
   await signed.getByText("来源", { exact: true }).click();
   await p.getByText("← 所有运行").waitFor();
 }
+/** 资产列表只显示数量、体积和引用，不要求用户手动打开数据库。 */
+async function checkAssets({ p, call }, { plan }) {
+  await signDemo(call, plan);
+  await p.getByTitle("设置", { exact: true }).click();
+  await p
+    .getByRole("navigation", { name: "设置目录" })
+    .getByText("数据与迁移")
+    .click();
+  await p.getByRole("button", { name: "查看资产清单" }).click();
+  const d = p.locator("dialog[open]").last();
+  await d.getByText("计划版本 · 1", { exact: true }).waitFor();
+  await d.getByText("编排运行与证据 · 1", { exact: true }).waitFor();
+  await d.getByLabel("搜索资产引用").fill("双端退款提测");
+  await d
+    .getByText(/依赖智能体/)
+    .first()
+    .waitFor();
+  await d.getByText("刷新清单").click();
+  const list = await call({ op: "assetList" });
+  assert.equal(list.portable, undefined);
+  assert.doesNotMatch(await d.innerText(), /cipher|原始审批文本/);
+}
 const cases = {
+  "08-assets": [fixtures.seedDelivery, checkAssets],
   "08-report": [fixtures.seedDelivery, checkReport],
   "08-notice": [seedReminder, checkNotice],
   "08-search": [fixtures.seedDelivery, checkSearch],
