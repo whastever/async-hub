@@ -1,3 +1,5 @@
+import { extraTodos, WorkspaceService } from "./workspace";
+import type { JobView } from "../../../packages/protocol/src";
 import { prepareNotices, flushNotices } from "./notices";
 import { eventStamp } from "../../../packages/protocol/src";
 import { randomUUID } from "node:crypto";
@@ -161,6 +163,7 @@ export class Engine {
   private telegram: Telegram;
   private builds: Builds;
   private chat: Chat;
+  private workspace: WorkspaceService;
   /** 时钟可替换以验证休眠与错过的计划。 */
   constructor(
     readonly db: Store,
@@ -169,6 +172,7 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
+    this.workspace = new WorkspaceService(db, host, now);
     this.builds = new Builds(db, host, now);
     this.chat = new Chat(db, host, now);
     this.telegram = new Telegram(
@@ -678,6 +682,11 @@ export class Engine {
       if (this.stopped) throw new Problem("正在退出");
       if (prior && this.db.auth(prior.id).cipher !== prior.cipher)
         throw new Problem("认证已更改，请重试");
+      if (
+        prior &&
+        (prior.host !== a.host || prior.uid !== a.uid || prior.user !== a.user)
+      )
+        this.workspace.checkAuth(prior.id);
       if (prior?.s === jenkins && prior.user !== a.user)
         this.checkBuildReferences(prior.id);
       this.checkAuthName(a.name, a.id);
@@ -866,6 +875,10 @@ export class Engine {
       case "chatStop":
         return this.chat.handle(m);
       case "ciCatalog":
+        return this.workspace.cacheJobs(
+          m,
+          (await this.builds.handle(m)) as JobView[],
+        );
       case "ciMapping":
       case "ciDetails":
       case "ciHistory":
@@ -903,7 +916,9 @@ export class Engine {
         this.host.refresh();
         return;
       case "follow": {
-        const x = this.db.checklist().find((x) => x.identity === m.key);
+        const x =
+          this.db.checklist().find((x) => x.identity === m.key) ??
+          extraTodos(this.db).find((x) => x.identity === m.key);
         if (!x) throw new Problem("事项已移出清单");
         this.db.putRecord("follow", m.key, {
           ...m.data,
@@ -915,6 +930,20 @@ export class Engine {
         this.host.refresh();
         return;
       }
+      case "workMatch":
+      case "workIndex":
+      case "workSave":
+      case "workRemove":
+      case "workSync":
+      case "workOpen":
+      case "mrInspect":
+      case "ciInspect":
+      case "repoSelect":
+      case "repoGrant":
+      case "repoRefresh":
+      case "repoRemove":
+      case "repoOpen":
+        return this.workspace.handle(m);
       case "state":
         return {
           ...this.db.snapshot(),
@@ -1002,6 +1031,7 @@ export class Engine {
       case "testAuth":
         return this.testAuth(m.id);
       case "removeAuth":
+        this.workspace.checkAuth(m.id);
         this.checkBuildReferences(m.id);
         this.db.deleteAuth(m.id);
         this.telegram.invalidate(m.id);
@@ -1053,6 +1083,7 @@ export class Engine {
   close() {
     if (this.stopped) return;
     this.stopped = true;
+    this.workspace.close();
     this.chat.close();
     this.builds.close();
     this.telegram.close();

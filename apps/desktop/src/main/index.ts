@@ -15,6 +15,7 @@ import {
   utilityProcess,
   type UtilityProcess,
 } from "electron";
+import { spawn as launchLocal } from "node:child_process";
 import { describeAction } from "./recent";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -469,6 +470,49 @@ async function perform(cmd: Request) {
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
   // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
+  // 目录授权只可由原生选择器产生，不接受网页传入的路径。
+  if (cmd.op === "repoGrant") throw new Problem("请通过目录选择器授权");
+  if (cmd.op === "repoSelect") {
+    if (!win) throw new Problem("请打开主窗口");
+    const result = await dialog.showOpenDialog(win, {
+      title: "选择仓库或包含多个项目的目录",
+      properties: ["openDirectory"],
+    });
+    if (result.canceled || !result.filePaths.length) return { data: [] };
+    return { data: await call({ op: "repoGrant", path: result.filePaths[0] }) };
+  }
+  if (cmd.op === "repoOpen") {
+    const path = await call(cmd);
+    if (cmd.app === "目录") {
+      if (await shell.openPath(path)) throw new Problem("无法打开目录");
+    } else {
+      const ide = cmd.app === "WebStorm";
+      const exe = mac ? "/usr/bin/open" : ide ? "webstorm64.exe" : "wt.exe";
+      const args = mac
+        ? ["-a", ide ? "WebStorm" : "Terminal", path]
+        : ide
+          ? [path]
+          : ["-d", path];
+      await new Promise<void>((resolve, reject) => {
+        const child = launchLocal(exe, args, {
+          windowsHide: true,
+          stdio: "ignore",
+          detached: true,
+        });
+        const fail = () =>
+          reject(new Problem("未能打开应用，请检查是否已安装并可从命令行启动"));
+        child.once("error", fail);
+        if (mac)
+          child.once("exit", (code) => (code === 0 ? resolve() : fail()));
+        else
+          child.once("spawn", () => {
+            child.unref();
+            resolve();
+          });
+      });
+    }
+    return { data: path };
+  }
   if (cmd.op === "ciSubmit") {
     const state = await call({ op: "state" });
     const a = state.auths.find(

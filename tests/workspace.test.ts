@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import {
+  matchesStory,
+  request,
   redact,
   type Workspace,
   type BuildRun,
+  type Entry,
+  defaults,
 } from "../packages/protocol/src";
+import { Store } from "../apps/engine/src/store";
+import { Engine, type Host } from "../apps/engine/src/engine";
 import { Reader, type Transport } from "../apps/engine/src/reader";
 import {
   readCi,
@@ -31,6 +37,13 @@ const space: Workspace = {
   runs: [],
   taskIds: [],
 };
+const host: Host = {
+  unlock: async () => "fake",
+  seal: async () => "fake",
+  open: () => {},
+  refresh: () => {},
+  notify: () => {},
+};
 const base = "https://example.test/site";
 /** 所有详情通过替身响应，无真实凭据或外部请求。 */
 function reader(s: 0 | 1 | 3, transport: Transport) {
@@ -52,6 +65,68 @@ function reader(s: 0 | 1 | 3, transport: Transport) {
     },
   );
 }
+test("0.3 同号需求按认证与产品分区，文档拒绝携带认证或非网页地址", async (t) => {
+  const db = new Store(":memory:"),
+    engine = new Engine(db, host);
+  t.after(() => engine.close());
+  const id = randomUUID(),
+    id2 = randomUUID();
+  for (const k of [id, id2])
+    db.putAuth({
+      s: 1,
+      id: k,
+      name: k,
+      user: "alice",
+      uid: "1",
+      cipher: "fake",
+      tested: 1,
+      host: base + "/" + k,
+    });
+  await engine.handle({ op: "workSave", data: { ...space, authId: id } });
+  await engine.handle({
+    op: "workSave",
+    data: { ...space, id: randomUUID(), authId: id2 },
+  });
+  await assert.rejects(
+    engine.handle({
+      op: "workSave",
+      data: { ...space, id: randomUUID(), authId: id },
+    }),
+    /已有/,
+  );
+  await assert.rejects(engine.handle({ op: "removeAuth", id }), /解除/);
+  assert.equal(db.records("workspace").length, 2);
+  assert.equal(matchesStory("feature/15635", "5635"), false);
+  assert.equal(matchesStory("REQ-5635/test", "5635"), true);
+  for (const url of [
+    "file:///tmp/demo",
+    "javascript:void(0)",
+    "https://x:y@example.test",
+    "https://example.test/?token=1",
+    "https://example.test/?%74oken=a",
+    "https://example.test/#access_token=test",
+    "https://example.test/?private_token=fake",
+  ]) {
+    assert.equal(
+      request.safeParse({
+        op: "workSave",
+        data: {
+          ...space,
+          links: [
+            {
+              kind: "文档",
+              id: randomUUID(),
+              title: "示例",
+              url,
+              pinned: false,
+            },
+          ],
+        },
+      }).success,
+      false,
+    );
+  }
+});
 test("0.3 MR 分页与失败字段分离，版本漂移拒绝复用", async () => {
   let changes = false,
     hits = 0;
@@ -202,6 +277,97 @@ test("0.3 Jenkins 仅按需提取关键错误及历史普通参数，日志不�
   assert.doesNotMatch(
     redact("-----BEGIN PRIVATE KEY-----\nsensitive"),
     /sensitive/,
+  );
+});
+test("0.3 已读与跟进独立，新提交恢复待处理，失败构建可跟进", async (t) => {
+  const db = new Store(":memory:"),
+    engine = new Engine(db, host);
+  t.after(() => engine.close());
+  const id = randomUUID(),
+    task = randomUUID(),
+    authId = randomUUID();
+  db.putAuth({
+    s: 0,
+    id: authId,
+    name: "test",
+    user: "alice",
+    uid: "1",
+    cipher: "fake",
+    tested: 1,
+    host: base,
+  });
+  db.putConn({ s: 0, id, name: "test", authId, host: base });
+  db.putTask({
+    ...defaults,
+    id: task,
+    conn: id,
+    name: "test",
+    arch: false,
+    due: null,
+    range: 1,
+    version: 1,
+  });
+  const row: Entry = {
+    s: 0,
+    key: "1:2",
+    title: "示例",
+    code: "!2",
+    repo: "p",
+    url: base + "/p/-/merge_requests/2",
+    updated: "",
+    who: "A",
+    status: "开放",
+    reviewRequested: true,
+    sha: "abc",
+  };
+  db.replace(task, [row]);
+  assert.deepEqual(
+    await engine.handle({
+      op: "workMatch",
+      url: row.url + "?tab=changes#note",
+    }),
+    [db.checklist()[0].identity],
+  );
+  assert.deepEqual(
+    await engine.handle({
+      op: "workMatch",
+      url: row.url.replace("/p/", "/P/"),
+    }),
+    [],
+  );
+  assert.deepEqual(
+    await engine.handle({
+      op: "workMatch",
+      url: "https://other.test/p/-/merge_requests/2",
+    }),
+    [],
+  );
+  assert.ok(!("url" in db.checklist()[0]));
+  await engine.handle({
+    op: "follow",
+    key: db.checklist()[0].identity,
+    data: { note: "核对", status: "等待他人" },
+  });
+  assert.equal(db.checklist()[0].follow?.status, "等待他人");
+  db.replace(task, [{ ...row, sha: "new" }]);
+  assert.equal(db.checklist()[0].follow?.status, undefined);
+  assert.equal(db.checklist()[0].follow?.note, "核对");
+  db.putBuild({
+    id,
+    authId,
+    user: "alice",
+    time: 1,
+    job: ["app"],
+    status: "失败",
+  });
+  await engine.handle({
+    op: "follow",
+    key: "ci:" + id,
+    data: { status: "已跟进" },
+  });
+  assert.equal(
+    db.record<{ status: string }>("follow", "ci:" + id)?.status,
+    "已跟进",
   );
 });
 test("0.3 只读检查当前仓库识别分支、变更文件和提交", async () => {
