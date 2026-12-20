@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as next } from "node:timers/promises";
 import {
   builtinAgents,
+  coreCriteria,
   inspectPlan,
   editable,
   removeSteps,
@@ -1212,4 +1213,99 @@ test("0.9 B4 复查中禁止签收与并发复查，撤权丢弃迟到回包，�
   const actual = await f.read(run.id);
   assert.equal(actual.checks![0].status, "未知");
   assert.equal(stepOf(actual, "B.web").grant, undefined);
+});
+
+test("0.9 B5 按真实账号、Job 与环境分组，撤去一组不影响独立节点，修改对象或身份需重签", async (t) => {
+  const f = flowFixture(t),
+    { ci, b } = useRemote(f),
+    plan = examplePlan(["one", "two", "three", "four", "five"]);
+  const another = { ...ci, id: randomUUID(), name: "其他服务" };
+  f.db.putAuth(another);
+  plan.subjects.forEach((s, i) => {
+    if (i === 4) return;
+    const auth = i === 2 ? another : ci;
+    const record = {
+      ...b,
+      id: randomUUID(),
+      authId: auth.id,
+      number: 42 + i,
+      environment: i === 3 ? "PROD" : "TEST",
+    };
+    f.db.putBuild(record);
+    s.job = record.job.join("/");
+    s.environment = record.environment;
+    Object.assign(
+      plan.nodes.find((n) => n.id === "C." + s.id)!,
+      { tool: "Jenkins", build: record.id, logs: true },
+    );
+  });
+  const view = await f.preview(plan);
+  assert.deepEqual(view.issues, []);
+  assert.deepEqual(
+    view.groups!.map((g) => g.nodes),
+    [["C.one", "C.two"], ["C.three"], ["C.four"]],
+  );
+  assert.doesNotMatch(JSON.stringify(view.groups), /cipher|test-placeholder/);
+  f.db.putAuth({ ...ci, cipher: "rotated" });
+  await assert.rejects(f.start(view), /身份已变化/);
+  const c = await f.call({ op: "flowPreview", id: plan.id, version: 1 });
+  f.db.putBuild({ ...b, id: plan.nodes[2].build!, number: 47 });
+  await assert.rejects(f.start(c), /身份已变化/);
+  const next = await f.call({ op: "flowPreview", id: plan.id, version: 1 });
+  const paths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const key = new URL(url).pathname;
+    paths.push(key);
+    if (key.endsWith("/api/json") && !key.includes("whoAmI"))
+      return Response.json({
+        number: Number(key.split("/").at(-3)),
+        queueId: 5,
+        building: false,
+        result: "SUCCESS",
+        actions: [{ lastBuiltRevision: { SHA1: "four-v1" } }],
+      });
+    return response(key);
+  });
+  const r = await f.start(next, next.groups![0].nodes);
+  const done = await f.wait(
+    r.id,
+    (x) =>
+      stepOf(x, "C.four").state === "已完成" &&
+      stepOf(x, "C.three").state === "已完成",
+  );
+  assert.equal(stepOf(done, "C.one").state, "待授权");
+  assert.equal(stepOf(done, "C.two").state, "待授权");
+  assert.equal(stepOf(done, "C.five").state, "待举证");
+  assert.ok(!paths.some((x) => /47|43|consoleText/.test(x)));
+  assert.equal(stepOf(done, "C.three").grant?.logs, false);
+});
+test("0.9 B5 逐项列出角色、依赖、技能与读取范围的变化", async (t) => {
+  const f = flowFixture(t),
+    { plan } = useRemote(f);
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    response(new URL(url).pathname),
+  );
+  plan.requireDiscussion = false;
+  plan.criteria = coreCriteria(false, false);
+  const before = await f.wait(
+    (await f.start(await f.preview(plan))).id,
+    (r) => !!r.report,
+  );
+  const changed = editable(before.plan);
+  changed.requireDiscussion = true;
+  changed.criteria = coreCriteria(false, true);
+  const role = before.plan.agents.find((x) => x.id === "reviewer")!;
+  await f.call({ op: "flowAgent", agent: { ...role, name: "讨论复核" } });
+  changed.nodes[1].skills = [{ id: "review", version: 1 }];
+  changed.nodes[1].verify = "本人";
+  changed.nodes[1].deps.push("D");
+  const view = await f.preview(changed, before.id),
+    text = view.changes!.find((x) => x.node === "B.web")!.details.join("，");
+  assert.deepEqual(view.issues, []);
+  assert.match(text, /新增字段.*未解决讨论数量/);
+  assert.match(text, /执行者.*讨论复核 v2/);
+  assert.match(text, /技能及前置.*evidence@1.*review@1/);
+  assert.match(text, /依赖或交接已变/);
+  assert.ok(!view.reuse.includes("B.web"));
+  assert.ok(view.reuse.includes("D"));
 });

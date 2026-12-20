@@ -55,6 +55,7 @@ import {
   type BuildRun,
 } from "../../../packages/protocol/src";
 import { stamp, permission, collectProof, type Reading } from "./flow-read";
+import { consentChanges, readGroups } from "./consent";
 import { SignChecks } from "./sign-check";
 import { exceptionPoints, openChecks } from "../../../packages/protocol/src";
 import { reuseReview } from "./reuse";
@@ -434,6 +435,8 @@ export class Flows {
       issues,
       plan,
       permissions,
+      groups: readGroups(plan, nodes, access),
+      changes: consentChanges(plan, nodes, access, baseline),
       delivery,
       reuseDetails,
       reuse,

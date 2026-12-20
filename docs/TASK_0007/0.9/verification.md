@@ -47,3 +47,7 @@
 ## 11 · B4 例外明细逐条签收
 
 `node --import tsx --test --test-name-pattern='0.9 B4|允许差异需引用|单项全部通过但|三仓全部满足' tests/composition.test.ts tests/flow.test.ts` 6 项通过，覆盖漏项、重复、跨轮冒用、约定边界和旧记录。`tsc --noEmit` 通过。隐藏运行 `09-exception 09-recheck` 均通过，确认未勾选例外时不可提交，签收后仍为不通过，逐条意见可查。
+
+## 12 · B5 只读分组与版本收尾
+
+`node --import tsx --test --test-name-pattern='0.9 B5|缺少授权不能通过|三服务并行|模型节点须固定|原授权在预览' tests/flow.test.ts` 最终 6 项通过。首次切换讨论开关时测试遗漏同步必需条件，引擎拒绝不一致计划。改为跟随同一内置条件后通过。`tsc --noEmit`、隔离构建与隐藏桌面 `09-groups 09-reuse` 通过，核对分组选取、取消、部分选择、同组独立授权与失败日志默认关闭。本版服务和模型仅使用替身或本机回环。
