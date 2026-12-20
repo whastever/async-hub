@@ -303,6 +303,11 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "diagnosticFacts":
     case "diagnosticPreview":
     case "diagnosticExport":
+    case "updateCheck":
+    case "updatePage":
+    case "updateDownload":
+    case "updateVerify":
+    case "upgradeStatus":
     case "dwsAccounts":
       return;
     default:

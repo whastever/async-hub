@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { rmSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { rmSync, readFileSync, writeFileSync } from "node:fs";
 import migration from "../tests/portable-fixture.ts";
 import portableHistory from "../apps/engine/src/portable-history.ts";
 import portableFile from "../apps/engine/src/portable-file.ts";
@@ -1266,7 +1266,65 @@ async function checkDiagnostic({ app, p, test }) {
   assert.equal(readFileSync(path, "utf8"), report);
   assert(await save.isDisabled());
 }
+/** 只为临时主进程注入固定发布元数据，外部打开记录留在测试进程，不实际下载。 */
+async function checkUpdate({ app, p, test }) {
+  const v = "1.12.0",
+    file =
+      process.platform === "win32"
+        ? "Orbit.Setup." + v + ".exe"
+        : "Orbit-" + v + (process.arch === "arm64" ? "-arm64" : "") + ".dmg";
+  const path = join(test.profile, file),
+    payload = "本机校验样例";
+  const base = protocol.releasePage;
+  const url = base + "/download/v" + v + "/" + file;
+  const data = {
+    tag_name: "v" + v,
+    prerelease: false,
+    draft: false,
+    html_url: base + "/tag/v" + v,
+    body: "测试版说明 <a>纯文本</a>",
+    assets: [
+      {
+        name: file,
+        state: "uploaded",
+        size: Buffer.byteLength(payload),
+        browser_download_url: url,
+        digest: "sha256:" + createHash("sha256").update(payload).digest("hex"),
+      },
+    ],
+  };
+  await app.evaluate(({ shell }, data) => {
+    globalThis.demoReads = 0;
+    globalThis.fetch = async () => {
+      globalThis.demoReads++;
+      return Response.json(data);
+    };
+    shell.openExternal = async (url) => {
+      globalThis.testLink = url;
+    };
+  }, data);
+  const d = p.locator("dialog[open]").last();
+  await p.getByTitle("关于 Orbit").click();
+  await d.getByText("版本更新与校验").click();
+  await d.getByText(/数据库 v3/).waitFor();
+  assert.equal(await app.evaluate(() => globalThis.demoReads), 0);
+  await d.getByText("检查正式版").click();
+  await d.getByText("可更新至 v1.12.0").waitFor();
+  await d.getByText("测试版说明 <a>纯文本</a>").waitFor();
+  await d.getByText("浏览器下载").click();
+  await d.getByText("检查正式版").waitFor();
+  assert.equal(await app.evaluate(() => globalThis.testLink), url);
+  await selectFile(app, path);
+  writeFileSync(path, "坏包");
+  await d.getByText("校验已下载的文件").click();
+  await d.getByText(/文件不匹配/).waitFor();
+  writeFileSync(path, payload);
+  await d.getByText("校验已下载的文件").click();
+  await d.getByText(/文件大小和 SHA-256 一致/).waitFor({ timeout: 35000 });
+  await d.getByText(/请勿安装/).waitFor();
+}
 const cases = {
+  "10-update": [fixtures.seedDelivery, checkUpdate],
   "10-diagnostic": [seedDiagnostic, checkDiagnostic],
   "10-clean": [seedClean, checkCleanup],
   "10-transfer": [seedTransfer, checkTransfer],

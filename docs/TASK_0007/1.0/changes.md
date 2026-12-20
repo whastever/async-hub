@@ -41,3 +41,9 @@
 ## 09 · 故障分类与诊断导出
 
 在任务概览的服务健康区显示本机诊断。快速检查 SQLite、版本、调度、服务配置数、未绑定项、通知、凭据保护、未确认和在途工作。错误分组按当前监控任务已记录的错误识别。可到服务管理复测，不发起后台探测。主进程只保存预览票据所对应的固定文本，业务名称与实际处理入口留在本机。
+
+## 10 · 主动检查更新与安装包校验
+
+从「关于 Orbit」读取本机升级风险。用户点击才检查当前 origin 对应的 GitHub 正式发布，拒绝预发布、跨仓库、标签或文件来源不一致。只允许用户通过浏览器手动获取更高的匹配版本。文件大小、SHA-256 和平台签名分别判定，失败不执行文件。当前无固定发布者证书，系统检查不能代替用户核对发布者。无无人值守安装。
+
+发布字段依据 [GitHub Releases](https://docs.github.com/en/rest/releases/releases)。macOS 核对 [Apple 签名检查](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)及 [DMG 评估方式](https://developer.apple.com/forums/thread/125145)。Windows 路径参考 [Get-AuthenticodeSignature](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature)。

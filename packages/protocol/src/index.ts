@@ -1,3 +1,5 @@
+import { updateRequests, type UpdateReplies } from "./updates";
+export * from "./updates";
 import { diagnosticRequests, type DiagnosticReplies } from "./diagnostic";
 export * from "./diagnostic";
 import { maintenanceRequests, type MaintenanceReplies } from "./maintenance";
@@ -540,6 +542,7 @@ export const request = z.discriminatedUnion("op", [
   ...migrationRequests,
   ...maintenanceRequests,
   ...diagnosticRequests,
+  ...updateRequests,
   ...automationRequests,
   ...flowRequests,
   ...templatesRequests,
@@ -624,6 +627,7 @@ export const request = z.discriminatedUnion("op", [
 ]);
 export type Request = z.infer<typeof request>;
 export type Replies = AssetReplies &
+  UpdateReplies &
   DiagnosticReplies &
   MaintenanceReplies &
   MigrationReplies &

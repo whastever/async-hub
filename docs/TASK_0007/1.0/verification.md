@@ -39,3 +39,7 @@
 ## 09 · 故障分类与诊断导出
 
 `node --import tsx --test --test-name-pattern='1.0 诊断' tests/diagnostic.test.ts`、`tsc --noEmit` 和隔离副本 `node --import tsx scripts/next-smoke.mjs 10-diagnostic` 通过。核对网络、证书、权限、认证、格式分类与注入字段拒绝，过期票据不可用。取消一次后导出临时文件并逐字比对，测试用内部地址、任务名、错误内容、令牌和附件均未进入报告。
+
+## 10 · 主动检查更新与安装包校验
+
+`node --import tsx --test --test-name-pattern='1.0 更新|1.0 安装包' tests/updates.test.ts` 两项、`tsc --noEmit` 和临时副本 `node --import tsx scripts/next-smoke.mjs 10-update` 通过。检查数字版本比较、正式版筛选、来源及票据、缺摘要、无公开版、错误文件、替换与符号链接。桌面使用内存发布信息，拦截外部打开，确认打开界面零请求，摘要一致但签名失败时明确阻止安装。未访问真实发布资产、未上传、未安装。
