@@ -461,6 +461,11 @@ export const flowRequests = [
     revision: version.optional(),
   }),
   z.strictObject({ op: z.literal("flowIndex"), page: flowPage.optional() }),
+  z.strictObject({
+    op: z.literal("flowSkillTrial"),
+    task: z.enum(nodeTypes),
+    sample: z.enum(["符合", "缺证", "阻塞"]),
+  }),
   z.strictObject({ op: z.literal("flowSkills") }),
   z.strictObject({ op: z.literal("flowSkillSave"), data: skillSpec }),
   z.strictObject({
@@ -539,6 +544,12 @@ export type FlowReplies = {
   flowSearch: { hits: FlowHit[]; limited: boolean };
   flowAgentRead: AgentConfig;
   flowTrial: string;
+  flowSkillTrial: {
+    example: string;
+    expected: Grade;
+    required: string;
+    result: Outcome;
+  };
   flowSkills: FlowSkill[];
   flowSkillSave: FlowSkill;
   flowFeedback: SkillUsage[];

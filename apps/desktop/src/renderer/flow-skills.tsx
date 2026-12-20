@@ -14,6 +14,7 @@ import {
 import {
   agentSkillIssues,
   latestSkills,
+  skillPaths,
   skillSpec,
   skillKey,
   skillTools,
@@ -32,6 +33,7 @@ import {
 } from "../../../../packages/protocol/src";
 import { NativeSelect, Sheet } from "./components";
 import { reason } from "./auth";
+import { SkillCompare } from "./skill-compare";
 import "./flow-skills.css";
 const { call } = window.hub;
 
@@ -267,6 +269,7 @@ function SkillEditor({
   close: () => void;
 }) {
   const [x, set] = useState(initial),
+    [compare, show] = useState(false),
     [error, fail] = useState(""),
     [busy, lock] = useState(false);
   /** 局部修改草稿时清除上一次的提交错误。 */
@@ -375,6 +378,14 @@ function SkillEditor({
           exclude={x.id}
           change={(needs) => patch({ needs })}
         />
+        <button
+          className="btn"
+          aria-expanded={compare}
+          onClick={() => show(!compare)}
+        >
+          {compare ? "收起对照" : initial.version ? "对照旧版" : "用样例核对"}
+        </button>
+        {compare && <SkillCompare book={book} draft={x} />}
         {initial.version > 0 && (
           <p>
             创建 v{horizon}{" "}
@@ -578,6 +589,10 @@ export function SkillPage({
                 </span>
               ))}
             </div>
+            <h3>依赖路径</h3>
+            {skillPaths(book, [s]).map((path, i) => (
+              <p key={i}>{path}</p>
+            ))}
             {resolveSkills(book, [refOf(s)]).errors.map((x) => (
               <p key={x} className="skill-warning">
                 <CircleAlert size={14} /> {x}

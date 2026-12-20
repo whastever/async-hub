@@ -281,6 +281,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowAgentRead":
     case "noticeTrail":
     case "assetList":
+    case "flowSkillTrial":
     case "dwsAccounts":
       return;
     default:

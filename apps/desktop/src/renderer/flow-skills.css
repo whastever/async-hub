@@ -375,3 +375,35 @@
     flex: 1;
   }
 }
+
+.skill-compare,
+.skill-compare-grid {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.skill-compare-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+}
+.skill-compare-grid section {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+.skill-compare-grid pre {
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+  font: 13px/1.7 var(--font);
+  padding: 10px;
+  background: var(--fill);
+  border-radius: 8px;
+  user-select: text;
+}
+.skill-compare p {
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
