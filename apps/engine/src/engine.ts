@@ -1005,6 +1005,13 @@ export class Engine {
       case "serviceStart":
       case "serviceStop":
         return this.rules.handle(m);
+      case "recipeIndex":
+      case "recipeSave":
+      case "recipeExtract":
+      case "recipePlan":
+      case "flowReplay":
+      case "flowCopy":
+        return this.flows.templates.handle(m);
       case "flowSkills":
       case "flowFeedback":
       case "flowSkillSave":

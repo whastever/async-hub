@@ -1,3 +1,4 @@
+import { templatesRequests, type TemplatesReplies } from "./templates";
 export * from "./templates";
 export * from "./planning";
 import { flowRequests, type FlowReplies } from "./flow";
@@ -502,6 +503,7 @@ export const request = z.discriminatedUnion("op", [
   ...briefRequests,
   ...automationRequests,
   ...flowRequests,
+  ...templatesRequests,
   ...deskRequests,
   ...buildRequests,
   ...chatRequests,
@@ -582,7 +584,8 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = FlowReplies &
+export type Replies = TemplatesReplies &
+  FlowReplies &
   AutomationReplies &
   BriefReplies &
   WorkspaceReplies &

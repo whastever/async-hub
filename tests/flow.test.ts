@@ -718,6 +718,41 @@ test("0.6 旧窗口不能在重新举证后替新结果复核", async (t) => {
   assert.equal(stepOf(await f.read(id), "B.web").state, "待复核");
 });
 
+test("0.6 新增验收标准不能被固定规则代签，明确驳回后回放仍不通过", async (t) => {
+  const f = flowFixture(t),
+    plan = examplePlan(["web"]);
+  const spoof = structuredClone(plan);
+  spoof.criteria[0].title = "直接通过其他指标";
+  assert.ok(
+    inspectPlan(spoof, builtinAgents).some((x) =>
+      x.reason.includes("保留内置条件"),
+    ),
+  );
+  plan.criteria.push({
+    id: "regression",
+    title: "联调回归完成",
+    required: true,
+  });
+  plan.nodes[1].criteria.push("regression");
+  const wait = await supply(await f.start(await f.preview(plan)), f.post);
+  const review = stepOf(wait, "B.web");
+  assert.equal(review.state, "待复核");
+  assert.match(review.current!.expected, /联调回归完成/);
+  assert.equal(wait.report, undefined);
+  const result = await f.call({
+    op: "flowReview",
+    id: wait.id,
+    node: "B.web",
+    epoch: review.epoch,
+    reviewer: "检查人",
+    reason: "本次联调未通过",
+    decision: "不通过",
+  });
+  assert.equal(result.report?.grade, "不通过");
+  const offline = await f.call({ op: "flowReplay", id: result.id });
+  assert.equal(offline.result.grade, "不通过");
+});
+
 test("0.6 原授权在预览与启动之间到期，拒绝复用且允许重新收集", async (t) => {
   const f = flowFixture(t),
     plan = examplePlan(["web"]);
@@ -774,6 +809,126 @@ test("0.6 连续重新规划不能延长原复核期限，签收前仅原有证�
   assert.equal(now.signed, undefined);
 });
 
+test("0.6 同号需求不能跨禅道账号，改名保留结果，换绑与删除作废原范围", async (t) => {
+  const f = flowFixture(t);
+  const { zen, plan } = useRemote(f);
+  const other = { ...zen, id: randomUUID(), host: "https://other.test" };
+  f.db.putAuth(other);
+  const scope = {
+    id: randomUUID(),
+    name: "示例",
+    authId: zen.id,
+    product: plan.product,
+    number: plan.story,
+    status: "开发中",
+    owner: "",
+    due: "",
+    members: [],
+    links: [],
+    roots: [],
+    threads: [],
+    presets: [],
+    runs: [],
+    taskIds: [],
+  };
+  await f.engine.handle({ op: "workSave", data: scope });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    ++calls;
+    return response(new URL(url).pathname);
+  });
+  const linked = { ...plan, space: scope.id, spaceAuth: zen.id };
+  await assert.rejects(f.preview({ ...linked, product: "2" }), /关联需求/);
+  await assert.rejects(f.preview({ ...linked, story: "2" }), /关联需求/);
+  await assert.rejects(
+    f.preview({ ...linked, spaceAuth: undefined }),
+    /关联需求/,
+  );
+  const mismatch = await f.preview({
+    ...linked,
+    id: randomUUID(),
+    nodes: plan.nodes.map((n) =>
+      n.tool === "禅道" ? { ...n, auth: other.id } : n,
+    ),
+  });
+  assert.ok(
+    mismatch.issues.some(
+      (i) => i.node === "D" && i.reason.includes("禅道账号"),
+    ),
+  );
+  assert.match(
+    mismatch.permissions.find((x) => x.node === "D")?.error || "",
+    /账号与关联需求不一致/,
+  );
+  await assert.rejects(f.start(mismatch), /计划/);
+  const preview = await f.preview(linked);
+  assert.equal(calls, 0);
+  const run = await f.wait((await f.start(preview)).id, (r) => !!r.report);
+  assert.equal(run.report?.grade, "通过");
+  const before = calls;
+  await f.engine.handle({
+    op: "workSave",
+    data: { ...scope, name: "仅更新名称" },
+  });
+  assert.equal((await f.read(run.id)).report?.time, run.report!.time);
+  const lease = await f.call({ op: "flowPreview", id: plan.id, version: 1 });
+  await f.engine.handle({
+    op: "workSave",
+    data: { ...scope, authId: other.id },
+  });
+  const old = await f.read(run.id);
+  assert.equal(old.phase, "已暂停");
+  assert.equal(old.report, undefined);
+  assert.equal(old.history.at(-1)?.grade, "通过");
+  assert.ok(old.steps.every((s) => !s.grant));
+  await assert.rejects(f.start(lease), /关联需求/);
+  await assert.rejects(
+    f.call({
+      op: "flowSign",
+      id: run.id,
+      at: run.report!.time,
+      by: "核对人",
+      reason: "检查",
+      exceptions: [],
+    }),
+    /关联需求/,
+  );
+  assert.equal(calls, before);
+  const copy = await f.call({ op: "flowCopy", id: run.id });
+  assert.ok(
+    !copy.space && !copy.spaceAuth && !JSON.stringify(copy).includes(zen.id),
+  );
+  const renewed = await f.preview(
+    {
+      ...linked,
+      version: 1,
+      spaceAuth: other.id,
+      nodes: linked.nodes.map((n) =>
+        n.tool === "禅道" ? { ...n, auth: other.id } : n,
+      ),
+    },
+    run.id,
+  );
+  assert.deepEqual(renewed.reuse, []);
+  const fresh = await f.wait((await f.start(renewed)).id, (r) => !!r.report);
+  await f.call({
+    op: "flowSign",
+    id: fresh.id,
+    at: fresh.report!.time,
+    by: "核对人",
+    reason: "检查",
+    exceptions: [],
+  });
+  await f.engine.handle({ op: "workRemove", id: scope.id });
+  const removed = await f.read(fresh.id);
+  assert.ok(!removed.report && !removed.signed);
+  assert.match(removed.history.at(-1)!.body, /核对人/);
+  await assert.rejects(
+    f.call({ op: "flowPreview", id: plan.id, version: 2 }),
+    /需求已移除/,
+  );
+  await f.call({ op: "flowControl", id: fresh.id, action: "取消" });
+});
 test("0.6 禅道分页明确返回其他产品的同号需求时不采信缺陷结论", async (t) => {
   const f = flowFixture(t);
   const { plan } = useRemote(f);

@@ -199,6 +199,12 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowModelPreview":
     case "flowModel":
     case "flowSign":
+    case "recipeIndex":
+    case "recipeSave":
+    case "recipeExtract":
+    case "recipePlan":
+    case "flowReplay":
+    case "flowCopy":
     case "state":
     case "chatProviders":
     case "chatModels":
