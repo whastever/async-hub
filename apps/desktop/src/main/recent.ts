@@ -284,6 +284,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowSkillTrial":
     case "flowSkillImpact":
     case "flowSkillUpgrade":
+    case "flowSignView":
+    case "flowRecheck":
     case "dwsAccounts":
       return;
     default:

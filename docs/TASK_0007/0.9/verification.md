@@ -35,3 +35,7 @@
 ## 08 · B3 从差异定位证据与影响
 
 `node --import tsx --test --test-name-pattern='0.9 B3 追溯|单端子流程使用|0.6 完整快照' tests/composition.test.ts tests/flow.test.ts` 3 项通过。`tsc --noEmit` 通过。隔离桌面 `09-trace` 用两端单项通过、汇合失败的退款示例，从差异回 H5 并定位画布，再从报告追到 Web，确认没有新运行。
+
+## 09 · B4 独立保存签收前复查
+
+`node --import tsx --test --test-name-pattern='0.9 B4|三仓全部满足|单项全部通过但|完整快照的新提交|0.9 B3 缺少|连续重新规划' tests/flow.test.ts` 7 项通过。`tsc --noEmit` 通过。请求替身覆盖选择范围、仅 GET、权限变化、审批撤回、零变一、构建不同、缺页、拒读、网络失败、重启及在途撤权。重启以同一临时库重建编排实例验证。未连接企业服务。

@@ -319,7 +319,35 @@ export type Conclusion = Outcome & {
   version: number;
   partial: boolean;
 };
+/** 同一次采集的签收前复查独立保存，不会把原报告改写成新结论。 */
+export type SignCheck = {
+  batch: string;
+  node: string;
+  epoch: string;
+  report: number;
+  version: number;
+  time: number;
+  identity: string;
+  scope: string;
+  status: "一致" | "已变化" | "未知";
+  details: string[];
+};
+export type SignView = {
+  fingerprint: string;
+  drift: string[];
+  rows: {
+    node: string;
+    title: string;
+    identity: string;
+    scope: string;
+    fields: string[];
+    time?: number;
+    error?: string;
+    latest?: SignCheck;
+  }[];
+};
 export type FlowRun = {
+  checks?: SignCheck[];
   id: string;
   plan: SavedPlan;
   phase: "运行中" | "已暂停" | "待确认" | "已结束" | "已取消" | "已超期";
@@ -569,6 +597,18 @@ export const flowRequests = [
     text: z.string().min(1).max(100000),
   }),
   z.strictObject({
+    op: z.literal("flowSignView"),
+    ...run,
+    at: version,
+  }),
+  z.strictObject({
+    op: z.literal("flowRecheck"),
+    ...run,
+    at: version,
+    nodes: z.array(key).min(1).max(160),
+    fingerprint: z.string().length(64),
+  }),
+  z.strictObject({
     op: z.literal("flowSign"),
     ...run,
     by: title,
@@ -609,5 +649,7 @@ export type FlowReplies = {
     text: string;
   };
   flowModel: FlowRun;
+  flowSignView: SignView;
+  flowRecheck: SignView;
   flowSign: FlowRun;
 };
