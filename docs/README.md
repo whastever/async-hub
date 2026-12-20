@@ -6,6 +6,7 @@
 
 | 任务 | 查阅内容 |
 | --- | --- |
+| [TASK_0007 Orbit 0.7.1 至 1.0 实施](TASK_0007.md) | 各版需求、实施变更、验证结果和交付记录 |
 | [TASK_0006 Orbit 0.7.0 迭代后评审](TASK_0006.md) | [产品复评](TASK_0006/product.md)、[桌面实测](TASK_0006/walkthrough.md)、[工程评价](TASK_0006/engineering.md)、[下一轮版本建议](TASK_0006/roadmap.md) |
 | [TASK_0005 产品评审与版本实施](TASK_0005.md) | 0.2–0.7 逐版交付、智能体与画布、0.1.8 评审和 1.0 规划 |
 | [TASK_0004 Orbit 品牌更名](TASK_0004.md) | Async Hub 更名、应用标识、数据目录与升级兼容 |
