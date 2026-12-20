@@ -5,6 +5,7 @@ import { flowRequests, type FlowReplies } from "./flow";
 export * from "./flow";
 export * from "./skill-types";
 export * from "./skills";
+export * from "./canvas";
 import { automationRequests, type AutomationReplies } from "./automation";
 export * from "./automation";
 import { briefRequests, type BriefReplies } from "./brief";
