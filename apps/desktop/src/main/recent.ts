@@ -124,7 +124,11 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "read":
       return row("change", cmd.value ? "动态标为已读" : "动态标为未读", cmd.id);
     case "readDws":
-      return row("messages", cmd.id ? "消息标为已读" : "消息全部已读", cmd.id);
+      return row(
+        "messages",
+        cmd.id ? "消息标为已读" : cmd.ids ? "所选消息已读" : "消息全部已读",
+        cmd.id,
+      );
     case "all":
     case "run":
       // 已创建的检查由执行记录提供进度和结果，只有提交失败才需要额外提示。

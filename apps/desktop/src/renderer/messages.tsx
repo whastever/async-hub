@@ -14,7 +14,7 @@ export function Messages({
   state: Snapshot;
   focus?: string;
   manage: () => void;
-  read: (id?: string) => void;
+  read: (id?: string, ids?: string[]) => void;
 }) {
   const [kind, filter] = useState(0);
   const { dwsAuths, dwsStatus, dwsMessages } = state;
@@ -33,12 +33,32 @@ export function Messages({
         <Seg list={["全部", "私聊", "@我"]} v={kind} set={filter} />
         <button
           className="link"
-          disabled={!dwsMessages.some((m) => !m.read)}
-          onClick={() => read()}
+          disabled={!rows.some((m) => !m.read)}
+          onClick={() =>
+            read(
+              undefined,
+              rows.filter((m) => !m.read).map((m) => m.id),
+            )
+          }
         >
           <CheckCheck size={15} />
-          全部已读
+          {kind ? "当前分类已读" : "全部已读"}（
+          {rows.filter((m) => !m.read).length}）
         </button>
+        {!!kind && (
+          <button
+            className="link muted"
+            disabled={!dwsMessages.some((m) => !m.read)}
+            onClick={() =>
+              read(
+                undefined,
+                dwsMessages.filter((m) => !m.read).map((m) => m.id),
+              )
+            }
+          >
+            全部分类已读（{dwsMessages.filter((m) => !m.read).length}）
+          </button>
+        )}
       </div>
       <div className="between inbox-summary">
         <span title="启动和重连时恢复未读，约每 30 秒补查。整段会话已读后同步到 Orbit，在这里点已读不会修改钉钉。">

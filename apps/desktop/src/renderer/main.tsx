@@ -922,7 +922,9 @@ function App() {
                           ? openServices()
                           : show("auth", undefined, { s: 2 })
                       }
-                      read={(id) => act(() => call({ op: "readDws", id }))}
+                      read={(id, ids) =>
+                        act(() => call({ op: "readDws", id, ids }))
+                      }
                     />
                   ) : workbenchView === 0 ? (
                     <section aria-label="待处理事项">

@@ -655,3 +655,20 @@ test("DWS 未读跨重启摘要在 v3 升级前备份且移除账号会清除", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("0.2 钉钉按可见分类批量已读，不影响新消息与隐藏的私聊", async () => {
+  const { db, engine, streams, state } = context();
+  const a = auth();
+  db.putDwsAuth(a);
+  engine.start();
+  const send = streams[0][4];
+  send(sample(directEvent, "a"), "me");
+  send(sample(mentionEvent, "b"), "me");
+  const ids = (await state()).dwsMessages
+    .filter((m) => m.kind === "mention")
+    .map((m) => m.id);
+  send(sample(mentionEvent, "c"), "me");
+  await engine.handle({ op: "readDws", ids });
+  assert.equal((await state()).dwsMessages.filter((m) => !m.read).length, 2);
+  engine.close();
+});
