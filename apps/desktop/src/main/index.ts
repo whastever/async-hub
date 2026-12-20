@@ -36,6 +36,12 @@ import {
 } from "../../../../packages/protocol/src";
 
 const mac = process.platform === "darwin";
+// 保留原包名、配置目录及系统 ID。品牌名只用于展示，避免改名后另建数据库或钥匙串条目。
+const productName = "Orbit";
+const iconDir = app.isPackaged
+  ? __dirname
+  : join(app.getAppPath(), "resources");
+const appIcon = join(iconDir, "icon.png");
 // 发布包仅信任内置页面。开发模式限定到当前启动的 Vite 服务。
 const local = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
 const ui = (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) || local;
@@ -92,7 +98,8 @@ function menu(snapshot?: Snapshot) {
     (snapshot?.items.filter((i) => !i.read).length ?? 0) +
     (snapshot?.dwsMessages.filter((i) => !i.read).length ?? 0);
   tray.setToolTip(
-    "Async Hub · " +
+    productName +
+      " · " +
       (online ? (paused ? "已暂停" : n + " 条未读") : "引擎离线"),
   );
   tray.setContextMenu(
@@ -115,7 +122,7 @@ function menu(snapshot?: Snapshot) {
           ),
       },
       { type: "separator" },
-      { label: "退出 Async Hub", click: () => app.quit() },
+      { label: "退出 " + productName, click: () => app.quit() },
     ]),
   );
 }
@@ -184,7 +191,8 @@ function openWindow(run?: string) {
     return;
   }
   const w = new BrowserWindow({
-    title: "Async Hub",
+    title: productName,
+    icon: appIcon,
     ...windowSize(),
     minWidth,
     minHeight,
@@ -220,10 +228,9 @@ function openWindow(run?: string) {
         type: "info",
         buttons: ["关闭到托盘", "取消"],
         cancelId: 1,
-        title: "Async Hub",
+        title: productName,
         message: "关闭窗口后，任务仍会运行",
-        detail:
-          "从系统托盘重新打开工作台。选择“退出 Async Hub”可停止后台调度。",
+        detail: `从系统托盘重新打开工作台。选择“退出 ${productName}”可停止后台调度。`,
       });
       if (choice !== 0) return e.preventDefault();
       hinted = true;
@@ -318,10 +325,10 @@ async function notify(id: string, text: string) {
   try {
     const n = new Notification({
       title: dws
-        ? "Async Hub · 钉钉"
+        ? productName + " · 钉钉"
         : build
-          ? "Async Hub · Jenkins"
-          : "Async Hub",
+          ? productName + " · Jenkins"
+          : productName,
       body: text,
     });
     notices.set(id, n);
@@ -347,7 +354,7 @@ async function notify(id: string, text: string) {
 function spawn() {
   if (quitting) return;
   const child = utilityProcess.fork(join(__dirname, "engine.cjs"), [], {
-    serviceName: "Async Hub Engine",
+    serviceName: productName + " Engine",
   });
   worker = child;
   child.on("message", (m) => {
@@ -408,7 +415,7 @@ function spawn() {
     }
     if (code === newerDatabaseExit) {
       dialog.showErrorBox(
-        "请更新 Async Hub",
+        "请更新 " + productName,
         "本机配置由较新版本保存，当前版本无法读取。请使用保存配置时的版本或更新版本打开，无需重新配置。",
       );
       app.quit();
@@ -419,7 +426,7 @@ function spawn() {
     if (++crashes <= 3) setTimeout(spawn, crashes * 1000);
     else
       dialog.showErrorBox(
-        "Async Hub",
+        productName,
         "任务引擎反复退出，请检查应用数据目录后重新启动。",
       );
   });
@@ -540,18 +547,21 @@ async function dispatch(cmd: Request) {
 }
 /** 托盘在无窗口时依旧存在，显式退出时等待引擎持久化。 */
 function launch() {
+  // Electron 启动时用原包名初始化 macOS 凭据服务，等 ready 后再设置菜单与关于面板的名称。
+  app.setName(productName);
+  app.setAboutPanelOptions({
+    applicationName: productName + " by Async",
+    applicationVersion: app.getVersion(),
+    iconPath: appIcon,
+  });
+  if (mac && !app.isPackaged) app.dock?.setIcon(appIcon);
   app.setAppUserModelId("com.asynchub.desktop");
   session.defaultSession.setPermissionRequestHandler((_w, _p, reply) =>
     reply(false),
   );
   session.defaultSession.setPermissionCheckHandler(() => false);
   const icon = nativeImage
-    .createFromPath(
-      join(
-        app.isPackaged ? __dirname : join(app.getAppPath(), "resources"),
-        mac ? "trayTemplate.png" : "icon.png",
-      ),
-    )
+    .createFromPath(mac ? join(iconDir, "trayTemplate.png") : appIcon)
     .resize({ width: 18, height: 18 });
   if (mac) icon.setTemplateImage(true);
   tray = new Tray(icon);
@@ -571,7 +581,7 @@ function launch() {
             click: () => openWindow(),
           },
           {
-            label: "退出 Async Hub",
+            label: "退出 " + productName,
             accelerator: "CmdOrCtrl+Q",
             click: () => app.quit(),
           },
