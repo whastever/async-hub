@@ -240,9 +240,14 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
       data-mac={navigator.platform.includes("Mac") || undefined}
     >
       <div className="window">
-        <button className="brand" aria-label="Async Hub" onClick={() => go(0)}>
+        <button
+          className="brand"
+          aria-label="Orbit"
+          title="Orbit · 返回工作台"
+          onClick={() => go(0)}
+        >
           <Logo />
-          {!thin && <strong>Async Hub</strong>}
+          {!thin && <strong>Orbit</strong>}
         </button>
       </div>
       <div className="nav-scroll" onScroll={() => setPopup(undefined)}>

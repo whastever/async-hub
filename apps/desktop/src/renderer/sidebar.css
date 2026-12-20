@@ -1,7 +1,7 @@
 /* 侧栏和相邻标题共用尺寸，折叠时只为超出侧栏的部分让位。 */
 .app {
   --compact-rail: 66px;
-  --brand-size: 24px;
+  --brand-size: 28px;
   /* macOS 的原生按钮止于 x=78。折叠时在图标两侧各保留相同的间距。 */
   --mac-controls: 78px;
   --brand-gap: 16px;
@@ -70,16 +70,14 @@
 .sidebar .brand:hover {
   color: var(--accent);
 }
-.brand svg {
+.brand img {
   width: var(--brand-size);
   height: var(--brand-size);
-  /* 折带下方的留白较多，按可见图形与文字居中。 */
-  transform: translateY(1px);
 }
 .brand strong {
-  font-size: 15px;
-  font-weight: 630;
-  letter-spacing: -0.4px;
+  font-size: 18px;
+  font-weight: 680;
+  letter-spacing: -0.55px;
 }
 .nav-scroll {
   flex: 1;

@@ -41,7 +41,7 @@ export function Messages({
         </button>
       </div>
       <div className="between inbox-summary">
-        <span title="启动和重连时恢复未读，约每 30 秒补查。整段会话已读后同步到 Hub，在这里点已读不会修改钉钉。">
+        <span title="启动和重连时恢复未读，约每 30 秒补查。整段会话已读后同步到 Orbit，在这里点已读不会修改钉钉。">
           {listening.length
             ? online +
               " / " +

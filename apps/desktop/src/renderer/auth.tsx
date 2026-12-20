@@ -536,7 +536,7 @@ function DwsEditor({
     >
       <div className="note">
         <Info size={16} className="shrink-0" />
-        引用本机钉钉 CLI 的登录账号。令牌由 DWS 管理，不会复制到 Async Hub。
+        引用本机钉钉 CLI 的登录账号。令牌由 DWS 管理，不会复制到 Orbit。
       </div>
       <fieldset disabled={saving}>
         <Field title="服务类型">
