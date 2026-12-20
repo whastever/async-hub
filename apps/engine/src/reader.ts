@@ -230,6 +230,48 @@ export class Reader {
       progress({ ...this.counts });
     }
   }
+  /** 按需查询单据，只接受由引擎按类型组装的相对路径。 */
+  async detail(path: string, params: Record<string, string> = {}) {
+    if (!path.startsWith("/") || path.includes("..") || path.startsWith("//"))
+      throw new Problem("详情路径无效");
+    return this.read(path, params, false);
+  }
+  /** 仅按用户请求读取有限日志，限制传输、解码和内存占用。 */
+  async consoleText(path: string) {
+    if (this.c.s !== jenkins) throw new Problem("请选择 Jenkins 服务");
+    const r = await this.transport(this.base + path + "/consoleText", {
+      method: "GET",
+      headers: { ...this.headers(), Accept: "text/plain" },
+      redirect: "manual",
+      signal: AbortSignal.any([
+        AbortSignal.timeout(this.timeout),
+        this.ctx.signal,
+      ]),
+    });
+    if (
+      !r.ok ||
+      !r.body ||
+      !/^text\/plain\b/i.test(r.headers.get("Content-Type") || "")
+    ) {
+      await r.body?.cancel();
+      throw new Problem("无法读取纯文本日志，请核对登录和权限");
+    }
+    const stream = r.body.getReader(),
+      decoder = new TextDecoder();
+    let left = 512 * 1024,
+      result = "";
+    try {
+      while (left > 0) {
+        const { done, value } = await stream.read();
+        if (done) break;
+        result += decoder.decode(value.slice(0, left), { stream: true });
+        left -= value.length;
+      }
+      return { text: result + decoder.decode(), truncated: left <= 0 };
+    } finally {
+      await stream.cancel().catch(() => {});
+    }
+  }
   /** 只读元数据使用引擎构造的 API 路径，沿用超时和重定向限制。 */
   async jenkinsGet(path: string, tree: string) {
     if (this.c.s !== jenkins) throw new Problem("请选择 Jenkins 服务");

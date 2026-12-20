@@ -291,6 +291,8 @@ export async function readBuild(
   reader: Reader,
   run: BuildRun,
   includeInputs = false,
+  // 远端历史指定编号没有本机队列记录，现有提交回填仍严格核对队列。
+  remoteHistory = false,
 ) {
   if (!run.number) throw new Problem("暂无构建编号");
   const b = decode(
@@ -305,7 +307,7 @@ export async function readBuild(
   );
   if (
     b.number !== run.number ||
-    (b.queueId !== undefined && b.queueId !== run.queue)
+    (!remoteHistory && b.queueId !== undefined && b.queueId !== run.queue)
   )
     throw new Problem("构建编号不匹配");
   const entries = new Map<string, string>();
