@@ -1,6 +1,6 @@
 import { RunVersions } from "./flow-replay";
 import { ParityView } from "./flow-parity";
-import type { Recipe, RunSummary } from "../../../../packages/protocol/src";
+import type { Recipe } from "../../../../packages/protocol/src";
 import { useEffect, useState } from "react";
 import {
   label,
@@ -27,7 +27,6 @@ type Action =
   Extract<FlowRequest, { op: "flowStep" }>["action"] | "签收" | "复核" | "举证";
 type Props = {
   recipes: Recipe[];
-  runs: RunSummary[];
   dev: DevProps;
   run: FlowRun;
   initialFocus?: string;
@@ -121,14 +120,7 @@ function Reports({ run }: { run: FlowRun }) {
   );
 }
 /** 刷新时保留选中的节点和处理弹窗，异步回写前的证据使用打开时的快照。 */
-export function RunView({
-  dev,
-  run,
-  updated,
-  recipes,
-  runs,
-  initialFocus,
-}: Props) {
+export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
   const { plan, id, phase } = run;
   const [focus, select] = useState(
     () =>
@@ -623,7 +615,6 @@ export function RunView({
       <Reports run={run} />
       <RunVersions
         run={run}
-        runs={runs}
         recipes={recipes}
         copy={() => dev.go(12, undefined, "copy:" + run.id)}
       />

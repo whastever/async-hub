@@ -1,4 +1,5 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { SummaryIndex, summaryIndexes } from "./flow-index";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { sql, type SQL } from "drizzle-orm";
@@ -9,8 +10,6 @@ import {
   eventStamp,
   type HistoryQuery,
   type DeskSummary,
-  actionableRuns,
-  type RunSummary,
   type Follow,
   type Policy,
   Problem,
@@ -58,11 +57,13 @@ const resolved = sql`SELECT json_set(connections.data,
 /** 唯一写入点为引擎进程。绑定参数交给 Drizzle，执行使用 Electron 内置 SQLite，避免原生 ABI 重编译。 */
 export class Store {
   private db: DatabaseSync;
+  readonly summaries: SummaryIndex;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
   constructor(path: string) {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
+    this.summaries = new SummaryIndex(this.db);
     this.db.exec("PRAGMA busy_timeout=5000");
     const version = Number(
       this.db.prepare("PRAGMA user_version").get()?.user_version,
@@ -98,7 +99,14 @@ export class Store {
     const legacyBot =
       existingTables.has("telegram_bot") &&
       this.db.prepare("SELECT 1 FROM telegram_bot WHERE slot=1").get();
+    const existingIndexes = new Set(
+      this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='index'")
+        .all()
+        .map((r) => r.name),
+    );
     if (
+      Object.keys(summaryIndexes).some((name) => !existingIndexes.has(name)) ||
       version < 3 ||
       legacyBot ||
       requiredTables.some((name) => !existingTables.has(name))
@@ -166,6 +174,13 @@ export class Store {
           for (const preset of this.buildPresets())
             this.setBuildFavorite(preset, true);
         }
+        for (const [name, definition] of Object.entries(summaryIndexes))
+          this.db.exec(
+            "CREATE INDEX IF NOT EXISTS " +
+              name +
+              " ON orbit_records" +
+              definition,
+          );
         this.db.exec("PRAGMA user_version=3");
       });
     }
@@ -919,14 +934,7 @@ export class Store {
   }
   /** 工作台只取前四项与独立计数，不携带证据、角色和历史执行正文。 */
   flowHome() {
-    const all = this.records<RunSummary>("flowSummary"),
-      active = actionableRuns(all);
-    return {
-      total: all.length,
-      waiting: active.length,
-      nodes: active.reduce((n, r) => n + r.pending, 0),
-      rows: active.slice(0, 4),
-    };
+    return this.summaries.home();
   }
   /** 只向管理界面提供脱敏连接和展示字段。 */
   snapshot(compact = false): Snapshot {
