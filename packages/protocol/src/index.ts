@@ -6,6 +6,7 @@ export * from "./planning";
 export * from "./proposals";
 export * from "./mr-scope";
 export * from "./flow-status";
+export * from "./trace";
 export * from "./actions";
 import { flowRequests, type FlowReplies } from "./flow";
 export * from "./flow";

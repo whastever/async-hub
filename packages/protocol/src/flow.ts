@@ -385,6 +385,13 @@ export type Preview = {
   issues: FlowIssue[];
   delivery?: import("./workspace").DeliveryItem[];
   permissions: Consent[];
+  /** 候选证据仅在当前授权仍覆盖时可用。说明中不返回任何内部凭据标识。 */
+  reuseDetails?: {
+    node: string;
+    reason: string;
+    logs: boolean;
+    until?: number;
+  }[];
   reuse: string[];
   reuseUntil?: number;
   impact: string[];
@@ -431,7 +438,13 @@ export type FlowIndex = {
   agents: AgentConfig[];
 };
 const approvals = z
-  .array(z.strictObject({ id: key, logs: z.boolean() }))
+  .array(
+    z.strictObject({
+      id: key,
+      logs: z.boolean(),
+      refresh: z.boolean().optional(),
+    }),
+  )
   .max(160);
 const run = { id },
   step = { id, node: key };

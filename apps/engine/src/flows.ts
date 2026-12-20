@@ -23,7 +23,7 @@ import {
   builtinAgents,
   requiredExceptions,
   ancestors,
-  impacted,
+  reuseSelection,
   inspectPlan,
   rerunImpact,
   stepOf,
@@ -32,7 +32,6 @@ import {
   runSummary,
   overdue,
   mrDrift,
-  sourceMR,
   seedTrace,
   seedLimits,
   type TaskSeed,
@@ -56,6 +55,7 @@ import {
   type BuildRun,
 } from "../../../packages/protocol/src";
 import { stamp, permission, collectProof, type Reading } from "./flow-read";
+import { reuseReview } from "./reuse";
 import { findFlows } from "./flow-search";
 import { scopeItems, scopeChanges } from "./delivery";
 import { assess, combine, conclusion, reviewed, describeProof } from "./verify";
@@ -92,65 +92,6 @@ function nodeOf(plan: FlowPlan, id: string) {
   const n = plan.nodes.find((x) => x.id === id);
   if (!n) throw new Problem("任务节点不存在");
   return n;
-}
-/** 节点指纹只纳入当前角色、主体与必需标准，单仓变化不影响其他分支。 */
-function nodeStamp(plan: SavedPlan, n: FlowNode) {
-  const role = plan.agents.find((a) => a.id === n.agent);
-  return stamp([
-    n,
-    role && { ...role, skills: undefined },
-    plan.subjects.find((s) => s.id === n.subject),
-    plan.space,
-    plan.spaceAuth,
-    plan.free,
-    nodeGuides(plan, n),
-    sourceMR(plan, n.subject),
-    plan.product,
-    plan.story,
-    plan.goal,
-    plan.scope,
-    plan.seedTrace?.constraints,
-    plan.inputs,
-    plan.parity?.condition,
-    plan.parity?.fields,
-    plan.alternatives?.filter((g) => g.nodes.includes(n.id)),
-    plan.criteria.filter((x) => n.criteria.includes(x.id)),
-    n.kind === "审核" ? plan.requireDiscussion : undefined,
-    n.kind === "缺陷" ? plan.block : undefined,
-  ]);
-}
-/** 回收前一版有效证据。重定向账号、失效、超时或未完成的结论不能跨版传递。 */
-function reuseNodes(db: Store, plan: SavedPlan, prior: FlowRun, now: number) {
-  if (
-    prior.plan.id !== plan.id ||
-    prior.deadline <= now ||
-    prior.phase === "已取消"
-  )
-    return [];
-  const invalid: string[] = [];
-  for (const node of plan.nodes.filter(
-    (n) => !["范围", "报告", "组合验收"].includes(n.kind),
-  )) {
-    const old = prior.plan.nodes.find((n) => n.id === node.id),
-      step = prior.steps.find((x) => x.id === node.id);
-    if (
-      !old ||
-      step?.state !== "已完成" ||
-      !step.current?.proof ||
-      (step.reuseUntil ?? prior.deadline) <= now ||
-      !step.grant ||
-      step.grant.binding !== permission(db, plan, node).binding ||
-      nodeStamp(prior.plan, old) !== nodeStamp(plan, node)
-    )
-      invalid.push(node.id);
-  }
-  const clear = impacted(plan, invalid);
-  return plan.nodes
-    .filter(
-      (n) =>
-        !clear.includes(n.id) && !["范围", "报告", "组合验收"].includes(n.kind),
-    )
-    .map((x) => x.id);
 }
 /** 编排引擎只写本机记录。凭据由已有连接器即时取得，模型没有直接访问连接器的入口。 */
 export class Flows {
@@ -435,12 +376,14 @@ export class Flows {
     );
     const nodes = plan.nodes.filter((n) => !branch || branch.includes(n.id));
     const access = nodes.map((n) => permission(this.db, plan, n));
-    const reuse =
+    const delivery = scopeItems(this.db, plan);
+    const reuseDetails =
       prior && !m.run
-        ? reuseNodes(this.db, plan, prior, this.now()).filter((id) =>
-            nodes.some((n) => n.id === id),
-          )
-        : [];
+        ? reuseReview(plan, nodes, prior, this.now(), access, delivery)
+        : undefined;
+    const reuse =
+      reuseDetails?.filter((x) => x.until !== undefined).map((x) => x.node) ??
+      [];
     // 跨项目复制只用上一版做权限差异提示，绝不复用授权或产物。
     const baseline = m.baseline ? this.read(m.baseline) : prior;
     const permissions = access.map(({ row, binding }) => ({
@@ -461,17 +404,16 @@ export class Flows {
       issues,
       plan,
       permissions,
-      delivery: scopeItems(this.db, plan),
+      delivery,
+      reuseDetails,
       reuse,
-      reuseUntil:
-        prior && reuse.length
-          ? Math.min(
-              prior.deadline,
-              ...reuse.map(
-                (id) => stepOf(prior, id).reuseUntil ?? prior.deadline,
-              ),
-            )
-          : undefined,
+      reuseUntil: reuse.length
+        ? Math.min(
+            ...reuseDetails!
+              .filter((x) => x.until !== undefined)
+              .map((x) => x.until!),
+          )
+        : undefined,
       impact: prior
         ? nodes.filter((n) => !reuse.includes(n.id)).map((n) => n.id)
         : [],
@@ -520,7 +462,8 @@ export class Flows {
         : undefined;
     if (prior && stamp(prior) !== lease.prior)
       throw new Problem("上次运行的证据已变化，请重新核对");
-    if (preview.reuseUntil !== undefined && preview.reuseUntil <= now)
+    const allowed = reuseSelection(preview, grants);
+    if (allowed.until !== undefined && allowed.until <= now)
       throw new Problem("原运行的复核期限已过，请重新预览并采集证据");
     if (request.run && (prior?.archived || prior?.phase === "已超期"))
       throw new Problem("已归档或超期，请重新规划");
@@ -534,6 +477,7 @@ export class Flows {
         !row ||
         row.error ||
         (g.logs && !row.logs) ||
+        (g.refresh && !preview.reuse.includes(g.id)) ||
         lease.bindings.get(g.id) !==
           permission(this.db, plan, nodeOf(plan, g.id)).binding
       )
@@ -566,13 +510,6 @@ export class Flows {
             trial: request.branch,
             delivery: preview.delivery,
           };
-    const refresh = impacted(
-      plan,
-      preview.reuse.filter((id) => {
-        const g = grants.find((x) => x.id === id);
-        return !g || (!!prior && !!stepOf(prior, id).grant?.logs && !g.logs);
-      }),
-    );
     const changed: string[] = [];
     for (const node of plan.nodes) {
       const step = stepOf(run, node.id),
@@ -619,19 +556,16 @@ export class Flows {
           (grant.logs ? " · 可读失败日志" : ""),
         node.id,
       );
-      if (
-        !request.run &&
-        prior &&
-        preview.reuse.includes(node.id) &&
-        !refresh.includes(node.id)
-      ) {
+      if (!request.run && prior && allowed.keep.includes(node.id)) {
         const old = stepOf(prior, node.id);
         if (old.current && (!old.grant?.logs || grant.logs)) {
           step.current = old.current;
           step.attempts = [old.current];
           step.state = "已完成";
           step.reused = prior.id;
-          step.reuseUntil = old.reuseUntil ?? prior.deadline;
+          step.reuseUntil =
+            preview.reuseDetails?.find((x) => x.node === node.id)?.until ??
+            prior.deadline;
           step.received = old.received;
           this.audit(
             run,

@@ -791,7 +791,34 @@ async function checkUpgrade({ menu, p, call }) {
     1,
   );
 }
+/** 在真实确认页显式挑一个节点重新取证，其余材料保留原到期时间。 */
+async function checkReuse({ menu, p, call }) {
+  const plan = flowHelpers.examplePlan(["web", "h5"]);
+  plan.name = "复用与补验";
+  const signed = await signDemo(call, plan);
+  await menu("智能体编排", "运行与验收");
+  await p.locator(".dev-click").filter({ hasText: plan.name }).first().click();
+  await p.getByRole("button", { name: "重新规划", exact: true }).click();
+  await p.getByText("保存并预览授权", { exact: true }).click();
+  const d = p.getByRole("dialog", { name: "核对本次运行" });
+  await d
+    .getByText(/本次复用.*范围、依赖与身份一致/)
+    .first()
+    .waitFor();
+  await d.getByRole("checkbox", { name: /重新取证 h5.*构建/i }).check();
+  await d.getByText(/需重新取证.*本人选择/).waitFor();
+  await d.getByRole("button", { name: "确认授权并运行", exact: true }).click();
+  await d.waitFor({ state: "hidden" });
+  const row = (await call({ op: "flowIndex" })).runs.find(
+    (x) => x.parent === signed.id,
+  );
+  const r = await call({ op: "flowRead", id: row.id });
+  assert.equal(protocol.stepOf(r, "C.h5").state, "待举证");
+  assert.equal(protocol.stepOf(r, "C.web").reused, signed.id);
+  assert.equal(protocol.stepOf(r, "C.web").reuseUntil, signed.deadline);
+}
 const cases = {
+  "09-reuse": [() => {}, checkReuse],
   "09-upgrade": [() => {}, checkUpgrade],
   "09-compare": [() => {}, checkCompare],
   "09-feedback": [() => {}, checkFeedback],
