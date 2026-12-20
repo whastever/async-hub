@@ -704,6 +704,27 @@ export class Store {
   add(x: Change) {
     this.write(sql`INSERT INTO changes VALUES(${x.id},${JSON.stringify(x)})`);
   }
+  /** 仅在导出时流式读完整历史，不复用界面分页上限，不开放任意表名或 SQL。 */
+  *archiveRows<K extends "runs" | "changes" | "ci_runs" | "flow" | "turns">(
+    source: K,
+  ) {
+    type Row = {
+      runs: Run;
+      changes: Change;
+      ci_runs: BuildRun;
+      flow: import("../../../packages/protocol/src").FlowRun;
+      turns: ChatTurn & { thread: string };
+    };
+    const queries = {
+      runs: "SELECT data FROM runs",
+      changes: "SELECT data FROM changes",
+      ci_runs: "SELECT data FROM ci_runs",
+      flow: "SELECT data FROM orbit_records WHERE kind='flow'",
+      turns: "SELECT json_set(data,'$.thread',thread) data FROM chat_turns",
+    };
+    for (const row of this.db.prepare(queries[source]).iterate())
+      yield JSON.parse(String(row.data)) as Row[K];
+  }
   /** 报表与规则只读指定时间窗口，超出展示容量由调用方标明，不将原始 URL 传给模型。 */
   period(from: number, to: number) {
     const changes = this.rows<Change>(
