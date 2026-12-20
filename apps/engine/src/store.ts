@@ -1,3 +1,4 @@
+import { Retention } from "./retention";
 import { AssetCatalog } from "./assets";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { SummaryIndex, summaryIndexes } from "./flow-index";
@@ -59,6 +60,7 @@ const resolved = sql`SELECT json_set(connections.data,
 export class Store {
   private db: DatabaseSync;
   readonly assets: AssetCatalog;
+  readonly retention: Retention;
   readonly summaries: SummaryIndex;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
@@ -67,6 +69,7 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.summaries = new SummaryIndex(this.db);
     this.assets = new AssetCatalog(this.db, path);
+    this.retention = new Retention(this.db);
     this.db.exec("PRAGMA busy_timeout=5000");
     const version = Number(
       this.db.prepare("PRAGMA user_version").get()?.user_version,

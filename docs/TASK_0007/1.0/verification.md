@@ -23,3 +23,7 @@
 ## 05 · 桌面备份中心与只读资料
 
 `node --import tsx scripts/next-smoke.mjs 10-transfer` 在临时副本通过。隐藏实例验证两份独立数据、输入不一致、取消选目录、周期启停、错误口令、预览取消后任务数仍为零、正式恢复、附件查阅和 Jenkins 重绑。窗口全程不可见且无渲染异常。系统凭据和对话框为替身。`node --import tsx --test --test-name-pattern='0.8 R9|1.0 桌面路径' tests/asset-list.test.ts tests/portable-service.test.ts` 3 项及类型检查通过。
+
+## 06 · 历史清理规则与保留检查
+
+`node --import tsx --test --test-name-pattern='1.0 清理' tests/retention.test.ts` 三项和类型检查通过。首次复制试跑时保留了原证据来源，导致两条均受保护。新增引用保护断言后换成独立证据，核对仅去掉无引用的试跑和索引。补充跟进复合身份保护后复跑清理预览通过。全程只在内存库移除临时记录。

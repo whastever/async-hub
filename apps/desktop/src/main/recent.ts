@@ -297,6 +297,9 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "portableDiscard":
     case "portableHistory":
     case "portableRead":
+    case "cleanupInspect":
+    case "cleanupCancel":
+    case "cleanupApply":
     case "dwsAccounts":
       return;
     default:
