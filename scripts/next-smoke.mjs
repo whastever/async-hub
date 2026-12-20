@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { desktopTest } from "./desktop-test.mjs";
+import storeModule from "../apps/engine/src/store.ts";
+const { Store } = storeModule;
+import protocol from "../packages/protocol/src/index.ts";
+const { eventStamp } = protocol;
+
+delete process.env.HUB_TEST_WINDOW;
+
+/** 数据只进入本轮创建的临时目录，构造同号不同 Job 的历史窗口边界。 */
+function seedReminder(db) {
+  const a = {
+    id: randomUUID(),
+    authId: randomUUID(),
+    job: ["web", "refund"],
+    time: Date.now(),
+    number: 12,
+    user: "demo",
+    status: "失败",
+  };
+  const key = "ci:" + a.id;
+  db.putBuild(a);
+  db.putRecord("follow", key, {
+    key,
+    status: "待跟进",
+    stamp: eventStamp({ ...a, s: 3, who: a.user }),
+    note: "确认退款路径",
+  });
+  const id = randomUUID();
+  db.putRecord("workspace", id, {
+    id,
+    name: "退款",
+    product: "示例",
+    status: "开发中",
+    number: "5635",
+    taskIds: [],
+    owner: "",
+    due: "",
+    members: [],
+    presets: [],
+    runs: [a.id],
+    threads: [],
+    roots: [],
+    links: [],
+  });
+  for (let i = 0; i < 100; i++)
+    db.putBuild({
+      ...a,
+      id: randomUUID(),
+      job: ["other"],
+      status: "成功",
+      number: 12,
+      time: a.time + 1 + i,
+    });
+  return { id, key };
+}
+
+/** 从需求筛选进入跟进和详情，核对本地回读以及无权限时的提示。 */
+async function checkReminder({ p, menu, call }, { id, key }) {
+  await menu("研发工作区", "个人待办");
+  await p.getByLabel("需求筛选").selectOption(id);
+  const row = p.locator(".dev-row").filter({ hasText: "web/refund" });
+  await row.getByText("跟进", { exact: true }).click();
+  const note = p.locator("dialog[open] textarea");
+  assert.equal(await note.inputValue(), "确认退款路径");
+  await note.fill("已定位");
+  await p.getByText("保存跟进", { exact: true }).click();
+  await note.waitFor({ state: "hidden" });
+  assert.equal(
+    (await call({ op: "workIndex" })).todos.find((x) => x.identity === key)
+      .follow.note,
+    "已定位",
+  );
+  await row.getByText("构建详情").click();
+  const detail = p.locator("dialog[open]");
+  await detail.getByText("已超出历史窗口", { exact: false }).waitFor();
+  assert((await detail.innerText()).includes("web / refund #12"));
+  assert(await detail.getByText("按原账号查询参数").isDisabled());
+}
+
+const cases = {
+  "071-history": [seedReminder, checkReminder],
+};
+/** 每个场景单独创建配置、核对工作窗口隐藏、捕获渲染异常，最后关闭本轮实例。 */
+async function run(name) {
+  const [seed, check] = cases[name],
+    test = desktopTest(),
+    errors = [];
+  let app, p;
+  try {
+    const db = new Store(join(test.profile, "hub.sqlite"));
+    let data;
+    try {
+      data = await seed(db);
+    } finally {
+      db.close();
+    }
+    app = await test.launch();
+    await app.evaluate(({ shell, Notification }) => {
+      shell.openExternal = async () => {};
+      Notification.prototype.show = function () {
+        this.emit("show");
+      };
+    });
+    p = await app.firstWindow();
+    p.setDefaultTimeout(4500);
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.locator("h1").waitFor();
+    await p.getByText("正在连接任务引擎…").waitFor({ state: "hidden" });
+    const call = (m) => p.evaluate((m) => window.hub.call(m), m);
+    /** 只操作当前隔离页面的菜单，适配分组当前开合状态。 */
+    async function menu(group, label) {
+      const target = p.getByText(label, { exact: true }).first();
+      if (!(await target.isVisible()))
+        await p.getByText(group, { exact: true }).first().click();
+      await target.click();
+    }
+    await check({ app, p, call, menu, test }, data);
+    assert(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().every(
+          (w) => !w.isVisible() && !w.isFocused(),
+        ),
+      ),
+    );
+    assert.deepEqual(errors, []);
+    console.log("PASS", name, "隐藏窗口 · 无渲染异常");
+  } catch (e) {
+    if (p)
+      console.log(
+        (
+          await p
+            .locator("body")
+            .innerText()
+            .catch(() => "")
+        ).slice(-680),
+        errors,
+      );
+    throw e;
+  } finally {
+    if (app) await app.close().catch(() => app.process().kill());
+    rmSync(test.profile, { recursive: true, force: true });
+  }
+}
+for (const name of process.argv.slice(2)) await run(name);

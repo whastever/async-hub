@@ -458,6 +458,22 @@ export class Store {
         : sql`SELECT data FROM ci_runs WHERE ${active} OR rowid IN (SELECT rowid FROM ci_runs ORDER BY rowid DESC LIMIT 100) ORDER BY rowid DESC`,
     );
   }
+  /** 只补回仍在跟进的窗口外构建，按本机提交 ID 定位，不能靠 Job 名或远端编号猜测。 */
+  followedBuilds(recent: BuildRun[]) {
+    const visible = new Set(recent.map((b) => b.id));
+    const result: BuildRun[] = [];
+    for (const f of this.records<Follow & { key?: string }>("follow")) {
+      if (!f.key?.startsWith("ci:") || f.status === "已跟进") continue;
+      const id = f.key.slice(3);
+      if (visible.has(id)) continue;
+      const b = this.build(id);
+      if (b && (b.status === "失败" || b.status === "不稳定")) {
+        visible.add(id);
+        result.push(b);
+      }
+    }
+    return result;
+  }
   /** 通过提交编号识别重复请求，重启后仍然有效。 */
   build(id: string) {
     return this.rows<BuildRun>(sql`SELECT data FROM ci_runs WHERE id=${id}`)[0];
@@ -901,12 +917,14 @@ export class Store {
   }
   /** 只向管理界面提供脱敏连接和展示字段。 */
   snapshot(compact = false): Snapshot {
-    const checklist = this.checklist();
+    const checklist = this.checklist(),
+      builds = this.builds();
     return {
       checklist,
       ...(compact ? { summary: this.summary() } : {}),
       policy: this.record<Policy>("settings", "policy") ?? defaultPolicy,
-      builds: this.builds(),
+      builds,
+      followedBuilds: this.followedBuilds(builds),
       buildMappings: this.records("ciMapping"),
       buildPresets: this.buildPresets(),
       buildFavorites: this.buildFavorites(),

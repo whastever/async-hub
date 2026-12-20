@@ -944,7 +944,7 @@ export class Engine {
       case "follow": {
         const x =
           this.db.checklist().find((x) => x.identity === m.key) ??
-          extraTodos(this.db).find((x) => x.identity === m.key);
+          extraTodos(this.db, m.key).find((x) => x.identity === m.key);
         if (!x) throw new Problem("事项已移出清单");
         this.db.putRecord("follow", m.key, {
           ...m.data,

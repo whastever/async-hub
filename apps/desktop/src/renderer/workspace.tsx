@@ -306,7 +306,9 @@ export function WorkspacePage({
     x?.members.includes(item.identity),
   );
   const bugs = members.filter((x) => x.s);
-  const runs = state.builds.filter((b) => x && belongs(x, b));
+  const runs = [...state.builds, ...(state.followedBuilds ?? [])].filter(
+    (b) => x && belongs(x, b),
+  );
   const presets = state.buildPresets.filter((p) => x?.presets.includes(p.id));
   const threads = data.threads.filter((t) => x?.threads.includes(t.id));
   const links =
@@ -680,6 +682,7 @@ export function TodosPage(props: DevProps) {
     [edit, set] = useState<LocalTodo>();
   const now = Date.now(),
     space = data.spaces.find((x) => x.id === group);
+  const builds = [...state.builds, ...(state.followedBuilds ?? [])];
   const rows = workView(state.checklist ?? [], 0, now);
   const names = [...new Set([...rows, ...data.todos].map((x) => x.repo))];
   const choices = [
@@ -707,7 +710,7 @@ export function TodosPage(props: DevProps) {
       space &&
       (local
         ? x.s === 3
-          ? !state.builds.some((b) => b.id === x.key && belongs(space, b))
+          ? !builds.some((b) => b.id === x.key && belongs(space, b))
           : x.space !== space.id
         : !space.members.includes(x.identity))
     )
