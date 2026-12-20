@@ -1,3 +1,4 @@
+import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
 import {
@@ -160,7 +161,8 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
 function DataSettings({ importData, openExport, rights }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
   const [assets, showAssets] = useState(false),
-    [transfer, move] = useState(false);
+    [transfer, move] = useState(false),
+    [cleanup, clean] = useState(false);
   return (
     <>
       <SettingRow
@@ -204,6 +206,16 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
         </button>
       </SettingRow>
       {transfer && <TransferCenter close={() => move(false)} />}
+      <SettingRow
+        icon={FileSliders}
+        title="本机历史清理"
+        hint="按保留天数预览数量、体积和需要保留的关联"
+      >
+        <button className="btn" onClick={() => clean(true)}>
+          预览清理
+        </button>
+      </SettingRow>
+      {cleanup && <Cleanup close={() => clean(false)} />}
       <SettingRow
         icon={ShieldCheck}
         title="本机凭据保护"
