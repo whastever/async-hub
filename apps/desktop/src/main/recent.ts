@@ -179,6 +179,26 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "serviceInfo":
     case "serviceStart":
     case "serviceStop":
+    case "flowSkills":
+    case "flowFeedback":
+    case "flowSkillSave":
+    case "flowSkillToggle":
+    case "flowIndex":
+    case "flowTrial":
+    case "flowAgent":
+    case "flowAgentRemove":
+    case "flowPlan":
+    case "flowSave":
+    case "flowPreview":
+    case "flowStart":
+    case "flowRead":
+    case "flowControl":
+    case "flowStep":
+    case "flowProof":
+    case "flowReview":
+    case "flowModelPreview":
+    case "flowModel":
+    case "flowSign":
     case "state":
     case "chatProviders":
     case "chatModels":
