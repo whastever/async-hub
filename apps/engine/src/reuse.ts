@@ -1,4 +1,5 @@
 import {
+  lastCheck,
   ancestors,
   nodeGuides,
   sourceMR,
@@ -75,6 +76,9 @@ export function reuseReview(
     if (!old || !s) return "新节点，没有原证据";
     if (s.state !== "已完成" || !s.current?.proof)
       return "原证据不可用 · " + s.state;
+    const check = lastCheck(prior, n.id);
+    if (check && check.status !== "一致")
+      return "签收前复查" + check.status + "，需要重新取证";
     if (s.current.grade === "待验证" || s.current.adoption === "需补证")
       return "原证据尚需补充";
     if (!s.grant || s.grant.binding === "manual")

@@ -55,6 +55,8 @@ import {
   type BuildRun,
 } from "../../../packages/protocol/src";
 import { stamp, permission, collectProof, type Reading } from "./flow-read";
+import { SignChecks } from "./sign-check";
+import { openChecks } from "../../../packages/protocol/src";
 import { reuseReview } from "./reuse";
 import { findFlows } from "./flow-search";
 import { scopeItems, scopeChanges } from "./delivery";
@@ -95,6 +97,7 @@ function nodeOf(plan: FlowPlan, id: string) {
 }
 /** 编排引擎只写本机记录。凭据由已有连接器即时取得，模型没有直接访问连接器的入口。 */
 export class Flows {
+  private readonly signChecks: SignChecks;
   readonly templates: Templates;
   readonly skills: SkillLibrary;
   private leases = new Map<string, Lease>();
@@ -112,6 +115,33 @@ export class Flows {
     private chat: Chat,
     private now = Date.now,
   ) {
+    this.signChecks = new SignChecks({
+      db,
+      workspace,
+      now,
+      available: () => this.workers.size + this.signChecks.size < 3,
+      drain: () => this.drain(),
+      current: (id, at) => {
+        const r = this.read(id);
+        this.signable(r, at);
+        if (
+          r.steps.some(
+            (x) => x.reuseUntil !== undefined && x.reuseUntil <= this.now(),
+          )
+        )
+          throw new Problem("复用证据已过期");
+        this.checkScope(r.plan);
+        return r;
+      },
+      drift: (r) => [
+        ...this.mrChanges(r.plan),
+        ...scopeChanges(r.delivery, scopeItems(this.db, r.plan)),
+      ],
+      commit: (r, note) => {
+        this.audit(r, "签收前复查", note);
+        this.persist(r);
+      },
+    });
     this.skills = new SkillLibrary(db, () => host.refresh());
     this.templates = new Templates(
       db,
@@ -825,7 +855,7 @@ export class Flows {
         this.finish(run, n, s, outcome, content, "本机规则");
         return true;
       }
-      if (this.workers.size >= 3) return false;
+      if (this.workers.size + this.signChecks.size >= 3) return false;
       this.begin(s);
       const worker: Worker = {
         run: run.id,
@@ -949,9 +979,9 @@ export class Flows {
   }
   /** 某个工作单元释放后继续其他已就绪但未取得执行槽的检查。 */
   private drain() {
-    if (this.stopped || this.workers.size >= 3) return;
+    if (this.stopped || this.workers.size + this.signChecks.size >= 3) return;
     for (const row of this.db.summaries.active()) {
-      if (this.workers.size >= 3) break;
+      if (this.workers.size + this.signChecks.size >= 3) break;
       const run = this.read(row.id);
       if (run.steps.some((x) => x.state === "等待依赖")) this.pump(row.id);
     }
@@ -976,6 +1006,7 @@ export class Flows {
   }
   /** 证据变化只清理受影响节点及下游，原尝试和已签报告仍可回看。 */
   private invalidate(run: FlowRun, ids: string[], why: string, retry: boolean) {
+    this.signChecks.abort(run.id);
     if (run.report) run.history.push(run.report);
     delete run.report;
     if (run.signed)
@@ -1384,22 +1415,32 @@ export class Flows {
     );
     delete s.waitingAt;
   }
-  /** 有明确失败或缺失时只允许具名接受指定例外，原始结论保持原值。 */
-  private sign(run: FlowRun, m: Extract<FlowRequest, { op: "flowSign" }>) {
+  /** 预览、只读复查与签收共用同一版正式报告有效条件。 */
+  private signable(run: FlowRun, at: number) {
     if (
       run.phase !== "待确认" ||
       !run.report ||
-      run.report.time !== m.at ||
+      run.report.time !== at ||
       run.report.partial ||
       run.stale ||
       this.now() >= run.deadline
     )
       throw new Problem("报告已变化、超期或不可签收");
+  }
+  /** 有明确失败或缺失时只允许具名接受指定例外，原始结论保持原值。 */
+  private sign(run: FlowRun, m: Extract<FlowRequest, { op: "flowSign" }>) {
+    this.signable(run, m.at);
+    if (!run.report) throw new Problem("没有有效报告");
+    if (this.signChecks.busy(run.id)) throw new Problem("请等待签收复查完成");
     const mrIssue = this.mrChanges(run.plan)[0];
     if (mrIssue) throw new Problem(mrIssue + "，请刷新 MR 范围并重新验证");
     const drift = scopeChanges(run.delivery, scopeItems(this.db, run.plan));
     if (drift.length)
       throw new Problem(drift[0] + "，请重新规划并核对交付范围");
+    if (this.signChecks.view(run).rows.some((x) => x.error))
+      throw new Problem("原账号、资源或授权已变化，请重新核对");
+    if (openChecks(run).length)
+      throw new Problem("签收前复查有变化或结果未知，请复查或重新取证");
     const failed = requiredExceptions(run).map((n) => n.id);
     if (
       run.report.grade !== "通过" &&
@@ -1569,6 +1610,11 @@ export class Flows {
       if (run.phase === "运行中") this.pump(run.id);
       throw new Problem("复用证据已过期，请重新检查相关节点");
     }
+    if (m.op === "flowSignView") {
+      this.signable(run, m.at);
+      return this.signChecks.view(run);
+    }
+    if (m.op === "flowRecheck") return this.signChecks.collect(m);
     if (m.op === "flowControl") {
       if (m.action === "继续") {
         if (run.phase !== "已暂停" || run.deadline <= this.now())
@@ -1650,6 +1696,7 @@ export class Flows {
   /** 引擎退出时终止在途工作，不在重启时重放远端请求。 */
   close() {
     this.stopped = true;
+    this.signChecks.abort();
     for (const w of this.workers.values()) w.controller.abort();
     this.workers.clear();
     this.leases.clear();

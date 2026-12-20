@@ -1036,3 +1036,180 @@ test("0.9 B3 缺少证据、账号变化、目标范围与期限均给出拒绝�
   const late = await f.preview(editable(third.plan), first.id);
   assert.match(late.reuseDetails!.find((x) => x.node === "D")!.reason, /超期/);
 });
+
+test("0.9 B4 仅复查指定审核与构建，异议与未知隔离原报告并阻止签收和复用", async (t) => {
+  const f = flowFixture(t),
+    { plan, ci } = useRemote(f);
+  let kind = "ok";
+  const paths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, opts: RequestInit) => {
+    assert.equal(opts.method, "GET");
+    assert.equal(opts.redirect, "manual");
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (kind === "withdraw" && path.endsWith("/approvals"))
+      return Response.json({ approved: false, sha: "web-v1" });
+    if (kind === "discussion" && path.endsWith("/discussions"))
+      return Response.json([
+        { id: "a", notes: [{ resolvable: true, resolved: false }] },
+      ]);
+    if (kind === "error" && path.endsWith("/discussions"))
+      return new Response(null, { status: 403 });
+    if (kind === "fail" && path.endsWith("/42/api/json"))
+      throw Error("服务失败私有内容");
+    if (kind === "build" && path.endsWith("/42/api/json"))
+      return Response.json({
+        number: 42,
+        queueId: 5,
+        building: false,
+        result: "FAILURE",
+        actions: [{ lastBuiltRevision: { SHA1: "old" } }],
+      });
+    return response(path);
+  });
+  const run = await f.wait(
+    (await f.start(await f.preview(plan))).id,
+    (r) => !!r.report,
+  );
+  const base = { id: run.id, at: run.report!.time };
+  const sign = {
+    op: "flowSign" as const,
+    ...base,
+    by: "本人",
+    reason: "核对",
+    exceptions: [],
+  };
+  paths.length = 0;
+  const first = await f.call({ op: "flowSignView", ...base });
+  assert.equal(paths.length, 0);
+  assert.deepEqual(
+    first.rows.map((x) => x.node),
+    ["B.web", "C.web"],
+  );
+  const check = (fingerprint: string, ...nodes: string[]) =>
+    f.call({ op: "flowRecheck", ...base, fingerprint, nodes });
+  await assert.rejects(check(first.fingerprint, "D"), /已授权/);
+  await assert.rejects(check(first.fingerprint, "B.web", "B.web"), /已授权/);
+  assert.equal(paths.length, 0);
+  kind = "withdraw";
+  const changed = await check(first.fingerprint, "B.web");
+  assert.equal(changed.rows[0].latest?.status, "已变化");
+  assert.match(changed.rows[0].latest!.details.join(), /已批准 是 → 否/);
+  assert.ok(!paths.some((p) => p.includes("bugs") || p.includes("api/json")));
+  await assert.rejects(check(first.fingerprint, "B.web"), /重新核对/);
+  await assert.rejects(f.call(sign), /复查/);
+  kind = "discussion";
+  const objection = await check(changed.fingerprint, "B.web");
+  assert.match(objection.rows[0].latest!.details.join(), /未解决讨论 0 → 1/);
+  kind = "error";
+  const missing = await check(objection.fingerprint, "B.web");
+  assert.equal(missing.rows[0].latest?.status, "未知");
+  await assert.rejects(f.call(sign), /复查/);
+  kind = "fail";
+  const broken = await check(missing.fingerprint, "C.web");
+  assert.equal(broken.rows[1].latest?.status, "未知");
+  kind = "build";
+  const latest = await check(broken.fingerprint, "C.web");
+  assert.match(
+    latest.rows[1].latest!.details.join(),
+    /成功 → 失败.*web-v1 → old/,
+  );
+  assert.ok(!paths.some((x) => x.includes("consoleText")));
+  const current = await f.read(run.id);
+  assert.deepEqual(current.report, run.report);
+  assert.equal(current.checks?.length, 5);
+  assert.doesNotMatch(
+    JSON.stringify(current),
+    /服务失败私有内容|test-placeholder/,
+  );
+  const view = await f.call({
+    op: "flowPreview",
+    id: plan.id,
+    version: 1,
+    prior: run.id,
+  });
+  assert.deepEqual(view.reuse, ["D"]);
+  assert.match(
+    view.reuseDetails!.find((x) => x.node === "B.web")!.reason,
+    /复查未知/,
+  );
+  kind = "ok";
+  const one = await check(latest.fingerprint, "B.web");
+  await assert.rejects(f.call(sign), /复查/);
+  const all = await check(one.fingerprint, "C.web");
+  assert.ok(all.rows.every((x) => x.latest?.status === "一致"));
+  f.db.putAuth({ ...ci, cipher: "rotated" });
+  await assert.rejects(f.call(sign), /账号/);
+  await assert.rejects(check(all.fingerprint, "C.web"), /范围或授权/);
+  f.db.putAuth(ci);
+  const signed = await f.call(sign);
+  assert.equal(signed.report?.grade, "通过");
+  assert.equal(signed.checks?.length, 7);
+});
+test("0.9 B4 复查中禁止签收与并发复查，撤权丢弃迟到回包，重启保留未知", async (t) => {
+  const f = flowFixture(t),
+    { plan } = useRemote(f);
+  let pause = false,
+    release!: () => void;
+  const hold = new Promise<void>((r) => {
+    release = r;
+  });
+  let entered!: () => void;
+  const begin = new Promise<void>((r) => {
+    entered = r;
+  });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (pause && path.endsWith("/approvals")) {
+      entered();
+      await hold;
+    }
+    return response(path);
+  });
+  const run = await f.wait(
+    (await f.start(await f.preview(plan))).id,
+    (r) => !!r.report,
+  );
+  const base = { id: run.id, at: run.report!.time };
+  const { fingerprint } = await f.call({ op: "flowSignView", ...base });
+  const request = {
+    op: "flowRecheck" as const,
+    ...base,
+    nodes: ["B.web"],
+    fingerprint,
+  };
+  pause = true;
+  const pending = f.call(request);
+  await begin;
+  const saved = await f.read(run.id);
+  assert.equal(saved.checks![0].status, "未知");
+  const workspace = new WorkspaceService(f.db, f.host),
+    chat = new Chat(f.db, f.host, Date.now);
+  const restored = new Flows(f.db, f.host, workspace, chat);
+  const sign = {
+    op: "flowSign" as const,
+    ...base,
+    by: "本人",
+    reason: "核对",
+    exceptions: [],
+  };
+  await assert.rejects(restored.handle(sign), /结果未知/);
+  restored.close();
+  chat.close();
+  workspace.close();
+  await assert.rejects(f.call(sign), /等待/);
+  await assert.rejects(f.call(request), /进行中/);
+  await f.call({
+    op: "flowStep",
+    id: run.id,
+    node: "B.web",
+    epoch: stepOf(run, "B.web").epoch,
+    action: "撤销",
+    reason: "撤回授权",
+  });
+  release();
+  await assert.rejects(pending, /中止/);
+  const actual = await f.read(run.id);
+  assert.equal(actual.checks![0].status, "未知");
+  assert.equal(stepOf(actual, "B.web").grant, undefined);
+});

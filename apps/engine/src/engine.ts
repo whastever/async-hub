@@ -1082,6 +1082,8 @@ export class Engine {
       case "flowReview":
       case "flowModelPreview":
       case "flowModel":
+      case "flowSignView":
+      case "flowRecheck":
       case "flowSign":
         return this.flows.handle(m);
       case "state": {

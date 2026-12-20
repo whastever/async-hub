@@ -1,4 +1,19 @@
 import type { FlowRun, RunSummary } from "./flow";
+/** 同一证据的最新检查一直有效，局部补验其他分支不清除已发现的异议。 */
+export function lastCheck(run: FlowRun, node: string) {
+  const epoch = run.steps.find((x) => x.id === node)?.epoch;
+  return run.checks?.findLast(
+    (x) =>
+      x.node === node && x.epoch === epoch && x.version === run.plan.version,
+  );
+}
+/** 已变化或读取失败的项目无权用旧结论签收。 */
+export function openChecks(run: FlowRun) {
+  return run.steps.flatMap((x) => {
+    const row = lastCheck(run, x.id);
+    return row && row.status !== "一致" ? [row] : [];
+  });
+}
 /** 有明确截止时间的活动运行才会超期。完成、例外签收和取消均保留原业务结论。 */
 export function overdue(
   run: Pick<FlowRun, "phase" | "deadline" | "archived">,
@@ -92,12 +107,20 @@ export function runSummary(run: FlowRun): RunSummary {
       rank,
     };
   } else if (phase === "待确认") {
-    summary.action = {
-      title: run.report?.grade === "通过" ? "签收报告" : "核对例外或补验",
-      reason: run.report?.why[0] || "报告等待本人签收",
-      node: blocked[0]?.id ?? "E",
-      rank: rank + 1,
-    };
+    const objection = openChecks(run)[0];
+    summary.action = objection
+      ? {
+          title: "核对签收复查",
+          reason: objection.status + " · " + objection.details.join("，"),
+          node: objection.node,
+          rank: rank + 1,
+        }
+      : {
+          title: run.report?.grade === "通过" ? "签收报告" : "核对例外或补验",
+          reason: run.report?.why[0] || "报告等待本人签收",
+          node: blocked[0]?.id ?? "E",
+          rank: rank + 1,
+        };
   } else if (
     blocked.length ||
     (phase === "已结束" && run.report?.grade !== "通过")
