@@ -1,3 +1,4 @@
+import { AssetCatalog } from "./assets";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { SummaryIndex, summaryIndexes } from "./flow-index";
 import { randomUUID } from "node:crypto";
@@ -57,6 +58,7 @@ const resolved = sql`SELECT json_set(connections.data,
 /** 唯一写入点为引擎进程。绑定参数交给 Drizzle，执行使用 Electron 内置 SQLite，避免原生 ABI 重编译。 */
 export class Store {
   private db: DatabaseSync;
+  readonly assets: AssetCatalog;
   readonly summaries: SummaryIndex;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
@@ -64,6 +66,7 @@ export class Store {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
     this.summaries = new SummaryIndex(this.db);
+    this.assets = new AssetCatalog(this.db, path);
     this.db.exec("PRAGMA busy_timeout=5000");
     const version = Number(
       this.db.prepare("PRAGMA user_version").get()?.user_version,
