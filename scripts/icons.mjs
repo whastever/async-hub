@@ -1,16 +1,26 @@
 import { Resvg } from "@resvg/resvg-js";
-import { mkdirSync, writeFileSync } from "node:fs";
-// 沿用原型的折带字标，单色版供 macOS 状态栏按主题着色。
-const mark =
-  '<path d="M14 4q4-3 7 1l14 25H24L12 10Z" fill="#3644cf"/><path fill="#5065ff" d="M1 30 14 5q3-5 7 0l2.4 4.3Q20 6 18 11L9 30Z"/><path fill="#93a1ff" d="m13 30 4-8h10l-4 8Z"/>';
-const logo =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-6 -6 48 48"><rect x="-4" y="-4" rx="10" width="44" height="44" fill="#f3f6ff"/>' +
-  mark +
-  "</svg>";
-const tray =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">' +
-  mark.replace(/#[a-f0-9]+/g, "#000") +
-  "</svg>";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+// 标题栏、关于页和系统资源使用同一份矢量图，启动图标另加浅色圆角底板。
+const mark = readFileSync(
+  new URL("../apps/desktop/src/renderer/orbit.svg", import.meta.url),
+  "utf8",
+);
+const logo = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-18 -18 136 136">
+  <defs>
+    <linearGradient id="surface" x2=".25" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".6" stop-color="#f5f7ff"/>
+      <stop offset="1" stop-color="#e1e6ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="-6" y="-6" width="112" height="112" rx="25" fill="url(#surface)" stroke="#dce1fa" stroke-width=".4"/>
+  <g transform="translate(6 7) scale(.88)">${mark}</g>
+</svg>`;
+// macOS 按透明度给托盘着色。只替换渐变色，保留镂空蒙版。
+const tray = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 100 100">
+  ${mark.replace(/stop-color="#[0-9a-f]{6}"/gi, 'stop-color="black"')}
+</svg>`;
 for (const dir of ["resources", "out/main"]) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(dir + "/icon.png", new Resvg(logo).render().asPng());
