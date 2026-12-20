@@ -404,6 +404,7 @@ test("Telegram 对话只接收已授权的本人私聊，引用、命令、旧�
     /私聊第一问|模型回答|chat-A|example.test\/v1/,
   );
   await f.emit(message("/new"));
+  assert.match(f.sent.at(-1)!.text, /保留在 Orbit/);
   await f.emit(message("下一段"));
   assert.equal(f.db.chatThreads().length, 2);
   assert.deepEqual(
@@ -1072,12 +1073,13 @@ for (const kind of [directEvent, mentionEvent])
       kind === mentionEvent ? /已确认发送/ : /已提交钉钉私聊/,
     );
   });
-test("Telegram 取消、过期、撤销权限及 Hub 已读均不发钉钉", async (t) => {
+test("Telegram 取消、过期、撤销权限及 Orbit 已读均不发钉钉", async (t) => {
   const f = fixture();
   t.after(() => f.engine.close());
   await f.allow(await f.bind());
   f.forward();
   await turn();
+  assert.match(JSON.stringify(f.sent[0].reply_markup), /标记 Orbit 已读/);
   await f.emit(click("read", 1), message("取消示例", 1));
   assert.equal((await f.state()).dwsMessages[0].read, true);
   assert.deepEqual(f.marked, [1]);

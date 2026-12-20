@@ -253,7 +253,7 @@ export class Telegram {
           ?.forward(item, auth.name, route.reply ? target : undefined);
     }
   }
-  /** 同一条 Hub 消息在多个私聊出现时，各自更新原卡片。 */
+  /** 同一条 Orbit 消息在多个私聊出现时，各自更新原卡片。 */
   markRead(localId: string) {
     for (const bot of this.bots.values()) bot.markRead(localId);
   }
@@ -337,8 +337,8 @@ class TelegramBot {
     await s.api.send(
       s.owner,
       this.chat.enabled
-        ? "Async Hub · 测试消息已到达。直接发送文字即可提问。"
-        : "Async Hub · 测试消息已到达。请引用钉钉转发消息进行回复。",
+        ? "Orbit · 测试消息已到达。直接发送文字即可提问。"
+        : "Orbit · 测试消息已到达。请引用钉钉转发消息进行回复。",
     );
     if (this.session === s) this.update({ deliveryError: undefined });
   }
@@ -400,7 +400,7 @@ class TelegramBot {
                     this.chat.enabled &&
                     u.message &&
                     !u.message.reply_to_message
-                      ? "对话操作未确认，请在 Hub「对话」查看"
+                      ? "对话操作未确认，请在 Orbit「对话」查看"
                       : "操作反馈失败，请先到钉钉核对结果",
                 });
             }
@@ -449,7 +449,7 @@ class TelegramBot {
         const id = await s.api.send(
           s.owner,
           label + "\n" + item.preview + "\n\n" + hint,
-          [{ text: "标记 Hub 已读", callback_data: "read" }],
+          [{ text: "标记 Orbit 已读", callback_data: "read" }],
           signal,
         );
         if (signal.aborted) return;
@@ -469,7 +469,7 @@ class TelegramBot {
         this.queued--;
       });
   }
-  /** Hub 手动已读和 DWS 同步已读都更新当前私聊按钮。取消授权后停止排队的更新。 */
+  /** Orbit 手动已读和 DWS 同步已读都更新当前私聊按钮。取消授权后停止排队的更新。 */
   markRead(localId: string) {
     const s = this.session;
     if (!s) return;
@@ -504,7 +504,7 @@ class TelegramBot {
           u.update_id,
           () =>
             this.update({
-              deliveryError: "对话回复未送达，请在 Hub「对话」查看",
+              deliveryError: "对话回复未送达，请在 Orbit「对话」查看",
             }),
         );
         return;
@@ -562,7 +562,7 @@ class TelegramBot {
       this.find(route.item.id)
     ) {
       this.read(route.item.id);
-      await api.answer(q.id, "已在 Hub 标记已读，不改变钉钉状态");
+      await api.answer(q.id, "已在 Orbit 标记已读，不改变钉钉状态");
       return;
     }
     const draft = this.drafts.get(id);
