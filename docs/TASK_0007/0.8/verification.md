@@ -46,6 +46,10 @@
 
 ## 07 · A5 本人动作和有依据的日报
 
-`node --import tsx --test --test-name-pattern='0.8 A5|0.4 统计|0.4 草稿可重开|0.7.4 四条|0.7.1 暂缓至可提醒' tests/brief.test.ts tests/lifecycle.test.ts tests/reminders.test.ts tests/activity.test.ts` 命中 6 项通过。初次测试调用将时间、刷新函数传反，类型检查和运行均指出位置，修正后 `tsc --noEmit` 通过。用固定时钟验证 4 次举证平均等待 1.5 分钟，跟进重复不记两次，另一个需求不混入，试跑不认领。
+`node --import tsx --test --test-name-pattern='0.8 A5|0.4 统计|0.4 草稿可重开|0.7.4 四条|0.7.1 暂缓至可提醒' tests/brief.test.ts tests/lifecycle.test.ts tests/reminders.test.ts tests/report-activity.test.ts` 命中 6 项通过。初次测试调用将时间、刷新函数传反，类型检查和运行均指出位置，修正后 `tsc --noEmit` 通过。用固定时钟验证 4 次举证平均等待 1.5 分钟，跟进重复不记两次，另一个需求不混入，试跑不认领。
 
 隔离构建 `scripts/next-smoke.mjs 08-report` 通过。双端提测签收后选择本人记录、修改正文、重复追加、保存重开，再从来源回到运行。未发送报告或调用模型。
+
+## 08 · A5 拆分测试文件
+
+`git diff --exit-code 4123fd7 -- tests/activity.test.ts` 为空。按工作台、Telegram 最近操作及 0.8 A5 选择两份测试文件，5 项原用例与 2 项新用例均通过，`tsc --noEmit` 通过。
