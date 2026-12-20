@@ -246,3 +246,29 @@ dialog.modal:has(.flow-plan) > .sheet > .sheetfoot .select {
 .sign-review .btn {
   justify-self: start;
 }
+
+.flow-groups small {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.flow-groups > div {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-block: 10px 4px;
+}
+.flow-groups label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.flow-groups input {
+  margin: 0;
+  flex: none;
+}
+.flow-confirm .flow-grant .grant-delta {
+  color: var(--accent);
+  font-weight: 500;
+}

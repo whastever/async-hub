@@ -1045,7 +1045,62 @@ async function checkException({ call, menu, p }) {
   assert.equal(result.report.grade, "不通过");
   assert.equal(result.report.accepted[0].reason, "H5 下版再验");
 }
+/** 两个独立构建检查指向同一账号和环境。预览整组勾选后排除一项，日志必须仍然关闭。 */
+async function checkGroups({ menu, p, call }, { auth, build, sample }) {
+  await call({
+    op: "authenticate",
+    save: true,
+    data: { ...auth, token: "temporary-local" },
+  });
+  const plan = flowHelpers.examplePlan(["web", "h5"]);
+  plan.name = "分组授权测试";
+  for (const s of plan.subjects) s.job = "web/test";
+  for (const n of plan.nodes.filter((x) => x.kind === "构建"))
+    Object.assign(n, { tool: "Jenkins", build: build.id, logs: true });
+  const saved = await call({ op: "flowSave", plan }),
+    pre = await call({ op: "flowPreview", id: saved.id, version: 1 });
+  const first = await call({
+    op: "flowStart",
+    token: pre.token,
+    grants: pre.permissions
+      .filter((x) => x.tool === "本机规则")
+      .map((x) => ({ id: x.node, logs: false })),
+  });
+  await menu("智能体编排", "运行与验收");
+  await p.locator(".dev-click").filter({ hasText: plan.name }).first().click();
+  await p.getByRole("button", { name: "重新规划", exact: true }).click();
+  await p.getByText("保存并预览授权", { exact: true }).click();
+  const d = p.getByRole("dialog", { name: "核对本次运行" });
+  const group = d.getByRole("checkbox", { name: /只读组 1 Jenkins/ });
+  const h5 = d.getByRole("checkbox", { name: "h5 · 构建", exact: true });
+  sample.paths.length = 0;
+  await group.check();
+  assert.ok(await h5.isChecked());
+  await group.uncheck();
+  assert.ok(!(await h5.isChecked()));
+  await group.check();
+  await h5.uncheck();
+  assert.equal(await group.evaluate((x) => x.indeterminate), true);
+  assert.equal(
+    await d
+      .getByRole("checkbox", { name: /另行同意/ })
+      .first()
+      .isChecked(),
+    false,
+  );
+  assert.deepEqual(sample.paths, []);
+  await d.getByText("确认授权并运行").click();
+  await d.waitFor({ state: "hidden" });
+  const entry = (await call({ op: "flowIndex" })).runs.find(
+    (x) => x.parent === first.id,
+  );
+  const run = await call({ op: "flowRead", id: entry.id });
+  assert.equal(protocol.stepOf(run, "C.h5").state, "待授权");
+  assert.equal(protocol.stepOf(run, "C.web").grant.logs, false);
+  assert.equal(protocol.stepOf(run, "B.h5").state, "待举证");
+}
 const cases = {
+  "09-groups": [seedRecheck, checkGroups],
   "09-exception": [() => {}, checkException],
   "09-recheck": [seedRecheck, checkRecheck],
   "09-trace": [() => {}, checkTrace],

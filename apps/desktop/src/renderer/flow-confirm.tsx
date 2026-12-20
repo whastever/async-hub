@@ -233,11 +233,64 @@ export function FlowConfirm({
                     .map((x) => x.node),
                 );
                 allow([]);
+                requestFresh([]);
               }}
             >
               只留本机规则
             </button>
           </div>
+        )}
+        {!!value.groups?.length && (
+          <section className="flow-box flow-groups">
+            <b>按账号与资源选择只读检查</b>
+            <small>
+              组内每个对象列在下方，可逐项调整。选择整组不包含失败日志、模型或外发。
+              {renew ? "取消勾选不撤销既有授权。" : ""}
+            </small>
+            {value.groups.map((group, i) => {
+              const all = group.nodes.every((x) => picked.includes(x)),
+                some = group.nodes.some((x) => picked.includes(x));
+              return (
+                <div key={i}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={"只读组 " + (i + 1) + " " + group.purpose}
+                      ref={(el) => {
+                        if (el) el.indeterminate = some && !all;
+                      }}
+                      checked={all}
+                      onChange={(e) => {
+                        if (e.target.checked)
+                          pick([...new Set([...picked, ...group.nodes])]);
+                        else {
+                          pick(
+                            picked.filter((id) => !group.nodes.includes(id)),
+                          );
+                          allow(logs.filter((id) => !group.nodes.includes(id)));
+                          requestFresh(
+                            fresh.filter((id) => !group.nodes.includes(id)),
+                          );
+                        }
+                      }}
+                    />
+                    {group.purpose} ·{" "}
+                    {group.nodes.filter((x) => picked.includes(x)).length}/
+                    {group.nodes.length}
+                  </label>
+                  <small>
+                    {group.identity} · {group.resource}
+                  </small>
+                  {group.nodes.map((id) => (
+                    <small key={id}>
+                      {name(id)} ·{" "}
+                      {permissions.find((x) => x.node === id)?.scope}
+                    </small>
+                  ))}
+                </div>
+              );
+            })}
+          </section>
         )}
         {permissions.map((p) => {
           const node = plan.nodes.find((n) => n.id === p.node)!;
@@ -259,6 +312,7 @@ export function FlowConfirm({
                         : picked.filter((id) => id !== p.node),
                     );
                     allow(logs.filter((id) => id !== p.node));
+                    requestFresh(fresh.filter((id) => id !== p.node));
                   }}
                 />
                 <b>{p.title}</b>
@@ -274,6 +328,13 @@ export function FlowConfirm({
               <p>
                 {p.scope} · {p.fields.join("、")}
               </p>
+              {value.changes
+                ?.find((x) => x.node === p.node)
+                ?.details.map((x, i) => (
+                  <p key={i} className="grant-delta">
+                    {x}
+                  </p>
+                ))}
               {info && (
                 <p className="flow-evidence-note">
                   {reuse.keep.includes(p.node)

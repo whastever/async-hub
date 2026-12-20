@@ -415,7 +415,16 @@ export type PlanSummary = Pick<
   SavedPlan,
   "id" | "version" | "name" | "space" | "updated" | "goal"
 >;
+/** 分组只用来批量勾选，启动仍按节点和原对象重新校验，日志与模型不纳入组内同意。 */
+export type ReadGroup = {
+  identity: string;
+  resource: string;
+  purpose: string;
+  nodes: string[];
+};
 export type Preview = {
+  groups?: ReadGroup[];
+  changes?: { node: string; details: string[] }[];
   token: string;
   plan: SavedPlan;
   issues: FlowIssue[];
