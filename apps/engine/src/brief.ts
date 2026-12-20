@@ -1,3 +1,5 @@
+import { activityFacts } from "./activity";
+import { stamp } from "./flow-read";
 import { randomUUID } from "node:crypto";
 import {
   dailyActions,
@@ -376,6 +378,17 @@ export async function facts(
       });
     }
   const summary: BriefData["stats"] = [];
+  if (report || stats) {
+    const activity = activityFacts(db, q, scoped);
+    if (report) {
+      items.unshift(...activity.items.filter((x) => x.owner === "本人"));
+      items.push(...activity.items.filter((x) => x.owner === "系统"));
+    } else summary.push(...activity.stats);
+    if (activity.truncated)
+      gaps.push("超过一万条处理动作，仅统计最近一万条。请缩小时间范围");
+    if (report && activity.limited)
+      gaps.push("本人及系统操作明细超过 500 条，请缩小日期范围");
+  }
   if (stats) {
     const review = raw.filter((x) => x.reviewRequested && !x.draft),
       hours = review.flatMap((x) =>
@@ -466,6 +479,9 @@ export async function facts(
   return {
     items: items.slice(0, 500).map((x) => ({
       ...x,
+      recordId: report
+        ? (x.recordId ?? stamp([x.source, x.time, x.label, x.text]))
+        : undefined,
       label: redact(x.label),
       text: redact(x.text),
       group: x.group && redact(x.group),
@@ -505,9 +521,13 @@ export async function dailyDraft(
     generated: [],
   };
   const seen = new Set(draft.generated ?? []);
-  for (const x of result.items.filter((x) => !x.private && x.source)) {
+  const included = new Set(draft.included ?? []);
+  for (const x of result.items.filter(
+    (x) => !x.private && !x.owner && x.source,
+  )) {
     const key = JSON.stringify([x.source, x.time, x.text]).slice(0, 2048);
-    if (seen.has(key)) continue;
+    if (seen.has(key) || (x.recordId && included.has(x.recordId))) continue;
+    if (x.recordId) included.add(x.recordId);
     draft.text +=
       "\n- " + (x.group || "未关联需求") + " · " + x.label + " " + x.text;
     draft.sources.push(x.source!);
@@ -516,6 +536,7 @@ export async function dailyDraft(
   if (!prior && result.gaps.length)
     draft.text += "\n待核实\n" + result.gaps.join("\n");
   draft.generated = [...seen];
+  draft.included = [...included];
   draft.updated = time;
   db.putRecord("brief", draft.id, briefDraft.parse(draft));
   return draft;

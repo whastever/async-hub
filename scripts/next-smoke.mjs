@@ -473,7 +473,38 @@ async function checkNotice({ p, call, menu }, { id, key }) {
   await p.getByText("为什么没提醒").waitFor({ state: "hidden" });
   assert.equal(await note.inputValue(), "尚未保存的跟进");
 }
+/** 用真实本机签收记录核对日报的勾选、去重、保存与来源返回。 */
+async function checkReport({ p, call }, { plan }) {
+  await signDemo(call, plan);
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await p.getByRole("button", { name: "日报", exact: true }).first().click();
+  const d = p.locator("dialog[open]").last(),
+    area = d.getByLabel("正文", { exact: true });
+  const signed = d
+    .locator(".brief-sources .dev-row")
+    .filter({ hasText: "本人 · 签收" });
+  await signed.waitFor();
+  assert.equal(await signed.locator("input").isChecked(), false);
+  await d.getByText("清空", { exact: true }).click();
+  await signed.locator("input").check();
+  await d.getByText("生成本地草稿").click();
+  const mine = "已确认示例会议\n" + (await area.inputValue());
+  assert.match(mine, /本人 · 签收/);
+  assert.doesNotMatch(mine, /系统 ·/);
+  await area.fill(mine);
+  await d.getByText("追加本地记录").click();
+  await d.getByText(/所选记录已收录/).waitFor();
+  assert.equal(await area.inputValue(), mine);
+  await d.getByText("保存草稿", { exact: true }).click();
+  await d.getByText("已保存到本机", { exact: true }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.getByText("打开草稿", { exact: true }).first().click();
+  assert.equal(await area.inputValue(), mine);
+  await signed.getByText("来源", { exact: true }).click();
+  await p.getByText("← 所有运行").waitFor();
+}
 const cases = {
+  "08-report": [fixtures.seedDelivery, checkReport],
   "08-notice": [seedReminder, checkNotice],
   "08-search": [fixtures.seedDelivery, checkSearch],
   "08-delivery": [fixtures.seedDelivery, checkDelivery],

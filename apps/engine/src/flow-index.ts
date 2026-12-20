@@ -23,6 +23,8 @@ export const summaryIndexes: Record<string, string> = {
       "(json_extract(data,'$." + field + "')) WHERE kind='noticeTrail'",
     ]),
   ),
+  orbit_activity_time:
+    "(json_extract(data,'$.time') DESC,id DESC) WHERE kind='activity'",
   orbit_flow_active: "(" + newest + ") WHERE " + active,
   orbit_flow_due: "(json_extract(data,'$.due')) WHERE " + due,
   orbit_flow_actions:
@@ -44,6 +46,19 @@ export class SummaryIndex {
       .prepare("SELECT data FROM orbit_records " + query)
       .all(...args)
       .map((r) => JSON.parse(String(r.data)));
+  }
+  /** 日期按本地日界转换后查询，需求范围在截取样本前过滤。 */
+  activities<T>(from: number, to: number, space?: string) {
+    return this.rows<T>(
+      "WHERE kind='activity' AND json_extract(data,'$.time')>=? AND json_extract(data,'$.time')<? " +
+        (space
+          ? "AND EXISTS(SELECT 1 FROM json_each(orbit_records.data,'$.spaces') WHERE value=?) "
+          : "") +
+        "ORDER BY json_extract(data,'$.time') DESC,id DESC LIMIT 10001",
+      from,
+      to,
+      ...(space ? [space] : []),
+    );
   }
   /** 仅取早期没有期限的摘要。每批独立提交，异常中断后可以从未处理项恢复。 */
   legacy() {

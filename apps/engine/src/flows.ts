@@ -1,3 +1,4 @@
+import { capture, flushActivity } from "./activity";
 import { SkillLibrary, skillUsage } from "./skills";
 import {
   agentSkillIssues,
@@ -323,13 +324,20 @@ export class Flows {
     return run;
   }
   /** 审计仅保留脱敏后的操作理由和时间。 */
-  private audit(run: FlowRun, action: string, note: string, node?: string) {
+  private audit(
+    run: FlowRun,
+    action: string,
+    note: string,
+    node?: string,
+    duration?: number,
+  ) {
     run.audit.push({
       time: this.now(),
       node,
       action,
       note: redact(note).slice(0, 4000),
     });
+    capture(run, action, run.audit.at(-1)!.time, node, duration);
   }
   /** 运行详情和摘要索引必须同时提交。 */
   private persist(run: FlowRun, refresh = true, inTransaction = false) {
@@ -340,6 +348,7 @@ export class Flows {
     /** 将运行和来源、反馈索引放在同一笔事务。 */
     const write = () => {
       this.db.putRecord("flow", id, run);
+      flushActivity(this.db, run);
       this.db.putRecord("flowSummary", id, summary);
       this.db.putRecord("flowUse", id, skillUsage(run));
       const keys =
@@ -851,11 +860,13 @@ export class Flows {
         if (s.grant.run !== run.id || s.grant.expires <= this.now())
           throw new Problem("人工举证授权过期");
         s.state = "待举证";
+        s.waitingAt ??= this.now();
         return true;
       }
       const access = this.check(run, n, s);
       if (n.tool === "人工举证") {
         s.state = "待举证";
+        s.waitingAt ??= this.now();
         return true;
       }
       if (n.tool === "模型") {
@@ -1057,6 +1068,7 @@ export class Flows {
       delete s.thread;
       delete s.skip;
       delete s.start;
+      delete s.waitingAt;
       s.state = retry ? (s.grant ? "等待依赖" : "待授权") : "已失效";
       s.error = retry ? undefined : why;
     }
@@ -1434,6 +1446,14 @@ export class Flows {
     );
     this.begin(s);
     this.evidence(run, n, s, { proof: clean }, "本人手工举证");
+    this.audit(
+      run,
+      "本人举证",
+      "手动提交当前节点材料",
+      n.id,
+      s.waitingAt === undefined ? undefined : this.now() - s.waitingAt,
+    );
+    delete s.waitingAt;
   }
   /** 有明确失败或缺失时只允许具名接受指定例外，原始结论保持原值。 */
   private sign(run: FlowRun, m: Extract<FlowRequest, { op: "flowSign" }>) {
