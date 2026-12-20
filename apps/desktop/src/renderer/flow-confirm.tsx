@@ -148,7 +148,13 @@ export function FlowConfirm({
           <summary>目标、验收条件与输入</summary>
           {plan.subjects.map((s) => (
             <p key={s.id}>
-              {s.name} · {s.branch} · {s.sha} → {s.job} / {s.environment}
+              {s.name} {s.mrLabel}{" "}
+              {s.sharedBuild &&
+                " · 共享 " +
+                  (plan.subjects.find((x) => x.id === s.sharedBuild)?.mrLabel ??
+                    s.sharedBuild) +
+                  " 的构建"}{" "}
+              · {s.branch} · {s.sha} → {s.job} / {s.environment}
               {s.mergeSha
                 ? " · 合并 " + s.mergeSha + " 依据 " + s.mergeProof
                 : ""}

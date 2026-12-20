@@ -696,6 +696,16 @@ export function copyFresh(run: FlowRun, list: Recipe[]): FlowPlan {
     if (old.transfers)
       n.transfers = old.transfers.map((x) => ({ ...x, from: map(x.from) }));
   }
+  // 复制不携带原合并依据。原本共享的构建恢复为独立的人工举证节点，仍需重新确认资源。
+  for (const old of prior.subjects.filter((s) => s.sharedBuild)) {
+    const subject = subjects.get(old.id);
+    const build = draft.nodes.find(
+      (n) => n.subject === subject?.id && n.kind === "构建",
+    );
+    if (!build || nodes.some((n) => n.id === build.id)) continue;
+    nodes.push(build);
+    nodes.find((n) => n.kind === "组合验收")?.deps.push(build.id);
+  }
   return {
     ...draft,
     fragments: prior.fragments?.map((f) => ({ ...f, nodes: f.nodes.map(map) })),

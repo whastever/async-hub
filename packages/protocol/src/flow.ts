@@ -95,6 +95,8 @@ export const subject = z.strictObject({
   job: z.string().trim().max(2048),
   mergeSha: z.string().trim().max(128),
   mergeProof: text,
+  // 同一服务、账号及仓库下复用另一条 MR 的合并构建，审核仍独立。
+  sharedBuild: key.optional(),
   recipe: recipeBinding.optional(),
 });
 export type Subject = z.infer<typeof subject>;

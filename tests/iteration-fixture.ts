@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+  chooseMR,
+  shareBuild,
+  type FlowPlan,
   candidates,
   defaults,
   releasePlan,
@@ -80,4 +83,18 @@ export function seedMRs(db: Store, extra = false) {
   };
   const plan = syncMRs(base, candidates(space, db.checklist()), true);
   return { space, plan, rows, task, auth };
+}
+
+/** 同一 Web 合并提交覆盖两条独立审核，H5 使用自己的构建。 */
+export function mergedRefund(input: FlowPlan) {
+  let p = input;
+  for (const x of input.mrs!)
+    p = chooseMR(p, x.identity, x.code === "!22" ? "合并覆盖" : "本次目标");
+  p.subjects = p.subjects.map((s) => ({ ...s, job: s.name + "/refund" }));
+  const owner = p.subjects.find((s) => s.mrLabel === "!21")!,
+    second = p.mrs!.find((m) => m.code === "!22")!;
+  owner.mergeSha = "merged-web";
+  owner.mergeProof = "合并记录 56 · !21";
+  second.reason = "合并记录 56 · !22";
+  return shareBuild(p, second.subject!, owner.id);
 }

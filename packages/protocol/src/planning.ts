@@ -1,4 +1,12 @@
-import { sourceMR, subjectLabel, mrGaps, mrText, sameMR } from "./mr-scope";
+import { flowNode } from "./flow";
+import {
+  buildOwners,
+  sourceMR,
+  subjectLabel,
+  mrGaps,
+  mrText,
+  sameMR,
+} from "./mr-scope";
 import type { MRCandidate } from "./flow";
 import { skillFit } from "./skills";
 import type { FlowSkill } from "./skill-types";
@@ -250,7 +258,8 @@ export function releasePlan(subjects: Subject[], seed?: TaskSeed): FlowPlan {
     );
     review.criteria = ["review"];
     build.criteria = ["build"];
-    nodes.push(review, build);
+    nodes.push(review);
+    if (!s.sharedBuild) nodes.push(build);
   }
   const bug = newNode("D", "缺陷", "tester", "人工举证", ["A"], "需求缺陷");
   bug.criteria = ["bug"];
@@ -638,7 +647,11 @@ export function inspectPlan(
       for (const s of plan.subjects) {
         for (const k of ["审核", "构建"] as const) {
           const matches = byKind(k).filter(
-            (n) => n.subject === s.id && n.required && included.has(n.id),
+            (n) =>
+              n.subject ===
+                (k === "构建" && s.sharedBuild ? s.sharedBuild : s.id) &&
+              n.required &&
+              included.has(n.id),
           );
           if (!matches.length) issue(s.name + " 缺少必需" + k + "节点");
           if (matches.length > 1)
@@ -863,6 +876,64 @@ export function withSubjects(plan: FlowPlan, subjects: Subject[]) {
   nodes.splice(i < 0 ? nodes.length : i, 0, ...fresh);
   return { ...base, nodes, subjects };
 }
+/** 合并只收起未配置的独立构建，不能丢弃额外依赖、技能、子流程或已绑定的资源。 */
+export function shareBuild(plan: FlowPlan, id: string, ownerId: string) {
+  const subject = plan.subjects.find((s) => s.id === id);
+  if (!subject) throw Error("请先选定本次 MR");
+  const owner = buildOwners(plan, id).find((s) => s.id === ownerId);
+  if (
+    ownerId &&
+    (!owner ||
+      !owner.job ||
+      !owner.environment ||
+      !owner.mergeSha ||
+      !owner.mergeProof.trim())
+  )
+    throw Error("请先在本次目标填写 Job、环境、合并提交与依据");
+  const reason = sourceMR(plan, id)?.reason.trim();
+  if (owner && !reason) throw Error("请先填写当前 MR 的合并覆盖依据");
+  let base = plan;
+  if (owner && !subject.sharedBuild) {
+    const build = plan.nodes.find((n) => n.subject === id && n.kind === "构建");
+    const original = releasePlan([subject]).nodes.find(
+      (n) => n.kind === "构建",
+    );
+    if (
+      !build ||
+      !original ||
+      subject.recipe ||
+      JSON.stringify(flowNode.parse(build)) !==
+        JSON.stringify(flowNode.parse(original)) ||
+      plan.alternatives?.some((x) => x.nodes.includes(build.id)) ||
+      plan.nodes.some(
+        (n) =>
+          (n.kind !== "组合验收" && n.deps.includes(build.id)) ||
+          n.parent === build.id ||
+          n.when?.from === build.id ||
+          n.transfers?.some((t) => t.from === build.id),
+      )
+    )
+      throw Error(
+        "独立构建已配置或被引用，请保留独立检查或先解除引用并恢复默认节点",
+      );
+    base = removeSteps(plan, [build.id]);
+  }
+  return withSubjects(
+    base,
+    base.subjects.map((s) =>
+      s.id !== id
+        ? s
+        : {
+            ...s,
+            sharedBuild: owner?.id,
+            mergeSha: owner?.mergeSha ?? "",
+            mergeProof: owner ? reason! : "",
+            job: owner?.job ?? s.job,
+            environment: owner?.environment ?? s.environment,
+          },
+    ),
+  );
+}
 /** 明确选取一条 MR 时只调整该条的审核、构建及必要连线。变更提交后不沿用旧构建。 */
 export function chooseMR(
   plan: FlowPlan,
@@ -901,6 +972,8 @@ export function chooseMR(
       )
         ? row.code + " · " + s.id.slice(0, 8)
         : row.code,
+      sharedBuild:
+        changed || decision !== "合并覆盖" ? undefined : s.sharedBuild,
       mergeSha: changed ? "" : s.mergeSha,
       mergeProof: changed ? "" : s.mergeProof,
     };

@@ -333,7 +333,35 @@ async function checkDaily({ p, call }) {
     );
   }
 }
+/** 在真实提测编辑器选择两个同仓目标，明确共用哪个合并提交。 */
+async function checkMerge({ menu, p, call }) {
+  await menu("研发工作区", "需求工作区");
+  await p.getByText("创建提测检查", { exact: true }).click();
+  const d = p.locator("dialog[open]").last();
+  await d.getByLabel(/范围决定 !21/).selectOption("本次目标");
+  await d.getByLabel(/范围决定 !22/).selectOption("合并覆盖");
+  await d.getByLabel("决定依据 !22").fill("合并记录 56 含 !22");
+  await d.getByLabel("Job 全路径 1").fill("web/test");
+  await d
+    .getByText(/合并后构建的关联依据/)
+    .first()
+    .click();
+  await d.getByLabel("合并提交 1").fill("merged-web");
+  await d.getByLabel("关联依据 1").fill("合并记录 56 含 !21");
+  await d.getByLabel("构建证据 !22").selectOption({ index: 1 });
+  await d.getByText("按当前依据重新确认共享").waitFor();
+  assert.equal(await d.getByLabel("合并提交 2").inputValue(), "merged-web");
+  await d.getByText("保存草稿", { exact: true }).click();
+  await d.waitFor({ state: "hidden" });
+  const { plans, runs } = await call({ op: "flowIndex" });
+  assert.equal(runs.length, 0);
+  const plan = await call({ op: "flowPlan", id: plans[0].id });
+  assert.equal(plan.nodes.filter((x) => x.kind === "审核").length, 2);
+  assert.equal(plan.nodes.filter((x) => x.kind === "构建").length, 1);
+  assert.deepEqual(protocol.mrGaps(plan), []);
+}
 const cases = {
+  "08-merge": [fixtures.seedMRs, checkMerge],
   "08-daily": [fixtures.seedMRs, checkDaily],
   "08-history": [seedPages, checkPages],
   "074-expire": [seedExpire, checkExpire],
