@@ -548,7 +548,7 @@ export function TelegramCard({
           {choice ? (
             <p className="note">
               仅接收已配对账号直接发送的文字。提问和本段对话历史会发给所选模型，可能产生费用。回答会发回该私聊，并在
-              Hub「对话」中保存。钉钉转发和引用回复不会发给模型。
+              Orbit「对话」中保存。钉钉转发和引用回复不会发给模型。
             </p>
           ) : (
             <p className="warn">请先在「设置 → 模型与集成」启用一个模型。</p>

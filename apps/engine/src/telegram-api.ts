@@ -152,7 +152,7 @@ export class BotApi {
         chat_id: owner,
         message_id: id,
         reply_markup: {
-          inline_keyboard: [[{ text: "✓ Hub 已读", callback_data: "read" }]],
+          inline_keyboard: [[{ text: "✓ Orbit 已读", callback_data: "read" }]],
         },
       },
       signal,

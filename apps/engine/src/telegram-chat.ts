@@ -75,7 +75,7 @@ export class TelegramChat {
     if (input === "/new") {
       this.stop();
       this.db.setTelegramThread(this.bot, null);
-      await api.send(owner, "下一条消息将开始新对话，原记录保留在 Hub。");
+      await api.send(owner, "下一条消息将开始新对话，原记录保留在 Orbit。");
       return;
     }
     if (input.startsWith("/")) {
@@ -116,12 +116,12 @@ export class TelegramChat {
           ? turn.reply
           : turn.status === "已停止"
             ? "已停止当前回复。"
-            : "模型未能完成回复，请到 Hub「对话」查看详情。";
+            : "模型未能完成回复，请到 Orbit「对话」查看详情。";
     } catch (e) {
       answer =
         e instanceof Problem
-          ? "当前对话或模型不可用，请在 Hub 检查模型与机器人的对话设置。"
-          : "无法开始对话，请检查 Hub。";
+          ? "当前对话或模型不可用，请在 Orbit 检查模型与机器人的对话设置。"
+          : "无法开始对话，请检查 Orbit。";
     }
     for (let start = 0; start < answer.length && !signal.aborted;) {
       let end = Math.min(start + chunkSize, answer.length);
