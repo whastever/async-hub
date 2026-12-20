@@ -3,6 +3,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   parseSeed,
+  applySeed,
+  releasePlan,
+  setRequirement,
+  requirementGaps,
+  removeSteps,
+  editable,
   documentText,
   briefPrompt,
   redact,
@@ -13,7 +19,7 @@ import {
   reviseSeed,
   type TaskSeed,
 } from "../packages/protocol/src";
-import { flowFixture } from "./flow-fixture";
+import { examplePlan, supply, flowFixture } from "./flow-fixture";
 
 /** 同一个验收词可以重复。后续清单行的真实位置用于报告溯源。 */
 function sample() {
@@ -117,4 +123,84 @@ test("0.7.2 草稿增改顺序沿用稳定编号，旧版静态读取不回写",
   const next = reviseSeed({ ...s, criteria: "新的条件\n手工改写" }, saved);
   assert.deepEqual(next.ids, [3, 4]);
   assert.equal(next.revision, 2);
+});
+
+test("0.7.2 草稿逐条生成可验证条件，报告保留来源和目标", async (t) => {
+  const f = flowFixture(t),
+    s = sample();
+  await f.engine.handle({ op: "taskSeed", data: s });
+  const seed = f.db.record<TaskSeed>("seed", s.id)!;
+  const plan = applySeed(examplePlan(["web", "h5"]), seed);
+  assert.equal(plan.nodes.length, 10);
+  assert.equal(plan.seedTrace?.constraints, "不能写远端");
+  for (const n of plan.nodes.filter((n) => n.kind === "补充验证"))
+    n.subject = n.id === "proof.R1" ? "web" : "h5";
+  const preview = await f.preview(plan);
+  assert.deepEqual(preview.issues, []);
+  const run = await supply(await f.start(preview), f.post);
+  assert.equal(run.report?.grade, "通过", run.report?.why.join());
+  assert.match(run.report!.body, /R1 · 原文第 4 行 · Web 必填/);
+  assert.match(run.report!.body, /R2 · 原文第 5 行 · H5 必填/);
+  assert.match(run.report!.body, /不能写远端/);
+  const old = editable(run.plan);
+  const damaged = removeSteps(old, ["proof.R1"]);
+  damaged.criteria = damaged.criteria.filter((c) => c.id !== "R1");
+  const invalid = await f.preview(damaged);
+  assert(invalid.issues.some((i) => i.reason.includes("R1")));
+  await assert.rejects(f.start(invalid));
+  assert.match((await f.read(run.id)).report!.body, /Web 必填/);
+  const plan2 = await f.call({ op: "flowPlan", id: plan.id });
+  const replaced = editable(plan2);
+  replaced.seedTrace!.items.shift();
+  await assert.rejects(f.call({ op: "flowSave", plan: replaced }), /不能覆盖/);
+});
+test("0.7.2 本版排除需要依据，撤销排除必须重新纳入组合", async (t) => {
+  const f = flowFixture(t),
+    s = sample();
+  await f.engine.handle({ op: "taskSeed", data: s });
+  const p = applySeed(examplePlan(), f.db.record<TaskSeed>("seed", s.id)!);
+  const empty = setRequirement(p, "R2", "");
+  assert.match(requirementGaps(empty)[0].reason, /排除依据/);
+  const excluded = setRequirement(p, "R2", "本次只验 Web，H5 在第二期验收");
+  const back = setRequirement(excluded, "R2");
+  assert.deepEqual(requirementGaps(back), []);
+  assert(
+    back.nodes.find((n) => n.kind === "组合验收")?.deps.includes("proof.R2"),
+  );
+  const report = (
+    await supply(await f.start(await f.preview(excluded)), f.post)
+  ).report!;
+  assert.match(report.body, /本版排除 · 本次只验 Web/);
+  assert(report.warnings.some((x) => x.includes("R2")));
+});
+test("0.7.2 新计划不能伪造来源或以模型结论替代人工证据，长度不截断", async (t) => {
+  const f = flowFixture(t),
+    s = sample();
+  await f.engine.handle({ op: "taskSeed", data: s });
+  const p = applySeed(examplePlan(), f.db.record<TaskSeed>("seed", s.id)!);
+  p.nodes.find((n) => n.id === "proof.R2")!.tool = "模型";
+  assert.match(requirementGaps(p)[0].reason, /R2/);
+  p.seedTrace!.items.pop();
+  await assert.rejects(f.call({ op: "flowSave", plan: p }), /清单不完整/);
+  const manual = {
+    ...s,
+    original: undefined,
+    criteria: "字".repeat(3999) + "尾",
+  };
+  assert.equal(
+    releasePlan([], manual).nodes.find((n) => n.id === "proof.R1")?.check,
+    manual.criteria,
+  );
+  assert.throws(
+    () => releasePlan([], { ...manual, criteria: manual.criteria + "!" }),
+    /4001/,
+  );
+  assert.throws(
+    () => releasePlan([], { ...manual, criteria: "一条\n".repeat(97) }),
+    /101/,
+  );
+  assert.throws(
+    () => releasePlan([], { ...s, criteria: "新的内容" }),
+    /处理说明/,
+  );
 });

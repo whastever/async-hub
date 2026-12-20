@@ -12,7 +12,12 @@ import type {
   FlowRun,
   Step,
 } from "./flow";
-import type { TaskSeed } from "./brief";
+import {
+  seedLimits,
+  seedWarnings,
+  seedRequirements,
+  type TaskSeed,
+} from "./brief";
 /** 内置角色只声明允许的工具，具体资源与有效期在运行时逐项授权。 */
 export const builtinAgents: AgentConfig[] = [
   {
@@ -248,24 +253,6 @@ export function releasePlan(subjects: Subject[], seed?: TaskSeed): FlowPlan {
   const bug = newNode("D", "缺陷", "tester", "人工举证", ["A"], "需求缺陷");
   bug.criteria = ["bug"];
   nodes.push(bug);
-  if (seed?.criteria.trim()) {
-    criteria.push({
-      id: "original",
-      title: seed.criteria.slice(0, 180),
-      required: true,
-    });
-    const item = newNode(
-      "manual",
-      "补充验证",
-      "person",
-      "人工举证",
-      ["A"],
-      "原始验收条件",
-    );
-    item.check = seed.criteria.slice(0, 4000);
-    item.criteria = ["original"];
-    nodes.push(item);
-  }
   const join = newNode(
     "E",
     "组合验收",
@@ -279,16 +266,14 @@ export function releasePlan(subjects: Subject[], seed?: TaskSeed): FlowPlan {
     join,
     newNode("F", "报告", "writer", "本机规则", [join.id], "交付验收报告"),
   );
-  return {
+  const plan: FlowPlan = {
     id: crypto.randomUUID(),
     version: 0,
-    name: seed?.goal.slice(0, 80) || "跨仓库提测检查",
-    goal:
-      seed?.goal.slice(0, 4000) || "判断所列仓库能否提测，列出阻塞和待补证据",
-    scope: seed?.scope.slice(0, 4000) || "仅检查，不触发构建、发布或发送通知",
-    inputs: seed?.inputs.slice(0, 4000) || "",
-    delivery: seed?.output.slice(0, 4000) || "可逐项回查的验收报告",
-    seed: seed?.id,
+    name: "跨仓库提测检查",
+    goal: "判断所列仓库能否提测，列出阻塞和待补证据",
+    scope: "仅检查，不触发构建、发布或发送通知",
+    inputs: "",
+    delivery: "可逐项回查的验收报告",
     story: "",
     product: "",
     subjects,
@@ -299,6 +284,160 @@ export function releasePlan(subjects: Subject[], seed?: TaskSeed): FlowPlan {
     requireDiscussion: true,
     limits: { attempts: 5, minutes: 120, calls: 3 },
   };
+  return seed ? applySeed(plan, seed) : plan;
+}
+type Trace = NonNullable<FlowPlan["seedTrace"]>;
+type Requirement = Trace["items"][number];
+/** 只固化可进入计划的要求与来源，不附带整轮对话。 */
+export function seedTrace(seed: TaskSeed): Trace {
+  const warnings = seedWarnings(seed);
+  if (warnings.length && !seed.review?.trim())
+    throw Error(warnings[0] + "，请在任务草稿补充处理说明");
+  return {
+    revision: seed.revision ?? 0,
+    time: seed.time,
+    thread: seed.thread,
+    turn: seed.turn,
+    goal: seed.goal,
+    scope: seed.scope,
+    constraints: seed.constraints ?? "",
+    inputs: seed.inputs,
+    delivery: seed.output,
+    review: seed.review ?? "",
+    items: seedRequirements(seed),
+  };
+}
+/** 条件名称用于列表，正文和完整判断方法始终进入验证节点。 */
+function criterionTitle(item: Requirement) {
+  return (
+    item.id +
+    " · " +
+    (item.text.length > 150
+      ? item.text.slice(0, 145) + "…（见完整原文）"
+      : item.text)
+  );
+}
+/** 由一条原始条件建立独立的人工举证节点，并纳入最终汇合。 */
+function includeRequirement(plan: FlowPlan, item: Requirement): FlowPlan {
+  const id = "proof." + item.id;
+  const n = newNode(
+    id,
+    "补充验证",
+    "person",
+    "人工举证",
+    ["A"],
+    "原始验收 " + item.id,
+  );
+  n.check = item.text;
+  n.criteria = [item.id];
+  n.input = "对照 " + item.id + " 提供独立证据、实际结果与结论";
+  const nodes = plan.nodes
+    .filter((t) => t.id !== id)
+    .map((t) =>
+      t.kind === "组合验收"
+        ? { ...t, deps: [...t.deps.filter((d) => d !== id), id] }
+        : t,
+    );
+  nodes.splice(
+    nodes.findIndex((t) => t.kind === "组合验收"),
+    0,
+    n,
+  );
+  return {
+    ...plan,
+    nodes,
+    criteria: [
+      ...plan.criteria.filter((c) => c.id !== item.id),
+      { id: item.id, title: criterionTitle(item), required: true },
+    ],
+  };
+}
+/** 各模板按自己的节点和条件余量转换，超出边界时拒绝生成截断的计划。 */
+export function applySeed(base: FlowPlan, seed: TaskSeed): FlowPlan {
+  const issues = seedLimits(seed, base.nodes.length, base.criteria.length);
+  if (issues.length) throw Error(issues.join("。"));
+  const trace = seedTrace(seed);
+  const plan: FlowPlan = {
+    ...base,
+    seed: seed.id,
+    seedTrace: trace,
+    name: seed.goal.trim().slice(0, 80) || base.name,
+    goal: seed.goal.trim() || base.goal,
+    scope: seed.scope || base.scope,
+    inputs: seed.inputs,
+    delivery: seed.output || base.delivery,
+  };
+  return trace.items.reduce(includeRequirement, plan);
+}
+/** 排除需要独立说明，恢复按原编号重新生成。避免破坏已有下游的材料引用。 */
+export function setRequirement(
+  plan: FlowPlan,
+  id: string,
+  reason?: string,
+): FlowPlan {
+  const item = plan.seedTrace?.items.find((r) => r.id === id);
+  if (!item) return plan;
+  const exclusions = plan.exclusions?.filter((x) => x.id !== id) ?? [];
+  if (reason === undefined)
+    return includeRequirement({ ...plan, exclusions }, item);
+  const nodeId = "proof." + id;
+  if (
+    plan.nodes.some(
+      (n) =>
+        n.kind !== "组合验收" &&
+        (n.deps.includes(nodeId) || n.parent === nodeId),
+    )
+  )
+    throw Error("请先解除使用这条验收证据的下游依赖");
+  const next = removeSteps(plan, [nodeId]);
+  return {
+    ...next,
+    criteria: next.criteria.filter((c) => c.id !== id),
+    exclusions: [...exclusions, { id, reason }],
+  };
+}
+/** 即使同时删除条件和节点，仍从冻结的原始清单反向逐项查缺。 */
+export function requirementGaps(plan: FlowPlan) {
+  const issues: FlowIssue[] = [];
+  const trace = plan.seedTrace,
+    exclusions = plan.exclusions ?? [];
+  if (!trace) return issues;
+  const join = plan.nodes.find((n) => n.kind === "组合验收");
+  const included = new Set(join ? ancestors(plan, [join.id]) : []);
+  if (
+    new Set(trace.items.map((r) => r.id)).size !== trace.items.length ||
+    new Set(exclusions.map((x) => x.id)).size !== exclusions.length ||
+    exclusions.some((x) => !trace.items.some((r) => r.id === x.id))
+  )
+    issues.push({ reason: "草稿要求或排除编号重复、缺失" });
+  for (const r of trace.items) {
+    const c = plan.criteria.find((t) => t.id === r.id),
+      node = "proof." + r.id,
+      n = plan.nodes.find((t) => t.id === node),
+      excluded = exclusions.find((e) => e.id === r.id);
+    if (excluded) {
+      if (!excluded.reason.trim() || c || n)
+        issues.push({ reason: r.id + " · 请说明排除依据并核对节点" });
+    } else if (
+      !c?.required ||
+      c.title !== criterionTitle(r) ||
+      !n?.required ||
+      n.tool !== "人工举证" ||
+      n.kind !== "补充验证" ||
+      !n.criteria.includes(r.id) ||
+      n.check !== r.text ||
+      !included.has(node) ||
+      n.when ||
+      plan.alternatives?.some((a) => a.nodes.includes(node))
+    )
+      issues.push({
+        reason:
+          r.id +
+          " · 原始要求缺少独立必需验证，请在验收与预算恢复或记录排除依据",
+        node: n?.id,
+      });
+  }
+  return issues;
 }
 /** 自由画布只保留公共验收门槛，不引入无关的仓库和产品。 */
 export function freeCriteria(): FlowPlan["criteria"] {
@@ -398,6 +537,7 @@ export function inspectPlan(
     if (!issues.some((x) => x.node === node && x.reason === reason))
       issues.push({ node, reason });
   };
+  issues.push(...requirementGaps(plan));
   if (!plan.goal.trim() || !plan.delivery.trim()) issue("缺少目标或交付物");
   if (
     plan.subjects.some((x) => !x.name.trim()) ||
@@ -809,6 +949,12 @@ export function planChanges(
       : "前置完成";
   }
   const out: string[] = [];
+  if (JSON.stringify(a.exclusions ?? []) !== JSON.stringify(b.exclusions ?? []))
+    out.push(
+      "草稿排除决定已调整 · " +
+        (b.exclusions?.map((x) => x.id + " " + x.reason).join("、") ||
+          "已全部恢复"),
+    );
   for (const x of a.subjects) {
     const y = b.subjects.find((s) => s.id === x.id);
     if (!y) out.push("移除目标 " + x.name);

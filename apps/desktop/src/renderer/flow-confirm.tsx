@@ -104,6 +104,29 @@ export function FlowConfirm({
         </h3>
         <b>{plan.goal}</b>
         <p>{plan.scope}</p>
+        {plan.seedTrace && (
+          <section className="flow-box">
+            <b>
+              任务草稿 · 修订 {plan.seedTrace.revision} · 原始要求{" "}
+              {plan.seedTrace.items.length} 项
+            </b>
+            <p>约束　{plan.seedTrace.constraints || "未提供"}</p>
+            {plan.seedTrace.review && <p>处理说明　{plan.seedTrace.review}</p>}
+            {plan.exclusions?.map((e) => (
+              <p className="warn" key={e.id}>
+                本版排除 {e.id} · {e.reason}
+              </p>
+            ))}
+            <details>
+              <summary>核对全部原始要求</summary>
+              {plan.seedTrace.items.map((r) => (
+                <p key={r.id}>
+                  {r.id} · {r.text}
+                </p>
+              ))}
+            </details>
+          </section>
+        )}
         <p>
           本次授权到 {label(value.expires)}。每项最多 {plan.limits.attempts}{" "}
           次尝试，模型总计最多 {plan.limits.calls} 次。

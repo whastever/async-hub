@@ -119,6 +119,35 @@ export const flowPlan = z.strictObject({
   // 固定需求所在的禅道实例，账号本身不代表授权。
   spaceAuth: id.optional(),
   seed: id.optional(),
+  // 固化来源，排除决定随计划版本保存。正文不依赖之后可能被编辑、删除的对话。
+  seedTrace: z
+    .strictObject({
+      revision: version,
+      time: z.number().int().nonnegative(),
+      thread: id.optional(),
+      turn: id.optional(),
+      goal: text,
+      scope: text,
+      constraints: text,
+      inputs: text,
+      delivery: text,
+      review: text,
+      items: z
+        .array(
+          z.strictObject({
+            id: key,
+            text: note,
+            line: z.number().int().positive(),
+            origin: z.number().int().positive().optional(),
+          }),
+        )
+        .max(100),
+    })
+    .optional(),
+  exclusions: z
+    .array(z.strictObject({ id: key, reason: text }))
+    .max(100)
+    .optional(),
   // 未设置时沿用已有提测或跨端计划。布局单独存放，不参与节点授权与证据比较。
   free: z.literal(true).optional(),
   layout: z.array(canvasPoint).max(160).optional(),
