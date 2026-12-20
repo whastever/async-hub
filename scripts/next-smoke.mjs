@@ -119,7 +119,42 @@ async function checkDraft({ p, call }) {
   await p.getByText("转为编排计划").click();
   await form.getByText("保存任务草稿").waitFor();
 }
+/** 对照两个独立条件，排除需填写依据。保存草稿不触发运行。 */
+async function checkPlan({ p, call }) {
+  const s = {
+    id: randomUUID(),
+    time: 1,
+    ...protocol.parseSeed(
+      "验证",
+      "目标：退款覆盖核对\n范围：Web、H5\n约束：只读\n验收：Web 必填\n验收：H5 必填",
+    ),
+  };
+  await call({ op: "taskSeed", data: s });
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await p.getByText("转为编排计划").click();
+  const dialog = p.locator("dialog[open]").last();
+  await dialog.getByText("原始约束", { exact: false }).waitFor();
+  await dialog.getByRole("button", { name: /验收与预算/ }).click();
+  await dialog.getByText("Web 必填", { exact: true }).waitFor();
+  await dialog.getByText("H5 必填", { exact: true }).waitFor();
+  await dialog.getByText("本版排除 R1").click();
+  await dialog.getByText("仅检查计划").click();
+  await dialog.getByText(/请说明排除依据/).waitFor();
+  await dialog.getByText("收起检查").click();
+  await dialog.getByText("恢复必需验证 R1").click();
+  await dialog.getByText("保存草稿", { exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const after = await call({ op: "flowIndex" });
+  assert.equal(after.runs.length, 0);
+  const draft = await call({ op: "flowPlan", id: after.plans[0].id });
+  assert.deepEqual(
+    draft.seedTrace.items.map((x) => x.origin),
+    [4, 5],
+  );
+  assert.equal(draft.nodes.filter((n) => n.kind === "补充验证").length, 2);
+}
 const cases = {
+  "072-plan": [() => {}, checkPlan],
   "072-draft": [() => {}, checkDraft],
   "071-history": [seedReminder, checkReminder],
 };

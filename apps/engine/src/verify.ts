@@ -1,6 +1,7 @@
 import {
   exchange,
   expectedResult,
+  requirementGaps,
   differences,
   nodeGuides,
 } from "../../../packages/protocol/src";
@@ -253,6 +254,9 @@ export function combine(run: FlowRun): Outcome {
       };
       apply("版本核对", compareVersions(s, find("审核"), find("构建")));
     }
+  gaps.push(...requirementGaps(plan).map((i) => i.reason));
+  for (const x of plan.exclusions ?? [])
+    warnings.push("按确认范围排除 " + x.id + " · " + x.reason);
   for (const c of plan.criteria.filter((c) => c.required)) {
     const nodes = plan.nodes.filter(
       (n) => n.required && n.criteria.includes(c.id),
@@ -276,6 +280,31 @@ export function conclusion(run: FlowRun, now: number): Conclusion {
     ...result.warnings.map((x) => "- 待关注　" + x),
     "",
     "## 验收依据",
+    ...(plan.seedTrace
+      ? [
+          "任务草稿 " + plan.seed + " · 修订 " + plan.seedTrace.revision,
+          "原始约束　" + (plan.seedTrace.constraints || "未提供"),
+          "处理说明　" + (plan.seedTrace.review || "无"),
+          ...plan.seedTrace.items.map((r) => {
+            const excluded = plan.exclusions?.find((x) => x.id === r.id);
+            const node = plan.nodes.find((n) => n.id === "proof." + r.id);
+            return (
+              "- " +
+              r.id +
+              " · " +
+              (r.origin
+                ? "原文第 " + r.origin + " 行"
+                : "草稿第 " + r.line + " 行") +
+              " · " +
+              r.text +
+              " → " +
+              (excluded
+                ? "本版排除 · " + excluded.reason
+                : (node?.name ?? "缺少验证"))
+            );
+          }),
+        ]
+      : []),
     ...(plan.parity
       ? [
           "业务条件　" + plan.parity.condition,

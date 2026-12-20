@@ -11,6 +11,8 @@ import {
   releasePlan,
   flowPlan,
   inspectPlan,
+  setRequirement,
+  requirementGaps,
   withSubjects,
   editable,
   planChanges,
@@ -149,6 +151,7 @@ export function PlanEditor({
     replacePlan(p);
   }
   const { subjects, limits } = plan;
+  const missing = tab === 2 ? requirementGaps(plan) : [];
   const change = planChanges(base, plan, book, [...(roles ?? []), ...agents]);
   const updatedRoles =
     roles
@@ -446,6 +449,30 @@ export function PlanEditor({
                   : "产品和需求编号来自工作区。如需手动编辑，请切换为独立计划。"}
               </small>
             )}
+            {plan.seedTrace && (
+              <section className="flow-box">
+                <b>
+                  任务草稿 · 修订 {plan.seedTrace.revision} ·{" "}
+                  {plan.seedTrace.items.length} 条原始要求
+                </b>
+                <p>原始约束　{plan.seedTrace.constraints || "未提供"}</p>
+                <p>
+                  请在「验收与预算」逐条核对来源与目标。调整范围请保留原始依据。
+                </p>
+                <details>
+                  <summary>查看草稿原文</summary>
+                  <p style={{ whiteSpace: "pre-wrap" }}>
+                    {[
+                      "目标　" + plan.seedTrace.goal,
+                      "范围　" + plan.seedTrace.scope,
+                      "输入　" + plan.seedTrace.inputs,
+                      "交付物　" + plan.seedTrace.delivery,
+                      "说明　" + plan.seedTrace.review,
+                    ].join("\n")}
+                  </p>
+                </details>
+              </section>
+            )}
             <label>
               任务目标
               <textarea
@@ -727,84 +754,202 @@ export function PlanEditor({
 
         {tab === 2 && (
           <div className="desk-form dev-form">
+            {plan.seedTrace && (
+              <>
+                <h3>原始要求与验证 · 草稿修订 {plan.seedTrace.revision}</h3>
+                {plan.seedTrace.items.map((r) => {
+                  const n = plan.nodes.find((t) => t.id === "proof." + r.id);
+                  const excluded = plan.exclusions?.find((e) => e.id === r.id);
+                  const gap = missing.some((i) =>
+                    i.reason.startsWith(r.id + " ·"),
+                  );
+                  return (
+                    <section className="flow-box" key={r.id}>
+                      <div className="between">
+                        <b>
+                          {r.id} ·{" "}
+                          {r.origin
+                            ? "原文第 " + r.origin + " 行"
+                            : "草稿第 " + r.line + " 行"}{" "}
+                          · {excluded ? "本版排除" : gap ? "待补齐" : "必需"}
+                        </b>
+                        {n && (
+                          <button
+                            className="link"
+                            onClick={() => {
+                              select(n.id);
+                              show(1);
+                            }}
+                          >
+                            定位 {n.name}
+                          </button>
+                        )}
+                      </div>
+                      <p
+                        style={{
+                          whiteSpace: "pre-wrap",
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {r.text}
+                      </p>
+                      {n && !excluded && (
+                        <label>
+                          适用目标
+                          <NativeSelect
+                            aria-label={"适用目标 " + r.id}
+                            value={n.subject ?? ""}
+                            onChange={(e) =>
+                              patch({
+                                nodes: plan.nodes.map((t) =>
+                                  t === n
+                                    ? {
+                                        ...n,
+                                        subject: e.target.value || undefined,
+                                      }
+                                    : t,
+                                ),
+                              })
+                            }
+                          >
+                            <option value="">整体交付</option>
+                            {plan.subjects.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} · {s.sha || "版本待补"}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </label>
+                      )}
+                      {excluded && (
+                        <label>
+                          排除依据
+                          <textarea
+                            aria-label={"排除依据 " + r.id}
+                            rows={2}
+                            maxLength={4000}
+                            value={excluded.reason}
+                            onChange={(e) =>
+                              patch({
+                                exclusions: plan.exclusions?.map((x) =>
+                                  x === excluded
+                                    ? { ...x, reason: e.target.value }
+                                    : x,
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                      )}
+                      <div className="desk-actions">
+                        {(excluded || gap) && (
+                          <button
+                            className="link"
+                            onClick={() => set(setRequirement(plan, r.id))}
+                          >
+                            恢复必需验证 {r.id}
+                          </button>
+                        )}
+                        {!excluded && (
+                          <button
+                            className="link"
+                            onClick={() => {
+                              try {
+                                set(setRequirement(plan, r.id, ""));
+                              } catch (e) {
+                                fail(reason(e));
+                              }
+                            }}
+                          >
+                            本版排除 {r.id}
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  );
+                })}
+              </>
+            )}
             <h3>验收条件</h3>
             <small>
               内置条件随检查范围自动调整。自定义条件可分配给补充验证节点，或在已有节点完成后由本人复核。
             </small>
-            {plan.criteria.map((c) => (
-              <div className="flow-condition" key={c.id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={c.required}
-                    disabled={[
-                      "review",
-                      "build",
-                      "bug",
-                      "match",
-                      "side",
-                    ].includes(c.id)}
-                    onChange={(e) =>
-                      patch({
-                        criteria: plan.criteria.map((x) =>
-                          x.id === c.id
-                            ? { ...x, required: e.target.checked }
-                            : x,
-                        ),
-                      })
-                    }
-                  />
-                  必需
-                </label>
-                <label>
-                  <input
-                    aria-label={"验收条件 " + c.id}
-                    placeholder="请填写本项目的验收条件"
-                    readOnly={[
-                      "review",
-                      "build",
-                      "bug",
-                      "match",
-                      "side",
-                    ].includes(c.id)}
-                    value={c.title}
-                    maxLength={180}
-                    onChange={(e) =>
-                      patch({
-                        criteria: plan.criteria.map((x) =>
-                          x.id === c.id ? { ...x, title: e.target.value } : x,
-                        ),
-                      })
-                    }
-                  />
-                  <small>
-                    负责节点　
-                    {plan.nodes
-                      .filter((n) => n.criteria.includes(c.id))
-                      .map((n) => n.name)
-                      .join("、") || "待分配"}
-                  </small>
-                </label>
-                {!["review", "build", "bug", "match", "side"].includes(
-                  c.id,
-                ) && (
-                  <button
-                    className="link"
-                    onClick={() =>
-                      patch({
-                        criteria: plan.criteria.filter((x) => x.id !== c.id),
-                        nodes: plan.nodes.map((n) => ({
-                          ...n,
-                          criteria: n.criteria.filter((id) => id !== c.id),
-                        })),
-                      })
-                    }
-                  >
-                    移除条件
-                  </button>
-                )}
-              </div>
-            ))}
+            {plan.criteria
+              .filter((c) => !plan.seedTrace?.items.some((r) => r.id === c.id))
+              .map((c) => (
+                <div className="flow-condition" key={c.id}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={c.required}
+                      disabled={[
+                        "review",
+                        "build",
+                        "bug",
+                        "match",
+                        "side",
+                      ].includes(c.id)}
+                      onChange={(e) =>
+                        patch({
+                          criteria: plan.criteria.map((x) =>
+                            x.id === c.id
+                              ? { ...x, required: e.target.checked }
+                              : x,
+                          ),
+                        })
+                      }
+                    />
+                    必需
+                  </label>
+                  <label>
+                    <input
+                      aria-label={"验收条件 " + c.id}
+                      placeholder="请填写本项目的验收条件"
+                      readOnly={[
+                        "review",
+                        "build",
+                        "bug",
+                        "match",
+                        "side",
+                      ].includes(c.id)}
+                      value={c.title}
+                      maxLength={180}
+                      onChange={(e) =>
+                        patch({
+                          criteria: plan.criteria.map((x) =>
+                            x.id === c.id ? { ...x, title: e.target.value } : x,
+                          ),
+                        })
+                      }
+                    />
+                    <small>
+                      负责节点　
+                      {plan.nodes
+                        .filter((n) => n.criteria.includes(c.id))
+                        .map((n) => n.name)
+                        .join("、") || "待分配"}
+                    </small>
+                  </label>
+                  {!["review", "build", "bug", "match", "side"].includes(
+                    c.id,
+                  ) && (
+                    <button
+                      className="link"
+                      onClick={() =>
+                        patch({
+                          criteria: plan.criteria.filter((x) => x.id !== c.id),
+                          nodes: plan.nodes.map((n) => ({
+                            ...n,
+                            criteria: n.criteria.filter((id) => id !== c.id),
+                          })),
+                        })
+                      }
+                    >
+                      移除条件
+                    </button>
+                  )}
+                </div>
+              ))}
             <button
               className="btn"
               onClick={() =>

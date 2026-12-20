@@ -27,6 +27,9 @@ import {
   rerunImpact,
   stepOf,
   flowPlan,
+  seedTrace,
+  seedLimits,
+  type TaskSeed,
   type FlowRequest,
   type SavedPlan,
   type FlowNode,
@@ -97,6 +100,7 @@ function nodeStamp(plan: SavedPlan, n: FlowNode) {
     plan.story,
     plan.goal,
     plan.scope,
+    plan.seedTrace?.constraints,
     plan.inputs,
     plan.parity?.condition,
     plan.parity?.fields,
@@ -220,6 +224,33 @@ export class Flows {
     if ((prior?.version ?? 0) !== plan.version)
       throw new Problem("当前计划已更新，请打开最新版");
     this.checkScope(plan);
+    const older = prior ? this.plan(plan.id) : undefined;
+    if (
+      older &&
+      (plan.seed !== older.seed ||
+        JSON.stringify(plan.seedTrace) !== JSON.stringify(older.seedTrace))
+    )
+      throw new Problem("不能覆盖已保存的草稿来源，请重新从草稿生成计划");
+    if (!older && (plan.seed || plan.seedTrace)) {
+      const seed = plan.seed && this.db.record<TaskSeed>("seed", plan.seed);
+      if (!seed) throw new Problem("任务草稿已移除，请重新核对");
+      const issue = seedLimits(seed, 0, 0)[0];
+      if (issue) throw new Problem(issue);
+      let original;
+      try {
+        original = seedTrace(seed);
+      } catch (e) {
+        throw new Problem(
+          e instanceof Error ? e.message : "请重新核对任务草稿",
+        );
+      }
+      if (
+        !plan.seedTrace ||
+        JSON.stringify(plan.seedTrace) !==
+          JSON.stringify(flowPlan.shape.seedTrace.parse(original))
+      )
+        throw new Problem("任务草稿已更新或清单不完整，请重新生成计划");
+    }
     if (prior && !!this.plan(plan.id).free !== !!plan.free)
       throw new Problem("请新建对应类型的计划，不能切换验收规则");
     const agents = this.agents().filter((a) =>
@@ -995,6 +1026,9 @@ export class Flows {
         ),
         "任务目标　" + run.plan.goal,
         "范围　" + run.plan.scope,
+        ...(run.plan.seedTrace?.constraints
+          ? ["约束　" + run.plan.seedTrace.constraints]
+          : []),
         "输入　" + n.input,
         "交付　" + n.output + " · " + a.format,
         "复核　" + n.check,

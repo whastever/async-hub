@@ -392,8 +392,12 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       void call({ op: "taskSeeds" }).then(
         (list) => {
           const x = list.find((t) => t.id === target.slice(5));
-          if (x) plan({ plan: seedPlan(dev, undefined, x) });
-          else fail("任务草稿已移除");
+          if (!x) return fail("任务草稿已移除");
+          try {
+            plan({ plan: seedPlan(dev, undefined, x) });
+          } catch (e) {
+            fail(reason(e) + "，请回研发助手编辑草稿");
+          }
         },
         (e) => fail(reason(e)),
       );
