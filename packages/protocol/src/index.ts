@@ -1,3 +1,4 @@
+export * from "./workspace";
 import {
   deskRequests,
   type DeskReplies,
