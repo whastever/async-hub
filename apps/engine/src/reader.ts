@@ -74,6 +74,10 @@ const bug = z.object({
   lastEditedDate: z.string().nullish(),
   openedDate: z.string().optional(),
 });
+// 部分禅道版本只返回产品范围内的列表，若明确返回产品字段则逐行复核归属。
+const scopedBug = bug.extend({
+  product: z.union([numeric, z.object({ id: numeric })]).optional(),
+});
 const product = z.object({ id: numeric, name: z.string() });
 const pageShape = z.object({
   page: z.coerce.number().int().positive(),
@@ -455,7 +459,7 @@ export class Reader {
     return [...results.values()];
   }
   /** 禅道 v1 必须与声明总数一致，防止默认页大小和服务限制导致漏读。 */
-  private async pages<T extends typeof product | typeof bug>(
+  private async pages<T extends typeof product | typeof bug | typeof scopedBug>(
     path: string,
     field: "products" | "bugs",
     schema: T,
@@ -488,6 +492,41 @@ export class Reader {
       if (!rows.length || ids.size > expected)
         throw new Problem("分页读取不完整");
     }
+  }
+  /** 编排只访问获准产品的缺陷分页，产品内其余需求不进入产物。 */
+  async scopedBugs(productId: string, story: string) {
+    if (
+      this.c.s !== 1 ||
+      ![productId, story].every((x) => /^[1-9]\d*$/.test(x))
+    )
+      throw new Problem("请核对禅道产品和需求");
+    const data: { code: string; priority: string; status: string }[] = [];
+    await this.pages(
+      "/products/" + productId + "/bugs",
+      "bugs",
+      scopedBug,
+      { browseType: "all" },
+      (b) => {
+        const product =
+          typeof b.product === "string" ? b.product : b.product?.id;
+        if (product !== undefined && product !== productId)
+          throw new Problem("缺陷所属产品与授权不一致，请核对服务");
+        if (b.deleted === "1") return;
+        if (b.story === undefined)
+          throw new Problem("缺少需求关联字段，无法核对全部缺陷");
+        if ((typeof b.story === "string" ? b.story : b.story?.id) !== story)
+          return;
+        const status = typeof b.status === "string" ? b.status : b.status.code;
+        if (!["active", "closed", "resolved"].includes(status))
+          throw new Problem("缺陷状态未知");
+        data.push({
+          code: "#" + b.id,
+          priority: b.pri === "0" ? "未设置" : "P" + b.pri,
+          status,
+        });
+      },
+    );
+    return data;
   }
   /** 在内存筛选指派、需求、状态和优先级，只提取列表字段，不保留复现正文。 */
   private async zen(t: Draft, account: string) {
