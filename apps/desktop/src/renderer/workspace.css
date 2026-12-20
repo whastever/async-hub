@@ -1,0 +1,252 @@
+.dev-page,
+.dev-detail {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  max-width: 1160px;
+  font-size: 13px;
+  color: var(--text);
+  align-content: start;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.dev-detail {
+  margin-block: 18px;
+  gap: 10px;
+}
+.dev-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px 20px;
+  min-width: 0;
+}
+.dev-page h2,
+.dev-page h3,
+.dev-form h3,
+.dev-detail h3 {
+  margin: 2px 0 10px;
+  color: var(--ink);
+  line-height: 1.4;
+}
+.dev-page h2 {
+  font-size: 19px;
+}
+.dev-page h3,
+.dev-form h3,
+.dev-detail h3 {
+  font-size: 15px;
+}
+.dev-page p,
+.dev-detail p {
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.dev-page .note,
+.dev-form .note,
+.dev-detail p,
+.dev-page small,
+.dev-row small,
+.dev-choices small {
+  color: var(--sub);
+  font-size: 12px;
+  display: block;
+  line-height: 1.6;
+}
+.dev-page small,
+.dev-row small,
+.dev-choices small {
+  margin-top: 3px;
+}
+.dev-page b,
+.dev-detail b {
+  color: var(--ink);
+}
+.dev-page input:not([type="checkbox"]),
+.dev-detail select,
+.dev-page textarea,
+.dev-page select.dev-native {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--ink);
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+.dev-page textarea {
+  resize: vertical;
+  line-height: 1.65;
+}
+.dev-page .select,
+.dev-form .select {
+  max-width: min(360px, 100%);
+  min-width: 0;
+}
+.dev-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  line-height: 1.55;
+  min-width: 0;
+  padding-block: 9px;
+  border-bottom: 1px solid var(--soft);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.dev-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.dev-row > button {
+  flex-shrink: 0;
+}
+.dev-row svg {
+  vertical-align: middle;
+}
+.dev-row input {
+  max-width: 46%;
+}
+.dev-click {
+  width: 100%;
+  color: var(--ink);
+  font-size: 13px;
+}
+.dev-click:hover,
+.dev-stats button:hover,
+.dev-choices label:hover {
+  background: var(--soft);
+}
+.dev-lines {
+  padding: 8px 0;
+  line-height: 1.65;
+  border-top: 1px solid var(--soft);
+}
+.dev-lines summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 500;
+}
+.dev-lines details {
+  padding: 6px 12px;
+}
+.dev-page pre,
+.dev-detail pre {
+  max-height: 310px;
+  overflow: auto;
+  font:
+    12px/1.65 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  background: var(--soft);
+  border-radius: 8px;
+  padding: 12px;
+  user-select: text;
+}
+.dev-page .dev-card,
+.dev-detail,
+.dev-form {
+  user-select: text;
+}
+.dev-repo {
+  padding: 10px 0;
+}
+.dev-repo + .dev-repo {
+  border-top: 1px solid var(--line);
+}
+.dev-pair,
+.dev-stats,
+.dev-table {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+.dev-stats,
+.dev-table {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 10px 0;
+}
+.dev-table {
+  gap: 0;
+  font-size: 12px;
+}
+.dev-table-row {
+  display: contents;
+}
+.dev-table span,
+.dev-table b {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.dev-table b,
+.dev-diff {
+  background: var(--soft);
+}
+.dev-diff {
+  color: var(--accent);
+}
+.dev-stats button {
+  font-size: 12px;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--sub);
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+}
+.dev-stats b {
+  display: block;
+  font-size: 22px;
+  margin-bottom: 4px;
+}
+.dev-choices {
+  max-height: 300px;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+}
+.dev-choices label {
+  padding: 8px;
+  border-bottom: 1px solid var(--soft);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.dev-choices em {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--accent);
+}
+.dev-search {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+.dev-search input {
+  min-width: 0;
+}
+.dev-hit {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dev-hit small {
+  display: block;
+  color: var(--sub);
+  padding-top: 2px;
+}
+.dev-hit span {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 860px) {
+  .dev-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dev-row {
+    flex-wrap: wrap;
+  }
+  .dev-card {
+    padding: 12px;
+  }
+}
