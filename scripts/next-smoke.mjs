@@ -1196,7 +1196,44 @@ async function checkTransfer({ app, p, test, call }, pack) {
   assert.equal(state.builds.length, 0);
   assert.equal((await call({ op: "portableStatus" })).pending, 0);
 }
+/** 用一份可移除和两份工作区保留构建验证预览范围。 */
+function seedClean(db) {
+  const data = fixtures.seedDelivery(db);
+  db.putBuild({
+    ...db.builds()[0],
+    id: randomUUID(),
+    time: Date.now() - 100 * 86400000,
+  });
+  return data;
+}
+/** 清理操作只发生在当前临时目录，预览取消及变更保留期均不得提交。 */
+async function checkCleanup({ p, call }) {
+  await openData(p);
+  const d = p.locator("dialog[open]").last();
+  const button = (name) => d.getByRole("button", { name, exact: true });
+  for (const apply of [false, true]) {
+    await p.getByText("预览清理", { exact: true }).click();
+    await d.getByLabel("资料类别").selectOption("ci");
+    await button("预览影响").click();
+    await d.getByText(/可清理 1 条/).waitFor();
+    await d.getByText("工作区关联").waitFor();
+    assert(await button("确认清理").isDisabled());
+    await d.getByLabel(/我已核对范围/).check();
+    if (!apply) {
+      await d.getByLabel("保留最近多少天").fill("101");
+      assert(await button("确认清理").isDisabled());
+      await button("取消").click();
+      assert.equal((await call({ op: "state" })).builds.length, 3);
+    } else {
+      await button("确认清理").click();
+      await d.getByText(/已清理 1 条/).waitFor();
+      assert.equal((await call({ op: "state" })).builds.length, 2);
+      assert.equal((await call({ op: "assetList" })).migration.count, 1);
+    }
+  }
+}
 const cases = {
+  "10-clean": [seedClean, checkCleanup],
   "10-transfer": [seedTransfer, checkTransfer],
   "09-groups": [seedRecheck, checkGroups],
   "09-exception": [() => {}, checkException],
