@@ -407,3 +407,37 @@
   font-size: 13px;
   line-height: 1.6;
 }
+
+.skill-impact {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.skill-impact h3 {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+.skill-impact .skill-target {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  padding: 10px 14px;
+}
+.skill-target:has(:checked) {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.skill-target input {
+  width: 15px;
+  height: 15px;
+  margin: 3px 0 0;
+  flex: none;
+}
+.skill-impact small {
+  display: block;
+  font-size: 12px;
+}

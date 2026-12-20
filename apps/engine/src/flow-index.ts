@@ -62,6 +62,23 @@ export class SummaryIndex {
       ...(space ? [space] : []),
     );
   }
+  /** 仅载入使用指定主选或前置技能的当前计划。旧计划和原运行永不在批量升级范围。 */
+  usingSkill(ref: import("../../../packages/protocol/src").SkillRef) {
+    return this.db
+      .prepare(
+        `SELECT p.data FROM orbit_records AS s JOIN orbit_records AS p
+      ON p.kind='plan' AND p.id=s.id || ':' || json_extract(s.data,'$.version')
+      WHERE s.kind='planSummary' AND (EXISTS(SELECT 1 FROM json_each(p.data,'$.skillBook') b WHERE json_extract(b.value,'$.id')=? AND json_extract(b.value,'$.version')=?)
+      OR EXISTS(SELECT 1 FROM json_each(p.data,'$.nodes') n, json_each(n.value,'$.skills') a WHERE json_extract(a.value,'$.id')=? AND json_extract(a.value,'$.version')=?)) ORDER BY s.id`,
+      )
+      .all(ref.id, ref.version, ref.id, ref.version)
+      .map(
+        (row) =>
+          JSON.parse(
+            String(row.data),
+          ) as import("../../../packages/protocol/src").SavedPlan,
+      );
+  }
   /** 先排除没有有效节点的组，再取最近的正式反馈，未标注时间的旧数据留供回看。 */
   feedback() {
     return this.rows<import("../../../packages/protocol/src").SkillUsage[]>(

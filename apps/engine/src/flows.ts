@@ -1,3 +1,9 @@
+import {
+  storeAgent,
+  storePlan,
+  skillImpact,
+  upgradeSkills,
+} from "./skill-upgrade";
 import { agentTrial, trialResult } from "./agent-trial";
 import { capture, flushActivity } from "./activity";
 import { SkillLibrary, skillUsage, nodeUsage } from "./skills";
@@ -296,18 +302,7 @@ export class Flows {
       version: plan.version + 1,
       updated: this.now(),
     };
-    const { id, version, name, goal, space, updated } = saved;
-    this.db.tx(() => {
-      this.db.putRecord("plan", id + ":" + version, saved);
-      this.db.putRecord("planSummary", id, {
-        id,
-        version,
-        name,
-        goal,
-        space,
-        updated,
-      });
-    });
+    this.db.tx(() => storePlan(this.db, saved));
     this.host.refresh();
     return saved;
   }
@@ -1523,6 +1518,21 @@ export class Flows {
         if (!prior) throw new Problem("智能体或所选版本已移除");
         return prior;
       }
+      case "flowSkillImpact":
+      case "flowSkillUpgrade": {
+        const input = {
+          db: this.db,
+          skills: this.skills,
+          roles: this.agents(),
+          recipes: this.templates.list(),
+          check: (p: SavedPlan) => this.checkScope(p),
+        };
+        if (m.op === "flowSkillImpact")
+          return skillImpact(input, m.source).result;
+        const result = upgradeSkills(input, m, this.now());
+        this.host.refresh();
+        return result;
+      }
       case "flowSkillTrial":
         return trialResult(m.task, m.sample);
       case "flowSkills":
@@ -1569,18 +1579,7 @@ export class Flows {
         const prior = this.agents().find((a) => a.id === m.agent.id);
         if (m.agent.revision && m.agent.revision !== (prior?.revision ?? 1))
           throw new Problem("该配置已变化，请重新打开智能体");
-        this.db.tx(() => {
-          if (prior)
-            this.db.putRecord(
-              "agentHistory",
-              prior.id + ":" + (prior.revision ?? 1),
-              prior,
-            );
-          this.db.putRecord("agent", m.agent.id, {
-            ...m.agent,
-            revision: prior ? (prior.revision ?? 1) + 1 : 1,
-          });
-        });
+        this.db.tx(() => storeAgent(this.db, prior, m.agent));
         this.host.refresh();
         return;
       }
