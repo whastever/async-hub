@@ -11,6 +11,7 @@ import {
   seedRequirements,
   reviseSeed,
   briefPrompt,
+  appendReport,
   localDay,
   localBrief,
   triad,
@@ -293,7 +294,7 @@ function BriefEditor({
         if (!live) return;
         const all = [...data.items, ...(start.materials ?? [])];
         load({ ...data, items: all });
-        choose(all.flatMap((m, i) => (m.private ? [] : [i])));
+        choose(all.flatMap((m, i) => (m.private || m.owner ? [] : [i])));
       },
       (e) => {
         if (live) fail(reason(e));
@@ -312,6 +313,13 @@ function BriefEditor({
   /** 按选中的材料生成本地文本；再次整理时保留已有内容。 */
   function generate() {
     if (!result) return;
+    if (report) {
+      const next = appendReport(draft, q, chosen, result.gaps, notes);
+      if (!next) return say("所选记录已收录，没有新增材料");
+      update(next);
+      note("");
+      return;
+    }
     const text = localBrief(q, chosen, result.gaps, notes);
     const sources = chosen.flatMap((x) => (x.source ? [x.source] : []));
     update({
@@ -538,6 +546,36 @@ function BriefEditor({
             )}
           </>
         )}
+        {(stats || report) && (
+          <p className="note">
+            本机从 0.8
+            开始记录明确的跟进、举证、复核、驳回、重跑和签收。旧记录和试跑不补算，系统动作单列，不推算工时。
+          </p>
+        )}
+        {report && (
+          <div className="desk-actions">
+            {(["本人", "系统"] as const).map((owner) => (
+              <button
+                className="btn"
+                key={owner}
+                onClick={() =>
+                  choose([
+                    ...new Set([
+                      ...selected,
+                      ...materials.flatMap((m, i) =>
+                        m.owner === owner ? [i] : [],
+                      ),
+                    ]),
+                  ])
+                }
+              >
+                选入{owner}记录 ·{" "}
+                {materials.filter((x) => x.owner === owner).length}
+              </button>
+            ))}
+            <span>默认不勾选，重复追加会跳过已收录材料。</span>
+          </div>
+        )}
         {!!result?.stats?.length && (
           <div className="brief-stats">
             {result.stats.map((x) => (
@@ -591,6 +629,9 @@ function BriefEditor({
                 />
                 <span>
                   {m.label}
+                  {m.recordId &&
+                    draft.included?.includes(m.recordId) &&
+                    " · 已收录"}
                   {m.time ? " · " + label(m.time) : ""}
                   <small>
                     {m.group} {m.text}

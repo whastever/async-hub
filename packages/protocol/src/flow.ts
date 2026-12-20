@@ -293,6 +293,8 @@ export type Step = {
   received?: Handoff[];
   token?: string;
   start?: number;
+  /** 进入当前待举证状态的时间。重查清除，旧记录不推算。 */
+  waitingAt?: number;
   error?: string;
   thread?: string;
   reused?: string;

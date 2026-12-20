@@ -55,6 +55,9 @@ export type Material = {
   time?: number;
   group?: string;
   private?: boolean;
+  /** 人工和系统动作均由本人逐项选入。标识按来源版本去重。 */
+  owner?: "本人" | "系统";
+  recordId?: string;
 };
 export type BriefData = {
   items: Material[];
@@ -72,6 +75,10 @@ export const briefDraft = z.strictObject({
   thread: id.optional(),
   origin: id.optional(),
   generated: z.array(string).max(5000).optional(),
+  included: z
+    .array(z.string().regex(/^[a-f0-9]{64}$/))
+    .max(5000)
+    .optional(),
 });
 export type BriefDraft = z.infer<typeof briefDraft>;
 export const taskSeed = z.strictObject({
@@ -344,12 +351,41 @@ export function localDay(time = Date.now()) {
     String(d.getDate()).padStart(2, "0"),
   ].join("-");
 }
+/** 日报、周报按不可逆材料标识去重，追加时不重写用户的正文、会议或工时。 */
+export function appendReport(
+  draft: BriefDraft,
+  q: BriefQuery,
+  chosen: Material[],
+  gaps: string[],
+  notes: string,
+) {
+  const ids = new Set(draft.included ?? []);
+  const fresh = chosen.filter((x) => {
+    if (!x.recordId) return true;
+    if (ids.has(x.recordId)) return false;
+    ids.add(x.recordId);
+    return true;
+  });
+  if (!fresh.length && !notes.trim() && draft.text) return;
+  const addition = localBrief(q, fresh, gaps, notes, !!draft.text);
+  const sources = [
+    ...draft.sources,
+    ...fresh.flatMap((x) => (x.source ? [x.source] : [])),
+  ];
+  return {
+    query: q,
+    included: [...ids],
+    text: [draft.text, addition].filter(Boolean).join("\n\n"),
+    sources: [...new Map(sources.map((x) => [JSON.stringify(x), x])).values()],
+  };
+}
 /** 报告按需求合并来源，同一次失败只保留一个描述。原始私有片段只用于预览。 */
 export function localBrief(
   q: BriefQuery,
   items: Material[],
   gaps: string[],
   notes: string,
+  append = false,
 ) {
   const grouped = new Map<string, Set<string>>();
   for (const item of items) {
@@ -401,7 +437,7 @@ export function localBrief(
       facts || "暂无可核实材料",
       notes && "## 本人补充\n" + notes,
       gaps.length ? "## 证据缺口\n" + gaps.join("\n") : "",
-      templates[q.kind],
+      append ? "" : templates[q.kind],
     ]
       .filter(Boolean)
       .join("\n\n"),

@@ -43,3 +43,9 @@
 `node --import tsx --test --test-name-pattern='0.8 A4|按任务隔离基准|0.2 跨任务合并|0.5 两次相同|0.5 免打扰|0.7.1 到期预约' tests/engine.test.ts tests/automation.test.ts tests/reminders.test.ts` 命中 10 项并通过。混合投递首次测试因缺少第二项最新快照被保护逻辑拦截，补齐同部署路径的快照后通过。覆盖重复时钟、规则撤销、回执超时与迟到、重启不重发和显式失败重试。`tsc --noEmit` 通过。
 
 隔离构建 `scripts/next-smoke.mjs 08-notice` 在隐藏窗口通过。时间线刷新不改投递记录，关闭后未保存跟进仍在。系统投递用替身，未调用真实私聊或确认系统横幅。
+
+## 07 · A5 本人动作和有依据的日报
+
+`node --import tsx --test --test-name-pattern='0.8 A5|0.4 统计|0.4 草稿可重开|0.7.4 四条|0.7.1 暂缓至可提醒' tests/brief.test.ts tests/lifecycle.test.ts tests/reminders.test.ts tests/activity.test.ts` 命中 6 项通过。初次测试调用将时间、刷新函数传反，类型检查和运行均指出位置，修正后 `tsc --noEmit` 通过。用固定时钟验证 4 次举证平均等待 1.5 分钟，跟进重复不记两次，另一个需求不混入，试跑不认领。
+
+隔离构建 `scripts/next-smoke.mjs 08-report` 通过。双端提测签收后选择本人记录、修改正文、重复追加、保存重开，再从来源回到运行。未发送报告或调用模型。

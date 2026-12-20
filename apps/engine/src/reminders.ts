@@ -1,3 +1,4 @@
+import { followActivity } from "./activity";
 import { randomUUID } from "node:crypto";
 import {
   eventStamp,
@@ -110,6 +111,7 @@ export function saveFollow(db: Store, x: Item, data: Follow, now: number) {
         f.reminded = ["已请求", "系统已接收"].includes(r.phase);
       }
     }
+    if (f.status === "已跟进") followActivity(db, x, f.stamp, now);
     db.putRecord("follow", key, f);
   });
 }
