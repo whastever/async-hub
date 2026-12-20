@@ -1650,3 +1650,50 @@ test("0.2 混合范围新增审核与指派，旧快照补基准，取消后重�
   assert.equal((await check()).n, 0);
   engine.close();
 });
+test("0.2 v3 增表前备份一次，重启后原任务、基准和本机跟进仍可回查", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-db-"));
+  const path = join(dir, "v3.sqlite");
+  try {
+    // 临时旧库只放入 v3 已有表，模拟 0.1.8 首次升级，保留原库检查迁移顺序。
+    const before = new DatabaseSync(path);
+    before.exec(
+      "CREATE TABLE tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL);CREATE TABLE snapshots(id TEXT PRIMARY KEY,data TEXT NOT NULL); PRAGMA user_version=3;",
+    );
+    const task = {
+      ...d,
+      id: run.task,
+      range: 1,
+      version: 1,
+      arch: false,
+      due: null,
+    };
+    before
+      .prepare("INSERT INTO tasks VALUES(?,?)")
+      .run(task.id, JSON.stringify(task));
+    before
+      .prepare("INSERT INTO snapshots VALUES(?,?)")
+      .run(task.id, JSON.stringify([row]));
+    before.close();
+    const upgraded = new Store(path);
+    upgraded.putRecord("follow", "test", { note: "版本检查" });
+    upgraded.close();
+    const next = new Store(path);
+    assert.deepEqual(next.task(task.id), task);
+    assert.deepEqual(next.list(task.id), [row]);
+    assert.deepEqual(next.record("follow", "test"), { note: "版本检查" });
+    next.close();
+    const copies = readdirSync(dir).filter((f) => f.includes(".backup-"));
+    assert.equal(copies.length, 1);
+    const old = new DatabaseSync(join(dir, copies[0]), { readOnly: true });
+    assert.equal(
+      old
+        .prepare("SELECT name FROM sqlite_master WHERE name='orbit_records'")
+        .get(),
+      undefined,
+    );
+    assert.equal(old.prepare("SELECT count(*) AS n FROM tasks").get()?.n, 1);
+    old.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

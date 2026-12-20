@@ -66,6 +66,7 @@ export class Store {
     this.db.exec("PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;");
     // 独立增表沿用 v3，旧版仍可打开原任务和认证。
     const requiredTables = [
+      "orbit_records",
       "ci_presets",
       "ci_runs",
       "ci_inputs",
@@ -98,6 +99,7 @@ export class Store {
         this.db.prepare("VACUUM INTO ?").run(path + ".backup-" + Date.now());
       this.tx(() => {
         this.db.exec(`
+ CREATE TABLE IF NOT EXISTS orbit_records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
  CREATE TABLE IF NOT EXISTS dws_auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS dws_receipts(auth TEXT NOT NULL REFERENCES dws_auths(id) ON DELETE CASCADE, digest TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(auth,digest));
  CREATE UNIQUE INDEX IF NOT EXISTS dws_identity ON dws_auths(json_extract(data,'$.profile'));
@@ -122,6 +124,11 @@ export class Store {
  CREATE UNIQUE INDEX IF NOT EXISTS scheduled ON runs(json_extract(data,'$.task'),json_extract(data,'$.plan')) WHERE json_extract(data,'$.plan') IS NOT NULL;
  CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS run_task_time ON runs(json_extract(data,'$.task'),json_extract(data,'$.time'));
+ CREATE INDEX IF NOT EXISTS run_busy ON runs(id) WHERE json_extract(data,'$.end') IS NULL;
+ CREATE INDEX IF NOT EXISTS run_notice ON runs(json_extract(data,'$.time')) WHERE json_extract(data,'$.delivery') IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS changes_unread ON changes(json_extract(data,'$.s'),json_extract(data,'$.time')) WHERE json_extract(data,'$.read')=0;
+ CREATE INDEX IF NOT EXISTS changes_run ON changes(json_extract(data,'$.run'));
  CREATE INDEX IF NOT EXISTS change_order ON changes(json_extract(data,'$.time') DESC);
  `);
         if (legacyBot) this.migrateTelegram();
@@ -662,6 +669,39 @@ export class Store {
     this.write(
       sql`UPDATE changes SET data=json_set(data,'$.read',json(${JSON.stringify(value)})) WHERE (${id ?? null} IS NULL OR id=${id ?? null})`,
     );
+  }
+  /** 模块按命名空间保存本地记录，渲染端没有通用读写入口。 */
+  putRecord(kind: string, id: string, data: unknown) {
+    this.db
+      .prepare(
+        "INSERT INTO orbit_records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
+      )
+      .run(kind, id, JSON.stringify(data));
+  }
+  /** 读取单条记录，调用方根据自身协议验证输入。 */
+  record<T>(kind: string, id: string): T | undefined {
+    const row = this.db
+      .prepare("SELECT data FROM orbit_records WHERE kind=? AND id=?")
+      .get(kind, id);
+    return row ? JSON.parse(String(row.data)) : undefined;
+  }
+  /** 只列出指定业务域的记录。 */
+  records<T>(kind: string): T[] {
+    return this.rows<T>(
+      sql`SELECT data FROM orbit_records WHERE kind=${kind} ORDER BY rowid DESC`,
+    );
+  }
+  /** 执行记录和模拟只取有限历史，不把全部样本复制到桌面端。 */
+  recentRecords<T>(kind: string, limit: number) {
+    return this.rows<T>(
+      sql`SELECT data FROM orbit_records WHERE kind=${kind} ORDER BY rowid DESC LIMIT ${limit}`,
+    );
+  }
+  /** 按所属模块与编号精确删除。 */
+  dropRecord(kind: string, id: string) {
+    this.db
+      .prepare("DELETE FROM orbit_records WHERE kind=? AND id=?")
+      .run(kind, id);
   }
   /** 同一服务单据可能匹配多项检查，取最近一次成功清单中的状态。 */
   private pendingItems(): PendingItem[] {
