@@ -3,6 +3,7 @@ export * from "./templates";
 export * from "./planning";
 export * from "./mr-scope";
 export * from "./flow-status";
+export * from "./actions";
 import { flowRequests, type FlowReplies } from "./flow";
 export * from "./flow";
 export * from "./skill-types";
@@ -449,6 +450,7 @@ export type Snapshot = {
   builds: BuildRun[];
   // 供需求和跟进详情定位，构建历史和参数保留窗口仍按原规则计算。
   followedBuilds?: BuildRun[];
+  daily?: import("./actions").ActionHome;
   flowHome?: {
     total: number;
     waiting: number;

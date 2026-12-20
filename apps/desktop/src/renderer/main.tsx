@@ -1,4 +1,5 @@
-import { FlowPage, FlowLinks } from "./flow-pages";
+import { DailyPanel } from "./daily";
+import { FlowPage } from "./flow-pages";
 import { AutomationPage } from "./automation";
 import { BriefContext, type Editor } from "./brief-context";
 import { AssistantPage, Editing } from "./briefs";
@@ -944,6 +945,8 @@ function App() {
               <>
                 {!active.length &&
                   !state.flowHome?.total &&
+                  !state.daily?.count &&
+                  !state.builds.length &&
                   !offline &&
                   workbenchView !== 2 && (
                     <div className="welcome">
@@ -976,7 +979,8 @@ function App() {
                   )}
                 {(active.length > 0 ||
                   state.builds.length > 0 ||
-                  !!state.flowHome?.total) && (
+                  !!state.flowHome?.total ||
+                  !!state.daily?.count) && (
                   <>
                     <div className="brief-links">
                       <button
@@ -1097,7 +1101,7 @@ function App() {
                       />
                     ) : workbenchView === 0 ? (
                       <section aria-label="待处理事项">
-                        <FlowLinks state={state} go={go} />
+                        <DailyPanel dev={dev} />
                         <div className="between bar">
                           <Select
                             label="待办范围"
@@ -1119,7 +1123,9 @@ function App() {
                         ))}
                         {inbox.bar}
                         {!pendingItems.length &&
-                          (active.length > 0 || !state.flowHome?.total) && (
+                          (active.length > 0 ||
+                            (!state.flowHome?.total &&
+                              !state.daily?.count)) && (
                             <Empty
                               title={
                                 active.some((t) => t.last !== undefined)

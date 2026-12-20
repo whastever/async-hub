@@ -243,7 +243,7 @@ function RunRow({ run, go }: { run: RunSummary; go: DevProps["go"] }) {
     </button>
   );
 }
-/** 工作台只展示需要处理的已有运行。需求页保留全部关联历史。 */
+/** 需求页按关联标识展示可分页回看的全部运行。 */
 export function FlowLinks({
   state,
   go,
@@ -251,47 +251,28 @@ export function FlowLinks({
 }: {
   state: Snapshot;
   go: DevProps["go"];
-  space?: string;
+  space: string;
 }) {
-  const { index, error, bar, busy } = useFlows(
-    state,
-    { scope: "运行", space },
-    !!space,
-  );
-  const rows = space
-    ? busy
-      ? []
-      : (index?.runs ?? [])
-    : (state.flowHome?.rows ?? []);
-  if (!space && !rows.length && !error) return null;
+  const { index, error, bar, busy } = useFlows(state, { scope: "运行", space });
+  const rows = busy ? [] : (index?.runs ?? []);
   return (
     <section className="dev-card flow-links">
       <div className="dev-row">
         <span>
-          <b>
-            {space
-              ? "任务编排与历史报告 · " + (index?.count ?? 0) + " 次"
-              : "编排待处理 " +
-                (state.flowHome?.waiting ?? 0) +
-                " 次 · 待处理节点 " +
-                (state.flowHome?.nodes ?? 0) +
-                " 项"}
-          </b>
+          <b>任务编排与历史报告 · {index?.count ?? 0} 次</b>
         </span>
-        {space && (
-          <button
-            className="btn"
-            onClick={() => go(12, undefined, "space:" + space)}
-          >
-            创建提测检查
-          </button>
-        )}
+        <button
+          className="btn"
+          onClick={() => go(12, undefined, "space:" + space)}
+        >
+          创建提测检查
+        </button>
         <button className="link" onClick={() => go(14)}>
           所有运行
         </button>
       </div>
       {error && <p className="warn">{error}</p>}
-      {rows.slice(0, space ? rows.length : 4).map((x) => (
+      {rows.map((x) => (
         <RunRow run={x} go={go} key={x.id} />
       ))}
       {bar}

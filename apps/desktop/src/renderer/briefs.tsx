@@ -205,13 +205,19 @@ function openSource(source: SourceRef, props: DevProps) {
     case "需求":
       return go(7, undefined, source.id);
     case "构建":
-      return state.builds.some((b) => b.id === source.id)
+      return [...state.builds, ...(state.followedBuilds ?? [])].some(
+        (b) => b.id === source.id,
+      )
         ? go(6, undefined, source.id)
         : act(() => call({ op: "briefBuildOpen", id: source.id }));
     case "对话":
       return go(3, undefined, source.id);
     case "运行":
-      return go(12, undefined, source.id);
+      return go(
+        14,
+        undefined,
+        source.id + (source.key ? "/" + source.key : ""),
+      );
     case "草稿":
       return go(10, undefined, source.id);
   }

@@ -1,0 +1,24 @@
+.daily-row .daily-open {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+.daily-open small {
+  display: block;
+  margin-top: 4px;
+}
+.today-actions .desk-actions {
+  flex-wrap: wrap;
+}
+.today-actions .btn[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.daily-row .daily-open:hover b {
+  text-decoration: underline;
+}

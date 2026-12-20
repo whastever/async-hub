@@ -137,6 +137,7 @@ export type LocalTodo = {
   follow?: Follow;
 };
 export type WorkIndex = {
+  actions: import("./actions").DailyAction[];
   todos: LocalTodo[];
   spaces: SpaceRecord[];
   repos: Repository[];
