@@ -175,12 +175,32 @@ export class Flows {
       now,
       () => this.skills.list(),
     );
-    for (const row of this.summaries()) {
-      // 兼容 0.7.3 之前的摘要，只补索引，保留原报告和原更新时间。
-      if (row.deadline === undefined) {
-        const old = db.record<FlowRun>("flow", row.id);
-        if (old) db.putRecord("flowSummary", row.id, runSummary(old));
-      }
+    for (
+      let rows = db.summaries.legacy();
+      rows.length;
+      rows = db.summaries.legacy()
+    ) {
+      db.tx(() => {
+        for (const row of rows) {
+          const prior = db.record<FlowRun>("flow", row.id);
+          // 缺少原记录时不从展示字段推断结论，留在历史供核对，避免反复补齐。
+          db.putRecord(
+            "flowSummary",
+            row.id,
+            prior?.deadline !== undefined
+              ? runSummary(prior)
+              : {
+                  ...row,
+                  phase: "已暂停",
+                  action: undefined,
+                  due: undefined,
+                  unavailable: "历史运行或期限缺失，待核对",
+                },
+          );
+        }
+      });
+    }
+    for (const row of db.summaries.active()) {
       if (row.phase === "运行中") {
         const run = this.read(row.id);
         for (const s of run.steps)
@@ -196,12 +216,6 @@ export class Flows {
         this.persist(run, false);
       }
     }
-  }
-  /** 索引只含展示所需的标题和计数，不复制历史证据。 */
-  summaries() {
-    return this.db
-      .records<RunSummary>("flowSummary")
-      .sort((a, b) => b.updated - a.updated);
   }
   /** 内置角色可覆盖配置，不影响此前保存的计划版本。 */
   agents() {
@@ -993,7 +1007,7 @@ export class Flows {
   /** 某个工作单元释放后继续其他已就绪但未取得执行槽的检查。 */
   private drain() {
     if (this.stopped || this.workers.size >= 3) return;
-    for (const row of this.summaries().filter((x) => x.phase === "运行中")) {
+    for (const row of this.db.summaries.active()) {
       if (this.workers.size >= 3) break;
       const run = this.read(row.id);
       if (run.steps.some((x) => x.state === "等待依赖")) this.pump(row.id);
@@ -1163,11 +1177,7 @@ export class Flows {
   /** 扫描运行中的工作和已到期的待确认、暂停任务，关闭外部能力但保留原报告。 */
   tick() {
     if (this.stopped) return;
-    for (const row of this.summaries().filter(
-      (x) =>
-        !x.archived &&
-        (x.phase === "运行中" || (x.due !== undefined && x.due <= this.now())),
-    )) {
+    for (const row of this.db.summaries.active(this.now())) {
       const run = this.read(row.id);
       if (run.deadline <= this.now()) {
         this.freeze(run, "已超期", "授权或签收时间已到，请重新规划或归档");
@@ -1264,8 +1274,9 @@ export class Flows {
   /** 变更需求的身份范围会影响整个目标。保留历史并中止在途采集，不能沿用原签收。 */
   changedScope(id: string) {
     const reason = "关联需求已变更或移除，请重新选择需求并保存新计划";
-    for (const row of this.summaries()) {
+    for (const row of this.db.summaries.forSpace(id)) {
       if (
+        row.unavailable ||
         row.space !== id ||
         row.phase === "已取消" ||
         row.archived ||
@@ -1471,15 +1482,37 @@ export class Flows {
       case "flowSkillToggle":
         return this.skills.toggle(m.id, m.disabled);
       case "flowFeedback":
-        return this.db.recentRecords<SkillUsage[]>("flowUse", 100).flat();
-      case "flowIndex":
+        return this.db
+          .recentRecords<SkillUsage[]>("flowUse", 100)
+          .flatMap((group) => {
+            const id = group[0]?.run,
+              ref = id
+                ? this.db.record<RunSummary>("flowSummary", id)
+                : undefined;
+            const source =
+              ref && !ref.unavailable
+                ? { name: ref.name, version: ref.version, updated: ref.updated }
+                : undefined;
+            return group.map((x) => ({ ...x, source }));
+          });
+      case "flowIndex": {
+        const q = m.page;
+        const runs =
+          !q || q.scope === "运行"
+            ? this.db.summaries.page(q ?? { scope: "运行" })
+            : undefined;
+        const plans =
+          !q || q.scope === "计划"
+            ? this.db.summaries.page(q ?? { scope: "计划" })
+            : undefined;
         return {
-          plans: this.db
-            .records<PlanSummary>("planSummary")
-            .sort((a, b) => b.updated - a.updated),
-          runs: this.summaries(),
-          agents: this.agents(),
+          plans: (plans?.rows ?? []) as PlanSummary[],
+          runs: (runs?.rows ?? []) as RunSummary[],
+          agents: q?.scope === "运行" ? [] : this.agents(),
+          count: (runs ?? plans)?.count ?? 0,
+          next: (runs ?? plans)?.next,
         };
+      }
       case "flowTrial": {
         if (!m.agent.tools.includes(m.tool))
           throw new Problem("超出该角色的可用工具");

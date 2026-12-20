@@ -357,6 +357,7 @@ export type RunSummary = Pick<
   pending: number;
   blocked: number;
   signedAt?: number;
+  unavailable?: string;
   action?: { title: string; reason: string; node?: string; rank: number };
   due?: number;
 };
@@ -380,6 +381,7 @@ export type SkillUsage = {
   title?: string;
   skills?: SkillRef[];
   run?: string;
+  source?: Pick<RunSummary, "name" | "updated" | "version">;
   node?: string;
   agent: string;
   kind: FlowNode["kind"];
@@ -387,7 +389,22 @@ export type SkillUsage = {
   state: StepState;
   grade?: Grade;
 };
+/** 翻页使用末项的位置，即使第一页又多出新的运行，后续页也不会重复。 */
+const flowPage = z
+  .strictObject({
+    scope: z.enum(["计划", "运行", "角色"]),
+    space: id.optional(),
+    plan: id.optional(),
+    compare: id.optional(),
+    query: z.string().trim().max(180).optional(),
+    after: z.strictObject({ updated: z.number().int().nonnegative(), id }),
+    size: z.union([z.literal(10), z.literal(20), z.literal(50)]),
+  })
+  .partial({ after: true, size: true });
+export type FlowPageQuery = z.infer<typeof flowPage>;
 export type FlowIndex = {
+  count: number;
+  next?: FlowPageQuery["after"];
   plans: PlanSummary[];
   runs: RunSummary[];
   agents: AgentConfig[];
@@ -398,7 +415,7 @@ const approvals = z
 const run = { id },
   step = { id, node: key };
 export const flowRequests = [
-  z.strictObject({ op: z.literal("flowIndex") }),
+  z.strictObject({ op: z.literal("flowIndex"), page: flowPage.optional() }),
   z.strictObject({ op: z.literal("flowSkills") }),
   z.strictObject({ op: z.literal("flowSkillSave"), data: skillSpec }),
   z.strictObject({

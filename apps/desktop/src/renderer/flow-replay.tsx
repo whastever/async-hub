@@ -3,22 +3,21 @@ import {
   label,
   type FlowRun,
   type Recipe,
-  type RunSummary,
   type ReplayView,
   findRecipe,
 } from "../../../../packages/protocol/src";
 import { NativeSelect, Sheet } from "./components";
 import { ExtractSheet } from "./template-page";
+import { useFlows } from "./flow-index";
 import { reason } from "./auth";
 const { call } = window.hub;
 type Props = {
   run: FlowRun;
-  runs: RunSummary[];
   recipes: Recipe[];
   copy: () => void;
 };
 /** 版本追溯与回放不调用启动入口。重新采集必须建立新运行或者明确重跑。 */
-export function RunVersions({ run, runs, recipes, copy }: Props) {
+export function RunVersions({ run, recipes, copy }: Props) {
   const [mode, open] = useState<"replay" | "extract">();
   const reports = [
     ...run.history,
@@ -51,9 +50,12 @@ export function RunVersions({ run, runs, recipes, copy }: Props) {
       live = false;
     };
   }, [mode, compare, when, run.id]);
-  const choices = runs.filter(
-    (x) => x.id !== run.id && x.plan === run.plan.id && (x.grade || x.stale),
+  const history = useFlows(
+    run.updated,
+    { scope: "运行", plan: run.plan.id, compare: run.id },
+    mode === "replay",
   );
+  const choices = history.index?.runs ?? [];
   return (
     <section className="dev-card">
       <div className="dev-row">
@@ -155,12 +157,19 @@ export function RunVersions({ run, runs, recipes, copy }: Props) {
               onChange={(e) => select(e.target.value)}
             >
               <option value="">仅复核本次</option>
+              {compare && !choices.some((x) => x.id === compare) && (
+                <option value={compare}>
+                  已选基准 · {compare.slice(0, 8)}
+                </option>
+              )}
               {choices.map((x) => (
                 <option key={x.id} value={x.id}>
                   对照 v{x.version} · {label(x.started)} · {x.grade || "旧报告"}
                 </option>
               ))}
             </NativeSelect>
+            {history.bar}
+            {history.error && <div className="warn">{history.error}</div>}
             {error && <div className="warn">{error}</div>}
             {view && (
               <>

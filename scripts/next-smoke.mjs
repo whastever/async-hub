@@ -254,7 +254,51 @@ async function checkExpire({ p, call }, data) {
   assert.equal(restored.phase, "已超期");
   assert.equal(restored.report.body, data.body);
 }
+/** 同一需求的 21 条同名运行落在三页，最后一条需要跨页搜索。 */
+async function seedPages(db) {
+  await fixtures.seedMRs(db);
+  const space = db.records("workspace")[0].id;
+  const plan = randomUUID();
+  for (let i = 1; i <= 21; i++) {
+    const id = randomUUID(),
+      updated = Date.now() - i * 1000;
+    db.putRecord("flowSummary", id, {
+      space,
+      id,
+      plan,
+      name: "退款历史 " + i,
+      updated,
+      started: updated - 1000,
+      deadline: updated + 10000,
+      version: i,
+      phase: "已取消",
+      calls: 0,
+      pending: 0,
+      blocked: 0,
+    });
+  }
+}
+/** 在需求与所有运行分别翻页，搜索应覆盖未曾加载的历史。 */
+async function checkPages({ menu, p }) {
+  await menu("研发工作区", "需求工作区");
+  const card = p.locator(".flow-links");
+  await card.getByText(/任务编排与历史报告 · 21 次/).waitFor();
+  assert.equal(await card.locator(".dev-click").count(), 10);
+  await card.getByText("下一页", { exact: true }).click();
+  await card.getByText("退款历史 11", { exact: true }).waitFor();
+  await card.getByText("所有运行", { exact: true }).click();
+  await p.getByText("运行与验收 · 21").waitFor();
+  await p.getByLabel("每页摘要").selectOption("20");
+  await p.getByText("退款历史 20", { exact: true }).waitFor();
+  await p.getByText("下一页", { exact: true }).click();
+  await p.getByText("退款历史 21", { exact: true }).waitFor();
+  await p.getByLabel("搜索运行").fill("退款历史 11");
+  await p.getByText("运行与验收 · 1", { exact: true }).waitFor();
+  await p.getByText("退款历史 11", { exact: true }).waitFor();
+  assert.equal(await p.getByLabel("摘要分页").count(), 0);
+}
 const cases = {
+  "08-history": [seedPages, checkPages],
   "074-expire": [seedExpire, checkExpire],
   "074-home": [() => {}, checkHome],
   "073-range": [fixtures.seedMRs, checkMR],

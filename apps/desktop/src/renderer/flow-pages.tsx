@@ -17,7 +17,6 @@ import {
   type AgentConfig,
   type Recipe,
   type ModelProvider,
-  type FlowIndex,
   type FlowPlan,
   type FlowRun,
   type RunSummary,
@@ -32,30 +31,7 @@ import { RunView, GradeTag } from "./flow-run";
 import { SkillPage, SkillPicker } from "./flow-skills";
 import "./flow.css";
 const { call } = window.hub;
-/** 按需加载索引，后台刷新不覆盖正在编辑的本机草稿。 */
-function useFlows(state: Snapshot, enabled = true) {
-  const [index, set] = useState<FlowIndex>(),
-    [error, fail] = useState("");
-  useEffect(() => {
-    let current = true;
-    if (!enabled) return;
-    void call({ op: "flowIndex" }).then(
-      (data) => {
-        if (current) {
-          set(data);
-          fail("");
-        }
-      },
-      (e) => {
-        if (current) fail(reason(e));
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [state, enabled]);
-  return { index, error };
-}
+import { useFlows } from "./flow-index";
 /** 模型选择只是角色能力配置，角色不保存服务密钥或执行授权。 */
 function AgentSheet({
   book,
@@ -237,6 +213,7 @@ function RunRow({ run, go }: { run: RunSummary; go: DevProps["go"] }) {
   return (
     <button
       className="dev-row dev-click"
+      disabled={!!run.unavailable}
       onClick={() =>
         go(
           14,
@@ -262,7 +239,7 @@ function RunRow({ run, go }: { run: RunSummary; go: DevProps["go"] }) {
         )}
         {run.archived && <small>{run.archived.reason}</small>}
       </span>
-      查看运行 →
+      {run.unavailable ?? "查看运行 →"}
     </button>
   );
 }
@@ -276,9 +253,15 @@ export function FlowLinks({
   go: DevProps["go"];
   space?: string;
 }) {
-  const { index, error } = useFlows(state, !!space);
+  const { index, error, bar, busy } = useFlows(
+    state,
+    { scope: "运行", space },
+    !!space,
+  );
   const rows = space
-    ? (index?.runs.filter((x) => x.space === space) ?? [])
+    ? busy
+      ? []
+      : (index?.runs ?? [])
     : (state.flowHome?.rows ?? []);
   if (!space && !rows.length && !error) return null;
   return (
@@ -287,7 +270,7 @@ export function FlowLinks({
         <span>
           <b>
             {space
-              ? "任务编排与历史报告 · " + rows.length + " 次"
+              ? "任务编排与历史报告 · " + (index?.count ?? 0) + " 次"
               : "编排待处理 " +
                 (state.flowHome?.waiting ?? 0) +
                 " 次 · 待处理节点 " +
@@ -311,6 +294,7 @@ export function FlowLinks({
       {rows.slice(0, space ? rows.length : 4).map((x) => (
         <RunRow run={x} go={go} key={x.id} />
       ))}
+      {bar}
     </section>
   );
 }
@@ -324,14 +308,17 @@ type Draft = {
 };
 /** 分页管理角色、计划和执行，工作区及任务草稿只预填内容。 */
 export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
-  const { state, go, target } = dev,
-    { index, error } = useFlows(state);
+  const { state, go, target } = dev;
   const [report, showFeedback] = useState<AgentConfig>();
   const [agent, edit] = useState<AgentConfig>(),
     [draft, plan] = useState<Draft>(),
     [run, updated] = useState<FlowRun>(),
     [message, fail] = useState(""),
     [q, filter] = useState("");
+  const { index, error, bar, busy } = useFlows(state, {
+    scope: page === 14 && !target ? "运行" : page === 12 ? "计划" : "角色",
+    query: page === 12 || page === 14 ? q : "",
+  });
   const [book, skills] = useState<FlowSkill[]>([]),
     [usage, feedback] = useState<SkillUsage[]>([]),
     [prefilled, mount] = useState(false);
@@ -446,7 +433,6 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
         initialFocus={target?.split("/")[1]}
         updated={updated}
         recipes={recipes}
-        runs={index.runs}
       />
     );
   /** 在当前模块按关键字过滤列表。 */
@@ -570,23 +556,27 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
           <section className="dev-card">
             <div className="dev-row">
               <span>
-                <b>已存计划 · {index.plans.length}</b>
+                <b>已存计划 · {index.count}</b>
               </span>
               <input
                 aria-label="搜索计划"
+                maxLength={180}
                 placeholder="搜索目标"
                 value={q}
                 onChange={(e) => filter(e.target.value)}
               />
             </div>
-            {!index.plans.length && (
-              <p className="note">
-                尚未保存计划。打开示例画布可查看两路任务如何汇总，示例不会自动保存或执行。
-              </p>
-            )}
-            {index.plans
-              .filter((x) => matches(x.name + x.goal))
-              .map((x) => (
+            {!busy &&
+              !index.plans.length &&
+              (q ? (
+                <p className="note">没有匹配的计划</p>
+              ) : (
+                <p className="note">
+                  尚未保存计划。打开示例画布可查看两路任务如何汇总，示例不会自动保存或执行。
+                </p>
+              ))}
+            {!busy &&
+              index.plans.map((x) => (
                 <div className="dev-row" key={x.id}>
                   <span>
                     <b>{x.name}</b>
@@ -624,6 +614,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
                   </button>
                 </div>
               ))}
+            {bar}
           </section>
         </>
       )}
@@ -641,7 +632,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
             {usage
               .filter((a) => a.agent === report.id)
               .map((x, i) => {
-                const previous = index.runs.find((k) => k.id === x.run);
+                const previous = x.source;
                 return (
                   <button
                     key={i}
@@ -794,10 +785,11 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
         <section className="dev-card">
           <div className="dev-row">
             <span>
-              <h3>运行与验收 · {index.runs.length}</h3>
+              <h3>运行与验收 · {index.count}</h3>
             </span>
             <input
               aria-label="搜索运行"
+              maxLength={180}
               placeholder="计划、状态或结论"
               value={q}
               onChange={(e) => filter(e.target.value)}
@@ -806,25 +798,18 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
               打开任务编排
             </button>
           </div>
-          {!index.runs.length && (
-            <p>授权运行后，在这里跟进各项证据和检查报告。</p>
+          {!busy && !index.runs.length && (
+            <p>
+              {q
+                ? "没有匹配的运行"
+                : index.count
+                  ? "本页记录已更新，请返回首页刷新。"
+                  : "授权运行后，在这里跟进各项证据和检查报告。"}
+            </p>
           )}
-          {index.runs
-            .filter((x) =>
-              matches(
-                [
-                  x.name,
-                  x.phase,
-                  x.grade,
-                  x.trial ? "试跑" : "正式",
-                  x.archived ? "已归档" : "",
-                  x.action?.title,
-                ].join(" "),
-              ),
-            )
-            .map((x) => (
-              <RunRow key={x.id} run={x} go={go} />
-            ))}
+          {!busy &&
+            index.runs.map((x) => <RunRow key={x.id} run={x} go={go} />)}
+          {bar}
         </section>
       )}
       {draft && (
