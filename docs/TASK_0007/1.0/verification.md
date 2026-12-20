@@ -43,3 +43,7 @@
 ## 10 · 主动检查更新与安装包校验
 
 `node --import tsx --test --test-name-pattern='1.0 更新|1.0 安装包' tests/updates.test.ts` 两项、`tsc --noEmit` 和临时副本 `node --import tsx scripts/next-smoke.mjs 10-update` 通过。检查数字版本比较、正式版筛选、来源及票据、缺摘要、无公开版、错误文件、替换与符号链接。桌面使用内存发布信息，拦截外部打开，确认打开界面零请求，摘要一致但签名失败时明确阻止安装。未访问真实发布资产、未上传、未安装。
+
+## 11 · 重绑范围与验收提醒
+
+新增用例 `1.0 重绑任务`，修复前因未拒绝启用而失败。修复后依次覆盖未认证、需求未绑定、查询过窄、完整范围四步，启用规则不会同时开启任务或外发。`tests/restore.test.ts` 和 `tests/automation.test.ts` 按名称复核 9 项通过，`tsc --noEmit` 通过。隐藏桌面 `10-transfer 08-notice` 通过，恢复后在 IPC 直接启用也会拒绝，已停用状态未变。

@@ -44,6 +44,10 @@
 
 ## 10 · 主动检查更新与安装包校验
 
-从「关于 Orbit」读取本机升级风险。用户点击才检查当前 origin 对应的 GitHub 正式发布，拒绝预发布、跨仓库、标签或文件来源不一致。只允许用户通过浏览器手动获取更高的匹配版本。文件大小、SHA-256 和平台签名分别判定，失败不执行文件。当前无固定发布者证书，系统检查不能代替用户核对发布者。无无人值守安装。
+从「关于 Orbit」读取本机升级风险。用户点击才检查当前 origin 对应的 GitHub 正式发布，拒绝预发布、跨仓库、标签或文件来源不一致。只允许用户通过浏览器手动获取更高的匹配版本。文件大小、SHA-256 和平台签名分别判定，失败不执行文件。当前无固定发布者证书，系统检查不能代替用户核对发布者。安装由本人操作。
 
 发布字段依据 [GitHub Releases](https://docs.github.com/en/rest/releases/releases)。macOS 核对 [Apple 签名检查](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)及 [DMG 评估方式](https://developer.apple.com/forums/thread/125145)。Windows 路径参考 [Get-AuthenticodeSignature](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature)。
+
+## 11 · 重绑范围与验收提醒
+
+在全新库中复现了未绑定任务也可以启用规则、随后事件一直被跳过的问题。保存并停用依然可用。启用时要求指定任务的认证有效，验收提醒复用实际消费时的同账号、同需求、全部状态和全部优先级检查。规则和范围在同一事务落库。未要求无关的本地日报选择远程账号。

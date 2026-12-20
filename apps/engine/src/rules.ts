@@ -27,6 +27,7 @@ import { validDirectory, repository } from "./repositories";
 import type { WorkspaceService } from "./workspace";
 import { failureContext } from "./details";
 import {
+  acceptanceIssue,
   dailyEvent,
   observed,
   simulate,
@@ -149,13 +150,22 @@ export class Rules {
     }
   }
   /** 固定涉及远端动作的账号、查询版本和工作区成员。范围变化须显式重新启用。 */
-  private binding(r: RuleInput) {
+  private binding(r: RuleInput, enabling = false) {
     let account = "",
       range = 0;
     if (r.task) {
       const t = this.db.task(r.task);
       range = t.range;
-      account = this.db.conn(t.conn).authId;
+      const conn = this.db.conn(t.conn);
+      if (enabling) {
+        if (!conn.active || conn.s !== t.s)
+          throw new Problem("请先绑定监控任务使用的服务认证，再启用规则");
+        if (r.kind === "验收提醒" && r.space) {
+          const issue = acceptanceIssue(t, conn, this.workspace.space(r.space));
+          if (issue) throw new Problem(issue);
+        }
+      }
+      account = conn.authId;
     }
     if (r.job) {
       const target = [
@@ -609,10 +619,13 @@ export class Rules {
         if (m.op === "ruleSave") {
           if (next.space) this.workspace.space(next.space);
           if (next.task) this.db.task(next.task);
-          if (m.enabled)
-            this.db.putRecord("ruleScope", next.id, this.binding(next));
         }
+        const scope =
+          m.op === "ruleSave" && m.enabled
+            ? this.binding(next, true)
+            : undefined;
         this.db.tx(() => {
+          if (scope) this.db.putRecord("ruleScope", next.id, scope);
           if (current) this.invalidate(current);
           if (m.op === "ruleRemove") {
             this.db.dropRecord("rule", id);
