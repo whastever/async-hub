@@ -229,3 +229,20 @@ dialog.modal:has(.flow-plan) > .sheet > .sheetfoot .select {
 .flow-confirm .flow-evidence-note {
   color: var(--teal);
 }
+
+.sign-review {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.sign-review > div {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.sign-review small {
+  display: block;
+  margin-block: 6px;
+}
+.sign-review .btn {
+  justify-self: start;
+}

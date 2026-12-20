@@ -6,6 +6,7 @@ import { useEffect, useState, useRef } from "react";
 import {
   label,
   expectedResult,
+  openChecks,
   requiredExceptions,
   stepOf,
   progress,
@@ -382,6 +383,14 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
             查看上一次运行
           </button>
         )}
+        {openChecks(run).map((x) => (
+          <p key={x.node} className="warn">
+            签收前复查 · {name(x.node)} · {x.status}　{x.details.join("、")}{" "}
+            <button className="link" onClick={() => select(x.node)}>
+              定位证据
+            </button>
+          </p>
+        ))}
         {run.stale && <p className="warn">{run.stale}。旧报告与签收已失效。</p>}
         {run.signed && (
           <p>
@@ -637,6 +646,22 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
       </div>
       <ParityView run={run} trace={trace} />
       <Reports run={run} trace={trace} />
+      {!!run.checks?.length && (
+        <section className="dev-card">
+          <details className="dev-lines">
+            <summary>签收前复查历史 · {run.checks.length} 项</summary>
+            {run.checks
+              .slice()
+              .reverse()
+              .map((x) => (
+                <p key={x.batch + x.node}>
+                  {label(x.time)} · 计划 v{x.version} · {name(x.node)} ·{" "}
+                  {x.status} · {x.scope} · {x.details.join("、")}
+                </p>
+              ))}
+          </details>
+        </section>
+      )}
       {tracing && (
         <TraceSheet
           key={tracing}
