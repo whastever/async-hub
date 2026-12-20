@@ -1,3 +1,11 @@
+import {
+  deskRequests,
+  type DeskReplies,
+  type DeskSummary,
+  type Follow,
+  type Policy,
+} from "./desk";
+export * from "./desk";
 import { z } from "zod";
 import { endpoint } from "./address";
 import {
@@ -253,6 +261,10 @@ export type Entry = {
   assigned?: boolean;
   // 首次读到范围标识时只补基准，避免升级集中误报。
   matches?: string[];
+  discovered?: number;
+  reviewSince?: number;
+  productId?: string;
+  deadline?: string;
   from?: string;
   to?: string;
   priority?: string;
@@ -260,6 +272,7 @@ export type Entry = {
   activations?: number;
 };
 export type Change = Entry & {
+  identity?: string;
   id: string;
   task: string;
   run: string;
@@ -270,7 +283,14 @@ export type Change = Entry & {
 export type PendingItem = Pick<
   Entry,
   "key" | "s" | "code" | "title" | "repo" | "status"
-> & { task: string };
+> &
+  Partial<Omit<Entry, "url">> & {
+    task: string;
+    identity: string;
+    sources: string[];
+    account: string;
+    follow?: Follow;
+  };
 export type Origin = "手动" | "定时" | "补查" | "重试" | "事件" | "Cron" | "AI";
 export type Run = {
   id: string;
@@ -292,7 +312,7 @@ export type Run = {
   tries: number;
   n: number;
   count?: number;
-  delivery?: "待投递" | "已提交" | "投递失败" | "静音";
+  delivery?: "待投递" | "已提交" | "投递失败" | "静音" | "已合并" | "待汇总";
   summary?: string;
 };
 export const preferences = z.object({
@@ -424,6 +444,9 @@ export type Snapshot = {
   pendingItems: PendingItem[];
   logs: Run[];
   prefs: Prefs;
+  summary?: DeskSummary;
+  policy?: Policy;
+  checklist?: PendingItem[];
 };
 export const backup = z
   .object({
@@ -463,6 +486,7 @@ export type ImportPlan = {
   unbound: string[];
 };
 export const request = z.discriminatedUnion("op", [
+  ...deskRequests,
   ...buildRequests,
   ...chatRequests,
   z.object({ op: z.literal("state") }),
@@ -543,7 +567,8 @@ export const request = z.discriminatedUnion("op", [
 ]);
 export type Request = z.infer<typeof request>;
 export type Replies = BuildReplies &
-  ChatReplies & {
+  ChatReplies &
+  DeskReplies & {
     state: Snapshot;
     save: string;
     run: string;

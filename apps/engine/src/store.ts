@@ -5,6 +5,12 @@ import { sql, type SQL } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import {
   prefs,
+  defaultPolicy,
+  eventStamp,
+  type HistoryQuery,
+  type DeskSummary,
+  type Follow,
+  type Policy,
   Problem,
   relayOptions,
   type Prefs,
@@ -703,35 +709,193 @@ export class Store {
       .prepare("DELETE FROM orbit_records WHERE kind=? AND id=?")
       .run(kind, id);
   }
-  /** 同一服务单据可能匹配多项检查，取最近一次成功清单中的状态。 */
-  private pendingItems(): PendingItem[] {
+  /** 跨页标为已读，按用户最后看到的行号封顶，不影响后到记录。 */
+  readScope(source: number, through: number) {
+    this.db
+      .prepare(
+        "UPDATE changes SET data=json_set(data,'$.read',json('true')) WHERE rowid<=? AND json_extract(data,'$.read')=0 AND (?=0 OR json_extract(data,'$.s')=?-1)",
+      )
+      .run(through, source, source);
+  }
+  /** 只取托盘与首页需要的分来源计数。 */
+  unread() {
+    const counts = [0, 0];
+    for (const r of this.db
+      .prepare(
+        "SELECT json_extract(data,'$.s') s,count(*) n FROM changes WHERE json_extract(data,'$.read')=0 GROUP BY s",
+      )
+      .all())
+      counts[Number(r.s)] = Number(r.n);
+    return [counts[0] + counts[1], ...counts];
+  }
+  /** 首页固定大小的统计及分页水位，不向窗口传回全部记录。 */
+  summary(): DeskSummary {
+    const row = this.db
+      .prepare(
+        "SELECT (SELECT count(*) FROM changes) c,(SELECT max(rowid) FROM changes) cm,(SELECT count(*) FROM runs) n,(SELECT max(rowid) FROM runs) m",
+      )
+      .get()!;
+    const trend = this.db
+      .prepare(
+        "SELECT json_extract(data,'$.time') t FROM changes WHERE json_extract(data,'$.read')=0 AND json_extract(data,'$.time')>=?",
+      )
+      .all(Date.now() - 9600000)
+      .map((r) => Number(r.t));
+    const busy = this.db
+      .prepare(
+        "SELECT json_extract(data,'$.task') task FROM runs WHERE json_extract(data,'$.end') IS NULL",
+      )
+      .all()
+      .map((r) => String(r.task));
+    return {
+      unread: this.unread(),
+      changes: Number(row.c),
+      logs: Number(row.n),
+      changeMax: Number(row.cm),
+      logMax: Number(row.m),
+      trend,
+      busy,
+    };
+  }
+  /** 组合过滤后再分页。表名与表达式仅取内置常量，用户值全部绑定。 */
+  history(q: HistoryQuery) {
+    const log = q.kind === "logs",
+      table = log ? "runs" : "changes",
+      args: SQLInputValue[] = [],
+      where: string[] = [];
+    /** 添加带参数的筛选子句。 */
+    function filter(part: string, value: SQLInputValue) {
+      where.push(part);
+      args.push(value);
+    }
+    if (q.before != null) filter("rowid<=?", q.before);
+    if (q.source) filter("json_extract(data,'$.s')=?", q.source - 1);
+    if (q.task) filter("json_extract(data,'$.task')=?", q.task);
+    if (q.run) filter("json_extract(data,'$.run')=?", q.run);
+    if (q.since) filter("json_extract(data,'$.time')>=?", q.since);
+    if (q.unread) where.push("json_extract(data,'$.read')=0");
+    if (q.status)
+      where.push(
+        [
+          "",
+          "json_extract(data,'$.result')='成功'",
+          "json_extract(data,'$.result') IN ('失败','已中断')",
+          "json_extract(data,'$.end') IS NULL",
+        ][q.status],
+      );
+    if (q.needle?.trim()) {
+      const fields = log
+        ? "json_extract(data,'$.name')||CASE json_extract(data,'$.s') WHEN 0 THEN 'GitLab' ELSE '禅道' END"
+        : "json_extract(data,'$.title')||json_extract(data,'$.repo')||json_extract(data,'$.code')";
+      filter("instr(lower(" + fields + "),?)>0", q.needle.trim().toLowerCase());
+    }
+    const clause =
+      " FROM " + table + (where.length ? " WHERE " + where.join(" AND ") : "");
+    const total = Number(
+      this.db.prepare("SELECT count(*) n" + clause).get(...args)?.n,
+    );
+    const rows = this.db
+      .prepare(
+        "SELECT data" +
+          clause +
+          " ORDER BY json_extract(data,'$.time') DESC,rowid DESC LIMIT ? OFFSET ?",
+      )
+      .all(...args, q.limit, q.offset)
+      .map((row) => JSON.parse(String(row.data)));
+    return {
+      total,
+      logs: log ? (rows as Run[]) : [],
+      items: log ? [] : (rows as Change[]),
+    };
+  }
+  /** 概览打开时按任务取最近 24 次，今日计数与列表长度分开。 */
+  monitor() {
+    const row = this.db
+      .prepare(
+        "SELECT count(*) n,sum(json_extract(data,'$.result')='失败') f FROM runs WHERE json_extract(data,'$.time')>=?",
+      )
+      .get(new Date().setHours(0, 0, 0, 0))!;
+    return {
+      today: Number(row.n),
+      failed: Number(row.f),
+      logs: this.tasks()
+        .filter((t) => !t.arch)
+        .flatMap(
+          (t) =>
+            this.history({
+              op: "history",
+              kind: "logs",
+              task: t.id,
+              offset: 0,
+              limit: 24,
+            }).logs,
+        ),
+      deliveries: this.rows<Run>(
+        sql`SELECT data FROM runs WHERE json_extract(data,'$.delivery') IS NOT NULL ORDER BY json_extract(data,'$.time') DESC,rowid DESC LIMIT 50`,
+      ),
+    };
+  }
+  /** 按实际服务、账号和单号去重，保留匹配的任务及本人关系。 */
+  checklist(originalUrl?: string): PendingItem[] {
     const snapshots = this.rows<{
       task: string;
       host: string;
+      uid: string;
+      account: string;
       entries: Entry[];
     }>(
-      sql`SELECT json_object('task', tasks.id, 'host', json_extract(connections.data,'$.host'),
-                             'entries', json(snapshots.data)) AS data
-          FROM snapshots
-          JOIN tasks ON tasks.id = snapshots.id
-          JOIN connections ON connections.id = json_extract(tasks.data,'$.conn')
+      sql`SELECT json_object('task',tasks.id,'host',json_extract(connections.data,'$.host'),'uid',json_extract(auths.data,'$.uid'),'account',json_extract(auths.data,'$.user'),'entries',json(snapshots.data)) AS data
+          FROM snapshots JOIN tasks ON tasks.id=snapshots.id
+          JOIN connections ON connections.id=json_extract(tasks.data,'$.conn')
           JOIN auths ON ${authJoin}
-          WHERE json_extract(tasks.data,'$.arch') = 0
-            AND json_extract(connections.data,'$.s') = json_extract(tasks.data,'$.s')
-          ORDER BY json_extract(tasks.data,'$.last') DESC, tasks.rowid DESC`,
+          WHERE json_extract(tasks.data,'$.arch')=0 AND json_extract(connections.data,'$.s')=json_extract(tasks.data,'$.s')
+          ORDER BY json_extract(tasks.data,'$.last') DESC,tasks.rowid DESC`,
     );
     const items = new Map<string, PendingItem>();
-    for (const { task, host, entries } of snapshots)
-      for (const { key, s, code, title, repo, status } of entries) {
-        const id = JSON.stringify([s, host, key]);
-        if (!items.has(id))
-          items.set(id, { task, key, s, code, title, repo, status });
+    for (const { task, host, uid, account, entries } of snapshots)
+      for (const { url, ...x } of entries) {
+        // 正常读取仍只返回清单字段，粘贴匹配不向页面透出其它记录的地址。
+        if (originalUrl !== undefined && url !== originalUrl) continue;
+        const identity = JSON.stringify([x.s, host, uid, x.key]),
+          old = items.get(identity);
+        if (!old)
+          items.set(identity, {
+            ...x,
+            task,
+            account,
+            identity,
+            sources: [task],
+          });
+        else {
+          old.sources.push(task);
+          if (!x.s) {
+            old.reviewRequested ||= x.reviewRequested;
+            old.assigned ||= x.assigned;
+            old.reviewSince ??= x.reviewSince;
+            old.matches = [
+              ...new Set([...(old.matches ?? []), ...(x.matches ?? [])]),
+            ];
+          }
+        }
       }
-    return [...items.values()].filter((x) => x.s === 0 || x.status === "激活");
+    const follows = new Map(
+      this.records<Follow & { key: string }>("follow").map((f) => [f.key, f]),
+    );
+    for (const x of items.values()) {
+      const f = follows.get(x.identity);
+      if (f)
+        x.follow =
+          f.stamp === eventStamp(x) ? f : { note: f.note, pinned: f.pinned };
+    }
+    return [...items.values()];
   }
   /** 只向管理界面提供脱敏连接和展示字段。 */
-  snapshot(): Snapshot {
+  snapshot(compact = false): Snapshot {
+    const checklist = this.checklist();
     return {
+      checklist,
+      ...(compact ? { summary: this.summary() } : {}),
+      policy: this.record<Policy>("settings", "policy") ?? defaultPolicy,
       builds: this.builds(),
       buildMappings: this.records("ciMapping"),
       buildPresets: this.buildPresets(),
@@ -745,13 +909,19 @@ export class Store {
       auths: this.auths(),
       dwsAuths: this.dwsAuths(),
       prefs: this.settings(),
-      items: this.rows<Change>(
-        sql`SELECT data FROM changes ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,
-      ),
-      pendingItems: this.pendingItems(),
-      logs: this.rows<Run>(
-        sql`SELECT data FROM runs ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,
-      ),
+      items: compact
+        ? this.history({ op: "history", kind: "changes", offset: 0, limit: 20 })
+            .items
+        : this.rows<Change>(
+            sql`SELECT data FROM changes ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,
+          ),
+      pendingItems: checklist.filter((x) => !x.s || x.status === "激活"),
+      logs: compact
+        ? this.history({ op: "history", kind: "logs", offset: 0, limit: 100 })
+            .logs
+        : this.rows<Run>(
+            sql`SELECT data FROM runs ORDER BY json_extract(data,'$.time') DESC,rowid DESC`,
+          ),
     };
   }
   /** 退出时关闭数据库句柄。 */

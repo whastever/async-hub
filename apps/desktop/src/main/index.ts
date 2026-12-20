@@ -93,11 +93,9 @@ function call<T extends Request>(command: T): Promise<Result<T>> {
   });
 }
 /** 统一托盘入口；回调在引擎重启期间不可操作。 */
-function menu(snapshot?: Snapshot) {
+function menu(snapshot?: { prefs: Snapshot["prefs"]; unread: number }) {
   const paused = snapshot?.prefs.pause || false;
-  const n =
-    (snapshot?.items.filter((i) => !i.read).length ?? 0) +
-    (snapshot?.dwsMessages.filter((i) => !i.read).length ?? 0);
+  const n = snapshot?.unread ?? 0;
   tray.setToolTip(
     productName +
       " · " +
@@ -134,7 +132,7 @@ function refresh() {
     refreshTimer = undefined;
     if (!online) return;
     try {
-      const snapshot = await call({ op: "state" });
+      const snapshot = await call({ op: "trayState" });
       if (quitting) return;
       menu(snapshot);
       hinted = snapshot.prefs.hint;

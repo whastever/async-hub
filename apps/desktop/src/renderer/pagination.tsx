@@ -55,6 +55,7 @@ export function usePagination(
   }
   return {
     slice,
+    size,
     start,
     end,
     reset: () => go(0),
