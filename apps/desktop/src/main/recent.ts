@@ -152,6 +152,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatFork":
     case "chatSend":
     case "chatStop":
+    case "ciMapping":
     case "ciCatalog":
     case "ciDetails":
     case "ciHistory":

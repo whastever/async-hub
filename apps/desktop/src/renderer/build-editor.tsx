@@ -11,7 +11,9 @@ import {
 } from "./components";
 import { reason } from "./auth";
 import {
-  isProduction,
+  detectEnvironment,
+  environments,
+  type EnvironmentMapping,
   validBuildValue,
   label,
   type BuildPreset,
@@ -219,6 +221,12 @@ export function RunDrawer({
             "本机提交",
             new Date(run.time).toLocaleString("zh-CN", { hour12: false }),
           ],
+          [
+            "提交环境",
+            run.environment
+              ? run.environment + " · " + run.environmentReason
+              : "原记录未保存",
+          ],
           ["队列编号", run.queue ?? "—"],
           ["构建编号", number ? "#" + number : "—"],
           ["Jenkins 触发人", feedback?.actor ?? "—"],
@@ -280,12 +288,14 @@ function History({
 /** 独立草稿用于临时构建；仅点击保存才持久化预设。 */
 export function BuildEditor({
   panel,
+  mapping,
   groups,
   service,
   close,
   done,
 }: {
   panel: BuildPanel;
+  mapping?: EnvironmentMapping;
   groups: string[];
   service: string;
   close: () => void;
@@ -308,7 +318,13 @@ export function BuildEditor({
     [rev, reload] = useState(0);
   const [review, setReview] = useState(false),
     [confirmed, confirm] = useState(false);
-  const prod = isProduction(target.job, values);
+  const {
+    prod,
+    name: environment,
+    reason: source,
+  } = detectEnvironment(target.job, values, mapping);
+  const [config, configure] = useState<EnvironmentMapping>();
+  useEffect(() => confirm(false), [source]);
   const { merge, create, names, displayValue } = parameterDisplay(
     spec?.fields.map((f) => f.name) ?? [],
   );
@@ -487,6 +503,37 @@ export function BuildEditor({
           <OpenJob target={target} />
         </div>
         <p>{target.job.join(" / ")}</p>
+        <div
+          className={
+            prod || environment === "其他" || source.includes("冲突")
+              ? "warn"
+              : "note"
+          }
+        >
+          {environment} · {source}
+          {!review && !history && (
+            <button
+              className="link"
+              onClick={() =>
+                configure(
+                  mapping ?? {
+                    authId: target.authId,
+                    user: target.user,
+                    job: target.job,
+                    defaultEnv: "其他",
+                    params: [],
+                  },
+                )
+              }
+            >
+              环境映射
+            </button>
+          )}
+        </div>
+        {config && (
+          <MappingEditor initial={config} close={() => configure(undefined)} />
+        )}
+
         {preset && (
           <small>
             {preset.group} / {preset.name}
@@ -662,6 +709,127 @@ export function BuildEditor({
             })}
           </fieldset>
         ))}
+    </Sheet>
+  );
+}
+
+/** 显式配置当前账号与完整任务路径的环境。普通参数只用于比对，禁止录入密钥。 */
+function MappingEditor({
+  initial,
+  close,
+}: {
+  initial: EnvironmentMapping;
+  close: () => void;
+}) {
+  const [data, set] = useState(initial),
+    [error, fail] = useState("");
+  /** 保存后由引擎广播，提交阶段会从存储重新判断。 */
+  async function save(remove: boolean) {
+    try {
+      await call({ op: "ciMapping", data: remove ? initial : data, remove });
+      close();
+    } catch (e) {
+      fail(reason(e));
+    }
+  }
+  /** 在映射表中更新一行。 */
+  function change(
+    index: number,
+    fields: Partial<EnvironmentMapping["params"][number]>,
+  ) {
+    set({
+      ...data,
+      params: data.params.map((x, i) =>
+        i === index ? { ...x, ...fields } : x,
+      ),
+    });
+  }
+  return (
+    <Sheet
+      center
+      title="环境映射"
+      close={close}
+      dirty={data !== initial}
+      foot={
+        <>
+          <button className="btn" onClick={() => save(true)}>
+            恢复名称推断
+          </button>
+          <button className="btn primary" onClick={() => save(false)}>
+            保存映射
+          </button>
+        </>
+      }
+    >
+      <div className="desk-form">
+        <p>
+          {initial.user} · {initial.job.join("/")}
+        </p>
+        <label>
+          默认环境
+          <NativeSelect
+            value={data.defaultEnv}
+            onChange={(e) =>
+              set({
+                ...data,
+                defaultEnv: e.target.value as EnvironmentMapping["defaultEnv"],
+              })
+            }
+          >
+            {environments.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </NativeSelect>
+        </label>
+        <p>仅填写普通环境参数。命中生产标识时始终增加确认。</p>
+        {data.params.map((x, i) => (
+          <div className="line" key={i}>
+            <input
+              aria-label="参数名"
+              placeholder="参数名"
+              value={x.name}
+              onChange={(e) => change(i, { name: e.target.value })}
+            />
+            <input
+              aria-label="参数值"
+              placeholder="参数值"
+              value={x.value}
+              onChange={(e) => change(i, { value: e.target.value })}
+            />
+            <NativeSelect
+              aria-label="目标环境"
+              value={x.env}
+              onChange={(e) =>
+                change(i, { env: e.target.value as typeof x.env })
+              }
+            >
+              {environments.map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </NativeSelect>
+            <button
+              className="link"
+              onClick={() =>
+                set({ ...data, params: data.params.filter((_, n) => n !== i) })
+              }
+            >
+              移除
+            </button>
+          </div>
+        ))}
+        <button
+          className="btn"
+          onClick={() =>
+            set({
+              ...data,
+              params: [...data.params, { name: "", value: "", env: "PROD" }],
+            })
+          }
+        >
+          添加参数条件
+        </button>
+        {error && <div className="warn">{error}</div>}
+      </div>
     </Sheet>
   );
 }

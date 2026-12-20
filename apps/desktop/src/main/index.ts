@@ -26,7 +26,8 @@ import {
   Problem,
   message,
   jenkins,
-  isProduction,
+  detectEnvironment,
+  mappingKey,
   newerDatabaseExit,
   supportsServiceOrigin,
   type Request,
@@ -471,12 +472,17 @@ async function perform(cmd: Request) {
 async function dispatch(cmd: Request) {
   // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
   if (cmd.op === "ciSubmit") {
-    const a = (await call({ op: "state" })).auths.find(
+    const state = await call({ op: "state" });
+    const a = state.auths.find(
       (a) => a.id === cmd.authId && a.s === jenkins && a.user === cmd.user,
     );
     if (!a || !win || win.isDestroyed())
       throw new Problem("请重新选择 Jenkins 服务");
-    const prod = isProduction(cmd.job, cmd.values);
+    const { prod, name, reason } = detectEnvironment(
+      cmd.job,
+      cmd.values,
+      state.buildMappings?.find((x) => mappingKey(x) === mappingKey(cmd)),
+    );
     if (prod && !cmd.production) throw new Problem("请先确认生产环境");
     const source = worker;
     const target = win;
@@ -490,6 +496,7 @@ async function dispatch(cmd: Request) {
         : "确认提交 Jenkins 构建？",
       detail: [
         a.name + " · " + a.user,
+        name + " · " + reason,
         a.host,
         cmd.job.join(" / "),
         ...Object.entries(cmd.values).map(([k, v]) => k + " = " + v),

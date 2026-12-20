@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import {
   jenkins,
+  detectEnvironment,
+  mappingKey,
   label,
   watching,
   type Snapshot,
@@ -49,14 +51,6 @@ import { reason } from "./auth";
 import "./builds.css";
 
 const { call } = window.hub;
-/** 从实际任务名推断环境，仅用于展示和筛选，始终保留完整名称。 */
-function environment(job: string) {
-  return /prod|生产/i.test(job)
-    ? "PROD"
-    : (job
-        .match(/(?:^|[^a-z])(SIT|TEST|UAT|DEV)(?=$|[^a-z])/i)?.[1]
-        ?.toUpperCase() ?? "其他");
-}
 /** 只向协议层传递定位字段，防止日志、预设等额外属性进入请求。 */
 function targetOf({ authId, user, job }: BuildTarget): BuildTarget {
   return { authId, user, job };
@@ -66,8 +60,7 @@ function favoriteKey({ authId, user, job }: BuildTarget) {
   return JSON.stringify([authId, user, job]);
 }
 /** 生产环境使用醒目标签，未识别时不推断为测试环境。 */
-function Env({ job }: { job: string[] }) {
-  const env = environment(job.join("/"));
+function Env({ job, env }: { job: string[]; env: string }) {
   if (env === "其他") {
     // 仅按末级任务名选择图标，不参与环境筛选或构建参数判断。
     const merge = /branch[-_ ]?merge|分支合并/i.test(job.at(-1) ?? "");
@@ -266,9 +259,9 @@ function useBuildFilters(state: Snapshot) {
     [query, search] = useState("");
   const needle = query.trim().toLowerCase();
   /** 按任务完整路径、预设分组及非敏感参数筛选。 */
-  function match(job: string[], extra = "") {
+  function match(job: string[], extra = "", environment: string = "其他") {
     return (
-      (!env || environment(job.join("/")) === env) &&
+      (!env || environment === env) &&
       (!needle || (job.join(" ") + " " + extra).toLowerCase().includes(needle))
     );
   }
@@ -343,11 +336,13 @@ type BuildPageProps = { state: Snapshot; sync: () => Promise<void> };
 
 /** 常用构建跨实例按需求或场景聚合，远端浏览独立按服务和目录切换。 */
 export function BuildTasks({
+  focus,
   state,
   sync,
   services,
   submitted,
 }: BuildPageProps & {
+  focus?: string;
   services: () => void;
   submitted: (id: string) => void;
 }) {
@@ -371,7 +366,12 @@ export function BuildTasks({
   const [folder, setFolder] = useState<string[]>([]),
     [view, setView] = useState(""),
     [group, setGroup] = useState("");
-  const [panel, edit] = useState<BuildPanel>(),
+  const [panel, edit] = useState<BuildPanel | undefined>(() => {
+      const preset = presets.find((x) => x.id === focus);
+      return preset
+        ? { preset, target: targetOf(preset), mode: "run" }
+        : undefined;
+    }),
     [remove, setRemove] = useState<BuildPreset>(),
     [rename, setRename] = useState(""),
     [newName, setName] = useState("");
@@ -513,24 +513,46 @@ export function BuildTasks({
       setBusy(false);
     }
   }
+  /** 列表、预设和提交复用同一实例映射。 */
+  function mapped(t: BuildTarget, values: Record<string, string> = {}) {
+    return detectEnvironment(
+      t.job,
+      values,
+      state.buildMappings?.find((x) => mappingKey(x) === mappingKey(t)),
+    ).name;
+  }
   const favoriteJobs = favorites.filter(
     (t) =>
       (!group || group === "favorites") &&
       (!server || server === t.authId) &&
-      match(t.job, t.job.join("/")),
+      match(t.job, t.job.join("/"), mapped(t)),
   );
   const filtered = presets.filter(
     (p) =>
       (!server || server === p.authId) &&
       (!group || group === "presets" || group === "group:" + p.group) &&
-      match(p.job, [p.group, p.name, ...Object.values(p.values)].join(" ")),
+      match(
+        p.job,
+        [p.group, p.name, ...Object.values(p.values)].join(" "),
+        mapped(p, p.values),
+      ),
   );
   // 搜索只匹配所在视图，避免按视图名搜索时把同一任务的其他分组也带出来。
   const visible = views
     .filter((v) => !view || view === v.name)
     .map((v) => {
       const name = v.name ?? "未分组";
-      const jobs = v.jobs.filter((j) => match([...folder, j.name], name));
+      const jobs = v.jobs.filter((j) =>
+        match(
+          [...folder, j.name],
+          name,
+          mapped({
+            job: [...folder, j.name],
+            authId: authId ?? "",
+            user: user ?? "",
+          }),
+        ),
+      );
       return { ...v, jobs };
     })
     .filter(
@@ -683,7 +705,7 @@ export function BuildTasks({
                   <div className="panel">
                     {currentFavorites.map((t) => (
                       <div className="ci-row" key={favoriteKey(t)}>
-                        <Env job={t.job} />
+                        <Env job={t.job} env={mapped(t)} />
                         <div className="flex">
                           <b>{t.job.at(-1)}</b>
                           <p>
@@ -726,7 +748,7 @@ export function BuildTasks({
                             <div className="line">
                               <SlidersHorizontal size={16} />
                               <h2 className="flex">{p.name}</h2>
-                              <Env job={p.job} />
+                              <Env job={p.job} env={mapped(p, p.values)} />
                             </div>
                             <p>
                               {service(p)} · {p.job.join(" / ")}
@@ -823,7 +845,7 @@ export function BuildTasks({
                           </button>
                         ) : (
                           <>
-                            <Env job={t.job} />
+                            <Env job={t.job} env={mapped(t)} />
                             <div className="flex">
                               <b>{j.name}</b>
                               <p>
@@ -868,6 +890,9 @@ export function BuildTasks({
       {panel && (
         <BuildEditor
           panel={panel}
+          mapping={state.buildMappings?.find(
+            (x) => mappingKey(x) === mappingKey(panel.target),
+          )}
           groups={groups}
           service={service(panel.target) ?? "账号不可用"}
           close={() => edit(undefined)}
@@ -936,12 +961,17 @@ export function BuildHistory({
     searchBox,
     environmentSelect,
   } = useBuildFilters(state);
-  const [detailId, showDetail] = useState(""),
+  const [detailId, showDetail] = useState(
+      focus === "failed" ? "" : (focus ?? ""),
+    ),
     [stop, setStop] = useState<BuildRun>(),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [failedOnly, setFailedOnly] = useState(focus === "failed");
+  useEffect(() => setFailedOnly(focus === "failed"), [focus]);
   const runs = builds.filter(
     (b) =>
+      (!failedOnly || b.status === "失败") &&
       (!server || server === b.authId) &&
       match(
         b.job,
@@ -952,9 +982,10 @@ export function BuildHistory({
           b.feedback?.description,
           b.feedback?.displayName,
         ].join(" "),
+        b.environment ?? detectEnvironment(b.job, {}).name,
       ),
   );
-  const criteria = JSON.stringify([server, env, needle]);
+  const criteria = JSON.stringify([server, env, needle, failedOnly]);
   const targetIndex = focus ? runs.findIndex((b) => b.id === focus) : -1;
   const history = usePagination(runs.length, criteria, targetIndex);
   useRowFocus(targetIndex >= 0 ? "ci-" + focus : undefined);
@@ -1018,6 +1049,14 @@ export function BuildHistory({
     <div className="ci">
       <div className="line ci-tools">
         {searchBox("搜索任务、账号、编号或回填")}
+        <label>
+          <input
+            type="checkbox"
+            checked={failedOnly}
+            onChange={(e) => setFailedOnly(e.target.checked)}
+          />{" "}
+          只看失败
+        </label>
         {instanceSelect()}
         {environmentSelect}
       </div>
@@ -1037,7 +1076,10 @@ export function BuildHistory({
                 showDetail(b.id);
             }}
           >
-            <Env job={b.job} />
+            <Env
+              job={b.job}
+              env={b.environment ?? detectEnvironment(b.job, {}).name}
+            />
             <RunSummary
               run={b}
               service={service(b)}
