@@ -868,7 +868,7 @@ export class Engine {
         return;
       }
       case "readDws":
-        return this.inbox.read(m.id);
+        return this.inbox.read(m.id, m.ids);
       case "save":
         return this.save(m.data, m.id);
       case "archive": {

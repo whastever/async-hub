@@ -102,9 +102,9 @@ export class Inbox {
     return { ...m, read: true };
   }
   /** 手动已读不向钉钉回写。 */
-  read(id?: string) {
+  read(id?: string, ids?: string[]) {
     this.messages = this.messages.map((m) =>
-      !id || m.id === id ? this.mark(m) : m,
+      (ids ? ids.includes(m.id) : !id || m.id === id) ? this.mark(m) : m,
     );
     this.refresh();
   }

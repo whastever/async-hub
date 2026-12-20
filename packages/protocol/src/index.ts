@@ -515,7 +515,13 @@ export const request = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ op: z.literal("dwsOptions"), id, data: dwsOptions }).strict(),
-  z.object({ op: z.literal("readDws"), id: id.optional() }).strict(),
+  z
+    .object({
+      op: z.literal("readDws"),
+      id: id.optional(),
+      ids: z.array(id).max(100).optional(),
+    })
+    .strict(),
   z.object({ op: z.literal("dwsNoticeTest") }).strict(),
   z.object({ op: z.literal("bindDws"), profile: dwsProfile, name }).strict(),
   z.object({ op: z.literal("testDws"), id }).strict(),
