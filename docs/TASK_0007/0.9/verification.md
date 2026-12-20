@@ -19,3 +19,7 @@
 ## 04 · B2 区分复核反馈与业务结果
 
 `node --import tsx --test --test-name-pattern='0.9 B2|技能 只选节点|技能 等待举证|画布 取消保持' tests/role-feedback.test.ts tests/canvas.test.ts tests/flow.test.ts` 7 项通过，含正式反馈后 100 次试跑、100 条旧空索引、主动退回、取消、接管和三服务替身。`tsc --noEmit` 通过。隔离构建后 `scripts/next-smoke.mjs 09-feedback` 在隐藏窗口确认异议被采纳、分组及回到原节点。没有调用真实服务。
+
+## 05 · B2 技能样例与路径对照
+
+`node --import tsx --test --test-name-pattern='0.9 B2 技能对照|技能 依赖先行' tests/skill-upgrade.test.ts tests/canvas.test.ts` 2 项通过，`tsc --noEmit` 通过。隔离构建后隐藏运行 `09-compare` 通过，检查改写草稿只改变原词命中，手选通过仍显示本机不通过，未写入新版本。

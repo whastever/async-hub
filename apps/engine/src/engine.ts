@@ -1058,6 +1058,7 @@ export class Engine {
       case "flowReplay":
       case "flowCopy":
         return this.flows.templates.handle(m);
+      case "flowSkillTrial":
       case "flowSkills":
       case "flowFeedback":
       case "flowSkillSave":

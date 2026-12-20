@@ -95,7 +95,8 @@ function twoSides(test: Scenario) {
 export function trialResult(kind: FlowNode["kind"], sample: Scenario) {
   const bad = sample === "阻塞",
     gap = sample === "缺证";
-  const expected = kind === "分析" || gap ? "待验证" : bad ? "不通过" : "通过";
+  const expected: Outcome["grade"] =
+    kind === "分析" || gap ? "待验证" : bad ? "不通过" : "通过";
   const subject = {
     ...newSubject("demo/web", "web"),
     sha: "abc",

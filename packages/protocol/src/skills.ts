@@ -348,3 +348,67 @@ export function feedbackGroups(rows: SkillUsage[]) {
       : feedbackSummary(list),
   }));
 }
+
+/** 从选中项沿父子关系逐层展开。共享前置保留每条入边，下层只展开一次，避免菱形图指数复制。 */
+export function skillPaths(book: FlowSkill[], roots: SkillRef[]) {
+  const records = new Map(book.map((x) => [skillKey(x), x])),
+    expanded = new Set<string>(),
+    rows: string[] = [];
+  /** 使用完整版本定位缺失引用，跨版本循环按技能编号终止。 */
+  function walk(ref: SkillRef, path: FlowSkill[]) {
+    const key = skillKey(ref),
+      s = records.get(key),
+      loop = path.some((x) => x.id === ref.id);
+    const caption = (x: FlowSkill) =>
+      x.name + " v" + x.version + (x.disabled ? "（已停用）" : "");
+    const tail = !s
+      ? "缺失 " + key
+      : loop
+        ? "循环"
+        : path.length >= 64
+          ? "层级过深"
+          : expanded.has(key)
+            ? "已展开"
+            : undefined;
+    if (tail || !s?.needs.length)
+      rows.push(
+        [
+          ...path.map(caption),
+          ...(s ? [caption(s)] : []),
+          ...(tail ? [tail] : []),
+        ].join(" → "),
+      );
+    if (!s || tail) return;
+    expanded.add(key);
+    for (const x of s.needs) walk(x, [...path, s]);
+  }
+  for (const x of roots) walk(x, []);
+  return rows;
+}
+/** 按说明正文原词核对清单。显式标明具体命中来源，避免用字面匹配评判模型或人工质量。 */
+export function inspectGuide(
+  book: FlowSkill[],
+  entry: FlowSkill,
+  tool: SkillSpec["tools"][number],
+  terms: string,
+) {
+  const actual = [
+    ...book.filter((s) => skillKey(s) !== skillKey(entry)),
+    entry,
+  ];
+  const result = resolveSkills(actual, [refOf(entry)], tool);
+  const checks = [
+    ...new Set(
+      terms
+        .split(/[\n、，,]/)
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ].map((word) => ({
+    word,
+    found: result.items
+      .filter((s) => s.instructions.includes(word))
+      .map((s) => s.name + " v" + s.version),
+  }));
+  return { checks, errors: result.errors, paths: skillPaths(actual, [entry]) };
+}

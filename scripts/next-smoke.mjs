@@ -733,7 +733,28 @@ async function checkFeedback({ menu, p, call }) {
           .waitFor(),
     );
 }
+/** 修改技能草稿后对比相同案例，清单可以变化，业务硬规则不随说明改写。 */
+async function checkCompare({ menu, p, call }) {
+  await menu("智能体编排", "技能管理");
+  await p.locator(".skill-nav").filter({ hasText: "MR 评审" }).click();
+  await p.getByText("MR 评审 v1 → 证据核对 v1", { exact: true }).waitFor();
+  await p.getByText("编辑为新版").click();
+  const d = p.getByRole("dialog", { name: /编辑技能/ });
+  await d.getByLabel("执行说明", { exact: true }).fill("目标分支、讨论数量");
+  await d.getByText("对照旧版").click();
+  await d.getByText(/本机结果.*不通过.*与预期一致/).waitFor();
+  await d.getByLabel("禁止遗漏项", { exact: true }).fill("讨论数量");
+  await d.getByText("讨论数量 · MR 评审 v2", { exact: true }).waitFor();
+  await d.getByText("讨论数量 · 未见原词，请核对", { exact: true }).waitFor();
+  await d.getByLabel("预期结论", { exact: true }).selectOption("通过");
+  await d.getByText(/本机结果.*不通过.*与预期不符/).waitFor();
+  assert.equal(
+    (await call({ op: "flowSkills" })).filter((x) => x.id === "review").length,
+    1,
+  );
+}
 const cases = {
+  "09-compare": [() => {}, checkCompare],
   "09-feedback": [() => {}, checkFeedback],
   "09-trials": [() => {}, checkRoles],
   "09-suggest": [() => {}, checkSuggestions],

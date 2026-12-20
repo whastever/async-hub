@@ -1,4 +1,4 @@
-import { agentTrial } from "./agent-trial";
+import { agentTrial, trialResult } from "./agent-trial";
 import { capture, flushActivity } from "./activity";
 import { SkillLibrary, skillUsage, nodeUsage } from "./skills";
 import { agentSkillIssues, nodeGuides } from "../../../packages/protocol/src";
@@ -1523,6 +1523,8 @@ export class Flows {
         if (!prior) throw new Problem("智能体或所选版本已移除");
         return prior;
       }
+      case "flowSkillTrial":
+        return trialResult(m.task, m.sample);
       case "flowSkills":
         return this.skills.list();
       case "flowSkillSave":
