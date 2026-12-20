@@ -1,0 +1,365 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setImmediate as turn } from "node:timers/promises";
+import {
+  type Connection,
+  type Entry,
+  type Run,
+  type Task,
+  type RuleLog,
+  type SpaceRecord,
+  type BuildRun,
+  defaults,
+  initialRule,
+  request,
+} from "../packages/protocol/src";
+import { Store } from "../apps/engine/src/store";
+import { WorkspaceService } from "../apps/engine/src/workspace";
+import type { Host } from "../apps/engine/src/engine";
+import { Reader } from "../apps/engine/src/reader";
+import { Rules } from "../apps/engine/src/rules";
+import {
+  observed,
+  acceptance,
+  failedBuild,
+  unreviewed,
+  relayText,
+} from "../apps/engine/src/events";
+const time = new Date(2026, 11, 21, 10, 0).getTime();
+const conn: Connection = {
+  s: 0,
+  id: randomUUID(),
+  name: "test",
+  authId: randomUUID(),
+  user: "alice",
+  uid: "5",
+  active: true,
+  host: "https://example.test",
+  tested: 1,
+};
+const task: Task = {
+  ...defaults,
+  conn: conn.id,
+  s: 0,
+  id: randomUUID(),
+  name: "t",
+  on: true,
+  notify: true,
+  last: time,
+  arch: false,
+  version: 1,
+  range: 1,
+  due: null,
+};
+const item: Entry = {
+  key: "1:5",
+  s: 0,
+  code: "!5",
+  title: "评审",
+  who: "bob",
+  url: "https://example.test/a/-/merge_requests/5",
+  repo: "demo",
+  updated: "now",
+  status: "开放",
+  reviewRequested: true,
+  reviewSince: time,
+  sha: "abc",
+};
+const run: Run = {
+  id: randomUUID(),
+  task: task.id,
+  s: 0,
+  name: "test",
+  range: 1,
+  version: 1,
+  time,
+  end: time,
+  scope: "指定我审核",
+  way: "手动",
+  result: "成功",
+  pages: 1,
+  tries: 0,
+  note: "",
+  n: 1,
+};
+const relay = {
+  bot: randomUUID(),
+  botId: 33,
+  owner: 20,
+  fields: ["项目" as const, "编号" as const],
+};
+/** 规则与消息始终使用隔离内存库，传输只统计本机调用。 */
+function fixture(t: TestContext) {
+  let now = time;
+  const db = new Store(":memory:"),
+    messages: string[] = [],
+    sent: string[] = [];
+  const host: Host = {
+    unlock: async () => "fake",
+    seal: async () => "fake",
+    open: () => {},
+    notify: (_, text) => {
+      messages.push(text);
+    },
+    refresh: () => {},
+  };
+  db.setPrefs({ ...db.settings(), alerts: true, pause: false });
+  db.putAuth({ ...conn, id: conn.authId, cipher: "fake" });
+  db.putConn(conn);
+  db.putTask(task);
+  db.replace(task.id, [item]);
+  const space = new WorkspaceService(db, host, () => now);
+  const create = () =>
+    new Rules(
+      db,
+      host,
+      space,
+      async (_, text) => {
+        sent.push(text);
+      },
+      () => now,
+    );
+  const rules = create();
+  t.after(() => {
+    rules.close();
+    space.close();
+    db.close();
+  });
+  return {
+    db,
+    now: (time: number) => {
+      now = time;
+    },
+    rules,
+    messages,
+    sent,
+    create,
+  };
+}
+test("0.5 两次相同事件、已合并基础提醒和重启不重发。模拟无写入或通知", async (t) => {
+  const { db, rules, sent, messages, create } = fixture(t);
+  const input = {
+    ...initialRule("新增审核", randomUUID()),
+    task: task.id,
+    relay,
+  };
+  await rules.handle({ op: "ruleSave", data: input, enabled: true });
+  rules.observe(task, conn, run, undefined, [item]);
+  rules.tick();
+  assert.equal(sent.length, 0);
+  for (let i = 0; i < 2; i++)
+    rules.observe(task, conn, { ...run, delivery: "待投递" }, [], [item]);
+  const preview = await rules.handle({
+    op: "rulePreview",
+    data: input,
+    from: time - 1,
+    to: time + 1,
+  });
+  assert.ok(Array.isArray(preview));
+  assert.equal(preview.length, 1);
+  assert.equal(messages.length + sent.length, 0);
+  assert.equal(db.records("ruleQueue").length, 1);
+  rules.tick();
+  await turn();
+  assert.deepEqual(sent, ["Orbit\n项目 demo\n编号 !5"]);
+  assert.equal(messages.length, 0);
+  assert.equal(db.records<RuleLog>("ruleLog")[0].result, "已合并");
+  rules.close();
+  const another = create();
+  another.observe(task, conn, run, [], [item]);
+  another.tick();
+  await turn();
+  assert.equal(sent.length, 1);
+  another.close();
+});
+test("0.5 免打扰跨午夜延迟，暂停作废，更新任务范围和撤销不能沿用外发授权", async (t) => {
+  const { db, rules, sent, now } = fixture(t);
+  const input = {
+    ...initialRule("新增审核", randomUUID()),
+    task: task.id,
+    relay,
+    quietFrom: "22:00",
+    quietTo: "11:00",
+  };
+  await rules.handle({ op: "ruleSave", data: input, enabled: true });
+  rules.observe(task, conn, run, [], [item]);
+  rules.tick();
+  assert.equal(db.records("ruleQueue").length, 1);
+  await rules.handle({ op: "ruleDisable", id: input.id });
+  assert.equal(db.records("ruleQueue").length, 0);
+  now(time + 7200000);
+  await rules.handle({ op: "ruleSave", data: input, enabled: true });
+  rules.tick();
+  assert.equal(sent.length, 0);
+  db.putTask({ ...task, range: 2 });
+  rules.observe(
+    { ...task, range: 2 },
+    conn,
+    { ...run, end: time + 7200000 },
+    [],
+    [item],
+  );
+  rules.tick();
+  await turn();
+  assert.equal(sent.length, 0);
+  assert.equal(db.records<RuleLog>("ruleLog")[0].result, "已失效");
+});
+test("0.5 只对完整范围、明确解决全部旧缺陷的需求提示验收", (t) => {
+  const { db } = fixture(t);
+  const s: SpaceRecord = {
+    id: randomUUID(),
+    authId: conn.authId,
+    number: "77",
+    product: "5",
+    name: "test",
+    updated: time,
+    owner: "",
+    status: "开放",
+    due: "",
+    threads: [],
+    taskIds: [],
+    roots: [],
+    members: [],
+    links: [],
+    presets: [],
+    runs: [],
+  };
+  const zen: Task = {
+    ...task,
+    s: 1,
+    status: "全部状态",
+    scope: 1,
+    target: "77",
+    priority: "全部优先级",
+  };
+  const bug: Entry = {
+    ...item,
+    s: 1,
+    key: "5",
+    code: "#5",
+    priority: "P1",
+    status: "激活",
+    story: "77",
+    productId: "5",
+    assigned: true,
+  };
+  const resolved = { ...bug, status: "已解决" };
+  db.putRecord("workspace", s.id, s);
+  assert.equal(acceptance(zen, conn, s, [bug], [resolved]), "");
+  assert.ok(acceptance(zen, conn, s, [], []));
+  assert.ok(acceptance(zen, conn, s, [bug], []));
+  assert.ok(acceptance({ ...zen, scope: 0 }, conn, s, [bug], [resolved]));
+  assert.ok(acceptance({ ...zen, status: "激活" }, conn, s, [bug], [resolved]));
+  assert.ok(acceptance({ ...zen, priority: "P1" }, conn, s, [bug], [resolved]));
+  assert.ok(acceptance(zen, conn, s, [bug, { ...bug, key: "6" }], [resolved]));
+  assert.ok(acceptance(zen, conn, s, [bug], [{ ...resolved, productId: "8" }]));
+  assert.equal(
+    observed(
+      db,
+      zen,
+      conn,
+      run,
+      [{ ...bug, priority: "P2" }],
+      [bug],
+      [],
+    ).filter((x) => x.kind === "P1 指派").length,
+    1,
+  );
+  assert.equal(
+    observed(db, zen, conn, run, [bug], [bug], []).filter(
+      (x) => x.kind === "P1 指派",
+    ).length,
+    0,
+  );
+});
+test("0.5 审核人只认可本人明确未审核，权限不足时不发送", async () => {
+  const read = (state: string) =>
+    new Reader(
+      conn,
+      "fake",
+      {
+        run: "1",
+        way: "手动",
+        deadline: () => false,
+        progress: () => {},
+        signal: new AbortController().signal,
+      },
+      async (url) =>
+        url.includes("reviewers")
+          ? state
+            ? Response.json([{ user: { id: 5 }, state }])
+            : new Response(null, { status: 403 })
+          : Response.json({ sha: "a", state: "opened" }),
+    );
+  assert.equal(await unreviewed(read("unreviewed"), "1:2", "5", "a"), true);
+  for (const state of ["active", "reviewed", "approved", "requested_changes"])
+    assert.equal(await unreviewed(read(state), "1:2", "5", "a"), false);
+  assert.equal(await unreviewed(read("unreviewed"), "1:2", "9", "a"), false);
+  await assert.rejects(unreviewed(read(""), "1:2", "5", "a"), /权限/);
+});
+test("0.5 构建失败只处理已确认编号。私聊字段白名单不泄露日志或密钥", () => {
+  const b: BuildRun = {
+    id: randomUUID(),
+    authId: randomUUID(),
+    job: ["app"],
+    user: "demo",
+    number: 42,
+    time,
+    status: "构建中",
+  };
+  const x = { ...b, status: "失败" as const };
+  const event = failedBuild(b, x, time, true)!;
+  assert.equal(event.code, "#42");
+  assert.ok(!failedBuild(x, x, time, true));
+  assert.ok(!failedBuild(b, { ...x, number: undefined }, time, true));
+  assert.doesNotMatch(
+    relayText(relay, {
+      ...event,
+      project: "token=secretword",
+      status: "不可转发",
+    }),
+    /secretword|不可转发/,
+  );
+  assert.equal(
+    request.safeParse({
+      op: "serviceSave",
+      data: {
+        id: randomUUID(),
+        repo: randomUUID(),
+        script: "dev && exit",
+        port: 3000,
+        manager: "npm",
+      },
+    }).success,
+    false,
+  );
+  assert.equal(
+    request.safeParse({
+      op: "ruleSave",
+      data: { ...initialRule("新增审核", randomUUID()), relay },
+      enabled: true,
+    }).success,
+    false,
+  );
+});
+test("0.5 工作日到点生成一次本地日报，全局暂停期间不积压", async (t) => {
+  const { db, rules, now } = fixture(t);
+  const data = { ...initialRule("日报草稿", randomUUID()), at: "10:01" };
+  await rules.handle({ op: "ruleSave", data, enabled: true });
+  rules.tick();
+  assert.equal(db.records("brief").length, 0);
+  now(time + 61000);
+  rules.tick();
+  await turn();
+  rules.tick();
+  assert.equal(db.records("brief").length, 1);
+  db.setPrefs({ ...db.settings(), pause: true });
+  rules.pause();
+  now(time + 86400000 + 61000);
+  rules.tick();
+  db.setPrefs({ ...db.settings(), pause: false });
+  rules.pause();
+  rules.tick();
+  assert.equal(db.records("brief").length, 1);
+});

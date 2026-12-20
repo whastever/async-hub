@@ -1,5 +1,8 @@
+import { LocalServices, scripts } from "./services";
+import { accelerator, redact } from "../../../../packages/protocol/src";
 import {
   app,
+  globalShortcut,
   BrowserWindow,
   Menu,
   Tray,
@@ -78,6 +81,45 @@ const jobs = new Map<
   { resolve: (v: unknown) => void; reject: (e: Error) => void }
 >();
 const notices = new Map<string, Notification>();
+const services = new LocalServices(() => emit("refresh"));
+let acceleratorKey = "关闭",
+  shortcutError = "";
+/** 保留可用的旧快捷键直到新组合注册成功，禁止接收任意快捷键。 */
+function bindShortcut(raw: string) {
+  const key = accelerator.parse(raw);
+  if (key !== acceleratorKey) {
+    if (
+      key !== "关闭" &&
+      !globalShortcut.register(key, () => openWindow("desk:palette"))
+    )
+      throw new Problem("快捷键冲突或系统不支持，请更换按键或关闭");
+    if (acceleratorKey !== "关闭") globalShortcut.unregister(acceleratorKey);
+  }
+  acceleratorKey = key;
+  shortcutError = "";
+}
+/** 显示准确范围并默认取消，弹窗返回后重新检查窗口和引擎身份。 */
+async function confirmDesktop(title: string, detail: string) {
+  const current = win,
+    source = worker;
+  if (!current || !source) throw new Problem("主窗口不可用");
+  const result = await dialog.showMessageBox(current, {
+    type: "question",
+    message: title,
+    detail,
+    buttons: ["取消", "确认"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return (
+    result.response === 1 &&
+    current === win &&
+    !current.isDestroyed() &&
+    source === worker &&
+    !quitting
+  );
+}
 /** 只向活跃的本地页面发送无敏感内容的变更信号。 */
 function emit(kind: string, id?: string) {
   if (win && !win.isDestroyed() && !win.webContents.isLoading())
@@ -362,6 +404,13 @@ function spawn() {
     switch (m.kind) {
       case "ready": {
         online = true;
+        void call({ op: "shortcutGet" })
+          .then((value) => {
+            if (!quitting) bindShortcut(value.key);
+          })
+          .catch(() => {
+            shortcutError = "系统快捷键未注册，请检查冲突并重新设置";
+          });
         emit("online");
         refresh();
         const hidden =
@@ -471,6 +520,75 @@ async function perform(cmd: Request) {
 async function dispatch(cmd: Request) {
   // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
   // 目录授权只可由原生选择器产生，不接受网页传入的路径。
+  if (cmd.op === "shortcutGet")
+    return { data: { key: acceleratorKey, error: shortcutError } };
+  if (cmd.op === "shortcutSave") {
+    const prior = acceleratorKey;
+    bindShortcut(cmd.key);
+    try {
+      await call(cmd);
+    } catch (e) {
+      bindShortcut(prior);
+      throw e;
+    }
+    return { data: undefined };
+  }
+  if (cmd.op === "serviceStatus") return { data: services.list() };
+  if (cmd.op === "serviceScripts") {
+    const path = await call({ op: "repoOpen", id: cmd.id, app: "目录" });
+    return { data: await scripts(path) };
+  }
+  if (cmd.op === "serviceSave" || cmd.op === "serviceRemove") {
+    const id = cmd.op === "serviceSave" ? cmd.data.id : cmd.id;
+    if (services.inUse(id)) throw new Problem("请先停止此实例");
+    return { data: await call(cmd) };
+  }
+  if (cmd.op === "serviceStart") {
+    const spec = await call({ op: "serviceInfo", id: cmd.id });
+    await services.start(spec.path, spec.data, async (summary) => {
+      if (!(await confirmDesktop("启动本地服务？", summary))) return false;
+      if (
+        JSON.stringify(spec) !==
+        JSON.stringify(await call({ op: "serviceInfo", id: cmd.id }))
+      )
+        throw new Problem("服务配置已更改，请重新核对");
+      return true;
+    });
+    return { data: undefined };
+  }
+  if (cmd.op === "serviceStop") {
+    services.stop(cmd.id);
+    return { data: undefined };
+  }
+  if (
+    cmd.op === "ruleSave" &&
+    cmd.enabled &&
+    (cmd.data.logs || cmd.data.relay)
+  ) {
+    const { kind, name, logs, relay, task, space, job } = cmd.data;
+    const rows = [
+      name + " · " + kind,
+      task ? "检查任务 " + task : "所选来源",
+      space ? "需求 " + space : "",
+      job ? "Job " + job : "",
+      logs ? "按失败事件读取阶段与脱敏错误行，仅本机分析" : "",
+      relay
+        ? "Telegram 机器人 " +
+          relay.botId +
+          " → 已绑定私聊 " +
+          relay.owner +
+          "，字段 " +
+          relay.fields.join("、")
+        : "",
+    ];
+    if (
+      !(await confirmDesktop(
+        "启用规则并授予所列权限？",
+        redact(rows.filter(Boolean).join("\n")),
+      ))
+    )
+      throw new Problem("已取消，原有规则保持不变");
+  }
   if (cmd.op === "briefExport") {
     if (!win) throw new Problem("请打开主窗口");
     const save = await dialog.showSaveDialog(win, {
@@ -661,6 +779,8 @@ else {
   app.on("second-instance", () => openWindow());
   app.on("window-all-closed", () => {});
   app.on("before-quit", (e) => {
+    globalShortcut.unregisterAll();
+    services.close();
     if (!worker) return;
     e.preventDefault();
     if (quitting) return;
