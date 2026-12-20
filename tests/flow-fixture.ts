@@ -8,6 +8,7 @@ import {
   releasePlan,
   type FlowPlan,
   type FlowRequest,
+  type TemplatesRequest,
   type FlowRun,
   type Replies,
   type Proof,
@@ -26,7 +27,7 @@ export function flowFixture(t: TestContext) {
   };
   const engine = new Engine(db, host, () => now);
   t.after(() => engine.close());
-  const call = <M extends FlowRequest>(m: M) =>
+  const call = <M extends FlowRequest | TemplatesRequest>(m: M) =>
     engine.handle(m) as Promise<
       M["op"] extends keyof Replies ? Replies[M["op"]] : void
     >;
