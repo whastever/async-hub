@@ -10,6 +10,8 @@ import {
   prefs,
   defaultPolicy,
   eventStamp,
+  type DiagnosticFacts,
+  symptom,
   type HistoryQuery,
   type DeskSummary,
   type Follow,
@@ -956,6 +958,75 @@ export class Store {
       total,
       logs: log ? (rows as Run[]) : [],
       items: log ? [] : (rows as Change[]),
+    };
+  }
+  /** 按需生成诊断数字。只检查本机快照和 SQLite，不在健康页自动访问服务。 */
+  diagnostics(time: number, queued: number, running: number): DiagnosticFacts {
+    const tasks = this.tasks().filter((t) => !t.arch),
+      auth = this.auths(),
+      prefs = this.settings();
+    const valid = new Set(
+      this.connections()
+        .filter((x) => x.active)
+        .map((x) => x.id),
+    );
+    const failures: DiagnosticFacts["failures"] = {};
+    for (const task of tasks) {
+      const category = symptom(task.error);
+      if (category) failures[category] = (failures[category] ?? 0) + 1;
+    }
+    const count = (sql: string) => Number(this.db.prepare(sql).get()!.n);
+    const notices = this.db
+      .prepare(
+        `SELECT
+      count(*) FILTER (WHERE json_extract(data,'$.delivery') IN ('待投递','待汇总')) pending,
+      count(*) FILTER (WHERE json_extract(data,'$.delivery')='投递失败') failed,
+      count(*) FILTER (WHERE json_extract(data,'$.delivery')='结果未知') unknown FROM runs`,
+      )
+      .get()!;
+    return {
+      time,
+      database: Number(
+        this.db.prepare("PRAGMA user_version").get()?.user_version,
+      ),
+      bytes: count(
+        "SELECT page_count*page_size n FROM pragma_page_count(),pragma_page_size()",
+      ),
+      quick:
+        this.db.prepare("PRAGMA quick_check(1)").get()?.quick_check === "ok",
+      queued,
+      running,
+      pause: prefs.pause,
+      alerts: prefs.alerts,
+      tasks: tasks.length,
+      enabled: tasks.filter((t) => t.on).length,
+      unbound: tasks.filter((t) => !valid.has(t.conn)).length,
+      failures,
+      services: {
+        git: auth.filter((x) => x.s === 0).length,
+        zen: auth.filter((x) => x.s === 1).length,
+        jenkins: auth.filter((x) => x.s === 3).length,
+        dws: count("SELECT count(*) n FROM dws_auths"),
+        bot: count("SELECT count(*) n FROM telegram_bots"),
+        models: count("SELECT count(*) n FROM chat_providers"),
+      },
+      notices: {
+        pending: Number(notices.pending),
+        failed: Number(notices.failed),
+        unknown: Number(notices.unknown),
+      },
+      jobs: count(
+        "SELECT count(*) n FROM ci_runs WHERE json_extract(data,'$.status') IN ('提交中','排队中','构建中')",
+      ),
+      unconfirmed: count(
+        "SELECT count(*) n FROM ci_runs WHERE json_extract(data,'$.status')='提交未确认'",
+      ),
+      flows: count(
+        "SELECT count(*) n FROM orbit_records WHERE kind='flowSummary' AND json_extract(data,'$.phase')='运行中'",
+      ),
+      generating: count(
+        "SELECT count(*) n FROM chat_turns WHERE json_extract(data,'$.status')='生成中'",
+      ),
     };
   }
   /** 概览打开时按任务取最近 24 次，今日计数与列表长度分开。 */

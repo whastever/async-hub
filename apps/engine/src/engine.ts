@@ -983,6 +983,12 @@ export class Engine {
         return m.kind === "log"
           ? { log: this.db.run(m.id) }
           : { item: this.db.change(m.id) };
+      case "diagnosticFacts":
+        return this.db.diagnostics(
+          this.now(),
+          this.queue.length,
+          this.running.size,
+        );
       case "monitor":
         return this.db.monitor();
       case "trayState":

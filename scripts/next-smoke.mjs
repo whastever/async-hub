@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { rmSync, readFileSync } from "node:fs";
 import migration from "../tests/portable-fixture.ts";
 import portableHistory from "../apps/engine/src/portable-history.ts";
 import portableFile from "../apps/engine/src/portable-file.ts";
@@ -1232,7 +1232,42 @@ async function checkCleanup({ p, call }) {
     }
   }
 }
+/** 私有标记仅在当前临时数据库，绝不能进入预览或文件。 */
+function seedDiagnostic(db) {
+  const { task } = migration.migrationFixture(db);
+  db.putTask({ ...task, on: false, error: "网络不可达 · 原始错误标记" });
+}
+/** 先取消再保存，比较 UI 中可见的完整文本与实际文件。 */
+async function checkDiagnostic({ app, p, test }) {
+  await p.getByTitle("查看任务概览").click();
+  await p.getByText("本机诊断与导出", { exact: true }).click();
+  const d = p.locator("dialog[open]").last(),
+    save = d.getByText("导出脱敏诊断", { exact: true });
+  await d.getByText("退款需求", { exact: true }).waitFor();
+  const report = await d.locator("pre").innerText();
+  assert.match(report, /快速检查通过/);
+  assert.match(report, /网络或证书　1/);
+  assert.doesNotMatch(
+    report,
+    /退款|原始错误标记|example.test|fixture|示例秘密|独立消息|仅附件/,
+  );
+  const path = join(test.profile, "diagnostic.txt");
+  await app.evaluate(({ dialog }, path) => {
+    let canceled = true;
+    dialog.showSaveDialog = async () => {
+      const value = { canceled, filePath: path };
+      canceled = false;
+      return value;
+    };
+  }, path);
+  await save.click();
+  await save.click();
+  await d.getByText("已导出", { exact: true }).waitFor();
+  assert.equal(readFileSync(path, "utf8"), report);
+  assert(await save.isDisabled());
+}
 const cases = {
+  "10-diagnostic": [seedDiagnostic, checkDiagnostic],
   "10-clean": [seedClean, checkCleanup],
   "10-transfer": [seedTransfer, checkTransfer],
   "09-groups": [seedRecheck, checkGroups],
