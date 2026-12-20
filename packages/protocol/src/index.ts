@@ -1,5 +1,6 @@
 export * from "./flow";
 export * from "./skill-types";
+export * from "./skills";
 import { automationRequests, type AutomationReplies } from "./automation";
 export * from "./automation";
 import { briefRequests, type BriefReplies } from "./brief";
