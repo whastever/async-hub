@@ -11,6 +11,26 @@ export const follow = z.strictObject({
   reminded: z.boolean().optional(),
 });
 export type Follow = z.infer<typeof follow>;
+/** 本机预约和回执的事实，系统回执不能推断用户已看见。 */
+export type Reminder = {
+  id: string;
+  key: string;
+  label: string;
+  until: number;
+  time: number;
+  phase:
+    | "待处理"
+    | "已暂缓"
+    | "已请求"
+    | "系统已接收"
+    | "已抑制"
+    | "已失效"
+    | "结果未知";
+  reason: string;
+  legacy?: boolean;
+  reviewed?: boolean;
+  events: { at: number; message: string }[];
+};
 export const deliveryModes = ["即时", "定时汇总", "静音"] as const;
 export const noticeTypes = [
   "新增审核",
@@ -89,9 +109,15 @@ export const deskRequests = [
     key: z.string().min(1).max(2048),
     data: follow,
   }),
+  z.strictObject({
+    op: z.literal("reminderIndex"),
+    key: z.string().min(1).max(2048).optional(),
+  }),
+  z.strictObject({ op: z.literal("reminderReview"), id }),
   z.strictObject({ op: z.literal("noticePolicy"), data: policy }),
 ] as const;
 export type DeskReplies = {
+  reminderIndex: Reminder[];
   history: { logs: Run[]; items: Change[]; total: number };
   detail: { log?: Run; item?: Change };
   monitor: { today: number; failed: number; logs: Run[]; deliveries: Run[] };

@@ -4,7 +4,14 @@ import { handleBrief } from "./brief";
 import { extraTodos, WorkspaceService } from "./workspace";
 import type { JobView } from "../../../packages/protocol/src";
 import { prepareNotices, flushNotices } from "./notices";
-import { eventStamp } from "../../../packages/protocol/src";
+import {
+  invalidateReminder,
+  saveFollow,
+  reminderIndex,
+  reviewReminder,
+  reminderReceipt,
+  recoverReminders,
+} from "./reminders";
 import { randomUUID } from "node:crypto";
 import { Dws } from "./dws";
 import { Inbox } from "./inbox";
@@ -177,6 +184,7 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
+    recoverReminders(db, now());
     this.workspace = new WorkspaceService(db, host, now, (id) =>
       this.flows.changedScope(id),
     );
@@ -496,7 +504,15 @@ export class Engine {
           );
           for (const x of events.filter((x) => x.read)) {
             const key = JSON.stringify([c.s, c.host, c.uid, x.key]);
-            if (!currentKeys.has(key)) this.db.dropRecord("follow", key);
+            if (!currentKeys.has(key)) {
+              invalidateReminder(
+                this.db,
+                key,
+                this.now(),
+                "事项已移出监控范围",
+              );
+              this.db.dropRecord("follow", key);
+            }
           }
         }
         for (const event of events)
@@ -568,7 +584,10 @@ export class Engine {
   /** 回执仅变更通知状态。 */
   receipt(id: string, ok: boolean) {
     if (this.stopped) return;
-    if (id.startsWith("desk:")) return;
+    if (id.startsWith("desk:")) {
+      if (reminderReceipt(this.db, id, ok, this.now())) this.host.refresh();
+      return;
+    }
     const batch = this.db.record<string[]>("batch", id);
     if (batch) {
       this.db.tx(() => {
@@ -941,18 +960,18 @@ export class Engine {
         this.db.putRecord("settings", "policy", m.data);
         this.host.refresh();
         return;
+      case "reminderIndex":
+        return reminderIndex(this.db, m.key);
+      case "reminderReview":
+        reviewReminder(this.db, m.id);
+        this.host.refresh();
+        return;
       case "follow": {
         const x =
           this.db.checklist().find((x) => x.identity === m.key) ??
           extraTodos(this.db, m.key).find((x) => x.identity === m.key);
         if (!x) throw new Problem("事项已移出清单");
-        this.db.putRecord("follow", m.key, {
-          ...m.data,
-          key: m.key,
-          stamp: eventStamp(x),
-          reminded:
-            m.data.until === x.follow?.until ? x.follow?.reminded : false,
-        });
+        saveFollow(this.db, x, m.data, this.now());
         this.host.refresh();
         return;
       }
