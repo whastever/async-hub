@@ -141,6 +141,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "detail":
     case "monitor":
     case "trayState":
+    case "follow":
+    case "noticePolicy":
     case "state":
     case "chatProviders":
     case "chatModels":

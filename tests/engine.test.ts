@@ -11,6 +11,7 @@ import {
 } from "node:timers/promises";
 import {
   detectEnvironment,
+  defaultPolicy,
   next,
   allowed,
   defaults,
@@ -1709,6 +1710,51 @@ test("0.2 历史分页固定快照，筛选跨页已读不波及其他来源和�
     }).logs.length,
     5,
   );
+  engine.close();
+});
+test("0.2 跨任务合并同一提交，汇总、静音与暂缓提醒独立", async () => {
+  const { db, engine, id, time, notices } = fixture();
+  const other = engine.save({ ...d, name: "另一个项目" });
+  let sha = "a";
+  engine.register("gitlab", async () => [{ ...row, sha }]);
+  const sync = async () => {
+    for (const key of [id, other]) await ended(db, engine.trigger(key));
+  };
+  await sync();
+  sha = "b";
+  await sync();
+  assert.equal(notices.length, 1);
+  assert.equal(db.snapshot().items.length, 2);
+  assert.equal(db.snapshot().pendingItems[0].sources.length, 2);
+  await engine.handle({
+    op: "noticePolicy",
+    data: { ...defaultPolicy, modes: { 新提交: "定时汇总" }, digest: "09:10" },
+  });
+  sha = "c";
+  await sync();
+  assert.equal(notices.length, 1);
+  time.now = at("09:10");
+  engine.tick();
+  engine.tick();
+  assert.equal(notices.length, 2);
+  engine.receipt(notices[1], true);
+  await engine.handle({
+    op: "follow",
+    key: db.snapshot().pendingItems[0].identity,
+    data: { until: at("09:12"), note: "跟进" },
+  });
+  time.now = at("09:13");
+  engine.tick();
+  engine.tick();
+  assert.equal(notices.length, 3);
+  await engine.handle({
+    op: "noticePolicy",
+    data: { ...defaultPolicy, modes: { 新提交: "静音" } },
+  });
+  sha = "d";
+  await sync();
+  assert.equal(notices.length, 3);
+  assert.equal(db.snapshot().pendingItems[0].follow?.until, undefined);
   engine.close();
 });
 test("0.2 构建环境映射、冲突和明确生产标记", () => {

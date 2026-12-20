@@ -1,3 +1,5 @@
+import { prepareNotices, flushNotices } from "./notices";
+import { eventStamp } from "../../../packages/protocol/src";
 import { randomUUID } from "node:crypto";
 import { Dws } from "./dws";
 import { Inbox } from "./inbox";
@@ -214,6 +216,12 @@ export class Engine {
     this.builds.tick();
     if (this.db.settings().pause) return;
     const now = this.now();
+    flushNotices(
+      this.db,
+      now,
+      (id, text) => this.host.notify(id, text),
+      () => this.host.refresh(),
+    );
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     for (const t of this.db.tasks()) {
       if (t.zone !== zone) {
@@ -454,6 +462,7 @@ export class Engine {
       }
       this.db.tx(() => {
         this.db.replace(t.id, enriched);
+        prepareNotices(this.db, c, r, visible, r.end!);
         if (events.some((x) => x.read)) {
           const currentKeys = new Set(
             this.db.checklist().map((row) => row.identity),
@@ -529,6 +538,20 @@ export class Engine {
   /** 回执仅变更通知状态。 */
   receipt(id: string, ok: boolean) {
     if (this.stopped) return;
+    if (id.startsWith("desk:")) return;
+    const batch = this.db.record<string[]>("batch", id);
+    if (batch) {
+      this.db.tx(() => {
+        for (const key of batch) {
+          const run = this.db.run(key);
+          if (run.delivery === "待投递")
+            this.db.putRun({ ...run, delivery: ok ? "已提交" : "投递失败" });
+        }
+        this.db.dropRecord("batch", id);
+      });
+      this.host.refresh();
+      return;
+    }
     const r = this.db.run(id);
     if (r.delivery !== "待投递") return;
     this.db.putRun({ ...r, delivery: ok ? "已提交" : "投递失败" });
@@ -875,6 +898,23 @@ export class Engine {
             this.db.unread()[0] +
             this.inbox.snapshot().dwsMessages.filter((x) => !x.read).length,
         };
+      case "noticePolicy":
+        this.db.putRecord("settings", "policy", m.data);
+        this.host.refresh();
+        return;
+      case "follow": {
+        const x = this.db.checklist().find((x) => x.identity === m.key);
+        if (!x) throw new Problem("事项已移出清单");
+        this.db.putRecord("follow", m.key, {
+          ...m.data,
+          key: m.key,
+          stamp: eventStamp(x),
+          reminded:
+            m.data.until === x.follow?.until ? x.follow?.reminded : false,
+        });
+        this.host.refresh();
+        return;
+      }
       case "state":
         return {
           ...this.db.snapshot(),

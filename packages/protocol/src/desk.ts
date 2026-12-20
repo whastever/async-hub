@@ -84,6 +84,12 @@ export const deskRequests = [
     source: z.number().int().min(0).max(2),
     through: at,
   }),
+  z.strictObject({
+    op: z.literal("follow"),
+    key: z.string().min(1).max(2048),
+    data: follow,
+  }),
+  z.strictObject({ op: z.literal("noticePolicy"), data: policy }),
 ] as const;
 export type DeskReplies = {
   history: { logs: Run[]; items: Change[]; total: number };
