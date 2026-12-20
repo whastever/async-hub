@@ -11,6 +11,7 @@ import {
   type Rule,
   type Workspace,
   categories,
+  asInput,
   editable,
 } from "../packages/protocol/src";
 import { Store } from "../apps/engine/src/store";
@@ -192,4 +193,48 @@ test("1.0 同机保护副本可开库，恢复事务中断整批回滚，保护�
   assert.equal(reopened.tasks().length, 2);
   assert.deepEqual(reopened.record("kept", "mine"), { saved: true });
   reopened.close();
+});
+
+test("1.0 重绑任务与需求前验收提醒可保存但不能启用，未授权时不写规则范围", async (t) => {
+  const source = flowFixture(t),
+    { zen } = migrationFixture(source.db);
+  const dest = flowFixture(t),
+    db = dest.db,
+    desk = new RestoreDesk(db);
+  const pack = capturePortable(
+    source.db,
+    ["monitor", "work", "automation"],
+    "1.0.0",
+    10,
+  );
+  desk.apply(desk.inspect(pack).ticket);
+  const rule = db.records<Rule>("rule").find((r) => r.task)!;
+  const space = db.record<Workspace>("workspace", rule.space!)!,
+    task = db.task(rule.task!),
+    conn = db.conn(task.conn);
+  const data = asInput(rule);
+  const enable = () =>
+    dest.engine.handle({ op: "ruleSave", data, enabled: true });
+  await dest.engine.handle({ op: "ruleSave", data, enabled: false });
+  await assert.rejects(enable(), /绑定监控任务/);
+  const authId = randomUUID();
+  db.putAuth({ ...zen, id: authId });
+  db.putConn({ ...conn, authId });
+  await assert.rejects(enable(), /同一禅道账号/);
+  db.putRecord("workspace", space.id, { ...space, authId, updated: 20 });
+  await assert.rejects(enable(), /全部状态和全部优先级/);
+  assert.equal(db.record("ruleScope", data.id), undefined);
+  assert.equal(db.record<Rule>("rule", data.id)?.enabled, false);
+  db.putTask({
+    ...task,
+    scope: 1,
+    target: space.number,
+    status: "全部状态",
+    priority: "全部优先级",
+  });
+  await enable();
+  assert.ok(db.record("ruleScope", data.id));
+  assert.equal(db.record<Rule>("rule", data.id)?.enabled, true);
+  assert.equal(db.task(task.id).on, false);
+  assert.deepEqual(db.records("ruleQueue"), []);
 });

@@ -1195,6 +1195,19 @@ async function checkTransfer({ app, p, test, call }, pack) {
   assert.equal(state.buildPresets[0].needsSetup, true);
   assert.equal(state.builds.length, 0);
   assert.equal((await call({ op: "portableStatus" })).pending, 0);
+  const savedRule = (await call({ op: "ruleIndex" })).rules.find(
+    (x) => x.kind === "验收提醒",
+  );
+  assert.equal(savedRule.enabled, false);
+  await assert.rejects(
+    call({ op: "ruleSave", data: protocol.asInput(savedRule), enabled: true }),
+    /绑定监控任务/,
+  );
+  assert.equal(
+    (await call({ op: "ruleIndex" })).rules.find((x) => x.id === savedRule.id)
+      .enabled,
+    false,
+  );
 }
 /** 用一份可移除和两份工作区保留构建验证预览范围。 */
 function seedClean(db) {

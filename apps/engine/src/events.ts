@@ -20,6 +20,24 @@ import {
 } from "../../../packages/protocol/src";
 import type { Store } from "./store";
 import type { Reader } from "./reader";
+/** 启用与消费共用检查，避免保存成功的验收规则永远等不到符合条件的查询。 */
+export function acceptanceIssue(
+  task: Task,
+  conn: Connection,
+  space: SpaceRecord,
+) {
+  if (!conn.authId || conn.authId !== space.authId)
+    return "请将需求与监控任务绑定到同一禅道账号";
+  if (
+    task.s !== 1 ||
+    task.scope !== 1 ||
+    task.target !== space.number ||
+    task.status !== "全部状态" ||
+    task.priority !== "全部优先级"
+  )
+    return "需要同账号、同需求、全部状态和全部优先级的完整查询";
+  return "";
+}
 /** 检查全范围与产品归属，并确认上次每个未处理项都仍有对应状态。 */
 export function acceptance(
   task: Task,
@@ -28,15 +46,8 @@ export function acceptance(
   previous: Entry[] | undefined,
   current: Entry[],
 ) {
-  if (
-    task.s !== 1 ||
-    task.scope !== 1 ||
-    task.target !== space.number ||
-    task.status !== "全部状态" ||
-    task.priority !== "全部优先级" ||
-    conn.authId !== space.authId
-  )
-    return "需要同账号、同需求、全部状态和全部优先级的完整查询";
+  const issue = acceptanceIssue(task, conn, space);
+  if (issue) return issue;
   if (!previous) return "首次基准";
   const selected = (row: Entry) =>
     row.story === space.number && row.productId === space.product;
