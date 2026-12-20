@@ -28,6 +28,8 @@ function seedReminder(db) {
     status: "待跟进",
     stamp: eventStamp({ ...a, s: 3, who: a.user }),
     note: "确认退款路径",
+    until: Date.now() - 1000,
+    reminded: true,
   });
   const id = randomUUID();
   db.putRecord("workspace", id, {
@@ -61,6 +63,13 @@ function seedReminder(db) {
 /** 从需求筛选进入跟进和详情，核对本地回读以及无权限时的提示。 */
 async function checkReminder({ p, menu, call }, { id, key }) {
   await menu("研发工作区", "个人待办");
+  await p.getByText("提醒记录 · 待核对 1").click();
+  const audit = p.locator("dialog[open]");
+  await audit.getByText("结果未知", { exact: true }).waitFor();
+  await audit.getByText("标记已核对").click();
+  await audit.getByText("已人工核对").waitFor();
+  await p.keyboard.press("Escape");
+  await audit.waitFor({ state: "hidden" });
   await p.getByLabel("需求筛选").selectOption(id);
   const row = p.locator(".dev-row").filter({ hasText: "web/refund" });
   await row.getByText("跟进", { exact: true }).click();

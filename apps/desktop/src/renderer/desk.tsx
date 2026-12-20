@@ -280,6 +280,9 @@ export function FollowEditor({
             onChange={(e) => set({ ...value, note: e.target.value })}
           />
         </label>
+        {value.status === "已跟进" && (
+          <p className="note">保存已跟进时取消未到期的提醒。</p>
+        )}
         <b>稍后提醒 · {custom || label(value.until)}</b>
         <div className="desk-actions">
           {(

@@ -1,14 +1,12 @@
-import { extraTodos } from "./workspace";
+import { flushReminders } from "./reminders";
 import {
   clock,
   defaultPolicy,
-  eventStamp,
   noticeTypes,
   type Policy,
   type Change,
   type Connection,
   type Run,
-  type Follow,
 } from "../../../packages/protocol/src";
 import type { Store } from "./store";
 type Deferred = { id: string; task: string; due: number; range: number };
@@ -99,7 +97,9 @@ export function flushNotices(
   refresh: () => void,
 ) {
   const p = db.record<Policy>("settings", "policy") ?? defaultPolicy;
-  if (!available(p, now)) return;
+  const allowed = available(p, now);
+  flushReminders(db, now, allowed, notify, refresh);
+  if (!allowed) return;
   const alerts = db.settings().alerts;
   const due = db
     .records<Deferred & { count: number }>("digest")
@@ -128,26 +128,4 @@ export function flushNotices(
     if (count) notify(first, "待办汇总 · " + count + " 条变化");
     refresh();
   }
-  const follows = db
-    .records<Follow & { key: string }>("follow")
-    .filter((x) => x.until && x.until <= now && !x.reminded);
-  if (!follows.length) return;
-  const active = db.checklist(),
-    extra = extraTodos(db);
-  for (const f of follows) {
-    db.putRecord("follow", f.key, { ...f, reminded: true });
-    const x = active.find((x) => x.identity === f.key),
-      other = extra.find((x) => x.identity === f.key);
-    if (other && alerts && eventStamp(other) === f.stamp)
-      notify("desk:todos", "有一项个人待办已到提醒时间");
-    if (
-      x &&
-      alerts &&
-      (!x.s || x.status !== "已关闭") &&
-      eventStamp(x) === f.stamp &&
-      x.sources.some((s) => db.task(s).notify)
-    )
-      notify("desk:" + x.task, "有一项暂缓事项已到期");
-  }
-  refresh();
 }

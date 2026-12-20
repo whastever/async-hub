@@ -1,11 +1,12 @@
 import { FlowLinks } from "./flow-pages";
 import { BriefContext } from "./brief-context";
 import { useContext } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FolderGit2, GitBranch, Plus, RefreshCw } from "lucide-react";
 import {
   label,
   belongs,
+  type Reminder,
   type Repository,
   type Workspace,
   type LocalTodo,
@@ -664,6 +665,76 @@ export function WorkspacePage({
     </div>
   );
 }
+/** 到期记录独立于当前筛选，旧版遗漏或已移出清单的事项也能核对。 */
+function ReminderHistory({ props }: { props: DevProps }) {
+  const [open, show] = useState(false),
+    [rows, set] = useState<Reminder[]>([]),
+    [error, fail] = useState("");
+  useEffect(() => {
+    let active = true;
+    void call({ op: "reminderIndex" }).then(
+      (data) => {
+        if (active) {
+          set(data);
+          fail("");
+        }
+      },
+      (e) => {
+        if (active) fail(reason(e));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [props.state, open]);
+  const count = rows.filter((x) => x.legacy && !x.reviewed).length;
+  return (
+    <>
+      <button className="btn" onClick={() => show(true)}>
+        提醒记录{count > 0 ? " · 待核对 " + count : ""}
+      </button>
+      {open && (
+        <Sheet title="提醒记录" close={() => show(false)}>
+          <p>
+            最近 100
+            次预约及全部待核对项。核对旧版记录不会补发通知。需要再次提醒时请重新设置时间。
+          </p>
+          {error && <p className="warn">{error}</p>}
+          {!rows.length && !error && <p>尚未预约提醒</p>}
+          {rows.map((r) => (
+            <section className="dev-card" key={r.id}>
+              <div className="between">
+                <b>{r.label}</b>
+                <span>{r.phase}</span>
+              </div>
+              <p>
+                预约 {label(r.until)} · {r.reason}
+              </p>
+              {r.events.map((e, i) => (
+                <p className="note" key={i}>
+                  {label(e.at)} · {e.message}
+                </p>
+              ))}
+              {r.legacy &&
+                (r.reviewed ? (
+                  <span>已人工核对</span>
+                ) : (
+                  <button
+                    className="btn"
+                    onClick={() =>
+                      props.act(() => call({ op: "reminderReview", id: r.id }))
+                    }
+                  >
+                    标记已核对
+                  </button>
+                ))}
+            </section>
+          ))}
+        </Sheet>
+      )}
+    </>
+  );
+}
 /** 责任和时间筛选不改变任何服务端状态或消息已读标志。 */
 export function TodosPage(props: DevProps) {
   const { state, data, go, act, follow } = props;
@@ -746,6 +817,7 @@ export function TodosPage(props: DevProps) {
   return (
     <div className="dev-page">
       <div className="desk-actions">
+        <ReminderHistory props={props} />
         <NativeSelect
           aria-label="责任筛选"
           value={rel}

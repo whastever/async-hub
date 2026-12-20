@@ -369,7 +369,7 @@ function App() {
           if (!document.querySelector("dialog[open]")) show("search");
         } else if (e.id?.startsWith("desk:rule:")) {
           go(11, undefined, e.id.slice("desk:rule:".length));
-        } else if (e.id === "desk:todos") {
+        } else if (e.id === "desk:todos" || e.id?.startsWith("desk:todos:")) {
           go(8);
         } else if (e.id?.startsWith("desk:")) {
           go(0);

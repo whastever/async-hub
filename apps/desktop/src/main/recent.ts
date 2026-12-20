@@ -242,6 +242,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "list":
     case "permission":
     case "tray":
+    case "reminderIndex":
+    case "reminderReview":
     case "dwsAccounts":
       return;
     default:
