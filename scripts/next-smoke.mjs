@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { desktopTest } from "./desktop-test.mjs";
+import flowHelpers from "../tests/flow-fixture.ts";
 import fixtures from "../tests/iteration-fixture.ts";
 import storeModule from "../apps/engine/src/store.ts";
 const { Store } = storeModule;
@@ -178,7 +179,84 @@ async function checkMR({ p, call, menu }) {
     "sha-22",
   ]);
 }
+/** 空白账号下把示例送入人工举证，只通过已有运行跳转，不开启外部工具。 */
+async function checkHome({ p, call }) {
+  const draft = await call({
+    op: "flowSave",
+    plan: protocol.exampleWorkflow(),
+  });
+  const preview = await call({
+    op: "flowPreview",
+    id: draft.id,
+    version: draft.version,
+  });
+  const run = await call({
+    op: "flowStart",
+    token: preview.token,
+    grants: preview.permissions.map((x) => ({ id: x.node, logs: false })),
+  });
+  await p.getByText("编排待处理 1 次 · 待处理节点 2 项").waitFor();
+  await p.getByText("MR 与 Bug 0 条").waitFor();
+  assert(!(await p.getByText("连接你的开发工具").isVisible()));
+  assert(!(await p.getByText("暂无任务", { exact: true }).isVisible()));
+  await p
+    .locator(".flow-links .dev-click")
+    .filter({ hasText: "核对评审" })
+    .click();
+  await p.getByText("补充证据", { exact: true }).waitFor();
+  const result = await call({ op: "flowRead", id: run.id });
+  assert.equal(result.phase, "运行中");
+  assert.equal(result.steps.filter((x) => x.state === "待举证").length, 2);
+}
+/** 用受控时钟产生已达签收条件的报告，交给桌面引擎在启动时核对时效。 */
+async function seedExpire(db) {
+  let close;
+  const f = flowHelpers.flowFixture({
+    after: (fn) => {
+      close = fn;
+    },
+  });
+  try {
+    f.advance(-120000);
+    const draft = flowHelpers.examplePlan(["web"]);
+    draft.limits.minutes = 1;
+    const run = await flowHelpers.supply(
+      await f.start(await f.preview(draft)),
+      f.post,
+    );
+    assert.equal(run.phase, "待确认");
+    for (const kind of ["flow", "flowSummary", "planSummary", "plan"]) {
+      for (const x of f.db.records(kind))
+        db.putRecord(kind, kind === "plan" ? x.id + ":" + x.version : x.id, x);
+    }
+    return { id: run.id, body: run.report.body };
+  } finally {
+    await close();
+  }
+}
+/** 超期项在工作台可追溯，撤销归档不能恢复签收资格。 */
+async function checkExpire({ p, call }, data) {
+  await p
+    .locator(".flow-links .dev-click")
+    .filter({ hasText: "已超期" })
+    .click();
+  await p.getByText("归档超期运行", { exact: true }).click();
+  await p.getByText("取消归档", { exact: true }).waitFor();
+  const archived = await call({ op: "flowRead", id: data.id });
+  assert(archived.archived);
+  assert.equal(archived.report.body, data.body);
+  await p.getByText("← 所有运行", { exact: true }).click();
+  await p.locator(".dev-click").filter({ hasText: "已归档" }).first().click();
+  await p.getByText("取消归档", { exact: true }).click();
+  await p.getByText("归档超期运行", { exact: true }).waitFor();
+  const restored = await call({ op: "flowRead", id: data.id });
+  assert(!restored.archived);
+  assert.equal(restored.phase, "已超期");
+  assert.equal(restored.report.body, data.body);
+}
 const cases = {
+  "074-expire": [seedExpire, checkExpire],
+  "074-home": [() => {}, checkHome],
   "073-range": [fixtures.seedMRs, checkMR],
   "072-plan": [() => {}, checkPlan],
   "072-draft": [() => {}, checkDraft],

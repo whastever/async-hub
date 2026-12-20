@@ -33,11 +33,12 @@ import { SkillPage, SkillPicker } from "./flow-skills";
 import "./flow.css";
 const { call } = window.hub;
 /** 按需加载索引，后台刷新不覆盖正在编辑的本机草稿。 */
-function useFlows(state: Snapshot) {
+function useFlows(state: Snapshot, enabled = true) {
   const [index, set] = useState<FlowIndex>(),
     [error, fail] = useState("");
   useEffect(() => {
     let current = true;
+    if (!enabled) return;
     void call({ op: "flowIndex" }).then(
       (data) => {
         if (current) {
@@ -52,7 +53,7 @@ function useFlows(state: Snapshot) {
     return () => {
       current = false;
     };
-  }, [state]);
+  }, [state, enabled]);
   return { index, error };
 }
 /** 模型选择只是角色能力配置，角色不保存服务密钥或执行授权。 */
@@ -236,14 +237,30 @@ function RunRow({ run, go }: { run: RunSummary; go: DevProps["go"] }) {
   return (
     <button
       className="dev-row dev-click"
-      onClick={() => go(14, undefined, run.id)}
+      onClick={() =>
+        go(
+          14,
+          undefined,
+          run.id + (run.action?.node ? "/" + run.action.node : ""),
+        )
+      }
     >
       <span>
         <b>{run.name}</b>　<GradeTag value={run.grade} />
         <small>
-          v{run.version} · {run.phase} · {label(run.updated)} · 待处理{" "}
-          {run.pending} · 阻塞 {run.blocked} {run.stale ? "· 原报告已失效" : ""}
+          v{run.version} · {run.trial ? "分支试跑 " + run.trial : "正式运行"} ·{" "}
+          {run.archived ? "已归档" : run.phase} · {label(run.updated)}
+          {run.pending > 0 && " · 待处理节点 " + run.pending + " 项"}
+          {run.blocked > 0 && " · 阻塞 " + run.blocked + " 项"}{" "}
+          {run.stale ? "· 原报告已失效" : ""}
         </small>
+        {run.action && (
+          <small>
+            {run.action.title} · {run.action.reason} · 截止{" "}
+            {label(run.deadline)}
+          </small>
+        )}
+        {run.archived && <small>{run.archived.reason}</small>}
       </span>
       查看运行 →
     </button>
@@ -259,25 +276,23 @@ export function FlowLinks({
   go: DevProps["go"];
   space?: string;
 }) {
-  const { index, error } = useFlows(state);
-  const rows =
-    index?.runs.filter((x) =>
-      space
-        ? x.space === space
-        : x.phase !== "已取消" &&
-          (x.phase === "待确认" ||
-            x.phase === "已暂停" ||
-            x.pending ||
-            x.blocked ||
-            (x.grade && x.grade !== "通过")),
-    ) ?? [];
+  const { index, error } = useFlows(state, !!space);
+  const rows = space
+    ? (index?.runs.filter((x) => x.space === space) ?? [])
+    : (state.flowHome?.rows ?? []);
   if (!space && !rows.length && !error) return null;
   return (
     <section className="dev-card flow-links">
       <div className="dev-row">
         <span>
           <b>
-            {space ? "任务编排与历史报告" : "编排待处理"} · {rows.length}
+            {space
+              ? "任务编排与历史报告 · " + rows.length + " 次"
+              : "编排待处理 " +
+                (state.flowHome?.waiting ?? 0) +
+                " 次 · 待处理节点 " +
+                (state.flowHome?.nodes ?? 0) +
+                " 项"}
           </b>
         </span>
         {space && (
@@ -425,6 +440,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
   if (page === 14 && run)
     return (
       <RunView
+        key={run.id}
         dev={dev}
         run={run}
         initialFocus={target?.split("/")[1]}
@@ -794,7 +810,18 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
             <p>授权运行后，在这里跟进各项证据和检查报告。</p>
           )}
           {index.runs
-            .filter((x) => matches([x.name, x.phase, x.grade].join(" ")))
+            .filter((x) =>
+              matches(
+                [
+                  x.name,
+                  x.phase,
+                  x.grade,
+                  x.trial ? "试跑" : "正式",
+                  x.archived ? "已归档" : "",
+                  x.action?.title,
+                ].join(" "),
+              ),
+            )
             .map((x) => (
               <RunRow key={x.id} run={x} go={go} />
             ))}
