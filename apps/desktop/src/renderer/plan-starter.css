@@ -1,0 +1,52 @@
+.suggest-map {
+  max-height: 290px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  margin: 12px 0;
+}
+.suggest-map button {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  padding: 9px;
+  width: 156px;
+  height: 62px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: inherit;
+  cursor: pointer;
+}
+.suggest-map button[aria-pressed="true"],
+.suggest-map button:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  color: var(--accent);
+}
+.suggest-map b,
+.suggest-map small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.suggest-map small {
+  color: var(--sub);
+  font-size: 11px;
+}
+.suggest-detail p {
+  margin: 5px 0;
+}
+.suggest-detail {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.flow-confirm details > pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

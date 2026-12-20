@@ -525,7 +525,41 @@ async function checkAssets({ p, call }, { plan }) {
   assert.equal(list.portable, undefined);
   assert.doesNotMatch(await d.innerText(), /cipher|原始审批文本/);
 }
+/** 同一个草稿切换三种模板，核对原文溯源，转入真实画布后按新版本保存。 */
+async function checkStarter({ p, call, menu }) {
+  const seed = {
+    id: randomUUID(),
+    time: 1,
+    ...protocol.parseSeed(
+      "退款",
+      "目标：核对退款证据\n验收：Web 必填\n验收：H5 必填",
+    ),
+  };
+  await call({ op: "taskSeed", data: seed });
+  await menu("研发工作区", "需求工作区");
+  await p.getByText("审阅拆解建议", { exact: true }).click();
+  const d = p.locator("dialog[open]").last();
+  await d.getByText("放弃建议").click();
+  assert.equal((await call({ op: "flowIndex" })).plans.length, 0);
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await p.getByText("审阅拆解建议", { exact: true }).click();
+  await d.getByText("跨仓提测", { exact: true }).click();
+  await d.getByText("双端一致性", { exact: true }).click();
+  const graph = d.getByLabel("拆解预览图");
+  await graph.getByText("H5 · 单端检查", { exact: true }).waitFor();
+  await d.getByText("自由编排", { exact: true }).click();
+  await graph.getByText("原始验收 R2").click();
+  await d.getByText(/依据.*原文第 3 行/).waitFor();
+  await d.getByText("带入画布").click();
+  await d.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await d.waitFor({ state: "hidden" });
+  const result = await call({ op: "flowIndex" });
+  assert.equal(result.runs.length, 0);
+  assert.equal(result.plans.length, 1);
+  assert.ok((await call({ op: "flowPlan", id: result.plans[0].id })).free);
+}
 const cases = {
+  "09-source": [fixtures.seedDelivery, checkStarter],
   "08-assets": [fixtures.seedDelivery, checkAssets],
   "08-report": [fixtures.seedDelivery, checkReport],
   "08-notice": [seedReminder, checkNotice],

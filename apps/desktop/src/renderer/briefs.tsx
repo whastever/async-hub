@@ -894,6 +894,17 @@ export function AssistantPage(props: DevProps) {
             >
               转为编排计划
             </button>
+            <button
+              className="link"
+              onClick={() =>
+                seedLimits(seed, 0, 0).length ||
+                (seedWarnings(seed).length && !seed.review?.trim())
+                  ? open({ seed })
+                  : props.go(12, undefined, "suggest-seed:" + seed.id)
+              }
+            >
+              审阅拆解建议
+            </button>
             {seed.thread && (
               <button
                 className="link"
