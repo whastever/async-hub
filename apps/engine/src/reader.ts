@@ -388,7 +388,9 @@ export class Reader {
             to: row.target_branch,
             sha: row.sha || undefined,
             draft: isDraft,
-            reviewRequested: kind === 0 || results.get(key)?.reviewRequested,
+            reviewRequested: kind === 0 || !!results.get(key)?.reviewRequested,
+            assigned: kind === 1 || !!results.get(key)?.assigned,
+            matches: [...(results.get(key)?.matches ?? []), this.counts.scope],
             url,
           });
         }

@@ -98,6 +98,10 @@ export function compare(
             : "新增关注",
       );
     else if (!x.s) {
+      // 仅在已明确记录过关系时比较，旧版快照的缺失字段不代表未指派。
+      if (old.reviewRequested === false && x.reviewRequested)
+        reasons.push("新增审核");
+      if (old.assigned === false && x.assigned) reasons.push("新增指派");
       if (old.draft) reasons.push("转为正式");
       if (old.sha && x.sha && old.sha !== x.sha) reasons.push("新提交");
     } else {
