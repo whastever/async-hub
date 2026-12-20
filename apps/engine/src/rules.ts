@@ -111,11 +111,27 @@ export class Rules {
             : why;
     trace(this.db, forRule(rule, e), row.time, result, safe);
   }
+  /** 旧队列缺业务键或来源时不参与执行与撤销。保留原记录便于排查，不猜测应当发送的事件。 */
+  private validQueue() {
+    return this.db
+      .records<Pending>("ruleQueue")
+      .filter(
+        (p) =>
+          !!p &&
+          typeof p.key === "string" &&
+          typeof p.id === "string" &&
+          typeof p.rule === "string" &&
+          typeof p.revision === "string" &&
+          typeof p.event?.tag === "string" &&
+          typeof p.event?.where?.id === "string" &&
+          p.key === JSON.stringify([p.rule, p.event.tag]),
+      );
+  }
   /** 停用、改范围或暂停时丢弃旧队列并阻断正在核验的动作。 */
   private invalidate(rule: Rule) {
     for (const x of this.active.values())
       if (x.rule === rule.id) x.controller.abort();
-    for (const p of this.db.records<Pending>("ruleQueue"))
+    for (const p of this.validQueue())
       if (p.rule === rule.id) {
         this.db.dropRecord("ruleQueue", p.key);
         this.log(rule, "已失效", "授权或启用状态变化，未发送", p.event, p.id);
@@ -214,7 +230,7 @@ export class Rules {
               result: "已失效",
               why: "缺陷重新激活，撤销验收提示",
             });
-        for (const p of this.db.records<Pending>("ruleQueue"))
+        for (const p of this.validQueue())
           if (p.rule === rule.id) this.db.dropRecord("ruleQueue", p.key);
       }
       this.log(rule, "已跳过", event.skip, event);
@@ -533,7 +549,7 @@ export class Rules {
       const e = dailyEvent(r, now);
       if (e) this.take(r, e);
     }
-    for (const p of this.db.records<Pending>("ruleQueue").reverse()) {
+    for (const p of this.validQueue().reverse()) {
       if (this.active.size >= 3) break;
       const rule = rules.find(
         (r) => r.id === p.rule && r.revision === p.revision,

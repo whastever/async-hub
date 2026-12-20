@@ -31,3 +31,7 @@
 ## 07 · 清理预览界面
 
 `tsc --noEmit` 及临时副本 `node --import tsx scripts/next-smoke.mjs 10-clean` 通过。隐藏窗口调整期限后旧确认失效，取消后三份构建不变。第二次确认保留两份工作区关联，移除一份独立记录并生成一份本机保护副本。
+
+## 08 · 启动时保护残缺的规则队列
+
+`node --import tsx --test --test-name-pattern='1.0 规则队列|0.5 两次相同|0.5 免打扰|0.5 工作日|1.0 换机清单' tests/automation.test.ts tests/portable-data.test.ts` 五项及类型检查通过。首次修订与既有审核检查方法重名，复测暴露后修正。隐藏诊断实例重新启动成功。

@@ -486,3 +486,24 @@ test("0.8 A4 同批变化的基础通知和规则按事项合并，保留实际�
   );
   assert.equal(db.records("noticePending").length, 0);
 });
+
+test("1.0 规则队列缺标识、来源或事件时启动与停用均不触发发送", async (t) => {
+  const { db, rules, sent, messages } = fixture(t);
+  const data = {
+    ...initialRule("新增审核", randomUUID()),
+    task: task.id,
+    relay,
+  };
+  await rules.handle({ op: "ruleSave", data, enabled: true });
+  const rule = db.record<{ revision: string }>("rule", data.id)!;
+  db.putRecord("ruleQueue", "broken", { data: "旧记录" });
+  db.putRecord("ruleQueue", "missing", {
+    rule: data.id,
+    revision: rule.revision,
+  });
+  db.putRecord("ruleQueue", "blank", null);
+  rules.tick();
+  await rules.handle({ op: "ruleDisable", id: data.id });
+  assert.equal(sent.length + messages.length, 0);
+  assert.equal(db.records("ruleQueue").length, 3);
+});
