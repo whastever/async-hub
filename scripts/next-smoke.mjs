@@ -901,7 +901,123 @@ async function checkTrace({ menu, p, call }) {
     .waitFor();
   assert.equal((await call({ op: "flowIndex" })).count, 1);
 }
+/** 回环服务只响应示例身份与固定构建。测试结束释放临时端口。 */
+async function seedRecheck(db) {
+  const sample = { paths: [], result: "SUCCESS" };
+  const server = createServer((req, res) => {
+    const path = req.url.split("?")[0];
+    sample.paths.push(req.method + " " + path);
+    const value = path.endsWith("/whoAmI/api/json")
+      ? { authenticated: true, anonymous: false, name: "demo" }
+      : path.endsWith("/42/api/json")
+        ? {
+            number: 42,
+            queueId: 5,
+            building: false,
+            result: sample.result,
+            actions: [{ lastBuiltRevision: { SHA1: "web-v1" } }],
+          }
+        : undefined;
+    res.writeHead(value ? 200 : 404, { "content-type": "application/json" });
+    res.end(JSON.stringify(value ?? {}));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  server.unref();
+  const auth = {
+    id: randomUUID(),
+    user: "demo",
+    host: "http://127.0.0.1:" + server.address().port,
+    s: 3,
+    name: "本机测试构建",
+  };
+  db.putAuth({ ...auth, cipher: "test", uid: "demo", tested: 1 });
+  const build = {
+    id: randomUUID(),
+    authId: auth.id,
+    user: "demo",
+    job: ["web", "test"],
+    environment: "TEST",
+    number: 42,
+    queue: 5,
+    time: 1,
+    status: "成功",
+  };
+  db.putBuild(build);
+  return { auth, build, sample, testDispose: () => server.close() };
+}
+/** 核对桌面签收预览无联网。仅显式复查后更新界面，保留原报告、签收输入与各次核实。 */
+async function checkRecheck({ menu, p, call }, { auth, build, sample }) {
+  await call({
+    op: "authenticate",
+    save: true,
+    data: { ...auth, token: "temporary-local" },
+  });
+  const plan = flowHelpers.examplePlan(["web"]);
+  plan.name = "签收复查测试";
+  Object.assign(plan.nodes[2], { tool: "Jenkins", build: build.id });
+  const saved = await call({ op: "flowSave", plan }),
+    view = await call({ op: "flowPreview", id: saved.id, version: 1 });
+  const run = await call({
+    op: "flowStart",
+    token: view.token,
+    grants: view.permissions.map((x) => ({ id: x.node, logs: false })),
+  });
+  await flowHelpers.supply(run, async (id, node, proof) =>
+    call({
+      op: "flowProof",
+      id,
+      node,
+      epoch: protocol.stepOf(run, node).epoch,
+      proof,
+    }),
+  );
+  await menu("智能体编排", "运行与验收");
+  await p.locator(".dev-click").filter({ hasText: plan.name }).first().click();
+  const sign = p.getByRole("button", { name: "签收报告", exact: true });
+  await sign.waitFor();
+  const first = await call({ op: "flowRead", id: run.id });
+  assert.equal(first.report?.grade, "通过");
+  sample.paths.length = 0;
+  await sign.click();
+  const d = p.getByRole("dialog", { name: /签收 ·/ }),
+    button = d.getByText("确认签收", { exact: true });
+  await d.getByText(/尚未复查/).waitFor();
+  await d.getByLabel("处理人").fill("本人");
+  await d.getByLabel("理由与补验要求").fill("核对构建");
+  assert.deepEqual(sample.paths, []);
+  const check = d.getByRole("checkbox", { name: /复查 web.*构建/ });
+  sample.result = "FAILURE";
+  await check.check();
+  await d.getByText(/只读复查所选项/).click();
+  await d.getByText(/成功 → 失败/).waitFor();
+  assert.equal(await button.isEnabled(), false);
+  assert.deepEqual(
+    (await call({ op: "flowRead", id: run.id })).report,
+    first.report,
+  );
+  sample.result = "SUCCESS";
+  await check.check();
+  await d.getByText(/只读复查所选项/).click();
+  await d
+    .getByText(/构建.*一致/)
+    .first()
+    .waitFor();
+  await button.click();
+  await d.waitFor({ state: "hidden" });
+  assert.equal(
+    (await call({ op: "flowRead", id: run.id })).signed.reason,
+    "核对构建",
+  );
+  assert.equal(sample.paths.length, 4);
+  assert.ok(
+    sample.paths.every(
+      (x) => x.startsWith("GET ") && !x.includes("consoleText"),
+    ),
+  );
+}
 const cases = {
+  "09-recheck": [seedRecheck, checkRecheck],
   "09-trace": [() => {}, checkTrace],
   "09-reuse": [() => {}, checkReuse],
   "09-upgrade": [() => {}, checkUpgrade],
@@ -930,10 +1046,9 @@ async function run(name) {
   const [seed, check] = cases[name],
     test = desktopTest(),
     errors = [];
-  let app, p;
+  let app, p, data;
   try {
     const db = new Store(join(test.profile, "hub.sqlite"));
-    let data;
     try {
       data = await seed(db);
     } finally {
@@ -982,6 +1097,7 @@ async function run(name) {
       );
     throw e;
   } finally {
+    data?.testDispose?.();
     if (app) await app.close().catch(() => app.process().kill());
     rmSync(test.profile, { recursive: true, force: true });
   }

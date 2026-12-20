@@ -1,3 +1,4 @@
+import { SignReview } from "./sign-review";
 import { SavedGuides } from "./flow-skills";
 import { SideEvidence } from "./flow-parity";
 import { useState } from "react";
@@ -344,6 +345,7 @@ export function Decision({
   const [note, explain] = useState(""),
     [by, name] = useState(""),
     [decision, choose] = useState<Grade>("待验证"),
+    [ready, allowSigning] = useState(false),
     [adoption, rate] = useState<"采纳" | "需补证">(),
     [exceptions, select] = useState<string[]>([]);
   const [error, fail] = useState(""),
@@ -408,6 +410,7 @@ export function Decision({
             saving ||
             !note.trim() ||
             ((sign || review) && !by.trim()) ||
+            (sign && !ready) ||
             failed.some((x) => !exceptions.includes(x.id))
           }
           onClick={save}
@@ -426,6 +429,7 @@ export function Decision({
             <p>
               签收仅适用这一版。接受例外会保留原始判断，无权触发构建或发布。
             </p>
+            <SignReview run={run} ready={allowSigning} />
             {failed.map((x) => (
               <label key={x.id}>
                 <input
