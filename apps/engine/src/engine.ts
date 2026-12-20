@@ -1,3 +1,4 @@
+import { Flows } from "./flows";
 import { Rules } from "./rules";
 import { handleBrief } from "./brief";
 import { extraTodos, WorkspaceService } from "./workspace";
@@ -165,6 +166,7 @@ export class Engine {
   private telegram: Telegram;
   private builds: Builds;
   private chat: Chat;
+  private flows: Flows;
   private workspace: WorkspaceService;
   private rules: Rules;
   /** 时钟可替换以验证休眠与错过的计划。 */
@@ -175,7 +177,9 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
-    this.workspace = new WorkspaceService(db, host, now);
+    this.workspace = new WorkspaceService(db, host, now, (id) =>
+      this.flows.changedScope(id),
+    );
     this.rules = new Rules(
       db,
       host,
@@ -185,9 +189,11 @@ export class Engine {
     );
     this.builds = new Builds(db, host, now, (prior, next, merged) => {
       this.rules.build(prior, next, merged);
+      if (prior.status !== next.status) this.flows.changedBuild(next);
       this.rules.tick();
     });
     this.chat = new Chat(db, host, now);
+    this.flows = new Flows(db, host, this.workspace, this.chat, now);
     this.telegram = new Telegram(
       db,
       host,
@@ -230,6 +236,7 @@ export class Engine {
   /** 每次唤醒根据持久化计划至多补查一次。 */
   tick() {
     if (this.stopped) return;
+    this.flows.tick();
     this.builds.tick();
     if (this.db.settings().pause) return;
     const now = this.now();
@@ -505,6 +512,7 @@ export class Engine {
           errorRun: undefined,
         });
         this.db.putRun(r);
+        this.flows.observe(c, previous, enriched);
       });
     } catch (e) {
       if (this.stopped) return;
@@ -997,6 +1005,27 @@ export class Engine {
       case "serviceStart":
       case "serviceStop":
         return this.rules.handle(m);
+      case "flowSkills":
+      case "flowFeedback":
+      case "flowSkillSave":
+      case "flowSkillToggle":
+      case "flowIndex":
+      case "flowTrial":
+      case "flowAgent":
+      case "flowAgentRemove":
+      case "flowPlan":
+      case "flowSave":
+      case "flowPreview":
+      case "flowStart":
+      case "flowRead":
+      case "flowControl":
+      case "flowStep":
+      case "flowProof":
+      case "flowReview":
+      case "flowModelPreview":
+      case "flowModel":
+      case "flowSign":
+        return this.flows.handle(m);
       case "state":
         return {
           ...this.db.snapshot(true),
@@ -1138,6 +1167,7 @@ export class Engine {
     this.stopped = true;
     this.rules.close();
     this.workspace.close();
+    this.flows.close();
     this.chat.close();
     this.builds.close();
     this.telegram.close();
