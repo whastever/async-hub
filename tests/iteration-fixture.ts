@@ -98,3 +98,94 @@ export function mergedRefund(input: FlowPlan) {
   second.reason = "合并记录 56 · !22";
   return shareBuild(p, second.subject!, owner.id);
 }
+
+/** 固定双端验收样例。三个服务只用本地模拟地址和已停用的监控任务。 */
+export function seedDelivery(db: Store) {
+  const seeded = seedMRs(db, true);
+  const zen = {
+    ...seeded.auth,
+    s: 1 as const,
+    id: randomUUID(),
+    name: "示例禅道",
+    host: "https://bug.example.test",
+  };
+  db.putAuth(zen);
+  const conn = { ...zen, id: randomUUID(), authId: zen.id };
+  db.putConn(conn);
+  const bug = {
+    ...seeded.task,
+    s: 1 as const,
+    id: randomUUID(),
+    conn: conn.id,
+    name: "退款缺陷",
+  };
+  db.putTask(bug);
+  db.replace(bug.id, [
+    {
+      s: 1,
+      key: "43",
+      code: "#43",
+      title: "材料重提后需复验",
+      who: "demo",
+      repo: "售后服务",
+      updated: "now",
+      status: "已解决",
+      priority: "P2",
+      assigned: true,
+      story: "5635",
+      productId: "1",
+      url: zen.host + "/bug-view-43.html",
+    },
+  ]);
+  const ci = {
+    ...seeded.auth,
+    s: 3 as const,
+    id: randomUUID(),
+    name: "示例 Jenkins",
+    host: "https://ci.example.test",
+  };
+  db.putAuth(ci);
+  const roots: string[] = [],
+    runs: string[] = [];
+  for (const name of ["web", "h5"]) {
+    const id = randomUUID(),
+      build = randomUUID();
+    roots.push(id);
+    runs.push(build);
+    db.putRecord("repo", id, {
+      id,
+      name,
+      path: "/example/" + name,
+      branch: "main",
+      sha: name === "web" ? "merged-web" : "sha-23",
+      upstream: "origin/main",
+      time: 1,
+      files: [],
+      submodules: [],
+    });
+    db.putBuild({
+      id: build,
+      authId: ci.id,
+      user: ci.user,
+      job: ["demo", name, "refund"],
+      environment: "TEST",
+      status: "成功",
+      number: 8,
+      time: 1,
+    });
+  }
+  const space = {
+    ...seeded.space,
+    authId: zen.id,
+    roots,
+    runs,
+    members: db.checklist().map((x) => x.identity),
+  };
+  db.putRecord("workspace", space.id, { ...space, updated: 1 });
+  const plan = {
+    ...mergedRefund(seeded.plan),
+    spaceAuth: zen.id,
+    name: "双端退款提测",
+  };
+  return { ...seeded, space, plan, zen, ci, bug };
+}

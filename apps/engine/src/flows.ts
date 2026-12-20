@@ -55,6 +55,7 @@ import {
   type BuildRun,
 } from "../../../packages/protocol/src";
 import { stamp, permission, collectProof, type Reading } from "./flow-read";
+import { scopeItems, scopeChanges } from "./delivery";
 import { assess, combine, conclusion, reviewed, describeProof } from "./verify";
 import type { Store } from "./store";
 import type { Host } from "./engine";
@@ -459,6 +460,7 @@ export class Flows {
       issues,
       plan,
       permissions,
+      delivery: scopeItems(this.db, plan),
       reuse,
       reuseUntil:
         prior && reuse.length
@@ -500,6 +502,8 @@ export class Flows {
     if (preview.issues.length) throw new Problem("计划仍有未解决的问题");
     if (this.mrChanges(plan).length)
       throw new Problem("MR 范围已变化，请刷新候选并重新预览");
+    const delta = scopeChanges(preview.delivery, scopeItems(this.db, plan));
+    if (delta.length) throw new Problem(delta[0] + "，请重新预览交付范围");
     if (
       !request.run &&
       preview.permissions.some(
@@ -558,6 +562,7 @@ export class Flows {
               ? preview.permissions.map((x) => x.node)
               : undefined,
             trial: request.branch,
+            delivery: preview.delivery,
           };
     const refresh = impacted(
       plan,
@@ -1442,6 +1447,9 @@ export class Flows {
       throw new Problem("报告已变化、超期或不可签收");
     const mrIssue = this.mrChanges(run.plan)[0];
     if (mrIssue) throw new Problem(mrIssue + "，请刷新 MR 范围并重新验证");
+    const drift = scopeChanges(run.delivery, scopeItems(this.db, run.plan));
+    if (drift.length)
+      throw new Problem(drift[0] + "，请重新规划并核对交付范围");
     const failed = requiredExceptions(run).map((n) => n.id);
     if (
       run.report.grade !== "通过" &&

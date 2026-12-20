@@ -475,6 +475,12 @@ export class Store {
         : sql`SELECT data FROM ci_runs WHERE ${active} OR rowid IN (SELECT rowid FROM ci_runs ORDER BY rowid DESC LIMIT 100) ORDER BY rowid DESC`,
     );
   }
+  /** 关联预设按最后一次提交展示。显式绑定的构建由调用方按 ID 读取，不受最近窗口影响。 */
+  latestBuilds(ids: string[]) {
+    if (!ids.length) return [];
+    return this.rows<BuildRun>(sql`SELECT data FROM ci_runs WHERE rowid IN
+      (SELECT max(rowid) FROM ci_runs WHERE json_extract(data,'$.presetId') IN (SELECT value FROM json_each(${JSON.stringify(ids)})) GROUP BY json_extract(data,'$.presetId'))`);
+  }
   /** 只补回仍在跟进的窗口外构建，按本机提交 ID 定位，不能靠 Job 名或远端编号猜测。 */
   followedBuilds(recent: BuildRun[]) {
     const visible = new Set(recent.map((b) => b.id));

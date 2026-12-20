@@ -49,6 +49,7 @@ export function runSummary(run: FlowRun): RunSummary {
     parent,
     trial,
     signedAt: run.signed?.time,
+    mode: plan.free ? "自由" : plan.parity ? "双端" : "提测",
     pending: 0,
     blocked: blocked.length,
   };

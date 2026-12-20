@@ -18,6 +18,7 @@ import {
   type Request,
   type Authentication,
 } from "../../../packages/protocol/src";
+import { deliveryView } from "./delivery";
 import { Reader, original } from "./reader";
 import type { Host } from "./engine";
 import type { Store } from "./store";
@@ -264,6 +265,8 @@ export class WorkspaceService {
           .checklist(u.origin + u.pathname.replace(/\/$/, ""))
           .map((x) => x.identity);
       }
+      case "workDelivery":
+        return deliveryView(this.db, this.space(m.id), m.run);
       case "workIndex":
         return this.index();
       case "workSave":

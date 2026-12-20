@@ -324,6 +324,7 @@ export type FlowRun = {
   steps: Step[];
   audit: Audit[];
   history: Conclusion[];
+  delivery?: import("./workspace").DeliveryItem[];
   report?: Conclusion;
   parent?: string;
   selected?: string[];
@@ -359,6 +360,7 @@ export type RunSummary = Pick<
   pending: number;
   blocked: number;
   signedAt?: number;
+  mode?: "提测" | "自由" | "双端";
   unavailable?: string;
   action?: { title: string; reason: string; node?: string; rank: number };
   due?: number;
@@ -371,6 +373,7 @@ export type Preview = {
   token: string;
   plan: SavedPlan;
   issues: FlowIssue[];
+  delivery?: import("./workspace").DeliveryItem[];
   permissions: Consent[];
   reuse: string[];
   reuseUntil?: number;
