@@ -1001,3 +1001,38 @@ test("0.9 B2 远端主读取失败、缺少讨论证据和构建失败分类独�
   assert.equal(after.length, 1);
   assert.equal(after[0].outcome, "工具失败");
 });
+
+test("0.9 B3 缺少证据、账号变化、目标范围与期限均给出拒绝复用的原因", async (t) => {
+  const f = flowFixture(t),
+    { plan, ci } = useRemote(f);
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    return path.endsWith("/discussions")
+      ? new Response(null, { status: 403 })
+      : response(path);
+  });
+  const first = await f.wait(
+    (await f.start(await f.preview(plan))).id,
+    (x) => !!x.report,
+  );
+  f.db.putAuth({ ...ci, cipher: "rotated" });
+  const second = await f.preview(editable(first.plan), first.id);
+  assert.deepEqual(second.reuse, ["D"]);
+  assert.match(
+    second.reuseDetails!.find((x) => x.node === "B.web")!.reason,
+    /补充/,
+  );
+  assert.match(
+    second.reuseDetails!.find((x) => x.node === "C.web")!.reason,
+    /账号/,
+  );
+  const third = await f.preview(
+    { ...editable(second.plan), scope: "更新目标范围" },
+    first.id,
+  );
+  assert.deepEqual(third.reuse, []);
+  assert.match(third.reuseDetails!.find((x) => x.node === "D")!.reason, /范围/);
+  f.advance(first.deadline - first.started + 1);
+  const late = await f.preview(editable(third.plan), first.id);
+  assert.match(late.reuseDetails!.find((x) => x.node === "D")!.reason, /超期/);
+});

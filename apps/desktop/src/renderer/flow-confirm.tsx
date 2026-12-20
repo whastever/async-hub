@@ -4,6 +4,7 @@ import {
   label,
   mrText,
   impacted,
+  reuseSelection,
   reviewRequired,
   type FlowRun,
   type Preview,
@@ -31,6 +32,7 @@ export function FlowConfirm({
           .filter((p) => !p.error && ["本机规则", "人工举证"].includes(p.tool))
           .map((p) => p.node),
   );
+  const [fresh, requestFresh] = useState<string[]>([]);
   const [logs, allow] = useState<string[]>([]),
     [error, fail] = useState(""),
     [loading, busy] = useState(false);
@@ -46,11 +48,17 @@ export function FlowConfirm({
   const selectable = permissions.filter(
     (p) => !p.error && p.tool !== "本机规则" && p.tool !== "模型",
   );
+  const grants = picked.map((id) => ({
+    id,
+    logs: logs.includes(id),
+    refresh: fresh.includes(id),
+  }));
+  const reuse = reuseSelection(value, grants);
   const calls = permissions.filter(
     (p) =>
       p.tool === "模型" &&
       picked.includes(p.node) &&
-      !value.reuse.includes(p.node),
+      !reuse.keep.includes(p.node),
   ).length;
   /** 用计划中的任务名解释复用和重查清单。 */
   const name = (id: string) => plan.nodes.find((n) => n.id === id)?.name || id;
@@ -64,7 +72,7 @@ export function FlowConfirm({
         await call({
           op: "flowStart",
           token,
-          grants: picked.map((id) => ({ id, logs: logs.includes(id) })),
+          grants,
         }),
       );
     } catch (e) {
@@ -188,10 +196,14 @@ export function FlowConfirm({
         )}
         {!!value.impact.length && !renew && (
           <div className="flow-box">
-            重新核对　{value.impact.map(name).join("、")}
+            重新核对　
+            {permissions
+              .filter((x) => !reuse.keep.includes(x.node))
+              .map((x) => name(x.node))
+              .join("、")}
             <p>
-              可复用　{value.reuse.map(name).join("、") || "无"}
-              {value.reuseUntil && " · 有效期最早到 " + label(value.reuseUntil)}
+              可复用　{reuse.keep.map(name).join("、") || "无"}
+              {reuse.until && " · 有效期最早到 " + label(reuse.until)}
               。需重新同意使用对应材料，日志授权缩小时重新采集。
             </p>
           </div>
@@ -229,6 +241,7 @@ export function FlowConfirm({
         )}
         {permissions.map((p) => {
           const node = plan.nodes.find((n) => n.id === p.node)!;
+          const info = value.reuseDetails?.find((x) => x.node === p.node);
           const active = picked.includes(p.node),
             old = renew?.steps.find((s) => s.id === p.node);
           return (
@@ -261,6 +274,35 @@ export function FlowConfirm({
               <p>
                 {p.scope} · {p.fields.join("、")}
               </p>
+              {info && (
+                <p className="flow-evidence-note">
+                  {reuse.keep.includes(p.node)
+                    ? "本次复用"
+                    : p.tool === "本机规则"
+                      ? "本机重算"
+                      : active
+                        ? "需重新取证"
+                        : "未授权"}
+                  　{reuse.reasons.get(p.node) ?? info.reason}
+                </p>
+              )}
+              {info?.until !== undefined && active && (
+                <label>
+                  <input
+                    type="checkbox"
+                    aria-label={"重新取证 " + p.title}
+                    checked={fresh.includes(p.node)}
+                    onChange={(e) =>
+                      requestFresh(
+                        e.target.checked
+                          ? [...fresh, p.node]
+                          : fresh.filter((x) => x !== p.node),
+                      )
+                    }
+                  />
+                  即使原证据有效，本次也重新取证
+                </label>
+              )}
               <SavedGuides plan={plan} node={node} />
               {p.error ? (
                 <div className="warn">{p.error}</div>

@@ -27,3 +27,7 @@
 ## 06 · B2 引用范围与选择性升级
 
 `node --import tsx --test --test-name-pattern='0.9 B2|技能 只选节点' tests/skill-upgrade.test.ts tests/canvas.test.ts` 4 项通过。覆盖选一留一、未知对象导致整组回滚、漏选角色、重放、引用变化、停用和旧版读取。`tsc --noEmit` 通过。隐藏窗口 `09-upgrade` 验证保存前查引用、保留编辑、保存后按旧版勾选、必要角色与成功数量，回读计划 v1 和 v2。
+
+## 07 · B3 最小补验与复用边界
+
+`node --import tsx --test --test-name-pattern='0.9 B3|改 H5 复用 Web|改单仓目标|原授权在预览|连续重新规划|节点坐标独立|后续任务只取得' tests/composition.test.ts tests/flow.test.ts tests/canvas.test.ts` 8 项通过。`tsc --noEmit` 通过。隔离构建后隐藏运行 `09-reuse`，在授权页只重取 H5 构建，回读 Web 仍引用原运行及有效期。

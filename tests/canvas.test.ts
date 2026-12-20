@@ -672,3 +672,47 @@ test("画布 保存新版之前明确列出智能体、技能、交接和依赖�
   assert.match(diff, /MR 评审 v1/);
   assert.match(diff, /交接 无 → 收集证据 · 事实摘要/);
 });
+
+test("0.9 B3 主动重查和改变交接都排除依赖项复用，独立分支保留，试跑不转正", async (t) => {
+  const f = flowFixture(t),
+    base = decompose(blank(), "上游资料\n独立验证", false).plan;
+  const [a, b] = base.nodes.filter((x) => x.kind === "补充验证");
+  const c = appendTask(base, "补充验证", { from: a });
+  c.node.transfers = [{ from: a.id, field: "facts", type: "文字" }];
+  const first = await f.start(await f.preview(c.plan));
+  for (const n of [a, b, c.node]) await f.post(first.id, n.id, proof);
+  const same = await f.preview(editable(first.plan), first.id);
+  assert.equal(same.reuse.length, 3);
+  const update = await f.call({
+    op: "flowStart",
+    token: same.token,
+    grants: same.permissions.map((x) => ({
+      id: x.node,
+      logs: false,
+      refresh: x.node === a.id,
+    })),
+  });
+  assert.equal(stepOf(update, a.id).state, "待举证");
+  assert.equal(stepOf(update, c.node.id).state, "等待依赖");
+  assert.equal(stepOf(update, b.id).reused, first.id);
+  const plan = editable(update.plan);
+  plan.nodes.find((x) => x.id === a.id)!.input = "更新材料与核查要求";
+  const next = await f.preview(plan, first.id);
+  assert.deepEqual(next.reuse, [b.id]);
+  assert.match(
+    next.reuseDetails!.find((x) => x.node === c.node.id)!.reason,
+    /上游需补验/,
+  );
+  const trial = await f.start(
+    await f.call({
+      op: "flowPreview",
+      id: plan.id,
+      version: next.plan.version,
+      branch: b.id,
+    }),
+  );
+  await f.post(trial.id, b.id, proof);
+  const real = await f.preview(editable(trial.plan), trial.id);
+  assert.deepEqual(real.reuse, []);
+  assert.match(real.reuseDetails!.find((x) => x.node === b.id)!.reason, /试跑/);
+});
