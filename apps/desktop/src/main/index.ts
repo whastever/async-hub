@@ -1,3 +1,4 @@
+import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
 import { release } from "node:os";
 import { LocalServices, scripts } from "./services";
@@ -29,6 +30,7 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import {
   request,
+  releasePage,
   Problem,
   message,
   jenkins,
@@ -510,6 +512,12 @@ async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
 // 工作台最多保留本次运行的 100 项操作，关窗到托盘仍可查看，退出应用后释放。
 const recent: RecentAction[] = [];
 const diagnostics = new DiagnosticPreview();
+const releases = new Releases(
+  app.getVersion(),
+  process.platform,
+  process.arch,
+  (input, init) => fetch(input, init),
+);
 /** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
 async function perform(cmd: Request) {
   if (cmd.op === "state") return { data: { ...(await call(cmd)), recent } };
@@ -554,6 +562,53 @@ async function dispatch(cmd: Request) {
     if (win !== target || target.isDestroyed() || worker !== source)
       throw new Problem("窗口或引擎已变化，请重新选择");
     return { data: await call(cmd, result.filePaths[0]) };
+  }
+  if (cmd.op === "upgradeStatus") {
+    const f = await call({ op: "diagnosticFacts" });
+    const s = await call({ op: "portableStatus" });
+    const local = services.list().filter((x) => services.inUse(x.id)).length;
+    return {
+      data: {
+        database: f.database,
+        quick: f.quick,
+        checks: f.running + f.queued,
+        flows: f.flows,
+        messages: f.generating,
+        builds: f.jobs,
+        services: local,
+        unconfirmed: f.unconfirmed,
+        backup: s.receipts[0]?.time,
+        active:
+          local +
+          f.running +
+          f.queued +
+          f.flows +
+          f.generating +
+          f.jobs +
+          Number(s.running),
+      },
+    };
+  }
+  if (cmd.op === "updateCheck") return { data: await releases.check() };
+  if (cmd.op === "updatePage" || cmd.op === "updateDownload") {
+    if (cmd.op === "updateDownload") {
+      const item = releases.get(cmd.ticket);
+      if (!item.newer) throw new Problem("未发现可升级版本");
+      await shell.openExternal(item.url);
+    } else await shell.openExternal(releasePage);
+    return { data: undefined };
+  }
+  if (cmd.op === "updateVerify") {
+    if (!win) throw new Problem("请打开主窗口");
+    const { asset } = releases.get(cmd.ticket);
+    const result = await dialog.showOpenDialog(win, {
+      title: "选择已下载的 " + asset.name,
+      filters: [{ name: "Orbit 安装包", extensions: [mac ? "dmg" : "exe"] }],
+      properties: ["openFile"],
+    });
+    if (result.canceled || !result.filePaths.length) return { data: null };
+    releases.get(cmd.ticket);
+    return { data: await verifyRelease(result.filePaths[0], asset) };
   }
   if (cmd.op === "diagnosticPreview") {
     const facts = await call({ op: "diagnosticFacts" });

@@ -1,3 +1,4 @@
+import { Updates } from "./updates";
 import { TraceButton } from "./notice-trail";
 import { DailyPanel } from "./daily";
 import { FlowPage } from "./flow-pages";
@@ -2206,6 +2207,7 @@ function App() {
               关闭窗口后，任务会在后台继续运行。退出 Orbit 即可停止调度。
             </p>
             <p className="about-zone">本机时区 · {zone}</p>
+            <Updates version={appVersion} />
           </Sheet>
         )}
         {!kind && feedback}
