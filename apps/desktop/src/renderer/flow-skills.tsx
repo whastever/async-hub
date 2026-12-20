@@ -392,19 +392,23 @@ function SkillEditor({
 }
 /** 以技能为中心查询适配工具、依赖链、版本记录和挂载对象。 */
 export function SkillPage({
+  locator,
   book,
   agents,
   configure,
 }: {
   book: FlowSkill[];
   agents: AgentConfig[];
+  locator?: string[];
   configure: (a: AgentConfig, attached?: boolean) => void;
 }) {
   const [q, filter] = useState(""),
     [draft, edit] = useState<SkillSpec>(),
     [error, fail] = useState("");
-  const [active, select] = useState(""),
-    [version, view] = useState<number>(),
+  const [active, select] = useState(locator?.[0] ?? ""),
+    [version, view] = useState<number | undefined>(
+      locator?.[1] ? Number(locator[1]) : undefined,
+    ),
     [disabling, ask] = useState<FlowSkill>();
   const [adding, attach] = useState(false);
   const file = useRef<HTMLInputElement>(null);

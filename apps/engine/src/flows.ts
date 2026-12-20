@@ -55,6 +55,7 @@ import {
   type BuildRun,
 } from "../../../packages/protocol/src";
 import { stamp, permission, collectProof, type Reading } from "./flow-read";
+import { findFlows } from "./flow-search";
 import { scopeItems, scopeChanges } from "./delivery";
 import { assess, combine, conclusion, reviewed, describeProof } from "./verify";
 import type { Store } from "./store";
@@ -1483,6 +1484,25 @@ export class Flows {
   /** 所有外部动作通过显式命令，模型产物与计划文字不会被解释为指令。 */
   async handle(m: FlowRequest) {
     switch (m.op) {
+      case "flowSearch":
+        return findFlows(
+          this.db,
+          m,
+          () => this.agents(),
+          () => this.skills.list(),
+          () => this.templates.list(),
+        );
+      case "flowAgentRead": {
+        const active = this.agents().find((a) => a.id === m.id);
+        if (active && (!m.revision || m.revision === (active.revision ?? 1)))
+          return active;
+        const prior = this.db.record<AgentConfig>(
+          "agentHistory",
+          m.id + ":" + m.revision,
+        );
+        if (!prior) throw new Problem("智能体或所选版本已移除");
+        return prior;
+      }
       case "flowSkills":
         return this.skills.list();
       case "flowSkillSave":
@@ -1587,12 +1607,34 @@ export class Flows {
       case "flowAgent": {
         const issues = agentSkillIssues(m.agent, this.skills.list());
         if (issues.length) throw new Problem(issues.join("，"));
-        this.db.putRecord("agent", m.agent.id, m.agent);
+        const prior = this.agents().find((a) => a.id === m.agent.id);
+        if (m.agent.revision && m.agent.revision !== (prior?.revision ?? 1))
+          throw new Problem("该配置已变化，请重新打开智能体");
+        this.db.tx(() => {
+          if (prior)
+            this.db.putRecord(
+              "agentHistory",
+              prior.id + ":" + (prior.revision ?? 1),
+              prior,
+            );
+          this.db.putRecord("agent", m.agent.id, {
+            ...m.agent,
+            revision: prior ? (prior.revision ?? 1) + 1 : 1,
+          });
+        });
         this.host.refresh();
         return;
       }
       case "flowAgentRemove":
-        this.db.dropRecord("agent", m.id);
+        this.db.tx(() => {
+          this.db.dropRecord("agent", m.id);
+          for (const old of this.db.records<AgentConfig>("agentHistory"))
+            if (old.id === m.id)
+              this.db.dropRecord(
+                "agentHistory",
+                old.id + ":" + (old.revision ?? 1),
+              );
+        });
         this.host.refresh();
         return;
       case "flowPlan":

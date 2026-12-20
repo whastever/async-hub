@@ -32,3 +32,8 @@
 
 - `node --import tsx --test --test-name-pattern='0.8 A3 工作区|0.8 A3 预览|0.6 同号需求' tests/coverage.test.ts tests/flow.test.ts` 三条通过。另复核前一节点共享构建与 0.7.3 预览后变化。预览后移除缺陷阻止执行，签收前新增仓库拒绝旧结论。签收后出现新 MR、更换本地提交、解除构建均单列差异，原报告未改变。
 - `tsc --noEmit`、副本构建、`node --import tsx scripts/next-smoke.mjs 08-delivery` 通过。隔离桌面在真实渲染与引擎之间完成 3 条审核、2 条构建和 1 个待验证缺陷的本机人工材料签收，解绑后检查范围警示和原报告。未向外部服务发送任何请求。
+
+## 05 · A2 全局查找与最近处理
+
+- `node --import tsx --test --test-name-pattern='0.8 A2|工作台操作摘要|技能 只选节点|画布 保存新版' tests/flow-search.test.ts tests/activity.test.ts tests/canvas.test.ts` 共 5 条通过。输入、证据、角色职责和响应不参与检索，旧版智能体可定位，已移除会提示。`tsc --noEmit`、副本构建通过。
+- `node --import tsx scripts/next-smoke.mjs 08-search` 在隔离桌面分别查找五类，先签收 v1，再保存 v2，按 `5635 v1` 打开指定版本。查阅最近执行和原运行后，仍为一次运行，近期操作数量不变。

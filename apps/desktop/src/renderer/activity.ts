@@ -37,6 +37,11 @@ export function serviceFor(state: Snapshot, id?: string) {
 }
 
 const fallback = {
+  flow: "编排运行",
+  plan: "编排计划",
+  agent: "智能体管理",
+  recipe: "子流程库",
+  skill: "技能管理",
   build: "构建管理",
   service: "服务管理",
   task: "任务管理",

@@ -1038,6 +1038,8 @@ export class Engine {
       case "flowSkillSave":
       case "flowSkillToggle":
       case "flowIndex":
+      case "flowAgentRead":
+      case "flowSearch":
       case "flowTrial":
       case "flowAgent":
       case "flowAgentRemove":
