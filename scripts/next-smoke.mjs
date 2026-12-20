@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { desktopTest } from "./desktop-test.mjs";
+import fixtures from "../tests/iteration-fixture.ts";
 import storeModule from "../apps/engine/src/store.ts";
 const { Store } = storeModule;
 import protocol from "../packages/protocol/src/index.ts";
@@ -153,7 +154,32 @@ async function checkPlan({ p, call }) {
   );
   assert.equal(draft.nodes.filter((n) => n.kind === "补充验证").length, 2);
 }
+/** 没有任何隐式执行。分别核对选中项、拆分草稿的身份和范围。 */
+async function checkMR({ p, call, menu }) {
+  await menu("研发工作区", "需求工作区");
+  await p.getByText("创建提测检查", { exact: true }).click();
+  const d = p.locator("dialog[open]").last();
+  await d.getByText(/2 项待确认/).waitFor();
+  await d.getByLabel(/范围决定 !22/).selectOption("本次目标");
+  assert.equal(await d.getByLabel("目标提交 1").inputValue(), "sha-22");
+  await d.getByText("为 !21 新建独立计划").click();
+  await d.getByText(/已拆出草稿/).waitFor();
+  assert.equal(await d.getByLabel(/范围决定 !21/).inputValue(), "另行计划");
+  await d.getByText("保存草稿", { exact: true }).click();
+  await d.waitFor({ state: "hidden" });
+  const after = await call({ op: "flowIndex" });
+  assert.equal(after.runs.length, 0);
+  assert.equal(after.plans.length, 2);
+  const plans = await Promise.all(
+    after.plans.map((x) => call({ op: "flowPlan", id: x.id })),
+  );
+  assert.deepEqual(plans.map((x) => x.subjects[0].sha).sort(), [
+    "sha-21",
+    "sha-22",
+  ]);
+}
 const cases = {
+  "073-range": [fixtures.seedMRs, checkMR],
   "072-plan": [() => {}, checkPlan],
   "072-draft": [() => {}, checkDraft],
   "071-history": [seedReminder, checkReminder],

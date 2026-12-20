@@ -1,3 +1,5 @@
+import { sourceMR, subjectLabel, mrGaps, mrText, sameMR } from "./mr-scope";
+import type { MRCandidate } from "./flow";
 import { skillFit } from "./skills";
 import type { FlowSkill } from "./skill-types";
 import { exchange, type Operation } from "./blocks";
@@ -234,7 +236,7 @@ export function releasePlan(subjects: Subject[], seed?: TaskSeed): FlowPlan {
       "reviewer",
       "人工举证",
       ["A"],
-      s.name + " · 审核",
+      subjectLabel(s) + " · 审核",
       s.id,
     );
     const build = newNode(
@@ -243,7 +245,7 @@ export function releasePlan(subjects: Subject[], seed?: TaskSeed): FlowPlan {
       "builder",
       "人工举证",
       ["A"],
-      s.name + " · 构建",
+      subjectLabel(s) + " · 构建",
       s.id,
     );
     review.criteria = ["review"];
@@ -537,13 +539,20 @@ export function inspectPlan(
     if (!issues.some((x) => x.node === node && x.reason === reason))
       issues.push({ node, reason });
   };
-  issues.push(...requirementGaps(plan));
+  issues.push(...requirementGaps(plan), ...mrGaps(plan));
   if (!plan.goal.trim() || !plan.delivery.trim()) issue("缺少目标或交付物");
   if (
     plan.subjects.some((x) => !x.name.trim()) ||
     (!plan.free && !plan.subjects.length) ||
     subjects.size !== plan.subjects.length ||
-    new Set(plan.subjects.map((x) => x.name.trim())).size !== subjects.size
+    plan.subjects.some((s) =>
+      plan.subjects.some(
+        (t) =>
+          s.id !== t.id &&
+          s.name.trim() === t.name.trim() &&
+          (!sourceMR(plan, s.id) || !sourceMR(plan, t.id)),
+      ),
+    )
   )
     issue("目标仓库为空或名称、编号重复");
   if (ids.size !== plan.nodes.length) issue("任务编号重复");
@@ -843,9 +852,9 @@ export function withSubjects(plan: FlowPlan, subjects: Subject[]) {
       node.deps = [...node.deps, ...fresh.map((n) => n.id)];
     const next = subjects.find((x) => x.id === node.subject),
       old = plan.subjects.find((x) => x.id === node.subject);
-    if (!next || !old || next.name === old.name) continue;
-    const before = old.name + " · " + node.kind,
-      after = next.name + " · " + node.kind;
+    if (!next || !old || subjectLabel(next) === subjectLabel(old)) continue;
+    const before = subjectLabel(old) + " · " + node.kind,
+      after = subjectLabel(next) + " · " + node.kind;
     if (node.name === before) node.name = after;
     if (node.output.startsWith(before))
       node.output = after + node.output.slice(before.length);
@@ -853,6 +862,155 @@ export function withSubjects(plan: FlowPlan, subjects: Subject[]) {
   const i = nodes.findIndex((x) => x.kind === "缺陷" || x.kind === "组合验收");
   nodes.splice(i < 0 ? nodes.length : i, 0, ...fresh);
   return { ...base, nodes, subjects };
+}
+/** 明确选取一条 MR 时只调整该条的审核、构建及必要连线。变更提交后不沿用旧构建。 */
+export function chooseMR(
+  plan: FlowPlan,
+  identity: string,
+  decision: MRCandidate["decision"],
+): FlowPlan {
+  const list = plan.mrs ?? [],
+    row = list.find((c) => c.identity === identity);
+  if (!row) return plan;
+  const prior = plan.subjects.find((s) => s.id === row.subject);
+  let next = plan,
+    subject: string | undefined;
+  if (decision === "本次目标" || decision === "合并覆盖") {
+    const reusable =
+      prior ??
+      plan.subjects.find(
+        (s) =>
+          !sourceMR(plan, s.id) &&
+          s.name === row.repo &&
+          (!s.sha || s.sha === row.sha) &&
+          (!s.branch || s.branch === row.branch),
+      );
+    const s = reusable ?? newSubject(row.repo);
+    const changed = s.sha !== row.sha || s.branch !== row.branch;
+    subject = s.id;
+    const target: Subject = {
+      ...s,
+      name: row.repo,
+      sha: row.sha,
+      branch: row.branch,
+      mrLabel: list.some(
+        (x) =>
+          x.identity !== row.identity &&
+          x.code === row.code &&
+          x.repo === row.repo,
+      )
+        ? row.code + " · " + s.id.slice(0, 8)
+        : row.code,
+      mergeSha: changed ? "" : s.mergeSha,
+      mergeProof: changed ? "" : s.mergeProof,
+    };
+    const rest = plan.subjects.filter(
+      (t) =>
+        t.name !== "仓库 1" ||
+        t.job ||
+        t.sha ||
+        t.branch ||
+        t.recipe ||
+        t.id === s.id,
+    );
+    next = withSubjects(
+      plan,
+      reusable
+        ? rest.map((t) => (t.id === s.id ? target : t))
+        : [...rest, target],
+    );
+    next.nodes = next.nodes.map((n) =>
+      n.subject !== subject
+        ? n
+        : n.kind === "审核"
+          ? { ...n, mr: row.identity }
+          : n.kind === "构建" && changed
+            ? { ...n, build: undefined, logs: undefined }
+            : n,
+    );
+  } else if (prior)
+    next = withSubjects(
+      plan,
+      plan.subjects.filter((s) => s.id !== prior.id),
+    );
+  return {
+    ...next,
+    mrs: list.map((c) =>
+      c !== row
+        ? c
+        : {
+            ...c,
+            decision,
+            subject,
+            split: undefined,
+            reason: row.decision === decision ? row.reason : "",
+          },
+    ),
+  };
+}
+/** 明确刷新后保留未变的选择，出现新成员或版本漂移时交回本人确认。 */
+export function syncMRs(plan: FlowPlan, rows: MRCandidate[], initial = false) {
+  const prior = new Map((plan.mrs ?? []).map((x) => [x.identity, x]));
+  const list = rows.map((c) => {
+    const old = prior.get(c.identity);
+    prior.delete(c.identity);
+    return old && sameMR(old, c)
+      ? old
+      : old?.subject
+        ? { ...c, subject: old.subject }
+        : c;
+  });
+  const removed = new Set(
+    [...prior.values()].map((x) => x.subject).filter(Boolean),
+  );
+  let next: FlowPlan = {
+    ...(removed.size
+      ? withSubjects(
+          plan,
+          plan.subjects.filter((s) => !removed.has(s.id)),
+        )
+      : plan),
+    mrs: list,
+  };
+  if (initial)
+    for (const r of rows) {
+      if (
+        r.missing ||
+        rows.filter((c) => c.repo === r.repo).length !== 1 ||
+        next.subjects.length >= 40
+      )
+        continue;
+      next = chooseMR(next, r.identity, "本次目标");
+    }
+  return next;
+}
+/** 拆分仅保存指定 MR 的新提测草稿。其他目标留在原计划，不复制原授权和证据。 */
+export function splitMR(plan: FlowPlan, identity: string) {
+  const row = plan.mrs?.find((c) => c.identity === identity && !c.missing);
+  if (!row) throw Error("请先刷新 MR 清单");
+  const fresh: FlowPlan = {
+    ...releasePlan([]),
+    space: plan.space,
+    spaceAuth: plan.spaceAuth,
+    product: plan.product,
+    story: plan.story,
+    name: (row.repo + " " + row.code + " · 独立检查").slice(0, 180),
+    goal: "独立核对 " + row.repo + " " + row.code,
+    mrs: plan.mrs?.map((c) => ({
+      ...c,
+      decision: "本次排除" as const,
+      subject: undefined,
+      split: undefined,
+      reason:
+        "仅检查 " +
+        row.repo +
+        " " +
+        row.code +
+        "，其余范围见来源计划 " +
+        plan.name,
+    })),
+  };
+  return chooseMR(fresh, identity, "本次目标");
 }
 /** 拆分独立验收项或追加分析，保留显式的前置关系和汇合入口。 */
 export function extraStep(
@@ -955,6 +1113,8 @@ export function planChanges(
         (b.exclusions?.map((x) => x.id + " " + x.reason).join("、") ||
           "已全部恢复"),
     );
+  if (JSON.stringify(a.mrs ?? []) !== JSON.stringify(b.mrs ?? []))
+    out.push("调整 MR 范围 · " + (b.mrs?.map(mrText).join("，") || "已解除"));
   for (const x of a.subjects) {
     const y = b.subjects.find((s) => s.id === x.id);
     if (!y) out.push("移除目标 " + x.name);

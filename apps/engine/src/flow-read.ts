@@ -1,4 +1,9 @@
-import { exchange, skillFit, nodeGuides } from "../../../packages/protocol/src";
+import {
+  exchange,
+  skillFit,
+  nodeGuides,
+  sourceMR,
+} from "../../../packages/protocol/src";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import {
@@ -53,7 +58,13 @@ export function permission(db: Store, plan: SavedPlan, n: FlowNode): Approved {
     }
     if (n.tool === "GitLab") {
       const x = db.checklist().find((x) => x.identity === n.mr && !x.s);
-      if (!x || !s || x.repo !== s.name)
+      const bound = sourceMR(plan, n.subject);
+      if (
+        !x ||
+        !s ||
+        x.repo !== s.name ||
+        (bound && bound.identity !== x.identity)
+      )
         throw new Problem("清单已变化或 MR 项目不是所选仓库全路径");
       const c = db.conn(db.task(x.task).conn);
       if (c.s !== 0 || !c.active) throw new Problem("GitLab 连接不可用");

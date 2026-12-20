@@ -2,6 +2,8 @@ import {
   exchange,
   expectedResult,
   requirementGaps,
+  mrText,
+  mrGaps,
   differences,
   nodeGuides,
 } from "../../../packages/protocol/src";
@@ -165,7 +167,7 @@ export function compareVersions(
   return decide(failures, gaps, warnings);
 }
 /** 复核者重新检查必需产物、范围覆盖与仓库版本，汇合不会把未运行的分支当成成功。 */
-export function combine(run: FlowRun): Outcome {
+export function combine(run: FlowRun, scopeChanges: string[] = []): Outcome {
   const failures: string[] = [],
     gaps: string[] = [],
     warnings: string[] = [],
@@ -254,7 +256,11 @@ export function combine(run: FlowRun): Outcome {
       };
       apply("版本核对", compareVersions(s, find("审核"), find("构建")));
     }
-  gaps.push(...requirementGaps(plan).map((i) => i.reason));
+  gaps.push(
+    ...scopeChanges,
+    ...mrGaps(plan).map((i) => i.reason),
+    ...requirementGaps(plan).map((i) => i.reason),
+  );
   for (const x of plan.exclusions ?? [])
     warnings.push("按确认范围排除 " + x.id + " · " + x.reason);
   for (const c of plan.criteria.filter((c) => c.required)) {
@@ -266,8 +272,12 @@ export function combine(run: FlowRun): Outcome {
   return decide(failures, gaps, warnings);
 }
 /** 形成可导出的验收记录，保留执行和业务结论之间的区别。 */
-export function conclusion(run: FlowRun, now: number): Conclusion {
-  const result = combine(run),
+export function conclusion(
+  run: FlowRun,
+  now: number,
+  scopeChanges: string[] = [],
+): Conclusion {
+  const result = combine(run, scopeChanges),
     plan = run.plan;
   const rows = run.steps.flatMap((x) => (x.current ? [x.current] : []));
   const lines = [
@@ -280,6 +290,7 @@ export function conclusion(run: FlowRun, now: number): Conclusion {
     ...result.warnings.map((x) => "- 待关注　" + x),
     "",
     "## 验收依据",
+    ...(plan.mrs ?? []).map((c) => "- MR · " + mrText(c)),
     ...(plan.seedTrace
       ? [
           "任务草稿 " + plan.seed + " · 修订 " + plan.seedTrace.revision,
