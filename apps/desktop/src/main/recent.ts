@@ -143,6 +143,19 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "trayState":
     case "follow":
     case "noticePolicy":
+    case "workMatch":
+    case "workIndex":
+    case "workSave":
+    case "workRemove":
+    case "workSync":
+    case "workOpen":
+    case "mrInspect":
+    case "ciInspect":
+    case "repoSelect":
+    case "repoGrant":
+    case "repoRefresh":
+    case "repoRemove":
+    case "repoOpen":
     case "state":
     case "chatProviders":
     case "chatModels":

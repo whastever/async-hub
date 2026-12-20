@@ -1,3 +1,4 @@
+import { workspaceRequests, type WorkspaceReplies } from "./workspace";
 export * from "./workspace";
 import {
   deskRequests,
@@ -487,6 +488,7 @@ export type ImportPlan = {
   unbound: string[];
 };
 export const request = z.discriminatedUnion("op", [
+  ...workspaceRequests,
   ...deskRequests,
   ...buildRequests,
   ...chatRequests,
@@ -567,7 +569,8 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = BuildReplies &
+export type Replies = WorkspaceReplies &
+  BuildReplies &
   ChatReplies &
   DeskReplies & {
     state: Snapshot;

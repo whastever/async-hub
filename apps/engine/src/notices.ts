@@ -1,3 +1,4 @@
+import { extraTodos } from "./workspace";
 import {
   clock,
   defaultPolicy,
@@ -131,10 +132,14 @@ export function flushNotices(
     .records<Follow & { key: string }>("follow")
     .filter((x) => x.until && x.until <= now && !x.reminded);
   if (!follows.length) return;
-  const active = db.checklist();
+  const active = db.checklist(),
+    extra = extraTodos(db);
   for (const f of follows) {
     db.putRecord("follow", f.key, { ...f, reminded: true });
-    const x = active.find((x) => x.identity === f.key);
+    const x = active.find((x) => x.identity === f.key),
+      other = extra.find((x) => x.identity === f.key);
+    if (other && alerts && eventStamp(other) === f.stamp)
+      notify("desk:todos", "有一项个人待办已到提醒时间");
     if (
       x &&
       alerts &&
