@@ -156,6 +156,15 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "repoRefresh":
     case "repoRemove":
     case "repoOpen":
+    case "briefFacts":
+    case "briefList":
+    case "briefSave":
+    case "briefRemove":
+    case "briefExport":
+    case "taskSeed":
+    case "taskSeeds":
+    case "seedRemove":
+    case "briefBuildOpen":
     case "state":
     case "chatProviders":
     case "chatModels":

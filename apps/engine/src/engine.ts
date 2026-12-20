@@ -1,3 +1,4 @@
+import { handleBrief } from "./brief";
 import { extraTodos, WorkspaceService } from "./workspace";
 import type { JobView } from "../../../packages/protocol/src";
 import { prepareNotices, flushNotices } from "./notices";
@@ -944,6 +945,26 @@ export class Engine {
       case "repoRemove":
       case "repoOpen":
         return this.workspace.handle(m);
+      case "briefFacts":
+      case "briefList":
+      case "briefSave":
+      case "briefRemove":
+      case "briefExport":
+      case "taskSeed":
+      case "taskSeeds":
+      case "seedRemove":
+        return handleBrief(this.db, m, this.now(), () => this.host.refresh());
+      case "briefBuildOpen": {
+        const b = this.db.build(m.id);
+        if (!b || !b.number) throw new Problem("构建缺少远端编号");
+        return this.builds.handle({
+          op: "ciOpen",
+          job: b.job,
+          authId: b.authId,
+          user: b.user,
+          number: b.number,
+        });
+      }
       case "state":
         return {
           ...this.db.snapshot(),

@@ -471,6 +471,19 @@ async function perform(cmd: Request) {
 async function dispatch(cmd: Request) {
   // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
   // 目录授权只可由原生选择器产生，不接受网页传入的路径。
+  if (cmd.op === "briefExport") {
+    if (!win) throw new Problem("请打开主窗口");
+    const save = await dialog.showSaveDialog(win, {
+      title: "导出草稿",
+      defaultPath: "Orbit-草稿.md",
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (save.canceled || !save.filePath) return { data: false };
+    if (!save.filePath.toLowerCase().endsWith(".md"))
+      throw new Problem("请使用 .md 文件名");
+    writeFileSync(save.filePath, cmd.text, { encoding: "utf8", mode: 0o600 });
+    return { data: true };
+  }
   if (cmd.op === "repoGrant") throw new Problem("请通过目录选择器授权");
   if (cmd.op === "repoSelect") {
     if (!win) throw new Problem("请打开主窗口");
