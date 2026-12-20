@@ -1,3 +1,4 @@
+import { automationRequests, type AutomationReplies } from "./automation";
 export * from "./automation";
 import { briefRequests, type BriefReplies } from "./brief";
 export * from "./brief";
@@ -493,6 +494,7 @@ export type ImportPlan = {
 export const request = z.discriminatedUnion("op", [
   ...workspaceRequests,
   ...briefRequests,
+  ...automationRequests,
   ...deskRequests,
   ...buildRequests,
   ...chatRequests,
@@ -573,7 +575,8 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = BriefReplies &
+export type Replies = AutomationReplies &
+  BriefReplies &
   WorkspaceReplies &
   BuildReplies &
   ChatReplies &

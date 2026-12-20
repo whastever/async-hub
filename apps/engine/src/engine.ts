@@ -1,3 +1,4 @@
+import { Rules } from "./rules";
 import { handleBrief } from "./brief";
 import { extraTodos, WorkspaceService } from "./workspace";
 import type { JobView } from "../../../packages/protocol/src";
@@ -165,6 +166,7 @@ export class Engine {
   private builds: Builds;
   private chat: Chat;
   private workspace: WorkspaceService;
+  private rules: Rules;
   /** 时钟可替换以验证休眠与错过的计划。 */
   constructor(
     readonly db: Store,
@@ -174,7 +176,17 @@ export class Engine {
     botFetch: BotFetch = fetch,
   ) {
     this.workspace = new WorkspaceService(db, host, now);
-    this.builds = new Builds(db, host, now);
+    this.rules = new Rules(
+      db,
+      host,
+      this.workspace,
+      (target, text, signal) => this.telegram.research(target, text, signal),
+      now,
+    );
+    this.builds = new Builds(db, host, now, (prior, next, merged) => {
+      this.rules.build(prior, next, merged);
+      this.rules.tick();
+    });
     this.chat = new Chat(db, host, now);
     this.telegram = new Telegram(
       db,
@@ -221,6 +233,7 @@ export class Engine {
     this.builds.tick();
     if (this.db.settings().pause) return;
     const now = this.now();
+    this.rules.tick();
     flushNotices(
       this.db,
       now,
@@ -295,6 +308,7 @@ export class Engine {
         for (const t of this.db.tasks())
           this.db.putTask({ ...t, due: next(t, this.now()) });
       this.db.setPrefs(value);
+      if (old.pause !== value.pause) this.rules.pause();
     });
     this.host.refresh();
   }
@@ -468,6 +482,7 @@ export class Engine {
       this.db.tx(() => {
         this.db.replace(t.id, enriched);
         prepareNotices(this.db, c, r, visible, r.end!);
+        this.rules.observe(current, c, r, previous, enriched);
         if (events.some((x) => x.read)) {
           const currentKeys = new Set(
             this.db.checklist().map((row) => row.identity),
@@ -518,9 +533,11 @@ export class Engine {
       this.db.tx(() => {
         this.db.putRun(r);
         this.db.putTask({ ...current, error: reason, errorRun: r.id });
+        this.rules.unavailable(current);
       });
     }
     if (r.delivery === "待投递") this.deliver(r);
+    this.rules.tick();
   }
   /** 旧任务执行只改历史，不覆盖新查询范围。 */
   private interrupt(r: Run) {
@@ -965,6 +982,21 @@ export class Engine {
           number: b.number,
         });
       }
+      case "ruleIndex":
+      case "rulePreview":
+      case "ruleSave":
+      case "ruleDisable":
+      case "ruleRemove":
+      case "shortcutGet":
+      case "shortcutSave":
+      case "serviceScripts":
+      case "serviceSave":
+      case "serviceRemove":
+      case "serviceStatus":
+      case "serviceInfo":
+      case "serviceStart":
+      case "serviceStop":
+        return this.rules.handle(m);
       case "state":
         return {
           ...this.db.snapshot(true),
@@ -1104,6 +1136,7 @@ export class Engine {
   close() {
     if (this.stopped) return;
     this.stopped = true;
+    this.rules.close();
     this.workspace.close();
     this.chat.close();
     this.builds.close();

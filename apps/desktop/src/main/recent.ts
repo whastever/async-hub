@@ -165,6 +165,20 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "taskSeeds":
     case "seedRemove":
     case "briefBuildOpen":
+    case "ruleIndex":
+    case "rulePreview":
+    case "ruleSave":
+    case "ruleDisable":
+    case "ruleRemove":
+    case "shortcutGet":
+    case "shortcutSave":
+    case "serviceScripts":
+    case "serviceSave":
+    case "serviceRemove":
+    case "serviceStatus":
+    case "serviceInfo":
+    case "serviceStart":
+    case "serviceStop":
     case "state":
     case "chatProviders":
     case "chatModels":
