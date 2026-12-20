@@ -1213,6 +1213,13 @@ export class Engine {
         this.db.mark(m.value, m.id);
         this.host.refresh();
         return;
+      case "cleanupInspect":
+      case "cleanupCancel":
+      case "cleanupApply": {
+        const result = this.db.retention.handle(m, this.db, this.now());
+        if (m.op === "cleanupApply") this.host.refresh();
+        return result;
+      }
       case "portableStatus":
       case "portableWrite":
       case "portableStop":
