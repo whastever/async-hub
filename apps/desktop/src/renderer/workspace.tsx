@@ -1,3 +1,5 @@
+import { ActionRow } from "./daily";
+import { usePagination } from "./pagination";
 import { FlowLinks } from "./flow-pages";
 import { BriefContext } from "./brief-context";
 import { useContext } from "react";
@@ -741,9 +743,11 @@ export function TodosPage(props: DevProps) {
   const [rel, category] = useState(
       props.target === "@bugs"
         ? "今日 Bug"
-        : props.target === "@review"
-          ? "待我审核"
-          : "全部",
+        : props.target?.startsWith("@queue:")
+          ? props.target.slice(7)
+          : props.target === "@review"
+            ? "待我审核"
+            : "全部",
     ),
     [group, select] = useState(""),
     [repo, project] = useState(
@@ -758,12 +762,14 @@ export function TodosPage(props: DevProps) {
   const names = [...new Set([...rows, ...data.todos].map((x) => x.repo))];
   const choices = [
     "全部",
+    "轮到我",
+    "等别人",
+    "编排",
     "待我审核",
     "今日 Bug",
     "指派给我",
     "待验证",
     "失败待跟进",
-    "等待他人",
     "稍后处理",
     "已跟进",
   ];
@@ -787,20 +793,10 @@ export function TodosPage(props: DevProps) {
     )
       return false;
     if (x.follow?.status === "已跟进") return rel === "已跟进";
-    if (x.follow?.status === "等待他人")
-      return rel === "等待他人" || rel === "全部";
-    if ((x.follow?.until ?? 0) > now) return rel === "稍后处理";
-    if (rel === "全部")
-      return (
-        local ||
-        !!x.reviewRequested ||
-        !!x.assigned ||
-        !!x.follow ||
-        !!repo ||
-        !!space
-      );
+    if (x.follow?.status === "等待他人") return false;
+    if ((x.follow?.until ?? 0) > now) return false;
     if (rel === "今日 Bug") return !local && x.s === 1;
-    if (rel === "失败待跟进") return x.s === 3;
+    if (rel === "失败待跟进") return x.s === 3 && x.status !== "提交未确认";
     if (rel === "待我审核") return !local && !x.draft && !!x.reviewRequested;
     if (rel === "指派给我")
       return local ? x.s === 1 && x.account === x.who : !!x.assigned;
@@ -814,6 +810,30 @@ export function TodosPage(props: DevProps) {
   }
   const items = rows.filter(match),
     others = data.todos.filter(match);
+  const unified = ["全部", "轮到我", "等别人", "稍后处理", "编排"].includes(
+    rel,
+  );
+  const actions = data.actions.filter((x) => {
+    if (
+      !unified ||
+      (rel !== "全部" &&
+        (rel === "编排" ? x.category !== "编排" : x.queue !== rel))
+    )
+      return false;
+    if (repo && x.repo !== repo) return false;
+    if (after && (x.time ?? 0) < new Date(after + "T00:00:00").getTime())
+      return false;
+    if (!space) return true;
+    if (x.category === "构建")
+      return builds.some((b) => b.id === x.source.id && belongs(space, b));
+    if (x.category === "禅道任务")
+      return data.todos.some(
+        (t) => t.space === space.id && t.identity === x.id,
+      );
+    return x.space === space.id || space.members.includes(x.id);
+  });
+  const count = unified ? actions.length : items.length + others.length;
+  const pages = usePagination(count, JSON.stringify([rel, group, repo, after]));
   return (
     <div className="dev-page">
       <div className="desk-actions">
@@ -860,52 +880,97 @@ export function TodosPage(props: DevProps) {
       </div>
       <section className="dev-card">
         <h3>
-          {rel} · {items.length + others.length}
+          {rel} · {count}
         </h3>
         <p className="note">
           按本机首次发现、审核分配、任务同步或构建时间筛选。跟进状态与已读分开记录。
         </p>
-        {others.map((t) => (
-          <div key={t.identity} className="dev-row">
-            <span>
-              <b>
-                {t.code} {t.title} · {t.repo}
-              </b>
-              <small>
-                {t.account} · {t.who} · {t.status} · {label(t.time)}{" "}
-                {t.due && t.due < localDate() ? "已逾期" : t.due}{" "}
-                {t.follow?.status}{" "}
-                {t.follow?.until ? " · 提醒 " + label(t.follow.until) : ""}
-              </small>
-            </span>
-            <button
-              className="link"
-              onClick={() =>
-                t.s === 3
-                  ? go(6, undefined, t.key)
-                  : act(() =>
-                      call({ op: "workOpen", id: t.space!, task: t.key }),
-                    )
-              }
-            >
-              {t.s === 3 ? "构建详情" : "任务原单"}
-            </button>
-            <button className="link" onClick={() => set(t)}>
-              跟进
-            </button>
-          </div>
-        ))}
-        {items.map((x) => (
-          <WorkRow
-            key={x.identity}
-            x={x}
-            state={state}
-            act={act}
-            edit={() => follow(x.identity)}
-            now={now}
-          />
-        ))}
-        {!items.length && !others.length && <p>没有符合当前筛选的待办</p>}
+        {unified &&
+          pages.slice(actions).map((x) => {
+            const local = data.todos.find(
+              (t) =>
+                t.identity === x.id &&
+                (!group || t.s === 3 || t.space === group),
+            );
+            return (
+              <ActionRow key={x.id} row={x} dev={props}>
+                {local && (
+                  <>
+                    <button
+                      className="link"
+                      onClick={() =>
+                        local.s === 3
+                          ? go(6, undefined, local.key)
+                          : act(() =>
+                              call({
+                                op: "workOpen",
+                                id: local.space!,
+                                task: local.key,
+                              }),
+                            )
+                      }
+                    >
+                      {local.s === 3 ? "构建详情" : "任务原单"}
+                    </button>
+                    <button className="link" onClick={() => set(local)}>
+                      跟进
+                    </button>
+                  </>
+                )}
+                {x.source.kind === "原单" && (
+                  <button className="link" onClick={() => follow(x.id)}>
+                    跟进
+                  </button>
+                )}
+              </ActionRow>
+            );
+          })}
+        {!unified &&
+          pages.slice(others).map((t) => (
+            <div key={t.identity} className="dev-row">
+              <span>
+                <b>
+                  {t.code} {t.title} · {t.repo}
+                </b>
+                <small>
+                  {t.account} · {t.who} · {t.status} · {label(t.time)}{" "}
+                  {t.due && t.due < localDate() ? "已逾期" : t.due}{" "}
+                  {t.follow?.status}{" "}
+                  {t.follow?.until ? " · 提醒 " + label(t.follow.until) : ""}
+                </small>
+              </span>
+              <button
+                className="link"
+                onClick={() =>
+                  t.s === 3
+                    ? go(6, undefined, t.key)
+                    : act(() =>
+                        call({ op: "workOpen", id: t.space!, task: t.key }),
+                      )
+                }
+              >
+                {t.s === 3 ? "构建详情" : "任务原单"}
+              </button>
+              <button className="link" onClick={() => set(t)}>
+                跟进
+              </button>
+            </div>
+          ))}
+        {!unified &&
+          pages
+            .slice(items, others.length)
+            .map((x) => (
+              <WorkRow
+                key={x.identity}
+                x={x}
+                state={state}
+                act={act}
+                edit={() => follow(x.identity)}
+                now={now}
+              />
+            ))}
+        {!count && <p>没有符合当前筛选的待办</p>}
+        {pages.bar}
         {edit && <FollowEditor row={edit} close={() => set(undefined)} />}
       </section>
     </div>

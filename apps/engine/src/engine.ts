@@ -1,6 +1,7 @@
 import { Flows } from "./flows";
 import { Rules } from "./rules";
 import { handleBrief } from "./brief";
+import { actionHome, dailyActions } from "../../../packages/protocol/src";
 import { extraTodos, WorkspaceService } from "./workspace";
 import type { JobView } from "../../../packages/protocol/src";
 import { prepareNotices, flushNotices } from "./notices";
@@ -1052,12 +1053,21 @@ export class Engine {
       case "flowModel":
       case "flowSign":
         return this.flows.handle(m);
-      case "state":
+      case "state": {
+        const snapshot = this.db.snapshot(true),
+          flows = snapshot.flowHome!;
+        const actions = dailyActions(
+          [...(snapshot.checklist ?? []), ...extraTodos(this.db)],
+          flows.rows,
+          this.now(),
+        );
         return {
-          ...this.db.snapshot(true),
+          ...snapshot,
+          daily: actionHome(actions, flows.waiting - flows.rows.length),
           ...this.inbox.snapshot(),
           telegramBots: this.telegram.snapshot(),
         };
+      }
       case "telegramPrepare":
       case "telegramBind":
       case "telegramRename":

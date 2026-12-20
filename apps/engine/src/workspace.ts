@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  dailyActions,
   eventStamp,
   type Follow,
   type LocalTodo,
@@ -40,7 +41,7 @@ export function extraTodos(db: Store, identity?: string) {
         : []
       : [...recent, ...db.followedBuilds(recent)];
   for (const x of builds)
-    if (["失败", "不稳定"].includes(x.status))
+    if (["失败", "不稳定", "提交未确认"].includes(x.status))
       result.push({
         s: 3,
         identity: "ci:" + x.id,
@@ -53,11 +54,13 @@ export function extraTodos(db: Store, identity?: string) {
         status: x.status,
         time: x.time,
       });
+  const accounts = single ? [] : db.auths().filter((a) => a.s === 1);
   if (!single)
     for (const x of db.records<SpaceRecord>("workspace")) {
       const story = db.record<StoryInfo>("story", x.id);
       if (!story || !x.authId) continue;
-      const account = db.auth(x.authId).user;
+      const account = accounts.find((a) => a.id === x.authId)?.user;
+      if (!account) continue;
       for (const task of story.tasks)
         if (
           !["done", "closed", "cancel", "已关闭", "已完成", "已取消"].includes(
@@ -180,8 +183,14 @@ export class WorkspaceService {
           return false;
         }
       });
+    const todos = extraTodos(this.db);
     return {
-      todos: extraTodos(this.db),
+      todos,
+      actions: dailyActions(
+        [...this.db.checklist(), ...todos],
+        this.db.summaries.actions(),
+        this.now(),
+      ),
       spaces,
       repos: this.db.records<Repository>("repo"),
       stories,

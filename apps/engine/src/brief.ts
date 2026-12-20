@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  dailyActions,
+  actionReason,
   Problem,
   redact,
   belongs,
@@ -19,6 +21,7 @@ import {
   type BuildRun,
   type Change,
 } from "../../../packages/protocol/src";
+import { extraTodos } from "./workspace";
 import type { Store } from "./store";
 import { authored } from "./repositories";
 /** 已结束且有明确成败结果才参与分母，未确认和运行中单列。 */
@@ -161,17 +164,33 @@ export async function facts(
       source: { kind: "变化", id: x.id, key: x.key, version: x.sha },
     });
   }
-  if (progress || stats || today) {
-    const list = raw.filter(
-      (x) =>
-        progress ||
-        stats ||
-        (!x.draft &&
-          (x.reviewRequested || x.assigned) &&
-          x.follow?.status !== "已跟进" &&
-          x.follow?.status !== "等待他人" &&
-          (x.follow?.until ?? 0) <= now),
-    );
+  if (today) {
+    const local = extraTodos(db).filter((t) => {
+      if (!focus) return true;
+      if (t.s === 1) return t.space === focus.id;
+      const b = db.build(t.key);
+      return !!b && belongs(focus, b);
+    });
+    const runs = db.summaries
+      .actions()
+      .filter((x) => !focus || x.space === focus.id);
+    for (const row of dailyActions([...raw, ...local], runs, now)) {
+      items.push({
+        label: row.title,
+        text: row.next + " · " + actionReason(row),
+        time: row.time,
+        source: row.source,
+        group: row.queue,
+      });
+    }
+    if (focus && raw.length !== focus.members.length)
+      gaps.push("部分已关联记录已不可见，需核对原单");
+    for (const s of scoped)
+      if (db.record<StoryInfo>("story", s.id)?.errors?.length)
+        gaps.push(s.name + " · 任务同步不完整");
+  }
+  if (progress || stats) {
+    const list = raw.slice();
     list.sort(
       (a, b) =>
         Number(b.priority === "P1") - Number(a.priority === "P1") ||
@@ -185,7 +204,7 @@ export async function facts(
     if (focus && raw.length !== focus.members.length)
       gaps.push("部分已关联记录已不可见，需核对原单");
   }
-  if (progress || stats || today || report) {
+  if (progress || stats || report) {
     const repos = db.records<Repository>("repo");
     for (const s of scoped) {
       const title = s.number + " " + s.name;
@@ -208,11 +227,7 @@ export async function facts(
           group: title,
         });
       for (const t of story?.tasks ?? []) {
-        if (
-          (report && (story!.time < q.from || story!.time >= q.to)) ||
-          (today && ["done", "closed", "cancel"].includes(t.status))
-        )
-          continue;
+        if (report && (story!.time < q.from || story!.time >= q.to)) continue;
         items.push({
           label: "任务 #" + t.id + " " + t.name,
           text:
@@ -340,13 +355,9 @@ export async function facts(
       gaps.push("部分已选构建不在日期或项目范围内");
     gaps.push("按用户指定构建范围整理，未核实实际生产发布与变更清单");
   }
-  if (progress || q.build || report || stats || release || today)
+  if (!today && (progress || q.build || report || stats || release))
     for (const b of selected) {
-      if (
-        (release && !q.runs?.includes(b.id)) ||
-        (today && !["失败", "不稳定", "提交未确认"].includes(b.status))
-      )
-        continue;
+      if (release && !q.runs?.includes(b.id)) continue;
       items.push({
         label: b.job.join("/") + " #" + (b.number ?? "未知"),
         text:

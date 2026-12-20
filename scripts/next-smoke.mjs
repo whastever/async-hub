@@ -297,7 +297,44 @@ async function checkPages({ menu, p }) {
   await p.getByText("退款历史 11", { exact: true }).waitFor();
   assert.equal(await p.getByLabel("摘要分页").count(), 0);
 }
+/** 从工作台分组进入个人待办，再和同一时刻的今日重点对读。 */
+async function checkDaily({ p, call }) {
+  const home = p.getByLabel("今日行动", { exact: true });
+  await home.getByText("轮到我 2").waitFor();
+  const [x, y] = (await call({ op: "workIndex" })).actions;
+  await call({ op: "follow", key: x.id, data: { status: "等待他人" } });
+  await call({
+    op: "follow",
+    key: y.id,
+    data: { until: Date.now() + 3600000, status: "待跟进" },
+  });
+  await home.getByText("稍后处理 1").waitFor();
+  await home.getByText("等别人 1").click();
+  await home.getByText(/等待反馈 · demo\/web/).waitFor();
+  await home.getByText("查看本组 →").click();
+  await p.getByText("等别人 · 1", { exact: true }).waitFor();
+  const query = {
+    kind: "今日重点",
+    from: Date.now() - 60000,
+    to: Date.now() + 60000,
+  };
+  const facts = await call({ op: "briefFacts", query });
+  assert.deepEqual(
+    facts.items.map((x) => x.group),
+    ["等别人", "稍后处理"],
+  );
+  for (const item of facts.items) {
+    await p.getByLabel("责任筛选").selectOption(item.group);
+    await p.locator(".daily-open").filter({ hasText: item.label }).waitFor();
+    assert(
+      (await p.locator(".daily-open").innerText()).includes(
+        item.text.split(" · ")[0],
+      ),
+    );
+  }
+}
 const cases = {
+  "08-daily": [fixtures.seedMRs, checkDaily],
   "08-history": [seedPages, checkPages],
   "074-expire": [seedExpire, checkExpire],
   "074-home": [() => {}, checkHome],

@@ -17,3 +17,8 @@
 | 10000 | 10 | 2654 | 0.070 | 0.111 |
 
 - `tsc --noEmit`、副本构建与 `node --import tsx scripts/next-smoke.mjs 08-history 074-expire 073-range` 通过。隐藏桌面核对 21 条历史、需求翻页、每页 20 条、跨页查询、归档和计划保存。
+
+## 02 · A1 三处共用今日行动
+
+- `node --import tsx --test --test-name-pattern='0.8 A1|0.3 已读与跟进|0.4 统计按时间|0.7.1 构建跟进在新增 100 ' tests/daily.test.ts tests/workspace.test.ts tests/brief.test.ts tests/reminders.test.ts` 命中 6 条。复核重复来源、旧失败构建、新提交、丢失的禅道绑定、提醒边界和个人备注不进入今日重点。`tsc --noEmit` 通过。
+- 副本构建、`node --import tsx scripts/next-smoke.mjs 08-daily 08-history` 以及 `074-home 074-expire 071-history` 分组通过。实点工作台等别人进入个人待办，切换至稍后处理，逐行对照今日重点。未访问企业服务。

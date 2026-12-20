@@ -29,6 +29,7 @@ const empty: Catalog = {
   repos: [],
   spaces: [],
   todos: [],
+  actions: [],
   threads: [],
   jobs: [],
   projects: [],
