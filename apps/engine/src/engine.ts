@@ -817,6 +817,7 @@ export class Engine {
       case "chatStop":
         return this.chat.handle(m);
       case "ciCatalog":
+      case "ciMapping":
       case "ciDetails":
       case "ciHistory":
       case "ciRunInputs":

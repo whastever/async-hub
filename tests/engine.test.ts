@@ -10,6 +10,7 @@ import {
   setTimeout as sleep,
 } from "node:timers/promises";
 import {
+  detectEnvironment,
   next,
   allowed,
   defaults,
@@ -1650,6 +1651,24 @@ test("0.2 混合范围新增审核与指派，旧快照补基准，取消后重�
   assert.equal((await check()).n, 0);
   engine.close();
 });
+test("0.2 构建环境映射、冲突和明确生产标记", () => {
+  const mapping = {
+    authId: c.id,
+    user: c.user,
+    job: ["product-web-test"],
+    defaultEnv: "TEST" as const,
+    params: [{ name: "region", value: "main", env: "PROD" as const }],
+  };
+  assert.equal(detectEnvironment(mapping.job, {}, mapping).name, "TEST");
+  for (const job of ["PROD", "production", "order-live", "正式环境"])
+    assert.ok(detectEnvironment([job], {}).prod);
+  for (const env of ["PRD", "LIVE"])
+    assert.ok(detectEnvironment(mapping.job, { env }, mapping).prod);
+  const result = detectEnvironment(mapping.job, { region: "main" }, mapping);
+  assert.equal(result.prod, true);
+  assert.match(result.reason, /冲突/);
+});
+
 test("0.2 v3 增表前备份一次，重启后原任务、基准和本机跟进仍可回查", () => {
   const dir = mkdtempSync(join(tmpdir(), "orbit-db-"));
   const path = join(dir, "v3.sqlite");

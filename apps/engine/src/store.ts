@@ -733,6 +733,7 @@ export class Store {
   snapshot(): Snapshot {
     return {
       builds: this.builds(),
+      buildMappings: this.records("ciMapping"),
       buildPresets: this.buildPresets(),
       buildFavorites: this.buildFavorites(),
       telegramBots: [],

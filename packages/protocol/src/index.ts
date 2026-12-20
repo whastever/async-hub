@@ -9,6 +9,7 @@ import {
 import { Cron } from "croner";
 import {
   buildRequests,
+  type EnvironmentMapping,
   type BuildPreset,
   type BuildTarget,
   type BuildRun,
@@ -407,6 +408,7 @@ export type RecentAction = {
 };
 export type Snapshot = {
   buildPresets: BuildPreset[];
+  buildMappings?: EnvironmentMapping[];
   buildFavorites: BuildTarget[];
   builds: BuildRun[];
   recent?: RecentAction[];

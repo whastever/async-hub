@@ -4,7 +4,8 @@ import { z } from "zod";
 import {
   jenkins,
   Problem,
-  isProduction,
+  detectEnvironment,
+  mappingKey,
   watching,
   message,
   type BuildRequest,
@@ -37,6 +38,11 @@ export class Builds {
     private db: Store,
     private host: Host,
     private now: () => number,
+    private onResult?: (
+      prior: BuildRun,
+      next: BuildRun,
+      merged: boolean,
+    ) => void,
   ) {}
   /** 异步请求前后检查认证，禁止在移除、换账号后继续使用旧身份。 */
   private async session(target: Pick<BuildTarget, "authId" | "user">) {
@@ -110,6 +116,23 @@ export class Builds {
         this.host.open(
           a.host + jobPath(m.job) + "/" + (m.number ? m.number + "/" : ""),
         );
+        return;
+      }
+      case "ciMapping": {
+        const a = this.db.auth(m.data.authId);
+        if (a.s !== jenkins || a.user !== m.data.user)
+          throw new Problem("账号已变化");
+        const key = mappingKey(m.data);
+        if (m.remove) this.db.dropRecord("ciMapping", key);
+        else {
+          const keys = m.data.params.map((p) =>
+            JSON.stringify([p.name, p.value]),
+          );
+          if (new Set(keys).size !== keys.length)
+            throw new Problem("同一参数值只允许一个环境");
+          this.db.putRecord("ciMapping", key, m.data);
+        }
+        this.host.refresh();
         return;
       }
       case "ciSave": {
@@ -199,7 +222,12 @@ export class Builds {
   /** 按实例和任务防重，先落本地提交标记，避免中途重启造成重复执行。 */
   private async submit(m: Extract<BuildRequest, { op: "ciSubmit" }>) {
     const key = m.authId + jobPath(m.job);
-    if (isProduction(m.job, m.values) && !m.production)
+    const environment = detectEnvironment(
+      m.job,
+      m.values,
+      this.db.record("ciMapping", mappingKey(m)),
+    );
+    if (environment.prod && !m.production)
       throw new Problem("生产环境需要再次确认");
     if (
       this.sending.has(key) ||
@@ -234,7 +262,17 @@ export class Builds {
           jobPath(preset.job) !== jobPath(m.job))
       )
         throw new Problem("构建预设已变化，请重新选择");
+      if (
+        detectEnvironment(
+          m.job,
+          m.values,
+          this.db.record("ciMapping", mappingKey(m)),
+        ).reason !== environment.reason
+      )
+        throw new Problem("环境映射已变化，请重新核对");
       const run: BuildRun = {
+        environment: environment.name,
+        environmentReason: environment.reason,
         id: m.id,
         presetId:
           preset && isDeepStrictEqual(preset.values, m.values)
@@ -291,6 +329,7 @@ export class Builds {
     )
       return;
     this.db.putBuild(next);
+    this.onResult?.(r, next, this.db.settings().alerts);
     this.host.refresh();
     if (!watching(next) && this.db.settings().alerts)
       this.host.notify("ci:" + r.id, r.job.join(" / ") + " · " + next.status);

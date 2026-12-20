@@ -33,7 +33,29 @@ export type BuildTarget = Pick<
   "authId" | "user" | "job"
 >;
 export type BuildPreset = z.infer<typeof preset> & { id: string };
+export const environments = [
+  "PROD",
+  "TEST",
+  "SIT",
+  "UAT",
+  "DEV",
+  "其他",
+] as const;
+const environment = z.enum(environments);
+const mapping = z.strictObject({
+  ...target,
+  defaultEnv: environment,
+  params: z
+    .array(z.strictObject({ name: label, value: label, env: environment }))
+    .max(60),
+});
+export type EnvironmentMapping = z.infer<typeof mapping>;
 export const buildRequests = [
+  z.strictObject({
+    op: z.literal("ciMapping"),
+    data: mapping,
+    remove: z.boolean(),
+  }),
   z.object({ op: z.literal("ciCatalog"), ...auth, folder }).strict(),
   z.object({ op: z.literal("ciDetails"), ...target }).strict(),
   z.object({ op: z.literal("ciHistory"), ...target }).strict(),
@@ -116,6 +138,8 @@ export type JobDetails = {
   usesDefaultPassword?: boolean;
 };
 export type BuildRun = BuildTarget & {
+  environment?: string;
+  environmentReason?: string;
   id: string;
   // 只关联原样执行的预设，临时改参的结果不影响预设卡片。
   presetId?: string;
@@ -147,11 +171,54 @@ export type BuildReplies = {
   ciSubmit: BuildRun | null;
   ciSave: BuildPreset;
 };
-/** 生产标记既可能在任务名称中，也可能来自环境参数。 */
+/** 同一实例与登录账号下按完整目录定位，环境规则不能跨实例继承。 */
+export function mappingKey(t: BuildTarget) {
+  return JSON.stringify([t.authId, t.user, t.job]);
+}
+/** 名称使用边界判断，避免 product 被误识别。已识别的生产参数不允许被默认环境降级。 */
+export function detectEnvironment(
+  job: string[],
+  values: Record<string, string>,
+  mapping?: EnvironmentMapping,
+) {
+  const names = job.join("/");
+  const production =
+    /(?:prod(?!uct(?:s)?(?:$|[^a-z]))|(?:^|[^a-z])prd(?:$|[^a-z])|(?:^|[^a-z])live(?:$|[^a-z])|生产|线上|正式环境)/i;
+  const hint = production.test(names)
+    ? "PROD"
+    : (names
+        .match(/(?:^|[^a-z])(TEST|DEV|SIT|UAT)(?:$|[^a-z])/i)?.[1]
+        .toUpperCase() ?? "其他");
+  const base = mapping?.defaultEnv ?? hint;
+  const reasons: string[] = [(mapping ? "任务映射 " : "名称推断 ") + base];
+  const selected = new Set<string>();
+  for (const [key, value] of Object.entries(values)) {
+    const env = mapping?.params.find(
+      (p) => p.name === key && p.value === value,
+    )?.env;
+    const result = production.test(value) ? "PROD" : env;
+    if (result) {
+      selected.add(result);
+      reasons.push("参数 " + key + " → " + result);
+    }
+  }
+  const prod = base === "PROD" || hint === "PROD" || selected.has("PROD");
+  const conflict =
+    selected.size > 1 ||
+    ([...selected].some((v) => v !== base) && base !== "其他") ||
+    (hint === "PROD" && base !== "PROD");
+  const name = prod
+    ? "PROD"
+    : selected.size > 1
+      ? "其他"
+      : ([...selected][0] ?? base);
+  if (conflict) reasons.push("环境冲突，请核实目标");
+  if (name === "其他") reasons.push("环境未知，请核实目标");
+  return { name, prod, reason: reasons.join(" · ") };
+}
+/** 未配置映射的调用方使用同一环境判断。 */
 export function isProduction(job: string[], values: Record<string, string>) {
-  return [...job, ...Object.values(values)].some((v) =>
-    /prod|生产|线上|正式环境/i.test(v),
-  );
+  return detectEnvironment(job, values).prod;
 }
 /** 仅对已确认有队列标识或构建编号的记录继续查询，永远不重发构建请求。 */
 export function watching(r: BuildRun) {
