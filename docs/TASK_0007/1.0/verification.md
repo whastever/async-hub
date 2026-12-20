@@ -47,3 +47,9 @@
 ## 11 · 重绑范围与验收提醒
 
 新增用例 `1.0 重绑任务`，修复前因未拒绝启用而失败。修复后依次覆盖未认证、需求未绑定、查询过窄、完整范围四步，启用规则不会同时开启任务或外发。`tests/restore.test.ts` 和 `tests/automation.test.ts` 按名称复核 9 项通过，`tsc --noEmit` 通过。隐藏桌面 `10-transfer 08-notice` 通过，恢复后在 IPC 直接启用也会拒绝，已停用状态未变。
+
+## 12 · 同机升级、失败恢复和重启
+
+`tests/upgrade.test.ts`、历史迁移与保护用例按名称执行 8 项通过，`tsc --noEmit` 通过。模拟保护目录不可写和中途建索引失败，核对原库与副本的完整性、基准、回滚和独立副本恢复。隐藏桌面 `10-upgrade` 由真实工具进程依次返回迁移失败与库过新两个退出码。没有对用户原库操作，也未弹出原生错误框。
+
+从 `69fefd0` 用 `git archive` 取 apps、packages、tests、package.json 和 tsconfig.json 到临时旧版目录，在其上级提供同一套 node_modules。`node --import tsx scripts/upgrade-070.mjs <旧版源码目录>` 通过。用 0.7.0 的 Store 和 Engine 写入测试库，1.0 连开两次只生成一份保护副本。任务、三条 MR 基准、预设和工作区关联保留，旧运行暂停、提交中变提交未确认、对话停止，未发出外部动作。此项验证数据库升级，不代表安装器覆盖升级。

@@ -45,6 +45,20 @@ export type StoredProvider = Omit<ModelProvider, "hasKey"> & {
 };
 /** 高版本数据库需要更新应用才能打开，不能重试、覆盖或重新建库。 */
 export class NewerDatabaseError extends Problem {}
+/** 迁移准备失败和事务失败需要不同恢复提示，底层异常仅保留在进程内部。 */
+export class DatabaseUpgradeError extends Problem {
+  constructor(
+    readonly protectedCopy: boolean,
+    cause: unknown,
+  ) {
+    super(
+      protectedCopy
+        ? "数据升级未完成，已保留升级前副本"
+        : "无法创建升级前保护副本，未开始迁移",
+      { cause },
+    );
+  }
+}
 // 只在迁移时读取旧版连接内的凭据，运行时统一使用独立认证表。
 type LegacyConnection = Secured & Pick<Connection, "s" | "active">;
 // 所有读取路径都要求类型和根地址完全匹配，避免把令牌发送到被替换的地址。
@@ -72,12 +86,20 @@ export class Store {
     this.summaries = new SummaryIndex(this.db);
     this.assets = new AssetCatalog(this.db, path);
     this.retention = new Retention(this.db);
+    try {
+      this.initialize(prior);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+  /** 保持高版本检查在写入前，遇到迁移失败时释放连接并阻止重复升级。 */
+  private initialize(prior: boolean) {
     this.db.exec("PRAGMA busy_timeout=5000");
     const version = Number(
       this.db.prepare("PRAGMA user_version").get()?.user_version,
     );
     if (version > 3) {
-      this.db.close();
       throw new NewerDatabaseError("数据版本较新，请更新应用");
     }
     this.db.exec("PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;");
@@ -119,10 +141,11 @@ export class Store {
       legacyBot ||
       requiredTables.some((name) => !existingTables.has(name))
     ) {
-      if (prior)
-        this.db.prepare("VACUUM INTO ?").run(path + ".backup-" + Date.now());
-      this.tx(() => {
-        this.db.exec(`
+      let protectedCopy = false;
+      try {
+        if (prior) protectedCopy = this.protect() !== undefined;
+        this.tx(() => {
+          this.db.exec(`
  CREATE TABLE IF NOT EXISTS orbit_records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
  CREATE TABLE IF NOT EXISTS dws_auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS dws_receipts(auth TEXT NOT NULL REFERENCES dws_auths(id) ON DELETE CASCADE, digest TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(auth,digest));
@@ -155,42 +178,46 @@ export class Store {
  CREATE INDEX IF NOT EXISTS changes_run ON changes(json_extract(data,'$.run'));
  CREATE INDEX IF NOT EXISTS change_order ON changes(json_extract(data,'$.time') DESC);
  `);
-        if (legacyBot) this.migrateTelegram();
-        if (version < 2) {
-          // 不按地址或账号合并，多个同名身份可能持有权限不同的令牌。
-          for (const old of this.rows<LegacyConnection>(
-            sql`SELECT data FROM connections`,
-          )) {
-            const { id, s, name, host, user, uid, tested, cipher } = old;
-            const authId = old.active && cipher ? randomUUID() : "";
-            if (authId)
-              this.putAuth({
-                id: authId,
-                s,
-                name,
-                host,
-                user,
-                uid,
-                tested,
-                cipher,
-              });
-            this.putConn({ id, name, s, host, authId });
+          if (legacyBot) this.migrateTelegram();
+          if (version < 2) {
+            // 不按地址或账号合并，多个同名身份可能持有权限不同的令牌。
+            for (const old of this.rows<LegacyConnection>(
+              sql`SELECT data FROM connections`,
+            )) {
+              const { id, s, name, host, user, uid, tested, cipher } = old;
+              const authId = old.active && cipher ? randomUUID() : "";
+              if (authId)
+                this.putAuth({
+                  id: authId,
+                  s,
+                  name,
+                  host,
+                  user,
+                  uid,
+                  tested,
+                  cipher,
+                });
+              this.putConn({ id, name, s, host, authId });
+            }
           }
-        }
-        // 仅在首次建表时保留旧版亮星的任务，取消收藏后不能再由预设恢复。
-        if (!existingTables.has("ci_favorites")) {
-          for (const preset of this.buildPresets())
-            this.setBuildFavorite(preset, true);
-        }
-        for (const [name, definition] of Object.entries(summaryIndexes))
-          this.db.exec(
-            "CREATE INDEX IF NOT EXISTS " +
-              name +
-              " ON orbit_records" +
-              definition,
-          );
-        this.db.exec("PRAGMA user_version=3");
-      });
+          // 仅在首次建表时保留旧版亮星的任务，取消收藏后不能再由预设恢复。
+          if (!existingTables.has("ci_favorites")) {
+            for (const preset of this.buildPresets())
+              this.setBuildFavorite(preset, true);
+          }
+          for (const [name, definition] of Object.entries(summaryIndexes))
+            this.db.exec(
+              "CREATE INDEX IF NOT EXISTS " +
+                name +
+                " ON orbit_records" +
+                definition,
+            );
+          this.db.exec("PRAGMA user_version=3");
+        });
+      } catch (cause) {
+        if (!prior) throw cause;
+        throw new DatabaseUpgradeError(protectedCopy, cause);
+      }
     }
     this.tx(() => {
       // 非正常退出时不重发已提交的请求，允许用户在原会话手动重试。

@@ -58,6 +58,9 @@ export * from "./chat";
 
 // 引擎用专用退出码通知主进程停止重试，避免把数据库版本不兼容误报为进程崩溃。
 export const newerDatabaseExit = 78;
+// 升级失败时停止自动重启，区分尚无保护副本和已有副本两种恢复途径。
+export const backupFailedExit = 79;
+export const migrationFailedExit = 80;
 export const providers = ["GitLab", "禅道"] as const;
 // 独立服务只在服务管理提供，不作为查询任务的来源。
 export const serviceNames = [
