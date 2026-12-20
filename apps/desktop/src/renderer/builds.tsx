@@ -478,7 +478,7 @@ export function BuildTasks({
         {canBuild ? (
           <button
             className="btn"
-            disabled={pending}
+            disabled={pending || preset?.needsSetup}
             onClick={() => edit({ target, preset, mode: "run" })}
           >
             <Play size={13} />
@@ -761,7 +761,10 @@ export function BuildTasks({
                                   <code>{v}</code>
                                 </div>
                               ))}
-                              {!Object.keys(p.values).length && "无构建参数"}
+                              {!Object.keys(p.values).length &&
+                                (p.needsSetup
+                                  ? "换机草稿 · 请编辑并保存参数"
+                                  : "无构建参数")}
                             </div>
                             <div className="between ci-bottom">
                               <span>

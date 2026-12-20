@@ -235,6 +235,11 @@ export class Builds {
       this.db.builds(true).some((r) => r.authId + jobPath(r.job) === key)
     )
       throw new Problem("该构建已提交，请先查看构建历史");
+    if (
+      m.presetId &&
+      this.db.buildPresets().find((p) => p.id === m.presetId)?.needsSetup
+    )
+      throw new Problem("换机预设请先编辑并保存参数");
     this.sending.add(key);
     try {
       const { reader, check, host, token } = await this.session(m);
@@ -257,6 +262,7 @@ export class Builds {
       if (
         m.presetId &&
         (!preset ||
+          preset.needsSetup ||
           preset.authId !== m.authId ||
           preset.user !== m.user ||
           jobPath(preset.job) !== jobPath(m.job))

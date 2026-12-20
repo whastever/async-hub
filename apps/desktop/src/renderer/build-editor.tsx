@@ -319,7 +319,7 @@ export function BuildEditor({
   const { target, preset } = panel;
   const initialName = preset?.name ?? target.job.at(-1) ?? "";
   const initialGroup = preset?.group ?? "";
-  const [mode, setMode] = useState(panel.mode),
+  const [mode, setMode] = useState(preset?.needsSetup ? "save" : panel.mode),
     [copy, setCopy] = useState(false);
   const [spec, setSpec] = useState<JobDetails>(),
     [rows, setRows] = useState<RemoteBuild[]>();
@@ -448,12 +448,14 @@ export function BuildEditor({
               onClick={
                 review
                   ? back
-                  : saving && panel.mode === "run"
+                  : saving && !preset?.needsSetup && panel.mode === "run"
                     ? () => setMode("run")
                     : requestClose
               }
             >
-              {review || (saving && panel.mode === "run") ? "返回" : "取消"}
+              {review || (saving && !preset?.needsSetup && panel.mode === "run")
+                ? "返回"
+                : "取消"}
             </button>
             {!saving && !review && spec && !spec.blocked && (
               <button

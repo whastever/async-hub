@@ -126,13 +126,16 @@ function emit(kind: string, id?: string) {
     win.webContents.send("hub:event", { kind, id });
 }
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
-function call<T extends Request>(command: T): Promise<Result<T>> {
+function call<T extends Request>(
+  command: T,
+  selectedPath?: string,
+): Promise<Result<T>> {
   if (!online || !worker)
     return Promise.reject(new Problem("引擎正在恢复，请稍后重试"));
   const id = randomUUID();
   return new Promise((resolve, reject) => {
     jobs.set(id, { resolve: (v) => resolve(v as Result<T>), reject });
-    worker!.postMessage({ kind: "call", id, command });
+    worker!.postMessage({ kind: "call", id, command, selectedPath });
   });
 }
 /** 统一托盘入口；回调在引擎重启期间不可操作。 */
@@ -479,7 +482,11 @@ function spawn() {
         "任务引擎反复退出，请检查应用数据目录后重新启动。",
       );
   });
-  child.postMessage({ kind: "init", file: database });
+  child.postMessage({
+    kind: "init",
+    file: database,
+    version: app.getVersion(),
+  });
 }
 /** 仅接受当前窗口主框架发起的业务级请求。 */
 async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
@@ -520,6 +527,31 @@ async function perform(cmd: Request) {
 async function dispatch(cmd: Request) {
   // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
   // 目录授权只可由原生选择器产生，不接受网页传入的路径。
+  if (cmd.op === "portableWrite" || cmd.op === "portableInspect") {
+    if (!win) throw new Problem("请打开主窗口");
+    const target = win,
+      source = worker;
+    const result = await dialog.showOpenDialog(
+      target,
+      cmd.op === "portableWrite"
+        ? {
+            title:
+              cmd.period === "单次"
+                ? "选择加密备份目录"
+                : "选择首次和周期备份的目录",
+            properties: ["openDirectory", "createDirectory"],
+          }
+        : {
+            title: "选择 Orbit 加密备份",
+            properties: ["openFile"],
+            filters: [{ name: "Orbit 备份", extensions: ["orbit"] }],
+          },
+    );
+    if (result.canceled || !result.filePaths[0]) return { data: null };
+    if (win !== target || target.isDestroyed() || worker !== source)
+      throw new Problem("窗口或引擎已变化，请重新选择");
+    return { data: await call(cmd, result.filePaths[0]) };
+  }
   if (cmd.op === "shortcutGet")
     return { data: { key: acceleratorKey, error: shortcutError } };
   if (cmd.op === "shortcutSave") {
