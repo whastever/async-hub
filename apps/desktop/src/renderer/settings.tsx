@@ -1,3 +1,4 @@
+import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
 import {
   useLayoutEffect,
@@ -158,7 +159,8 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
 /** 文件选择器只在数据页挂载，导入预览和导出确认沿用原有流程。 */
 function DataSettings({ importData, openExport, rights }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
-  const [assets, showAssets] = useState(false);
+  const [assets, showAssets] = useState(false),
+    [transfer, move] = useState(false);
   return (
     <>
       <SettingRow
@@ -192,6 +194,16 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
         </button>
       </SettingRow>
       {assets && <AssetViewer close={() => showAssets(false)} />}
+      <SettingRow
+        icon={Archive}
+        title="备份与恢复"
+        hint="加密换机包、周期计划、恢复演练、待绑定预设与旧资料"
+      >
+        <button className="btn" onClick={() => move(true)}>
+          管理备份与恢复
+        </button>
+      </SettingRow>
+      {transfer && <TransferCenter close={() => move(false)} />}
       <SettingRow
         icon={ShieldCheck}
         title="本机凭据保护"

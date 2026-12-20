@@ -1,0 +1,102 @@
+.portable {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.portable h3,
+.portable p {
+  margin: 0;
+}
+.portable h3 {
+  font-size: 14px;
+  color: var(--ink);
+}
+.portable .note,
+.portable small {
+  font-size: 12px;
+  color: var(--sub);
+}
+.portable .seg {
+  justify-self: start;
+}
+.portable-grid,
+.portable-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.portable-grid label,
+.portable-ack {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.portable-grid label:has(:checked),
+.portable-ack:has(:checked) {
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+}
+.portable-grid small:last-child {
+  display: block;
+}
+.portable input[type="checkbox"] {
+  flex: none;
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+.portable input[type="password"] {
+  width: 100%;
+  display: block;
+  margin-top: 6px;
+}
+.portable .select {
+  min-width: 0;
+  max-width: 100%;
+}
+.portable .line > .btn {
+  flex: none;
+}
+.portable-log {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.portable-log p {
+  margin: 6px 0;
+}
+.portable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.portable-log summary {
+  cursor: pointer;
+}
+.portable-success {
+  background: var(--mint);
+  color: var(--good);
+  border-radius: 9px;
+  padding: 12px;
+}
+.portable pre {
+  user-select: text;
+  font: 13px/1.7 var(--mono);
+  margin: 0;
+  background: var(--fill);
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+}
+.portable img {
+  max-width: 100%;
+  height: auto;
+}
