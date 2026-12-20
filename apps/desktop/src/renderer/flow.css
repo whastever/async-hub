@@ -1,0 +1,192 @@
+.flow-page,
+.flow-links,
+.flow-plan,
+.flow-confirm {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  min-width: 0;
+}
+/* 桌面通用文本框占满整行，选择控件要给条件、授权或交接字段留出正文空间。 */
+:is(.flow-fields.desk-form, .flow-plan, .flow-confirm)
+  input:is([type="checkbox"], [type="radio"]) {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  padding: 0;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.flow-plan .dev-choices label:has(input[type="checkbox"]),
+.flow-fields.desk-form label:has(input[type="radio"]) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.flow-page .dev-row input[aria-label]:not([type="checkbox"]) {
+  width: min(240px, 100%);
+  min-width: 0;
+}
+.flow-start .skill-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.flow-links {
+  margin: 0 0 12px;
+}
+.flow-page .dev-row,
+.flow-plan .dev-row,
+.flow-confirm .dev-row {
+  flex-wrap: wrap;
+}
+.flow-page .dev-row > span:first-child {
+  min-width: min(230px, 100%);
+}
+.flow-grow {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--sub);
+}
+dialog.modal:has(.flow-plan) {
+  width: min(1170px, 96vw);
+  height: min(880px, 92vh);
+}
+dialog.modal:has(.flow-plan) > .sheet {
+  height: 100%;
+}
+dialog.modal:has(.flow-plan) > .sheet > .sheetfoot {
+  flex-wrap: wrap;
+}
+dialog.modal:has(.flow-plan) > .sheet > .sheetfoot .select {
+  max-width: 210px;
+}
+.flow-plan,
+.flow-plan .desk-form,
+.flow-confirm {
+  margin: 0;
+}
+.flow-plan .desk-form textarea {
+  min-height: 62px;
+}
+.flow-plan .select,
+.flow-board .select {
+  min-width: 0;
+  max-width: 100%;
+}
+.flow-plan .select select,
+.flow-page .select select {
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.flow-tabs {
+  position: sticky;
+  top: -24px;
+  z-index: 1;
+  background: var(--paper);
+  margin-top: -12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.flow-tabs button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.flow-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+.flow-condition {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  align-items: start;
+}
+.flow-box {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--fill);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.flow-box p,
+.flow-box small,
+.flow-plan small,
+.flow-confirm small,
+.flow-node small {
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.55;
+  display: block;
+  margin: 2px 0;
+}
+.flow-summary {
+  padding: 12px 16px;
+  background: var(--peach);
+  color: var(--ink);
+  border-radius: 10px;
+  margin-top: 12px;
+}
+.flow-summary .desk-actions {
+  margin-top: 6px;
+}
+.flow-page .flow-box > p:empty {
+  display: none;
+}
+.flow-tag {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-weight: 500;
+  vertical-align: middle;
+  background: var(--tint);
+  color: var(--accent);
+}
+.flow-tag.ok {
+  background: var(--mint);
+  color: var(--good);
+}
+.flow-tag.risk {
+  background: var(--peach);
+  color: var(--orange);
+}
+.flow-split .desk-actions {
+  margin-block: 16px;
+}
+.flow-grant {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.flow-grant label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.flow-grant p,
+.flow-grant small {
+  padding-left: 23px;
+}
+.flow-grant label:has(input:checked) b {
+  color: var(--accent);
+}
+.flow-confirm .dev-lines summary,
+.flow-plan .dev-lines summary {
+  font-size: 13px;
+}
+@media (max-width: 880px) {
+  .flow-page .dev-pair {
+    grid-template-columns: 1fr;
+  }
+}

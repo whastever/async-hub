@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
+  Network,
+  Bot,
+  Blocks,
+  ClipboardCheck,
   Zap,
   FolderKanban,
   BookOpenText,
@@ -29,6 +33,11 @@ const devGroup = {
   icon: FolderKanban,
   children: [7, 8, 9],
 };
+const flowGroup = {
+  label: "智能体编排",
+  icon: Network,
+  children: [12, 13, 16, 14, 15],
+};
 const buildGroup = { label: "构建管理", icon: Workflow, children: [5, 6] };
 type Page = { label: string; icon: LucideIcon; parent?: typeof buildGroup };
 export const pages: Page[] = [
@@ -44,8 +53,13 @@ export const pages: Page[] = [
   { label: "多仓库", icon: GitBranch, parent: devGroup },
   { label: "研发助手", icon: BookOpenText },
   { label: "自动化", icon: Zap },
+  { label: "任务编排", icon: Network, parent: flowGroup },
+  { label: "智能体管理", icon: Bot, parent: flowGroup },
+  { label: "运行与验收", icon: ClipboardCheck, parent: flowGroup },
+  { label: "子流程库", icon: Layers3, parent: flowGroup },
+  { label: "技能管理", icon: Blocks, parent: flowGroup },
 ];
-const menuOrder = [0, 7, 10, 3, 1, 5, 11, 2];
+const menuOrder = [0, 7, 10, 12, 3, 1, 5, 11, 2];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
 const narrowWindow = window.matchMedia("(max-width: 1090px)");
 const preference = "sidebar.compact";

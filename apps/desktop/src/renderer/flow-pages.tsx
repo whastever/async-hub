@@ -1,0 +1,825 @@
+import { TemplatePage } from "./template-page";
+import { useState, useEffect } from "react";
+import { Plus, Network, Bot, Blocks, Workflow } from "lucide-react";
+import {
+  builtinAgents,
+  freePlan,
+  exampleWorkflow,
+  agentSkillIssues,
+  resolveSkills,
+  skillKey,
+  type FlowSkill,
+  type SkillUsage,
+  editable,
+  label,
+  flowTools,
+  agentConfig,
+  type AgentConfig,
+  type Recipe,
+  type ModelProvider,
+  type FlowIndex,
+  type FlowPlan,
+  type FlowRun,
+  type RunSummary,
+  type Snapshot,
+} from "../../../../packages/protocol/src";
+import type { DevProps } from "./work-data";
+import { NativeSelect, Sheet } from "./components";
+import { reason } from "./auth";
+import { ModelSelect } from "./model-settings";
+import { PlanEditor, seedPlan } from "./flow-editor";
+import { RunView, GradeTag } from "./flow-run";
+import { SkillPage, SkillPicker } from "./flow-skills";
+import "./flow.css";
+const { call } = window.hub;
+/** 按需加载索引，后台刷新不覆盖正在编辑的本机草稿。 */
+function useFlows(state: Snapshot) {
+  const [index, set] = useState<FlowIndex>(),
+    [error, fail] = useState("");
+  useEffect(() => {
+    let current = true;
+    void call({ op: "flowIndex" }).then(
+      (data) => {
+        if (current) {
+          set(data);
+          fail("");
+        }
+      },
+      (e) => {
+        if (current) fail(reason(e));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [state]);
+  return { index, error };
+}
+/** 模型选择只是角色能力配置，角色不保存服务密钥或执行授权。 */
+function AgentSheet({
+  book,
+  prefilled,
+  initial,
+  close,
+}: {
+  initial: AgentConfig;
+  book: FlowSkill[];
+  prefilled?: boolean;
+  close: () => void;
+}) {
+  const [agent, set] = useState(initial),
+    [list, models] = useState<ModelProvider[]>([]),
+    [error, fail] = useState(""),
+    [sample, trial] = useState(""),
+    [tool, select] = useState(initial.tools[0]);
+  useEffect(() => {
+    void call({ op: "chatProviders" }).then(models, (e) => fail(reason(e)));
+  }, []);
+  // 试运行只代表对应配置和工具的示例，改动后不继续展示旧示例。
+  useEffect(() => trial(""), [agent, tool]);
+  const source = builtinAgents.find((x) => x.id === initial.id);
+  /** 使用示例验证角色与工具约束，保存时另行核对字段。 */
+  async function submit(action: "save" | "test" | "remove") {
+    try {
+      if (action === "remove") {
+        await call({ op: "flowAgentRemove", id: agent.id });
+        close();
+        return;
+      }
+      if (!agentConfig.safeParse(agent).success) {
+        fail("请补全角色信息，并至少选择一种允许的工具");
+        return;
+      }
+      const issues = agentSkillIssues(agent, book);
+      if (issues.length) {
+        fail(issues[0]);
+        return;
+      }
+      fail("");
+      if (action === "test") {
+        trial(await call({ op: "flowTrial", agent, tool }));
+        return;
+      }
+      await call({ op: "flowAgent", agent });
+      close();
+    } catch (e) {
+      fail(reason(e));
+    }
+  }
+  return (
+    <Sheet
+      center
+      wide
+      title="配置智能体"
+      close={close}
+      dirty={!!prefilled || initial !== agent}
+      foot={
+        <>
+          {initial.name && (
+            <button className="link" onClick={() => submit("remove")}>
+              {source ? "恢复内置配置" : "移除自定义角色"}
+            </button>
+          )}
+          <span className="flow-grow" />
+          <button className="btn primary" onClick={() => submit("save")}>
+            保存角色
+          </button>
+        </>
+      }
+    >
+      <div className="desk-form dev-form flow-fields">
+        <p>修改仅用于后续保存的计划版本。历史运行仍使用原角色。</p>
+        <label>
+          名称
+          <input
+            value={agent.name}
+            maxLength={180}
+            onChange={(e) => set({ ...agent, name: e.target.value })}
+          />
+        </label>
+        {(
+          [
+            ["duty", "职责"],
+            ["format", "交付格式"],
+            ["verification", "默认验证方式"],
+          ] as const
+        ).map(([k, title]) => (
+          <label key={k}>
+            {title}
+            <textarea
+              rows={2}
+              maxLength={4000}
+              value={agent[k]}
+              onChange={(e) => set({ ...agent, [k]: e.target.value })}
+            />
+          </label>
+        ))}
+        <b>允许的来源和工具</b>
+        <div className="desk-actions">
+          {flowTools.map((x) => (
+            <label key={x}>
+              <input
+                type="checkbox"
+                checked={agent.tools.includes(x)}
+                onChange={(e) => {
+                  const tools = e.target.checked
+                    ? [...agent.tools, x]
+                    : agent.tools.filter((t) => t !== x);
+                  set({
+                    ...agent,
+                    tools,
+                    choice: tools.includes("模型") ? agent.choice : undefined,
+                  });
+                  select(tools.includes(tool) ? tool : tools[0]);
+                  trial("");
+                }}
+              />
+              {x}
+            </label>
+          ))}
+        </div>
+        <SkillPicker
+          book={book}
+          title="挂载技能"
+          value={agent.skills}
+          change={(skills) => {
+            set({ ...agent, skills });
+            trial("");
+          }}
+        />
+        <small>
+          挂载后可在节点中选择使用。只勾选需要的技能，相关依赖会自动带入。
+        </small>
+        {agentSkillIssues(agent, book).map((s) => (
+          <small className="skill-warning" key={s}>
+            {s}
+          </small>
+        ))}
+        {agent.tools.includes("模型") && (
+          <ModelSelect
+            label="接收模型"
+            choice={agent.choice}
+            providers={list}
+            select={(choice) => set({ ...agent, choice })}
+          />
+        )}
+        <div className="desk-actions">
+          <NativeSelect
+            aria-label="试运行工具"
+            value={tool ?? ""}
+            onChange={(e) => select(e.target.value as typeof tool)}
+          >
+            {agent.tools.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </NativeSelect>
+          <button className="btn" onClick={() => submit("test")}>
+            本机示例试运行
+          </button>
+        </div>
+        {sample && (
+          <div className="dev-detail">
+            <pre>{sample}</pre>
+          </div>
+        )}
+        {error && (
+          <p className="warn" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+/** 同一运行在工作台、需求和运行列表使用同一个摘要及详情入口。 */
+function RunRow({ run, go }: { run: RunSummary; go: DevProps["go"] }) {
+  return (
+    <button
+      className="dev-row dev-click"
+      onClick={() => go(14, undefined, run.id)}
+    >
+      <span>
+        <b>{run.name}</b>　<GradeTag value={run.grade} />
+        <small>
+          v{run.version} · {run.phase} · {label(run.updated)} · 待处理{" "}
+          {run.pending} · 阻塞 {run.blocked} {run.stale ? "· 原报告已失效" : ""}
+        </small>
+      </span>
+      查看运行 →
+    </button>
+  );
+}
+/** 工作台只展示需要处理的已有运行。需求页保留全部关联历史。 */
+export function FlowLinks({
+  state,
+  go,
+  space,
+}: {
+  state: Snapshot;
+  go: DevProps["go"];
+  space?: string;
+}) {
+  const { index, error } = useFlows(state);
+  const rows =
+    index?.runs.filter((x) =>
+      space
+        ? x.space === space
+        : x.phase !== "已取消" &&
+          (x.phase === "待确认" ||
+            x.phase === "已暂停" ||
+            x.pending ||
+            x.blocked ||
+            (x.grade && x.grade !== "通过")),
+    ) ?? [];
+  if (!space && !rows.length && !error) return null;
+  return (
+    <section className="dev-card flow-links">
+      <div className="dev-row">
+        <span>
+          <b>
+            {space ? "任务编排与历史报告" : "编排待处理"} · {rows.length}
+          </b>
+        </span>
+        {space && (
+          <button
+            className="btn"
+            onClick={() => go(12, undefined, "space:" + space)}
+          >
+            创建提测检查
+          </button>
+        )}
+        <button className="link" onClick={() => go(14)}>
+          所有运行
+        </button>
+      </div>
+      {error && <p className="warn">{error}</p>}
+      {rows.slice(0, space ? rows.length : 4).map((x) => (
+        <RunRow run={x} go={go} key={x.id} />
+      ))}
+    </section>
+  );
+}
+type Draft = {
+  canvas?: boolean;
+  focus?: string;
+  plan: FlowPlan;
+  frozen?: AgentConfig[];
+  prior?: FlowRun;
+  baseline?: string;
+};
+/** 分页管理角色、计划和执行，工作区及任务草稿只预填内容。 */
+export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
+  const { state, go, target } = dev,
+    { index, error } = useFlows(state);
+  const [report, showFeedback] = useState<AgentConfig>();
+  const [agent, edit] = useState<AgentConfig>(),
+    [draft, plan] = useState<Draft>(),
+    [run, updated] = useState<FlowRun>(),
+    [message, fail] = useState(""),
+    [q, filter] = useState("");
+  const [book, skills] = useState<FlowSkill[]>([]),
+    [usage, feedback] = useState<SkillUsage[]>([]),
+    [prefilled, mount] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void call({ op: "flowSkills" }).then(
+      (x) => {
+        if (current) skills(x);
+      },
+      (e) => {
+        if (current) fail(reason(e));
+      },
+    );
+    if (page === 13 || draft)
+      void call({ op: "flowFeedback" }).then(
+        (x) => {
+          if (current) feedback(x);
+        },
+        (e) => {
+          if (current) fail(reason(e));
+        },
+      );
+    return () => {
+      current = false;
+    };
+  }, [page, state, !!draft]);
+  const [recipes, library] = useState<Recipe[]>([]);
+  useEffect(() => {
+    if (page === 13 || page === 16) return;
+    let live = true;
+    void call({ op: "recipeIndex" }).then(
+      (data) => {
+        if (live) library(data);
+      },
+      (e) => {
+        if (live) fail(reason(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [page, state]);
+  /** 按选中的子流程版本创建独立草稿。 */
+  const launch = (r: Recipe) =>
+    void call({ op: "recipePlan", ref: { id: r.id, version: r.version } }).then(
+      (value) => plan({ plan: value, canvas: value.free }),
+      (e) => fail(reason(e)),
+    );
+  const [opened, setOpened] = useState(false);
+  const space = target?.startsWith("space:")
+    ? dev.data.spaces.find((x) => x.id === target.slice(6))
+    : undefined;
+  useEffect(() => {
+    if (page !== 14 || !target) return;
+    let current = true;
+    void call({ op: "flowRead", id: target.split("/")[0] }).then(
+      (x) => {
+        if (current) updated(x);
+      },
+      (e) => {
+        if (current) fail(reason(e));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [page, target, state]);
+  useEffect(() => {
+    if (page !== 12 || !target || opened || !index) return;
+    if (target.startsWith("space:") && !space) return;
+    setOpened(true);
+    if (target.startsWith("seed:"))
+      void call({ op: "taskSeeds" }).then(
+        (list) => {
+          const x = list.find((t) => t.id === target.slice(5));
+          if (x) plan({ plan: seedPlan(dev, undefined, x) });
+          else fail("任务草稿已移除");
+        },
+        (e) => fail(reason(e)),
+      );
+    else if (target.startsWith("copy:"))
+      void call({ op: "flowCopy", id: target.slice(5) }).then(
+        (value) => plan({ plan: value, baseline: target.slice(5) }),
+        (e) => fail(reason(e)),
+      );
+    else if (target.startsWith("run:"))
+      void call({ op: "flowRead", id: target.slice(4).split("/")[0] })
+        .then(async (prior) => {
+          const latest = await call({ op: "flowPlan", id: prior.plan.id });
+          plan({
+            plan: editable(latest),
+            frozen: latest.agents,
+            prior,
+            canvas: target.includes("/"),
+            focus: target.split("/")[1],
+          });
+        })
+        .catch((e) => fail(reason(e)));
+    else plan({ plan: seedPlan(dev, space?.id) });
+  }, [page, target, space, opened, index, dev]);
+  if (!index) return <div className="note">{error || "读取本机计划…"}</div>;
+  if (page === 14 && run)
+    return (
+      <RunView
+        dev={dev}
+        run={run}
+        initialFocus={target?.split("/")[1]}
+        updated={updated}
+        recipes={recipes}
+        runs={index.runs}
+      />
+    );
+  /** 在当前模块按关键字过滤列表。 */
+  const matches = (s: string) =>
+    s.toLowerCase().includes(q.trim().toLowerCase());
+  const available =
+    page === 13
+      ? index.agents.filter((x) =>
+          matches(
+            [
+              x.name,
+              x.duty,
+              ...x.tools,
+              ...resolveSkills(book, x.skills).items.map((v) => v.name),
+            ].join(" "),
+          ),
+        )
+      : [];
+  return (
+    <div className="dev-page flow-page">
+      {(error || message) && (
+        <p className="warn" role="alert">
+          {error || message}
+        </p>
+      )}
+      {page === 16 && (
+        <SkillPage
+          book={book}
+          agents={index.agents}
+          configure={(a, attached) => {
+            mount(!!attached);
+            edit(a);
+          }}
+        />
+      )}
+      {agent && (
+        <AgentSheet
+          book={book}
+          prefilled={prefilled}
+          initial={agent}
+          close={() => {
+            edit(undefined);
+            mount(false);
+          }}
+        />
+      )}
+      {page === 15 && (
+        <TemplatePage list={recipes} launch={launch} book={book} />
+      )}
+      {page === 12 && (
+        <>
+          <section className="dev-card flow-start">
+            <div className="skill-head">
+              <div>
+                <h2>
+                  <Network size={18} />
+                  任务编排
+                </h2>
+                <p>拆解目标、分派智能体，沿连线查看每项结果如何影响验收。</p>
+              </div>
+              <div className="desk-actions">
+                <button
+                  className="btn"
+                  title="评审与构建并行核对，再汇总风险。打开时不会执行或保存。"
+                  onClick={() => {
+                    const sample = exampleWorkflow();
+                    plan({
+                      plan: sample,
+                      canvas: true,
+                      focus: sample.nodes.find((n) => n.transfers?.length)?.id,
+                    });
+                  }}
+                >
+                  <Workflow size={15} />
+                  打开示例画布
+                </button>
+                <button
+                  className="btn primary"
+                  onClick={() => plan({ plan: freePlan(), canvas: true })}
+                >
+                  <Plus size={16} />
+                  新建空白画布
+                </button>
+              </div>
+            </div>
+            <div className="desk-actions">
+              <button className="btn" onClick={() => go(13)}>
+                <Bot size={15} />
+                管理智能体
+              </button>
+              <button className="btn" onClick={() => go(16)}>
+                <Blocks size={15} />
+                管理技能
+              </button>
+              <span className="flow-grow" />
+              <button
+                className="btn"
+                onClick={() => plan({ plan: seedPlan(dev) })}
+              >
+                <Plus size={15} />
+                新建提测检查
+              </button>
+              <button
+                className="btn"
+                disabled={!recipes.length}
+                onClick={() =>
+                  launch(recipes.find((x) => x.id === "component")!)
+                }
+              >
+                跨端一致性检查
+              </button>
+              <button className="link" onClick={() => go(15)}>
+                子流程库
+              </button>
+            </div>
+            <p className="note">
+              也可从「需求工作区」或「研发助手 →
+              任务草稿」带入目标。执行前会单独展示所需权限。
+            </p>
+          </section>
+          <section className="dev-card">
+            <div className="dev-row">
+              <span>
+                <b>已存计划 · {index.plans.length}</b>
+              </span>
+              <input
+                aria-label="搜索计划"
+                placeholder="搜索目标"
+                value={q}
+                onChange={(e) => filter(e.target.value)}
+              />
+            </div>
+            {!index.plans.length && (
+              <p className="note">
+                尚未保存计划。打开示例画布可查看两路任务如何汇总，示例不会自动保存或执行。
+              </p>
+            )}
+            {index.plans
+              .filter((x) => matches(x.name + x.goal))
+              .map((x) => (
+                <div className="dev-row" key={x.id}>
+                  <span>
+                    <b>{x.name}</b>
+                    <small>
+                      v{x.version} · {label(x.updated)} · {x.goal}
+                    </small>
+                  </span>
+                  <button
+                    className="btn"
+                    onClick={() =>
+                      void call({ op: "flowPlan", id: x.id }).then(
+                        (y) =>
+                          plan({
+                            plan: editable(y),
+                            frozen: y.agents,
+                            canvas: true,
+                          }),
+                        (e) => fail(reason(e)),
+                      )
+                    }
+                  >
+                    <Workflow size={14} />
+                    打开画布
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() =>
+                      void call({ op: "flowPlan", id: x.id }).then(
+                        (y) => plan({ plan: editable(y), frozen: y.agents }),
+                        (e) => fail(reason(e)),
+                      )
+                    }
+                  >
+                    编辑或运行
+                  </button>
+                </div>
+              ))}
+          </section>
+        </>
+      )}
+      {report && (
+        <Sheet
+          center
+          title={report.name + " · 执行反馈"}
+          close={() => showFeedback(undefined)}
+        >
+          <div className="dev-detail agent-feedback">
+            <small>
+              按智能体汇总最近 100
+              次运行内的节点结果，包含不同配置版本。试跑、取消、复用和人工接管不计入。选择任务可查看当时的技能、证据和复核意见。
+            </small>
+            {usage
+              .filter((a) => a.agent === report.id)
+              .map((x, i) => {
+                const previous = index.runs.find((k) => k.id === x.run);
+                return (
+                  <button
+                    key={i}
+                    className="dev-row dev-click"
+                    disabled={!previous || !x.node}
+                    onClick={() => go(14, undefined, x.run + "/" + x.node)}
+                  >
+                    <span>
+                      <b>{x.title || x.kind}</b>
+                      <small>
+                        {previous?.name || "历史运行"} · {x.tool}{" "}
+                        {previous &&
+                          "· v" +
+                            previous.version +
+                            " · " +
+                            label(previous.updated)}
+                      </small>
+                      {!!x.skills?.length && (
+                        <small>
+                          {x.skills
+                            .map(
+                              (ref) =>
+                                (book.find((s) => skillKey(s) === skillKey(ref))
+                                  ?.name ?? ref.id) +
+                                " v" +
+                                ref.version,
+                            )
+                            .join("、")}
+                        </small>
+                      )}
+                    </span>
+                    {x.grade ? (
+                      <GradeTag value={x.grade} />
+                    ) : (
+                      <span>{x.state}</span>
+                    )}
+                  </button>
+                );
+              })}
+          </div>
+        </Sheet>
+      )}
+      {page === 13 && (
+        <>
+          <div className="dev-row agent-toolbar">
+            <span>
+              <h2>
+                智能体管理 <small>{index.agents.length} 个智能体</small>
+              </h2>
+              <small>按职责、工具和技能选择执行者，配置随计划版本保存。</small>
+            </span>
+            <input
+              aria-label="搜索智能体"
+              placeholder="搜索名称、职责或技能"
+              value={q}
+              onChange={(e) => filter(e.target.value)}
+            />
+            <button className="btn" onClick={() => go(16)}>
+              <Blocks size={14} />
+              管理技能
+            </button>
+            <button
+              className="btn primary"
+              onClick={() =>
+                edit({
+                  id: crypto.randomUUID(),
+                  name: "",
+                  duty: "",
+                  tools: ["人工举证"],
+                  format: "",
+                  verification: "",
+                })
+              }
+            >
+              新建智能体
+            </button>
+          </div>
+          {!available.length && (
+            <p className="note">
+              没有匹配的智能体。可按技能名称查找，或新建智能体。
+            </p>
+          )}
+          <div className="dev-pair agent-directory">
+            {available.map((x) => {
+              const used = usage.filter((a) => a.agent === x.id);
+              const { items } = resolveSkills(book, x.skills);
+              return (
+                <section className="dev-card" key={x.id}>
+                  <div className="dev-row">
+                    <span>
+                      <b>
+                        <Bot size={16} /> {x.name}
+                      </b>
+                      <small>
+                        {x.tools.join(" · ")}　{x.choice?.model}
+                      </small>
+                    </span>
+                    <button className="link" onClick={() => edit(x)}>
+                      配置与试运行
+                    </button>
+                  </div>
+                  <p>{x.duty}</p>
+                  <small>
+                    <strong>交付</strong>　{x.format}
+                  </small>
+                  <small>
+                    <strong>核对</strong>　{x.verification}
+                  </small>
+                  <div className="skill-tags">
+                    {items.map((v) => (
+                      <span key={skillKey(v)}>
+                        {x.skills?.some((a) => a.id === v.id) ? "" : "前置 · "}
+                        {v.name} v{v.version}
+                      </span>
+                    ))}
+                    {!items.length && <small>未挂载技能</small>}
+                  </div>
+                  {agentSkillIssues(x, book).map((s) => (
+                    <small className="skill-warning" key={s}>
+                      {s}
+                    </small>
+                  ))}
+                  <small className="agent-stats">
+                    {used.length
+                      ? "近期执行 " +
+                        used.length +
+                        " 项 · 通过 " +
+                        used.filter((v) => v.grade === "通过").length +
+                        " 项"
+                      : "暂无执行反馈"}
+                    {!!used.length && (
+                      <>
+                        　
+                        <button
+                          className="link"
+                          onClick={() => showFeedback(x)}
+                        >
+                          查看执行反馈 →
+                        </button>
+                      </>
+                    )}
+                  </small>
+                </section>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {page === 14 && (
+        <section className="dev-card">
+          <div className="dev-row">
+            <span>
+              <h3>运行与验收 · {index.runs.length}</h3>
+            </span>
+            <input
+              aria-label="搜索运行"
+              placeholder="计划、状态或结论"
+              value={q}
+              onChange={(e) => filter(e.target.value)}
+            />
+            <button className="btn" onClick={() => go(12)}>
+              打开任务编排
+            </button>
+          </div>
+          {!index.runs.length && (
+            <p>授权运行后，在这里跟进各项证据和检查报告。</p>
+          )}
+          {index.runs
+            .filter((x) => matches([x.name, x.phase, x.grade].join(" ")))
+            .map((x) => (
+              <RunRow key={x.id} run={x} go={go} />
+            ))}
+        </section>
+      )}
+      {draft && (
+        <PlanEditor
+          dev={dev}
+          configureAgent={(id) => {
+            const a = index.agents.find((x) => x.id === id);
+            if (a) {
+              mount(false);
+              edit(a);
+            }
+          }}
+          value={draft.plan}
+          book={book}
+          usage={usage}
+          canvas={draft.canvas}
+          initialFocus={draft.focus}
+          frozen={draft.frozen}
+          agents={index.agents}
+          prior={draft.prior}
+          recipes={recipes}
+          baseline={draft.baseline}
+          open={(x) => go(14, undefined, x.id)}
+          close={() => plan(undefined)}
+        />
+      )}
+    </div>
+  );
+}
