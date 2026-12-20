@@ -1,3 +1,4 @@
+import { FlowPage, FlowLinks } from "./flow-pages";
 import { AutomationPage } from "./automation";
 import { BriefContext, type Editor } from "./brief-context";
 import { AssistantPage, Editing } from "./briefs";
@@ -1091,6 +1092,7 @@ function App() {
                       />
                     ) : workbenchView === 0 ? (
                       <section aria-label="待处理事项">
+                        <FlowLinks state={state} go={go} />
                         <div className="between bar">
                           <Select
                             label="待办范围"
@@ -1350,6 +1352,7 @@ function App() {
             )}
             {page === 10 && <AssistantPage {...dev} />}
             {page === 11 && <AutomationPage {...dev} />}
+            {page >= 12 && <FlowPage key={navigation} page={page} {...dev} />}
             {page === 7 && (
               <WorkspacePage
                 props={dev}

@@ -1,3 +1,4 @@
+import { FlowLinks } from "./flow-pages";
 import { BriefContext } from "./brief-context";
 import { useContext } from "react";
 import { useState } from "react";
@@ -499,6 +500,7 @@ export function WorkspacePage({
               <p className="note">暂无已核实的任务与工时</p>
             )}
           </section>
+          <FlowLinks state={state} go={go} space={x.id} />
           <section className="dev-card" id="dev-issues">
             <h3>MR 与 Bug · {members.length}</h3>
             {members.map((t) => (
