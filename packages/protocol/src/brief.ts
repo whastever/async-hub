@@ -78,6 +78,13 @@ export const taskSeed = z.strictObject({
   id,
   goal: body,
   scope: body,
+  constraints: body.optional(),
+  // 仅在用户主动转入时保留脱敏的对照材料。旧草稿不推断当时的回复。
+  original: z.string().max(1000000).optional(),
+  review: z.string().max(4000).optional(),
+  revision: z.number().int().nonnegative().optional(),
+  ids: z.array(z.number().int().positive()).max(100000).optional(),
+  counter: z.number().int().nonnegative().optional(),
   inputs: body,
   output: body,
   criteria: body,
@@ -147,42 +154,185 @@ export function documentText(
     ].join("\n\n"),
   );
 }
-/** 将计划中有明确标题的段落转入对应字段，空缺留给本人补充。 */
+export const seedFields = [
+  ["goal", "目标"],
+  ["scope", "范围"],
+  ["constraints", "约束与限制"],
+  ["inputs", "输入"],
+  ["output", "交付物"],
+  ["criteria", "验收条件"],
+] as const;
+type SeedField = (typeof seedFields)[number][0];
+const titles: Record<string, SeedField> = {
+  目标: "goal",
+  任务目标: "goal",
+  范围: "scope",
+  约束: "constraints",
+  限制: "constraints",
+  约束与限制: "constraints",
+  输入: "inputs",
+  材料: "inputs",
+  交付物: "output",
+  输出: "output",
+  验收: "criteria",
+  验收条件: "criteria",
+  验收标准: "criteria",
+};
+type Section = {
+  title: string;
+  field?: SeedField;
+  line: number;
+  lines: { line: number; text: string }[];
+};
+/** 按原始行号分段。只去掉标题外围的 Markdown 标记，保留正文中的星号、编号与井号。 */
+export function seedSections(source: string) {
+  const parts: Section[] = [];
+  let current: Section | undefined;
+  source.split(/\r?\n/).forEach((text, i) => {
+    const clean = text
+      .trim()
+      .replace(/^(?:#{1,6}\s*|[-*+]\s+|\d+[.、)]\s*)+/, "");
+    const match = clean.match(
+      /^(?:\*\*|【)?([\u4e00-\u9fff]{2,8})(?:\*\*|】)?\s*(?:[：:]\s*(.*)|$)/,
+    );
+    const field =
+      match && Object.hasOwn(titles, match[1]) ? titles[match[1]] : undefined;
+    if (field && match) {
+      current = { title: match[1], field, line: i + 1, lines: [] };
+      parts.push(current);
+      const rest = (match[2] ?? "").replace(/^\*\*\s*/, "").trim();
+      if (rest) current.lines.push({ line: i + 1, text: rest });
+    } else if (/^\s*#{1,6}\s/.test(text) || !current) {
+      if (!text.trim()) return;
+      current = {
+        title: "未识别",
+        line: i + 1,
+        lines: [{ line: i + 1, text }],
+      };
+      parts.push(current);
+    } else current.lines.push({ line: i + 1, text });
+  });
+  return parts;
+}
+/** 同类段落按出现顺序合并，缺少目标才回退到用户提问。 */
 export function parseSeed(input: string, reply: string) {
+  const original = redact(reply);
   const result = {
-    goal: redact(input),
+    goal: "",
     scope: "",
+    constraints: "",
     inputs: "",
     output: "",
     criteria: "",
+    original,
   };
-  let current: keyof typeof result | undefined;
-  const names: Record<string, keyof typeof result> = {
-    目标: "goal",
-    任务目标: "goal",
-    范围: "scope",
-    约束: "scope",
-    限制: "scope",
-    输入: "inputs",
-    材料: "inputs",
-    交付物: "output",
-    输出: "output",
-    验收: "criteria",
-    验收条件: "criteria",
-    验收标准: "criteria",
-  };
-  for (const line of redact(reply).split("\n")) {
-    const match = line
-      .replace(/[*#【】]/g, "")
-      .trim()
-      .match(/^(?:[-\d.、\s]*)([\u4e00-\u9fff]{2,6})(?:\s*[：:]\s*(.*)|$)/);
-    if (match && Object.hasOwn(names, match[1])) {
-      current = names[match[1]];
-      result[current] = match[2] || "";
-    } else if (/^#+\s/.test(line)) current = undefined;
-    else if (current) result[current] = (result[current] + "\n" + line).trim();
-  }
+  const parts = seedSections(original);
+  for (const [field] of seedFields)
+    result[field] = parts
+      .filter((p) => p.field === field)
+      .map((p) =>
+        p.lines
+          .map((l) => l.text)
+          .join("\n")
+          .trim(),
+      )
+      .filter(Boolean)
+      .join("\n");
+  result.goal ||= redact(input);
   return result;
+}
+/** 清单一行一条，去掉无语义的项目符号。行号从 1 开始，空行不生成验收项。 */
+function itemText(text: string) {
+  return text
+    .trim()
+    .replace(/^(?:[-*+]\s+|\d+[.、)]\s*)(?:\[[ xX]\]\s*)?/, "")
+    .trim();
+}
+/** 内容相同时按出现顺序匹配原文。改写后的行明确显示为人工来源，不猜测对应关系。 */
+export function seedRequirements(seed: TaskSeed) {
+  const source = new Map<string, number[]>();
+  for (const part of seedSections(seed.original ?? "").reverse())
+    if (part.field === "criteria")
+      for (const line of part.lines.reverse()) {
+        const k = itemText(line.text);
+        if (!source.has(k)) source.set(k, []);
+        source.get(k)!.push(line.line);
+      }
+  return seed.criteria
+    .split(/\r?\n/)
+    .map((s, i) => ({ line: i + 1, text: itemText(s) }))
+    .filter((x) => !!x.text)
+    .map((x, i) => ({
+      ...x,
+      id: "R" + (seed.ids?.[i] ?? i + 1),
+      origin: source.get(x.text)?.pop(),
+    }));
+}
+/** 草稿更新后未改写的条件沿用原编号，新条件不复用已移除的编号。 */
+export function reviseSeed(seed: TaskSeed, prior?: TaskSeed): TaskSeed {
+  const map = new Map<string, number[]>();
+  if (prior)
+    for (const r of seedRequirements(prior).reverse()) {
+      if (!map.has(r.text)) map.set(r.text, []);
+      map.get(r.text)!.push(Number(r.id.slice(1)));
+    }
+  let counter =
+    prior?.counter ??
+    prior?.ids?.length ??
+    (prior ? seedRequirements(prior).length : 0);
+  const ids = seedRequirements(seed).map(
+    (r) => map.get(r.text)?.pop() ?? ++counter,
+  );
+  return { ...seed, ids, counter, revision: (prior?.revision ?? 0) + 1 };
+}
+/** 超限时保留完整草稿并指明需要拆分的字段和起始位置。 */
+export function seedLimits(seed: TaskSeed, baseNodes = 6, baseCriteria = 4) {
+  const issues: string[] = [];
+  for (const [k, name] of seedFields) {
+    const value = seed[k] ?? "";
+    if (k !== "criteria" && value.length > 4000)
+      issues.push(
+        name + "共 " + value.length + " 字符，第 4001 字符起超限，请拆分",
+      );
+  }
+  const rows = seedRequirements(seed);
+  for (const r of rows)
+    if (r.text.length > 4000)
+      issues.push(
+        "验收第 " +
+          r.line +
+          " 行共 " +
+          r.text.length +
+          " 字符，第 4001 字符起超限，请换行拆项",
+      );
+  if (baseNodes + rows.length > 160)
+    issues.push(
+      "计划需要 " +
+        (baseNodes + rows.length) +
+        " 个节点，最多 160 个，请拆为多个计划",
+    );
+  if (baseCriteria + rows.length > 100)
+    issues.push(
+      "计划共有 " +
+        (baseCriteria + rows.length) +
+        " 项条件，最多 100 项，请拆为多个计划",
+    );
+  return issues;
+}
+/** 有无法自动归类或改写的验收内容时，保留本人的处理说明。 */
+export function seedWarnings(seed: TaskSeed) {
+  const issues: string[] = [];
+  for (const p of seedSections(seed.original ?? "")) {
+    if (!p.field) issues.push("原文第 " + p.line + " 行起未归类");
+    else if (!p.lines.some((l) => l.text.trim()))
+      issues.push("原文第 " + p.line + " 行的" + p.title + "为空");
+  }
+  if (seed.original !== undefined) {
+    const prior = parseSeed("", seed.original);
+    for (const [k, name] of seedFields)
+      if (prior[k] && prior[k] !== seed[k]) issues.push(name + "已人工调整");
+  }
+  return issues;
 }
 
 /** 日期按本机自然日收口，起点包含、终点不包含。 */

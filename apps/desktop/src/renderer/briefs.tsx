@@ -4,6 +4,12 @@ import {
   label,
   redact,
   briefKinds,
+  seedFields,
+  seedSections,
+  seedWarnings,
+  seedLimits,
+  seedRequirements,
+  reviseSeed,
   briefPrompt,
   localDay,
   localBrief,
@@ -29,13 +35,13 @@ const { call } = window.hub;
 function SeedEditor({ seed, close }: { seed: TaskSeed; close: () => void }) {
   const [x, set] = useState(seed),
     [error, fail] = useState("");
-  const fields = [
-    ["goal", "目标"],
-    ["scope", "范围与约束"],
-    ["inputs", "输入"],
-    ["output", "交付物"],
-    ["criteria", "验收条件"],
-  ] as const;
+  const fields = seedFields,
+    revisions = reviseSeed(x, seed),
+    prior = seedRequirements(seed),
+    rows = seedRequirements(revisions),
+    keys = new Set(rows.map((r) => r.id)),
+    warnings = seedWarnings(x),
+    limits = seedLimits(x);
   return (
     <Sheet
       title="任务草稿"
@@ -56,14 +62,27 @@ function SeedEditor({ seed, close }: { seed: TaskSeed; close: () => void }) {
       }
     >
       <div className="desk-form dev-form">
-        <p>只保存文字与原对话定位。这里不会执行步骤、继承授权或发送材料。</p>
+        <p>
+          保存本机草稿和脱敏对照材料。不会执行步骤、继承授权或发送材料。每条验收条件独占一行，换行拆项，合并请改写为一行。
+        </p>
+        {x.original !== undefined && (
+          <details>
+            <summary>对照原文 · {seedSections(x.original).length} 段</summary>
+            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              {x.original
+                .split(/\r?\n/)
+                .map((s, i) => i + 1 + "　" + s)
+                .join("\n")}
+            </pre>
+          </details>
+        )}
         {fields.map(([k, name]) => (
           <label key={k}>
             {name}
             <textarea
               aria-label={name}
               rows={3}
-              value={x[k]}
+              value={x[k] ?? ""}
               onChange={(e) => set({ ...x, [k]: e.target.value })}
               placeholder="待补充"
             />
@@ -72,10 +91,53 @@ function SeedEditor({ seed, close }: { seed: TaskSeed; close: () => void }) {
         <p>
           待补充{" "}
           {fields
-            .filter(([k]) => !x[k].trim())
+            .filter(([k]) => !x[k]?.trim())
             .map(([, n]) => n)
             .join("、") || "无空白字段，仍需核对覆盖范围"}
         </p>
+        <details open={rows.length > 0 && rows.length < 10}>
+          <summary>验收对照 · {rows.length} 条</summary>
+          {rows.slice(0, 100).map((r) => (
+            <p key={r.id}>
+              {r.id} ·{" "}
+              {r.origin
+                ? "原文第 " + r.origin + " 行"
+                : "手工第 " + r.line + " 行"}
+              {!prior.some((p) => p.id === r.id) ? " · 新增" : ""}　{r.text}
+            </p>
+          ))}
+          {prior
+            .filter((r) => !keys.has(r.id))
+            .slice(0, 100)
+            .map((r) => (
+              <p className="warn" key={r.id}>
+                {r.id} · 移除或改写　{r.text}
+              </p>
+            ))}
+          {(rows.length > 100 || prior.length > 100) && (
+            <p>对照区仅列前 100 项，全文保留在上方。</p>
+          )}
+        </details>
+        {limits.map((v) => (
+          <p className="warn" key={v}>
+            {v}。可先保存草稿。
+          </p>
+        ))}
+        {!!warnings.length && (
+          <p className="warn">
+            {warnings.slice(0, 8).join("。")}。请补充处理说明后转计划。
+          </p>
+        )}
+        <label>
+          处理说明
+          <textarea
+            aria-label="处理说明"
+            maxLength={4000}
+            placeholder="记录未归类材料、拆分或改写的原因"
+            value={x.review ?? ""}
+            onChange={(e) => set({ ...x, review: e.target.value })}
+          />
+        </label>
         {error && <div className="warn">{error}</div>}
       </div>
     </Sheet>
@@ -776,7 +838,12 @@ export function AssistantPage(props: DevProps) {
             </span>
             <button
               className="btn"
-              onClick={() => props.go(12, undefined, "seed:" + seed.id)}
+              onClick={() =>
+                seedLimits(seed).length ||
+                (seedWarnings(seed).length && !seed.review?.trim())
+                  ? open({ seed })
+                  : props.go(12, undefined, "seed:" + seed.id)
+              }
             >
               转为编排计划
             </button>

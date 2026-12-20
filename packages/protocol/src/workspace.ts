@@ -209,7 +209,7 @@ export function redact(value: string) {
       "[已隐藏密钥]",
     )
     .replace(
-      /(?:authorization|proxy-authorization|set-cookie|cookie|private-token|api[-_]?key|(?:access[-_]?)?token|secret|password|passwd|密码|密钥)["']?\s*[:=]\s*[^\n]*/gi,
+      /(?:authorization|proxy-authorization|set-cookie|cookie|private-token|api[-_]?key|(?:access[-_]?)?token|secret|password|passwd|密码|密钥)["']?[^\S\r\n]*[:：=][^\S\r\n]*[^\n\r]*/gi,
       "[已隐藏]",
     )
     .replace(
