@@ -184,18 +184,25 @@ export function matchesFor(
     组合验收: "judge",
   };
   // 只把同类工具且使用了全部指定版本的历史结果作为参考，避免不同技能混算。
+  const exact = skillSignature(node.skills),
+    resolved = skillSignature(
+      resolveSkills(book, node.skills, node.tool).items,
+    );
   const relevant = usage.filter(
     (x) =>
       x.kind === node.kind &&
       x.tool === node.tool &&
-      (node.skills ?? []).every((ref) =>
-        x.skills?.some((s) => skillKey(s) === skillKey(ref)),
-      ),
+      x.at !== undefined &&
+      x.resolved &&
+      skillSignature(x.skills) === exact &&
+      skillSignature(x.resolved) === resolved,
   );
   return agents
     .map((a) => {
       const errors = skillFit(node, a, book);
-      const samples = relevant.filter((x) => x.agent === a.id);
+      const samples = relevant.filter(
+        (x) => x.agent === a.id && x.revision === (a.revision ?? 1),
+      );
       const passed = samples.filter((x) => x.grade === "通过").length;
       const aligned = a.id === primary[node.kind];
       const direct = (node.skills ?? []).filter((s) =>
@@ -215,6 +222,7 @@ export function matchesFor(
         errors,
         why,
         passed,
+        summary: feedbackSummary(samples),
         total: samples.length,
         priority: direct * 2 + Number(aligned),
       };
@@ -286,4 +294,57 @@ export function trialTasks(
   return first && items.includes(first)
     ? [first, ...items.filter((x) => x !== first)]
     : items;
+}
+
+/** 技能集合按完整编号和版本排序比较，不把子集或新依赖混入旧样本。 */
+export function skillSignature(items: SkillRef[] = []) {
+  return items.map(skillKey).sort().join(" / ");
+}
+/** 只对本人明确的证据评价计算采纳，业务结论独立展示。 */
+export function feedbackSummary(rows: SkillUsage[]) {
+  const votes = rows.filter((x) => x.review);
+  const count = (outcome: SkillUsage["outcome"]) =>
+    rows.filter((x) => x.outcome === outcome).length;
+  return rows.length
+    ? [
+        votes.length
+          ? "复核采纳 " +
+            votes.filter((x) => x.review === "采纳").length +
+            "/" +
+            votes.length
+          : "暂无采纳评价",
+        "退回 " + count("已退回"),
+        "需补证 " + votes.filter((x) => x.review === "需补证").length,
+        "缺证 " + count("材料缺失"),
+        "工具失败 " + count("工具失败"),
+        "业务阻塞 " + count("业务阻塞"),
+      ].join(" · ")
+    : "暂无同类样本";
+}
+
+/** 在同一角色的详情中分组，不跨工具或配置合并采纳分母。 */
+export function feedbackGroups(rows: SkillUsage[]) {
+  const items = new Map<string, SkillUsage[]>();
+  for (const x of rows) {
+    const key =
+      x.revision === undefined || x.at === undefined || !x.resolved
+        ? "旧版，无法比较"
+        : [
+            "角色 v" + x.revision,
+            x.kind,
+            x.tool,
+            "主选 " + (skillSignature(x.skills) || "无"),
+            "实际 " + (skillSignature(x.resolved) || "无"),
+          ].join(" · ");
+    const list = items.get(key) ?? [];
+    list.push(x);
+    items.set(key, list);
+  }
+  return [...items].map(([key, list]) => ({
+    key,
+    list,
+    summary: key.startsWith("旧版")
+      ? "保留原运行与结论"
+      : feedbackSummary(list),
+  }));
 }

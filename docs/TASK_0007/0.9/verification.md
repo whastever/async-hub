@@ -15,3 +15,7 @@
 ## 03 · B2 按任务选择试运行样例
 
 `node --import tsx --test --test-name-pattern='0.9 B2 每类' tests/role-feedback.test.ts` 核对 27 种组合、4 种人工角色、工具不兼容拒绝和零运行、零对话、零反馈。`tsc --noEmit` 和临时构建 `scripts/next-smoke.mjs 09-trials` 通过，逐个打开四个角色，改选样例时清除旧结果。
+
+## 04 · B2 区分复核反馈与业务结果
+
+`node --import tsx --test --test-name-pattern='0.9 B2|技能 只选节点|技能 等待举证|画布 取消保持' tests/role-feedback.test.ts tests/canvas.test.ts tests/flow.test.ts` 7 项通过，含正式反馈后 100 次试跑、100 条旧空索引、主动退回、取消、接管和三服务替身。`tsc --noEmit` 通过。隔离构建后 `scripts/next-smoke.mjs 09-feedback` 在隐藏窗口确认异议被采纳、分组及回到原节点。没有调用真实服务。

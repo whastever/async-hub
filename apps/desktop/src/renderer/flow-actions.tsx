@@ -344,6 +344,7 @@ export function Decision({
   const [note, explain] = useState(""),
     [by, name] = useState(""),
     [decision, choose] = useState<Grade>("待验证"),
+    [adoption, rate] = useState<"采纳" | "需补证">(),
     [exceptions, select] = useState<string[]>([]);
   const [error, fail] = useState(""),
     [saving, busy] = useState(false);
@@ -373,6 +374,7 @@ export function Decision({
               ...base,
               node: n.id,
               reviewer: by,
+              adoption,
               decision,
             })
           : await call({
@@ -398,7 +400,7 @@ export function Decision({
       close={() => {
         if (!saving) close();
       }}
-      dirty={!!note || !!by || !!exceptions.length}
+      dirty={!!note || !!by || !!exceptions.length || !!adoption}
       foot={
         <button
           className="btn primary"
@@ -450,18 +452,37 @@ export function Decision({
               实际　{current?.actual || stepOf(run, n.id).error || "暂无证据"}
             </p>
             {review ? (
-              <label>
-                复核结果
-                <NativeSelect
-                  aria-label="复核结果"
-                  value={decision}
-                  onChange={(e) => choose(e.target.value as Grade)}
-                >
-                  {grades.map((g) => (
-                    <option key={g}>{g}</option>
-                  ))}
-                </NativeSelect>
-              </label>
+              <>
+                <label>
+                  复核结果
+                  <NativeSelect
+                    aria-label="复核结果"
+                    value={decision}
+                    onChange={(e) => choose(e.target.value as Grade)}
+                  >
+                    {grades.map((g) => (
+                      <option key={g}>{g}</option>
+                    ))}
+                  </NativeSelect>
+                </label>
+                <label>
+                  证据评价（可选）
+                  <NativeSelect
+                    aria-label="证据评价"
+                    value={adoption ?? ""}
+                    onChange={(e) =>
+                      rate((e.target.value || undefined) as typeof adoption)
+                    }
+                  >
+                    <option value="">暂不评价</option>
+                    <option>采纳</option>
+                    <option>需补证</option>
+                  </NativeSelect>
+                </label>
+                <small>
+                  评价只用于智能体反馈。业务是否通过由复核结果和原始证据决定。要退回任务请使用「驳回」。
+                </small>
+              </>
             ) : (
               <p>
                 影响范围　

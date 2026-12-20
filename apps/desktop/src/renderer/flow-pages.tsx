@@ -8,6 +8,7 @@ import {
   exampleWorkflow,
   agentSkillIssues,
   trialTasks,
+  feedbackGroups,
   type FlowNode,
   resolveSkills,
   skillKey,
@@ -779,9 +780,20 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
         >
           <div className="dev-detail agent-feedback">
             <small>
-              按智能体汇总最近 100
-              次运行内的节点结果，包含不同配置版本。试跑、取消、复用和人工接管不计入。选择任务可查看当时的技能、证据和复核意见。
+              全部角色最近 100
+              次有正式反馈的运行。试跑、取消、复用和人工接管不计入。采纳只看本人证据评价及明确退回，不代表业务通过。旧记录缺版本时不混算。
             </small>
+            {feedbackGroups(usage.filter((x) => x.agent === report.id)).map(
+              (g) => (
+                <section key={g.key} className="flow-box">
+                  <b>
+                    {g.key} · {g.list.length} 项
+                  </b>
+                  <p>{g.summary}</p>
+                </section>
+              ),
+            )}
+            <h3>节点记录</h3>
             {usage
               .filter((a) => a.agent === report.id)
               .map((x, i) => {
@@ -802,6 +814,11 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
                             previous.version +
                             " · " +
                             label(previous.updated)}
+                      </small>
+                      <small>
+                        {x.revision ? "角色 v" + x.revision : "旧版，无法比较"}{" "}
+                        · {x.outcome ?? x.state} · {x.review ?? "未评价"}{" "}
+                        {x.at && label(x.at)}
                       </small>
                       {!!x.skills?.length && (
                         <small>
@@ -871,6 +888,12 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
           <div className="dev-pair agent-directory">
             {available.map((x) => {
               const used = usage.filter((a) => a.agent === x.id);
+              const current = used.filter(
+                (a) =>
+                  a.revision === (x.revision ?? 1) &&
+                  a.at !== undefined &&
+                  a.resolved,
+              );
               const { items } = resolveSkills(book, x.skills);
               return (
                 <section className="dev-card" key={x.id}>
@@ -911,10 +934,10 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
                   ))}
                   <small className="agent-stats">
                     {used.length
-                      ? "近期执行 " +
-                        used.length +
-                        " 项 · 通过 " +
-                        used.filter((v) => v.grade === "通过").length +
+                      ? "本版记录 " +
+                        current.length +
+                        " 项 · 其他修订或旧版 " +
+                        (used.length - current.length) +
                         " 项"
                       : "暂无执行反馈"}
                     {!!used.length && (

@@ -1,11 +1,7 @@
 import { agentTrial } from "./agent-trial";
 import { capture, flushActivity } from "./activity";
-import { SkillLibrary, skillUsage } from "./skills";
-import {
-  agentSkillIssues,
-  nodeGuides,
-  type SkillUsage,
-} from "../../../packages/protocol/src";
+import { SkillLibrary, skillUsage, nodeUsage } from "./skills";
+import { agentSkillIssues, nodeGuides } from "../../../packages/protocol/src";
 import { Templates } from "./templates";
 import {
   proof,
@@ -348,7 +344,9 @@ export class Flows {
       this.db.putRecord("flow", id, run);
       flushActivity(this.db, run);
       this.db.putRecord("flowSummary", id, summary);
-      this.db.putRecord("flowUse", id, skillUsage(run));
+      const feedback = skillUsage(run);
+      if (feedback.length) this.db.putRecord("flowUse", id, feedback);
+      else this.db.dropRecord("flowUse", id);
       const keys =
         run.phase === "已取消" || run.archived || run.phase === "已超期"
           ? []
@@ -564,6 +562,7 @@ export class Flows {
               attempts: [],
             })),
             audit: [],
+            feedback: [],
             history: [],
             parent: prior?.id,
             selected: request.branch
@@ -1382,6 +1381,9 @@ export class Flows {
     if (action === "人工接管" || action === "重跑")
       this.skills.ensureEnabled(run.plan, n);
     if (action === "重跑" && !s.grant) throw new Problem("请先补充授权");
+    const prior = nodeUsage(run, s, action === "驳回" ? this.now() : undefined);
+    if (prior && (prior.review === "退回" || prior.outcome === "工具失败"))
+      run.feedback?.push(prior);
     this.invalidate(run, [s.id], reason, action !== "驳回");
     this.audit(run, action, reason, n.id);
     if (action === "撤销") {
@@ -1528,19 +1530,17 @@ export class Flows {
       case "flowSkillToggle":
         return this.skills.toggle(m.id, m.disabled);
       case "flowFeedback":
-        return this.db
-          .recentRecords<SkillUsage[]>("flowUse", 100)
-          .flatMap((group) => {
-            const id = group[0]?.run,
-              ref = id
-                ? this.db.record<RunSummary>("flowSummary", id)
-                : undefined;
-            const source =
-              ref && !ref.unavailable
-                ? { name: ref.name, version: ref.version, updated: ref.updated }
-                : undefined;
-            return group.map((x) => ({ ...x, source }));
-          });
+        return this.db.summaries.feedback().flatMap((group) => {
+          const id = group[0]?.run,
+            ref = id
+              ? this.db.record<RunSummary>("flowSummary", id)
+              : undefined;
+          const source =
+            ref && !ref.unavailable
+              ? { name: ref.name, version: ref.version, updated: ref.updated }
+              : undefined;
+          return group.map((x) => ({ ...x, source }));
+        });
       case "flowIndex": {
         const q = m.page;
         const runs =
@@ -1692,11 +1692,18 @@ export class Flows {
           redact(m.reason),
           this.now(),
         );
+        s.current.adoption = m.adoption;
         s.state = "已完成";
         this.audit(
           run,
           "独立复核",
-          m.reviewer + " · " + s.current.grade + " · " + m.reason,
+          m.reviewer +
+            " · " +
+            s.current.grade +
+            " · " +
+            (m.adoption ?? "未评价证据") +
+            " · " +
+            m.reason,
           n.id,
         );
       }

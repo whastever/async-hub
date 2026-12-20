@@ -25,6 +25,8 @@ export const summaryIndexes: Record<string, string> = {
   ),
   orbit_activity_time:
     "(json_extract(data,'$.time') DESC,id DESC) WHERE kind='activity'",
+  orbit_flow_feedback:
+    "(json_extract(data,'$[0].at') DESC,id DESC) WHERE kind='flowUse' AND json_array_length(data)>0",
   orbit_flow_active: "(" + newest + ") WHERE " + active,
   orbit_flow_due: "(json_extract(data,'$.due')) WHERE " + due,
   orbit_flow_actions:
@@ -58,6 +60,12 @@ export class SummaryIndex {
       from,
       to,
       ...(space ? [space] : []),
+    );
+  }
+  /** 先排除没有有效节点的组，再取最近的正式反馈，未标注时间的旧数据留供回看。 */
+  feedback() {
+    return this.rows<import("../../../packages/protocol/src").SkillUsage[]>(
+      "WHERE kind='flowUse' AND json_array_length(data)>0 ORDER BY json_extract(data,'$[0].at') DESC,id DESC LIMIT 100",
     );
   }
   /** 仅取早期没有期限的摘要。每批独立提交，异常中断后可以从未处理项恢复。 */

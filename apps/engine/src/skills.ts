@@ -98,32 +98,66 @@ export class SkillLibrary {
     this.refresh();
   }
 }
-/** 只统计当前有效且由该智能体实际执行的节点，复用或临时接管不重复计入。 */
+/** 实际执行与完整技能版本一起留存，人工接管、试跑和复用不归功于原角色。 */
+export function nodeUsage(
+  run: FlowRun,
+  s: FlowRun["steps"][number],
+  returnedAt?: number,
+): SkillUsage | undefined {
+  const n = run.plan.nodes.find((x) => x.id === s.id),
+    current = s.current;
+  const failure =
+    s.state === "受阻" &&
+    !!s.attempts.length &&
+    s.start !== undefined &&
+    !current;
+  if (
+    !n ||
+    run.selected ||
+    run.trial ||
+    s.reused ||
+    !s.grant ||
+    s.grant.binding === "manual" ||
+    (!failure &&
+      (!current || (returnedAt === undefined && s.state !== "已完成")))
+  )
+    return;
+  const row: SkillUsage = {
+    run: run.id,
+    node: n.id,
+    title: redact(n.name),
+    skills: n.skills?.map(refOf),
+    agent: n.agent,
+    kind: n.kind,
+    tool: n.tool,
+    state: s.state,
+    grade: current?.grade,
+  };
+  if (!run.feedback) return row;
+  return {
+    ...row,
+    revision: run.plan.agents.find((a) => a.id === n.agent)?.revision ?? 1,
+    at: returnedAt ?? current?.time ?? s.attempts.at(-1)?.time,
+    attempt: s.epoch,
+    resolved: nodeGuides(run.plan, n).map(refOf),
+    review: returnedAt !== undefined ? "退回" : current?.adoption,
+    outcome:
+      returnedAt !== undefined
+        ? "已退回"
+        : failure
+          ? "工具失败"
+          : current?.grade === "待验证"
+            ? "材料缺失"
+            : current?.grade === "不通过"
+              ? "业务阻塞"
+              : "业务通过",
+  };
+}
+/** 一次尝试只占一条。补验产生新样本，取消整次执行时移除该次反馈。 */
 export function skillUsage(run: FlowRun): SkillUsage[] {
-  if (run.phase === "已取消" || run.selected) return [];
-  return run.steps.flatMap((s) => {
-    const n = run.plan.nodes.find((x) => x.id === s.id);
-    if (
-      !n ||
-      s.reused ||
-      !s.grant ||
-      s.grant.binding === "manual" ||
-      !["已完成", "受阻"].includes(s.state) ||
-      (!s.current && (!s.attempts.length || s.start == null))
-    )
-      return [];
-    return [
-      {
-        run: run.id,
-        node: n.id,
-        title: redact(n.name),
-        skills: n.skills?.map(refOf),
-        agent: n.agent,
-        kind: n.kind,
-        tool: n.tool,
-        state: s.state,
-        grade: s.current?.grade,
-      },
-    ];
-  });
+  if (run.phase === "已取消" || run.selected || run.trial) return [];
+  const rows = run.steps.flatMap((s) => nodeUsage(run, s) ?? []);
+  return [...rows, ...(run.feedback ?? [])].sort(
+    (a, b) => (b.at ?? 0) - (a.at ?? 0),
+  );
 }

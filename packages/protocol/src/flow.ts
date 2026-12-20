@@ -250,6 +250,8 @@ export type Finding = Outcome & {
   time: number;
   start: number;
   proof?: Proof;
+  /** 是否采纳证据与业务判定相互独立，未评价时不进入采纳分母。 */
+  adoption?: "采纳" | "需补证";
   ref?: SourceRef;
   thread?: string;
   version: number;
@@ -328,6 +330,8 @@ export type FlowRun = {
   calls: number;
   steps: Step[];
   audit: Audit[];
+  /** 仅保留已实际退回或工具失败的历史尝试，不复用为当前结论。 */
+  feedback?: SkillUsage[];
   history: Conclusion[];
   delivery?: import("./workspace").DeliveryItem[];
   report?: Conclusion;
@@ -391,6 +395,12 @@ export type SkillUsage = {
   // 用标题和版本引用区分同一次运行中的多项任务，不重复存放输入、说明或证据。
   title?: string;
   skills?: SkillRef[];
+  resolved?: SkillRef[];
+  revision?: number;
+  at?: number;
+  attempt?: string;
+  review?: "采纳" | "需补证" | "退回";
+  outcome?: "业务阻塞" | "材料缺失" | "工具失败" | "业务通过" | "已退回";
   run?: string;
   source?: Pick<RunSummary, "name" | "updated" | "version">;
   node?: string;
@@ -503,6 +513,7 @@ export const flowRequests = [
     epoch: id,
     ...step,
     decision: z.enum(grades),
+    adoption: z.enum(["采纳", "需补证"]).optional(),
     reason: note,
     reviewer: title,
   }),
