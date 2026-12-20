@@ -507,7 +507,7 @@ export function BuildEditor({
       {(merge || create || spec?.usesDefaultPassword) && (
         <div className="warn">
           {spec?.usesDefaultPassword &&
-            "密码由 Jenkins 使用默认值，Hub 不保存或提交密码。"}
+            "密码由 Jenkins 使用默认值，Orbit 不保存或提交密码。"}
           {create &&
             "构建将按所选版本类型创建并推送分支，请核对基准分支和开发者推送、合并权限。"}
           {merge &&

@@ -1174,6 +1174,44 @@ dialog.wide {
   font-size: 16px;
   font-weight: 550;
 }
+.about-brand {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 20px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.about-brand h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 28px;
+  font-weight: 680;
+  line-height: 1.2;
+  letter-spacing: -0.9px;
+}
+.about-brand h3 span {
+  color: var(--sub);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.2px;
+}
+.about-brand > span {
+  margin-left: auto;
+  font: 12px var(--mono);
+  color: var(--sub);
+}
+.about-brand p,
+.sheetbody .about-zone {
+  color: var(--sub);
+  font-size: 13px;
+}
+.about-brand p {
+  margin: 4px 0 0;
+}
+.sheetbody .about-zone {
+  margin: 14px 0 0;
+}
 .sheetbody > .note {
   margin-top: 15px;
 }

@@ -612,6 +612,12 @@ async function schedules() {
 
 try {
   await launch();
+  await page.getByRole("button", { name: "Orbit", exact: true }).waitFor();
+  await page.getByRole("button", { name: "关于 Orbit" }).click();
+  const about = page.getByRole("dialog", { name: "关于 Orbit" });
+  await about.getByRole("heading", { name: "Orbit by Async" }).waitFor();
+  await page.keyboard.press("Escape");
+  await about.waitFor({ state: "hidden" });
   const perm = await call("permission");
   console.log("通知授权", perm.permission);
   if (process.platform === "darwin")

@@ -512,7 +512,7 @@ function App() {
   async function exportData() {
     const value = await call({ op: "export" });
     const a = document.createElement("a");
-    a.download = "async-hub-" + Date.now() + ".json";
+    a.download = "orbit-" + Date.now() + ".json";
     a.href = URL.createObjectURL(
       new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }),
     );
@@ -805,7 +805,8 @@ function App() {
             </Icon>
             <button
               className="avatar"
-              title="关于 Async Hub"
+              title="关于 Orbit"
+              aria-label="关于 Orbit"
               onClick={() => show("about")}
             >
               A
@@ -1902,16 +1903,22 @@ function App() {
         </Sheet>
       )}
       {kind === "about" && (
-        <Sheet center close={close} title="关于 Async Hub">
-          <div className="lead">
-            <Logo />
-            Async Hub · {appVersion}
+        <Sheet center close={close} title="关于 Orbit">
+          <div className="about-brand">
+            <Logo size={64} />
+            <div>
+              <h3>
+                Orbit <span>by Async</span>
+              </h3>
+              <p>个人自动化工作台</p>
+            </div>
+            <span>v{appVersion}</span>
           </div>
-          <p>个人自动化工作台 · 本机时区 {zone}</p>
           <p>
-            通过只读接口检查 GitLab 合并请求和禅道
-            Bug。关闭窗口后可从托盘继续管理，退出应用停止调度。
+            在一处查看合并请求、Bug 和消息，管理构建与对话。
+            关闭窗口后，任务会在后台继续运行。退出 Orbit 即可停止调度。
           </p>
+          <p className="about-zone">本机时区 · {zone}</p>
         </Sheet>
       )}
       {!kind && feedback}

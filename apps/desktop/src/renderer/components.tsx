@@ -9,6 +9,7 @@ import type { ReactNode, ButtonHTMLAttributes } from "react";
 import type { LucideIcon } from "lucide-react";
 import * as Switch from "@radix-ui/react-switch";
 import { cva } from "class-variance-authority";
+import orbitMark from "./orbit.svg";
 import {
   label,
   next,
@@ -97,20 +98,10 @@ function Mark({ s = 0, size = 25 }) {
     </svg>
   );
 }
-// 折叠的双带构成 Async Hub 的 A 字母标识。
-function Logo() {
+/** 标识由相邻的 Orbit 字标或按钮名称提供读屏文本，避免重复朗读。 */
+function Logo({ size = 28 }: { size?: number }) {
   return (
-    <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
-      <defs>
-        <linearGradient id="r" x2=".9" y2=".6">
-          <stop stopColor="#2629b2" />
-          <stop offset="1" stopColor="#526BFF" />
-        </linearGradient>
-      </defs>
-      <path d="M14 4q4-3 7 1l14 25H24L12 10Z" fill="url(#r)" />
-      <path fill="#5065ff" d="M1 30 14 5q3-5 7 0l2.4 4.3Q20 6 18 11L9 30Z" />
-      <path fill="#8C9CFF" d="m13 30 4-8h10l-4 8Z" />
-    </svg>
+    <img src={orbitMark} width={size} height={size} alt="" draggable={false} />
   );
 }
 /** 用原生折叠控件保留键盘操作和独立展开状态。刷新快照时只更新摘要和详情。 */
