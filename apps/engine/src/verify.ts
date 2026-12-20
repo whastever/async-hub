@@ -4,6 +4,7 @@ import {
   requirementGaps,
   mrText,
   mrGaps,
+  subjectLabel,
   differences,
   nodeGuides,
 } from "../../../packages/protocol/src";
@@ -137,7 +138,7 @@ export function compareVersions(
     gaps: string[] = [],
     warnings: string[] = [];
   const expected = subject.mergeSha || subject.sha,
-    name = subject.name + " · ";
+    name = subjectLabel(subject) + " · ";
   if (!review?.version || !build?.version || !subject.sha)
     gaps.push(name + "缺少目标、审核或构建版本");
   if (review?.version && review.version !== subject.sha)
@@ -248,7 +249,11 @@ export function combine(run: FlowRun, scopeChanges: string[] = []): Outcome {
       /** 按仓库和任务类别取得本次必需的版本证据。 */
       const find = (kind: FlowNode["kind"]) => {
         const node = plan.nodes.find(
-          (n) => n.subject === s.id && n.kind === kind && n.required,
+          (n) =>
+            n.subject ===
+              (kind === "构建" && s.sharedBuild ? s.sharedBuild : s.id) &&
+            n.kind === kind &&
+            n.required,
         );
         if (!node) return;
         const step = stepOf(run, node.id);
@@ -325,7 +330,16 @@ export function conclusion(
     ...plan.subjects.map(
       (s) =>
         "- " +
-        s.name +
+        subjectLabel(s) +
+        (s.sharedBuild
+          ? " · 共享构建 " +
+            (plan.subjects.find((x) => x.id === s.sharedBuild)?.mrLabel ??
+              s.sharedBuild) +
+            " · " +
+            s.mergeSha +
+            " · " +
+            s.mergeProof
+          : "") +
         " · " +
         s.sha +
         " · " +

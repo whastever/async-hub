@@ -6,7 +6,11 @@ function gitIdentity(k: string) {
   try {
     const parts = JSON.parse(k);
     if (Array.isArray(parts) && parts[0] === 0 && typeof parts[1] === "string")
-      return { host: parts[1], key: String(parts[3]) };
+      return {
+        host: parts[1],
+        user: String(parts[2] ?? ""),
+        key: String(parts[3]),
+      };
   } catch {
     // 旧资料中无法辨认的身份不作为新的 GitLab 目标。
   }
@@ -85,10 +89,74 @@ export function subjectLabel(s: Subject) {
 export function sourceMR(plan: FlowPlan, id?: string) {
   return id ? plan.mrs?.find((c) => c.subject === id) : undefined;
 }
+/** 只在相同来源、登录身份、项目与目标分支内提供合并构建候选。 */
+export function buildOwners(plan: FlowPlan, id: string) {
+  const current = sourceMR(plan, id);
+  const origin = current && gitIdentity(current.identity);
+  if (!origin?.user || current?.decision !== "合并覆盖" || current.missing)
+    return [];
+  return plan.subjects.filter((s) => {
+    const x = sourceMR(plan, s.id),
+      git = x && gitIdentity(x.identity);
+    return (
+      s.id !== id &&
+      !s.sharedBuild &&
+      x?.decision === "本次目标" &&
+      !x.missing &&
+      x.host === current.host &&
+      x.account === current.account &&
+      x.repo === current.repo &&
+      x.branch === current.branch &&
+      git?.user === origin.user &&
+      git.host === origin.host &&
+      git.key.split(":")[0] === origin.key.split(":")[0]
+    );
+  });
+}
+/** 每个目标仍须独立举证审核，只允许明确合并关系的构建共享。 */
+export function sharedBuildGaps(plan: FlowPlan) {
+  const issues: FlowIssue[] = [];
+  for (const s of plan.subjects) {
+    if (!s.sharedBuild) continue;
+    const owner = buildOwners(plan, s.id).find((x) => x.id === s.sharedBuild);
+    const label = subjectLabel(s) + " · ";
+    if (!owner) issues.push({ reason: label + "共享构建缺少同源的本次目标" });
+    else if (
+      !s.mergeSha ||
+      owner.mergeSha !== s.mergeSha ||
+      !owner.mergeProof.trim() ||
+      !s.mergeProof.trim() ||
+      sourceMR(plan, s.id)?.reason.trim() !== s.mergeProof.trim() ||
+      s.job !== owner.job ||
+      !s.job ||
+      s.environment !== owner.environment ||
+      !s.environment
+    )
+      issues.push({
+        reason:
+          label + "共享构建的合并提交、依据、环境或 Job 不一致，请重新确认",
+      });
+    if (plan.nodes.some((n) => n.subject === s.id && n.kind === "构建"))
+      issues.push({ reason: label + "已共享构建，仍有重复构建节点" });
+  }
+  if (!plan.mrs?.length) return issues;
+  const builds = new Set<string>();
+  for (const n of plan.nodes.filter(
+    (n) => n.kind === "构建" && n.tool === "Jenkins" && n.build,
+  )) {
+    if (builds.has(n.build!))
+      issues.push({
+        node: n.id,
+        reason: "同一构建不能冒充多份证据，请指定合并覆盖或独立构建",
+      });
+    builds.add(n.build!);
+  }
+  return issues;
+}
 /** 逐条检查处置依据以及选定目标、审核来源和合并版本，不能靠排除全部 MR 获取通过。 */
 export function mrGaps(plan: FlowPlan): FlowIssue[] {
   const list = plan.mrs ?? [],
-    issues: FlowIssue[] = [];
+    issues: FlowIssue[] = sharedBuildGaps(plan);
   if (!list.length) return issues;
   if (!plan.space || plan.free || plan.parity)
     issues.push({ reason: "请在关联需求的提测计划中核对 MR 范围" });

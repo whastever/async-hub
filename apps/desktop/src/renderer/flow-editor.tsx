@@ -13,6 +13,9 @@ import {
   inspectPlan,
   setRequirement,
   sourceMR,
+  shareBuild,
+  buildOwners,
+  subjectLabel,
   syncMRs,
   candidates,
   mrDrift,
@@ -797,12 +800,70 @@ export function PlanEditor({
                         移除仓库
                       </button>
                     </div>
-                    <RecipePicker
-                      plan={plan}
-                      set={set}
-                      subject={s}
-                      recipes={recipes}
-                    />
+                    {(sourceMR(plan, s.id)?.decision === "合并覆盖" ||
+                      s.sharedBuild) && (
+                      <div className="flow-box">
+                        <b>合并覆盖 · {subjectLabel(s)}</b>
+                        <p className="note">
+                          仍需单独审核。共享前填写本条决定依据，并在同仓的本次目标填好合并提交、依据、环境与
+                          Job。选定后收起本条默认构建节点。
+                        </p>
+                        <label>
+                          构建证据
+                          <NativeSelect
+                            aria-label={"构建证据 " + s.mrLabel}
+                            value={s.sharedBuild ?? ""}
+                            onChange={(e) => {
+                              try {
+                                set(shareBuild(plan, s.id, e.target.value));
+                                fail("");
+                              } catch (err) {
+                                fail(reason(err));
+                              }
+                            }}
+                          >
+                            <option value="">独立核对</option>
+                            {s.sharedBuild &&
+                              !buildOwners(plan, s.id).some(
+                                (b) => b.id === s.sharedBuild,
+                              ) && (
+                                <option value={s.sharedBuild}>
+                                  原目标已变化，请重新选择
+                                </option>
+                              )}
+                            {buildOwners(plan, s.id).map((b) => (
+                              <option key={b.id} value={b.id}>
+                                与 {subjectLabel(b)} 共享构建 ·{" "}
+                                {b.mergeSha || "未填写合并提交"}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </label>
+                        {s.sharedBuild && (
+                          <button
+                            className="link"
+                            onClick={() => {
+                              try {
+                                set(shareBuild(plan, s.id, s.sharedBuild!));
+                                fail("");
+                              } catch (err) {
+                                fail(reason(err));
+                              }
+                            }}
+                          >
+                            按当前依据重新确认共享
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {!s.sharedBuild && (
+                      <RecipePicker
+                        plan={plan}
+                        set={set}
+                        subject={s}
+                        recipes={recipes}
+                      />
+                    )}
                     <div className="flow-inputs">
                       {fields.map(([key, title]) => (
                         <label key={key}>
@@ -810,8 +871,9 @@ export function PlanEditor({
                           <input
                             aria-label={title + " " + (i + 1)}
                             readOnly={
-                              !!sourceMR(plan, s.id) &&
-                              ["name", "sha", "branch"].includes(key)
+                              !!s.sharedBuild ||
+                              (!!sourceMR(plan, s.id) &&
+                                ["name", "sha", "branch"].includes(key))
                             }
                             value={s[key]}
                             onChange={(e) =>
@@ -830,6 +892,8 @@ export function PlanEditor({
                         <label>
                           合并提交
                           <input
+                            aria-label={"合并提交 " + (i + 1)}
+                            readOnly={!!s.sharedBuild}
                             value={s.mergeSha}
                             onChange={(e) =>
                               input(s.id, { mergeSha: e.target.value })
@@ -839,6 +903,8 @@ export function PlanEditor({
                         <label>
                           关联依据
                           <input
+                            aria-label={"关联依据 " + (i + 1)}
+                            readOnly={!!s.sharedBuild}
                             value={s.mergeProof}
                             onChange={(e) =>
                               input(s.id, { mergeProof: e.target.value })
