@@ -56,7 +56,7 @@ import {
 } from "../../../packages/protocol/src";
 import { stamp, permission, collectProof, type Reading } from "./flow-read";
 import { SignChecks } from "./sign-check";
-import { openChecks } from "../../../packages/protocol/src";
+import { exceptionPoints, openChecks } from "../../../packages/protocol/src";
 import { reuseReview } from "./reuse";
 import { findFlows } from "./flow-search";
 import { scopeItems, scopeChanges } from "./delivery";
@@ -1449,6 +1449,24 @@ export class Flows {
       throw new Problem("请逐一确认例外节点及其适用版本");
     if (m.exceptions.some((id) => !failed.includes(id)))
       throw new Problem("例外节点不属于本版未通过项");
+    const details = exceptionPoints(run);
+    if (new Set(m.exceptions).size !== m.exceptions.length)
+      throw new Problem("例外节点不能重复");
+    // 兼容原先按节点签收的单项判断。字段差异必须逐条勾选，不能沿用旧版签收文字。
+    const remarks = new Map(m.remarks?.map((x) => [x.key, x.reason]));
+    if (
+      (m.remarks || details.some((x) => x.match)) &&
+      (remarks.size !== details.length ||
+        remarks.size !== m.remarks?.length ||
+        details.some((x) => !remarks.has(x.key)))
+    )
+      throw new Problem("例外明细已变化，请逐条核对当前差异和意见");
+    if (details.length)
+      run.report.accepted = details.map((x) => ({
+        ...x,
+        description: redact(x.description),
+        reason: redact(remarks.get(x.key) ?? m.reason),
+      }));
     run.signed = {
       time: this.now(),
       by: redact(m.by),
@@ -1469,7 +1487,10 @@ export class Flows {
       run.plan.version +
       " · " +
       redact(m.reason) +
-      (m.exceptions.length ? " · 接受例外 " + m.exceptions.join("、") : "");
+      (m.exceptions.length ? " · 接受例外 " + m.exceptions.join("、") : "") +
+      (run.report.accepted ?? [])
+        .map((x) => "\n- 仅本版 · " + x.description + " · 意见 " + x.reason)
+        .join("");
   }
   /** 所有外部动作通过显式命令，模型产物与计划文字不会被解释为指令。 */
   async handle(m: FlowRequest) {

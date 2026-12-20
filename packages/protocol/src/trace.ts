@@ -1,6 +1,19 @@
 import { exchange } from "./blocks";
-import { ancestors, rerunImpact, impacted } from "./planning";
-import type { FlowRun, Proof, Preview, FlowRequest } from "./flow";
+import { differences } from "./routing";
+import {
+  ancestors,
+  rerunImpact,
+  impacted,
+  requiredExceptions,
+  stepOf,
+} from "./planning";
+import type {
+  ExceptionPoint,
+  FlowRun,
+  Proof,
+  Preview,
+  FlowRequest,
+} from "./flow";
 
 /** 预览界面和启动逻辑共用一次推演。拒绝、收窄授权或要求重取都让该证据及其下游退出复用。 */
 export function reuseSelection(
@@ -127,4 +140,45 @@ export function traceEvidence(run: FlowRun, id: string, parent?: FlowRun) {
     local,
     separate,
   };
+}
+
+/** 跨端差异细分到字段和维度。引用由当时的节点尝试、报告时间及差异编号组成，旧意见不可套用。 */
+export function exceptionPoints(run: FlowRun): ExceptionPoint[] {
+  if (!run.report) return [];
+  const diff = differences(run.plan, run.steps).filter((x) => !x.basis);
+  const [a, b] = run.plan.subjects;
+  return requiredExceptions(run).flatMap((n): ExceptionPoint[] => {
+    const s = stepOf(run, n.id),
+      key = [run.plan.version, run.report!.time, s.epoch].join(".");
+    if (n.kind === "组合验收" && diff.length && a && b)
+      return diff.map((x, i) => ({
+        key: key + "." + i,
+        node: n.id,
+        description:
+          x.field +
+          " · " +
+          x.dimension +
+          " · " +
+          a.name +
+          " " +
+          a.sha +
+          " " +
+          x.left +
+          " → " +
+          b.name +
+          " " +
+          b.sha +
+          " " +
+          x.right,
+        match: x.match,
+      }));
+    return [
+      {
+        key,
+        node: n.id,
+        description:
+          n.name + " · " + (s.current?.why.join("，") || s.error || s.state),
+      },
+    ];
+  });
 }

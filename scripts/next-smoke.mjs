@@ -1016,7 +1016,37 @@ async function checkRecheck({ menu, p, call }, { auth, build, sample }) {
     ),
   );
 }
+/** 逐项接受仅本报告的例外，保留未通过的业务判断和具名说明。 */
+async function checkException({ call, menu, p }) {
+  const r = await parityDemo(call);
+  await menu("智能体编排", "运行与验收");
+  await p
+    .locator(".dev-click")
+    .filter({ hasText: r.plan.name })
+    .first()
+    .click();
+  await p.getByRole("button", { name: "签收报告", exact: true }).click();
+  const d = p.getByRole("dialog", { name: /签收 ·/ }),
+    btn = d.getByText("确认签收", { exact: true });
+  await d.getByLabel("处理人").fill("验收人");
+  await d.getByLabel("理由与补验要求").fill("仅供试点");
+  assert.ok(await btn.isDisabled());
+  await d
+    .getByRole("checkbox", { name: /接受例外.*举证.*必填.*h5-v1/ })
+    .check();
+  await d.getByLabel("例外意见 1").fill("H5 下版再验");
+  await btn.click();
+  await d.waitFor({ state: "hidden" });
+  await p
+    .getByText(/仅本版接受例外.*H5 下版再验/)
+    .first()
+    .waitFor();
+  const result = await call({ op: "flowRead", id: r.id });
+  assert.equal(result.report.grade, "不通过");
+  assert.equal(result.report.accepted[0].reason, "H5 下版再验");
+}
 const cases = {
+  "09-exception": [() => {}, checkException],
   "09-recheck": [seedRecheck, checkRecheck],
   "09-trace": [() => {}, checkTrace],
   "09-reuse": [() => {}, checkReuse],
