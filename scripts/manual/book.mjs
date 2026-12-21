@@ -45,13 +45,11 @@ function pageSource(file, label, group, detail) {
       title.startsWith(serial + " ") && label.startsWith(serial + " "),
       file + " 章节号不一致",
     );
-  const sections = headings
-    .slice(1)
-    .map(([, marks, text]) => ({
-      id: id + "-" + anchor(text),
-      level: marks.length,
-      text,
-    }));
+  const sections = headings.slice(1).map(([, marks, text]) => ({
+    id: id + "-" + anchor(text),
+    level: marks.length,
+    text,
+  }));
   assert.equal(
     new Set(sections.map((s) => s.id)).size,
     sections.length,
@@ -181,10 +179,11 @@ function screenshot(book, src, alt, inline) {
 }
 
 /** 文件下载只来自手册中的纯文本样例，终端命令仅供复制。 */
-function sample(node, children, page) {
+function sample(node, page) {
   const code = node.children[0];
   const lang = code.properties.className[0].replace("language-", "");
-  const value = code.children[0].value;
+  // 去掉围栏渲染附加的末尾换行，让保存、复制和手动选择得到同一份文本。
+  const value = code.children[0].value.replace(/\n$/, "");
   if (lang === "json") JSON.parse(value);
   const file =
     lang === "markdown"
@@ -217,7 +216,11 @@ function sample(node, children, page) {
         "复制",
       ),
     ),
-    h("pre", { tabIndex: 0 }, children),
+    h(
+      "pre",
+      { tabIndex: 0 },
+      h("code", { className: "language-" + lang }, value),
+    ),
   );
 }
 
@@ -249,7 +252,7 @@ export function content(book, page, inline) {
         a: ({ href, children }) =>
           h("a", { href: localHref(book, page, href) }, children),
         img: ({ src, alt }) => screenshot(book, src, alt, inline),
-        pre: ({ node, children }) => sample(node, children, page),
+        pre: ({ node }) => sample(node, page),
         table: ({ children }) =>
           h(
             "div",
