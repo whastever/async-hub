@@ -2,7 +2,9 @@
 
 Orbit 是一个本地运行的个人自动化工作台，用来集中查看 GitLab 合并请求、禅道 Bug 的变化及钉钉私聊和 @我消息，也支持手动提交 Jenkins 构建和[使用自定义模型对话](#对话)。在[研发工作区](#研发工作区)关联同一需求的资料，用[研发助手](#研发助手)整理草稿，按需配置[自动化](#自动化)或[智能体编排](#智能体编排)。每个检查任务有独立的查询范围、执行计划、通知开关和历史。关闭窗口后，任务留在系统托盘继续执行。显式退出后停止调度。
 
-[任务文档目录](docs/README.md) · [0.2–0.7 实施记录](docs/TASK_0005.md#分版本实施记录)
+[操作手册 · 分章查阅](docs/operation%20manual/README.md) · [离线 HTML](docs/operation%20manual/index.html) · [0.7.1–1.0 实施与验证](docs/TASK_0007.md) · [0.2–0.7 实施记录](docs/TASK_0005.md#分版本实施记录) · [任务文档目录](docs/README.md)
+
+初次体验可从[无账号编排示例](docs/operation%20manual/02-example.md)开始。想了解智能体和技能怎样配合，按[配置角色](docs/operation%20manual/14-agents.md)、[选技能](docs/operation%20manual/15-skills.md)、[画布交接](docs/operation%20manual/17-canvas.md)、[退款双端验收](docs/operation%20manual/22-refund.md)阅读。离线演示可在浏览器打开 `docs/operation manual/index.html`，或[生成图片内嵌的单文件](docs/TASK_0007/manual-maintenance.md)。
 
 ## 第一次使用
 
