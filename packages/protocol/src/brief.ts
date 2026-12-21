@@ -108,7 +108,7 @@ export const briefRequests = [
   z.strictObject({ op: z.literal("briefRemove"), id }),
   z.strictObject({ op: z.literal("briefExport"), text: body }),
   z.strictObject({ op: z.literal("taskSeed"), data: taskSeed }),
-  z.strictObject({ op: z.literal("taskSeeds") }),
+  z.strictObject({ op: z.literal("taskSeeds"), id: id.optional() }),
   z.strictObject({ op: z.literal("seedRemove"), id }),
 ] as const;
 export type BriefRequest = z.infer<(typeof briefRequests)[number]>;

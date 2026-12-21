@@ -610,8 +610,12 @@ export async function handleBrief(
       refresh();
       return;
     }
-    case "taskSeeds":
-      return db.records<TaskSeed>("seed");
+    case "taskSeeds": {
+      // 草稿编辑和转计划时读取落库后的那一份，避免等待整页列表刷新或传输无关的原文。
+      if (m.id === undefined) return db.records<TaskSeed>("seed");
+      const saved = db.record<TaskSeed>("seed", m.id);
+      return saved ? [saved] : [];
+    }
     case "seedRemove":
       db.dropRecord("seed", m.id);
       refresh();

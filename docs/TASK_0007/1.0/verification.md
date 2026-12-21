@@ -109,3 +109,7 @@
 ## 18 · 备份与审核选项可读性
 
 旧包界面样式下，新增检查在 `10-transfer` 失败，备份分类实测 238×39，确认 505×39，模拟运行的说明区实际宽度 0。重建隔离副本后，`node --import tsx scripts/next-smoke.mjs --manual 10-transfer 10-clean 08-report guide-tour guide-task guide-start guide-settings` 通过。复核 1440×940 常规布局及 920×640 深色最小窗口的规则和 13 类备份选择，实际点击预览命中、切换附件，核对说明不会被挤成竖排。
+
+## 19 · 刚保存的草稿按编号重新核对
+
+`node --import tsx --test --test-name-pattern='0.7.2|1.0 逐条读取' tests/seeds.test.ts` 命中 7 项通过，`tsc --noEmit` 和隔离副本构建通过。`node --import tsx scripts/next-smoke.mjs --manual 072-draft 072-plan 09-source 10-fields` 均通过。除原路径外，在保存回执返回的同一轮事件中触发编辑和审阅，分别核对末尾新内容，错误转换没有生成计划。正常草稿仍可进模板、画布和关联字段。
