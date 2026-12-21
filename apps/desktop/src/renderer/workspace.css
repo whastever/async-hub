@@ -108,6 +108,10 @@
 .dev-row input {
   max-width: 46%;
 }
+/* 日期与预览按钮并排时，给规则说明保留可读宽度。 */
+.desk-form .dev-row > input[type="date"] {
+  width: min(164px, 100%);
+}
 .dev-click {
   width: 100%;
   color: var(--ink);

@@ -819,9 +819,18 @@ input:disabled {
 input::placeholder {
   color: var(--hint);
 }
-input:not([type="radio"]),
+input:not([type="radio"], [type="checkbox"]),
 select {
   width: 100%;
+}
+/* 复选框与说明共用一行，不能沿用文本输入框的整行尺寸。个别模块可指定自己的大小。 */
+input:where([type="checkbox"]) {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
 }
 .change,
 .pending-row {
