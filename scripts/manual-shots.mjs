@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { join } from "node:path";
 
 // 手册仅显式采集隔离脚本中的合成数据，普通冒烟不写图片。
@@ -301,4 +303,105 @@ export async function guideWork({ p, menu }) {
   await service.selectOption({ label: "Telegram Bot" });
   await dialog.getByLabel("Bot Token").waitFor();
   await shot(p, "telegram");
+}
+
+/** 通过回环目录和参数定义实测预设的保存、回填与生产提示，严禁提交构建。 */
+export async function guideBuild({ p, menu, call }) {
+  const job = {
+    name: "refund-web",
+    _class: "hudson.model.FreeStyleProject",
+    buildable: true,
+  };
+  const calls = [];
+  const server = createServer((req, res) => {
+    const path = req.url.split("?")[0];
+    calls.push([req.method, path]);
+    const value =
+      path === "/whoAmI/api/json"
+        ? { authenticated: true, anonymous: false, name: "demo" }
+        : path === "/api/json"
+          ? {
+              jobs: [job, { ...job, name: "refund-h5" }],
+              views: [{ name: "退款联调", jobs: [job, { name: "refund-h5" }] }],
+            }
+          : path === "/job/refund-web/api/json"
+            ? {
+                ...job,
+                property: [
+                  {
+                    parameterDefinitions: [
+                      {
+                        _class: "hudson.model.StringParameterDefinition",
+                        name: "branch",
+                      },
+                      {
+                        _class: "hudson.model.ChoiceParameterDefinition",
+                        name: "stage",
+                        choices: ["test", "prod"],
+                      },
+                      {
+                        _class: "hudson.model.BooleanParameterDefinition",
+                        name: "clean",
+                      },
+                    ],
+                  },
+                ],
+              }
+            : undefined;
+    res.writeHead(req.method === "GET" && value ? 200 : 404, {
+      "content-type": "application/json",
+    });
+    res.end(JSON.stringify(value ?? {}));
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await call({
+      op: "authenticate",
+      save: true,
+      data: {
+        s: 3,
+        user: "demo",
+        name: "本机测试构建",
+        host: "http://127.0.0.1:" + server.address().port,
+        token: "temporary-local",
+      },
+    });
+    await menu("构建管理", "构建任务");
+    const button = (name) => p.getByRole("button", { name, exact: true });
+    const field = (name) => p.getByLabel(name, { exact: true });
+    await button("构建").first().waitFor();
+    await shot(p, "build-list");
+    await button("构建").first().click();
+    await field("branch").fill("feature/5635");
+    await field("stage").selectOption("test");
+    await field("clean").selectOption("true");
+    await button("环境映射").click();
+    await button("添加参数条件").click();
+    await field("参数名").fill("stage");
+    await field("参数值").fill("test");
+    await field("目标环境").selectOption("TEST");
+    await shot(p, "environment");
+    await button("保存映射").click();
+    await button("保存为预设").click();
+    await field("需求 / 场景分组").fill("5635 双端退款");
+    await field("预设名称").fill("Web 测试环境");
+    await shot(p, "build-preset");
+    await button("保存预设").click();
+    await p.getByText("Web 测试环境", { exact: true }).waitFor();
+    await button("构建").first().click();
+    assert.equal(await field("branch").inputValue(), "feature/5635");
+    assert.equal(await field("stage").inputValue(), "test");
+    await field("stage").selectOption("prod");
+    await button("核对构建").click();
+    await p.getByText("可能影响生产环境", { exact: true }).waitFor();
+    assert(await button("提交构建").isDisabled());
+    await shot(p, "build-review");
+    await button("返回").click();
+    assert.equal(await field("stage").inputValue(), "prod");
+    assert(calls.length > 1 && calls.every(([method]) => method === "GET"));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 }

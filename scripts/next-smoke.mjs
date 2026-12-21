@@ -19,6 +19,7 @@ import {
   guideTask,
   guideTour,
   guideWork,
+  guideBuild,
   guideSettings,
   guideHistory,
 } from "./manual-shots.mjs";
@@ -1670,6 +1671,7 @@ const cases = {
   "guide-example": [() => {}, guideExample],
   "guide-tour": [seedGuide, guideTour],
   "guide-work": [seedGuide, guideWork],
+  "guide-build": [() => {}, guideBuild],
   "guide-task": [seedGuide, guideTask],
   "guide-settings": [() => {}, guideSettings],
   "guide-history": [(db) => seedHistory(db, 1), guideHistory],
