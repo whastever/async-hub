@@ -11,6 +11,15 @@ import portableHistory from "../apps/engine/src/portable-history.ts";
 import portableFile from "../apps/engine/src/portable-file.ts";
 import { join } from "node:path";
 import { desktopTest } from "./desktop-test.mjs";
+import {
+  prepareShots,
+  shot,
+  guideStart,
+  guideTask,
+  guideTour,
+  guideSettings,
+  guideHistory,
+} from "./manual-shots.mjs";
 import flowHelpers from "../tests/flow-fixture.ts";
 import fixtures from "../tests/iteration-fixture.ts";
 import storeModule from "../apps/engine/src/store.ts";
@@ -502,6 +511,7 @@ async function checkReport({ p, call }, { plan }) {
   await area.fill(mine);
   await d.getByText("追加本地记录").click();
   await d.getByText(/所选记录已收录/).waitFor();
+  await shot(p, "report");
   assert.equal(await area.inputValue(), mine);
   await d.getByText("保存草稿", { exact: true }).click();
   await d.getByText("已保存到本机", { exact: true }).waitFor();
@@ -1161,6 +1171,7 @@ async function checkTransfer({ app, p, test, call }, pack) {
   await press("新建加密备份");
   assert(!(await d.getByLabel("对话附件").isChecked()));
   await press("每天");
+  await shot(p, "backup");
   await d.getByLabel("备份口令", { exact: true }).fill(password);
   await d.getByLabel("确认口令").fill(password + "X");
   assert(await d.getByText("选择目录并备份").isDisabled());
@@ -1187,6 +1198,7 @@ async function checkTransfer({ app, p, test, call }, pack) {
     await d.getByText(/临时库演练通过/).waitFor();
     assert(await d.getByText("保护本机并应用").isDisabled());
     if (!apply) {
+      await shot(p, "restore");
       await press("取消恢复");
       assert.equal((await call({ op: "state" })).tasks.length, 0);
     } else {
@@ -1245,6 +1257,7 @@ async function checkCleanup({ p, call }) {
     await button("预览影响").click();
     await d.getByText(/可清理 1 条/).waitFor();
     await d.getByText("工作区关联").waitFor();
+    if (!apply) await shot(p, "cleanup");
     assert(await button("确认清理").isDisabled());
     await d.getByLabel(/我已核对范围/).check();
     if (!apply) {
@@ -1568,7 +1581,25 @@ async function checkStability({ app, p, test, call }, count) {
   }
   await snap();
 }
+/** 为手册把静态样例中的时间换成本轮演示时间，保留原有版本和身份关系。 */
+function seedGuide(db) {
+  const now = Date.now() - 60000;
+  const sample = fixtures.seedDelivery(db);
+  const state = db.snapshot();
+  for (const t of state.tasks) db.putTask({ ...t, last: now });
+  for (const b of state.builds) db.putBuild({ ...b, time: now });
+  for (const r of db.records("repo"))
+    db.putRecord("repo", r.id, { ...r, time: now });
+  for (const s of db.records("workspace"))
+    db.putRecord("workspace", s.id, { ...s, updated: now });
+  return sample;
+}
 const cases = {
+  "guide-start": [() => {}, guideStart],
+  "guide-tour": [seedGuide, guideTour],
+  "guide-task": [seedGuide, guideTask],
+  "guide-settings": [() => {}, guideSettings],
+  "guide-history": [(db) => seedHistory(db, 1), guideHistory],
   "10-stability": [(db) => seedHistory(db, 220), checkStability],
   "10-volume-20": [(db) => seedHistory(db, 20), checkVolume],
   "10-volume-220": [(db) => seedHistory(db, 220), checkVolume],
@@ -1630,6 +1661,7 @@ async function run(name) {
     p.on("pageerror", (e) => errors.push(e.message));
     await p.locator("h1").waitFor();
     await p.getByText("正在连接任务引擎…").waitFor({ state: "hidden" });
+    await prepareShots(app, p);
     const call = (m) => p.evaluate((m) => window.hub.call(m), m);
     /** 只操作当前隔离页面的菜单，适配分组当前开合状态。 */
     async function menu(group, label) {
@@ -1847,6 +1879,7 @@ async function packaged() {
   }
 }
 for (const name of process.argv.slice(2)) {
+  if (name === "--manual") continue;
   if (name === "10-package") await packaged();
   else await run(name);
 }
