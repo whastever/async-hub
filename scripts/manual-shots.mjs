@@ -861,3 +861,158 @@ export async function guideTemplates(ctx) {
     assert.match(end.check, /是否有遗漏/);
   }
 }
+
+/** 从同一份退款草稿建立明确的字段与前置映射，再从首次差异演练只补验 H5 与 R1。 */
+export async function guideRefund({ p, call }, seed) {
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  const tile = (name) => p.locator(".canvas-tile").filter({ hasText: name });
+  const d = p.locator("dialog[open]").last();
+  const tab = (name) =>
+    d.getByRole("button", { name: new RegExp(name) }).click();
+  const read = async () =>
+    call({ op: "flowRead", id: (await call({ op: "flowIndex" })).runs[0].id });
+  await call({ op: "taskSeed", data: seed });
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await button("审阅拆解建议").click();
+  await button("双端一致性").click();
+  await button("带入画布").click();
+  await shot(p, "parity-editor");
+  await tab("目标与范围");
+  await field("共同业务条件").fill("P03 自采退回重提");
+  await field("必查字段").fill("举证，备注");
+  await field("Web 目标版本").fill("merged-web");
+  await field("H5 目标版本").fill("sha-23");
+  await shot(p, "refund-targets", field("H5 目标版本"));
+  await tab("验收与预算");
+  await field("R1 关联字段 举证").check();
+  await field("R2 关联字段 备注").check();
+  await field("适用目标 R2").selectOption("web");
+  await shot(p, "criteria", field("R1 关联字段 举证"));
+  await tab("编排画布");
+  for (const key of ["R1", "R2"]) {
+    await tile("原始验收 " + key)
+      .locator(".flow-node")
+      .click();
+    await button("依赖与交接").click();
+    const dep = (name) =>
+      p.locator(".canvas-inspector").getByLabel(name, { exact: true });
+    await dep("确认同一业务条件").uncheck();
+    await dep("Web · 单端检查").check();
+    if (key === "R1") await dep("H5 · 单端检查").check();
+  }
+  await button("自动布局").click();
+  await button("适应画布").click();
+  await shot(p, "refund-lines");
+  await button("仅检查计划").click();
+  await p.getByText("依赖与验收覆盖检查通过", { exact: true }).waitFor();
+  await button("保存并预览授权").click();
+  await button("确认授权并运行").click();
+  /** 两端都完整填写，首版故意让 H5 必填开关与 Web 不同。 */
+  async function side(name, version, required) {
+    await tile(name + " · 单端检查")
+      .filter({ hasText: "待举证" })
+      .locator(".flow-node")
+      .click();
+    await button("补充证据").click();
+    await field("证据出处").fill(name + " 界面实测 " + version);
+    await field("实际提交或版本").fill(version);
+    await field("实际端名称").fill(name);
+    await field("实际环境").fill("TEST");
+    assert.equal(await field("本次业务条件").inputValue(), "P03 自采退回重提");
+    if (required) await field("必填 举证").check();
+    await field("提交结果").fill("保存成功");
+    await field("已逐项核实本端字段与实际提交结果").check();
+    await field("人工结论").selectOption({ label: "通过" });
+    await field("实际情况与差异").fill("退回并重提，已核对字段与提交结果");
+    if (name === "Web") {
+      await shot(p, "refund-entry", field("证据出处"));
+      await shot(p, "refund-field", field("提交结果"));
+    }
+    await button("提交本次证据").click();
+    await tile(name + " · 单端检查")
+      .filter({ hasText: "已完成" })
+      .waitFor();
+  }
+  /** 每条原始要求独立提交判断，不能仅用两端都通过推断整体一致。 */
+  async function proof(key, pass, facts, version) {
+    await tile("原始验收 " + key)
+      .filter({ hasText: "待举证" })
+      .locator(".flow-node")
+      .click();
+    await button("补充证据").click();
+    await field("证据出处").fill("逐项检查表 " + key);
+    if (version) await field("实际提交或版本").fill(version);
+    await field("人工结论").selectOption({ label: pass ? "通过" : "不通过" });
+    await field("实际情况与差异").fill(facts);
+    if (version) await shot(p, "refund-version");
+    await button("提交本次证据").click();
+  }
+  await side("Web", "merged-web", true);
+  await tile("原始验收 R1").filter({ hasText: "等待依赖" }).waitFor();
+  // 绑定到 Web 的条目须有自己的实际版本，漏填时只列缺口，不能靠人工选通过复用。
+  await proof("R2", true, "Web 备注无默认文字");
+  await tile("原始验收 R2").filter({ hasText: "待验证" }).waitFor();
+  assert.equal(
+    (await read()).steps.find((x) => x.id === "proof.R2").current.grade,
+    "待验证",
+  );
+  await button("局部重跑").click();
+  await field("理由与补验要求").fill("补充 Web 这次实际核对的版本");
+  await button("确认重跑").click();
+  await proof("R2", true, "Web 备注无默认文字", "merged-web");
+  await side("H5", "sha-23", false);
+  await proof("R1", false, "Web 必填，H5 选填");
+  await button("签收报告").waitFor();
+  const first = await read();
+  assert.match(first.report.body, /必填不同，Web 是，H5 否 · 关联要求 R1/);
+  assert.equal(first.report.grade, "不通过");
+  assert.equal(
+    first.steps.find((x) => x.id === "proof.R2").current.grade,
+    "通过",
+  );
+  await shot(p, "differences", p.getByRole("button", { name: /关联要求 R1/ }));
+  await button("重新规划").click();
+  await shot(p, "refund-rule", field("差异约定 0"));
+  await field("H5 目标版本").fill("sha-23-v2");
+  await button("保存并预览授权").click();
+  await field("确认以上变化并保留原计划与报告").check();
+  await button("保存并预览授权").click();
+  await d
+    .getByText(/可复用.*Web/)
+    .first()
+    .waitFor();
+  await d
+    .getByText(/可复用.*Web.*原始验收 R2/)
+    .first()
+    .waitFor();
+  await shot(p, "refund-reuse", d.getByText(/可复用.*Web/).first());
+  await button("确认授权并运行").click();
+  await side("H5", "sha-23-v2", true);
+  await proof("R1", true, "两端均必填");
+  await button("签收报告").click();
+  await field("处理人").fill("演练验收人");
+  await field("理由与补验要求").fill("两端举证均为必填，Web 备注默认为空");
+  await button("确认签收").click();
+  await button("提取子流程").waitFor();
+  // 新版签收会同时更新前序归档时间，按前序标识读取本轮，避免依赖列表排序。
+  const current = (await call({ op: "flowIndex" })).runs.find(
+    (x) => x.parent === first.id,
+  );
+  assert.equal(current.version, 2);
+  const final = await call({ op: "flowRead", id: current.id });
+  assert.equal(final.report.grade, "通过");
+  assert.equal(final.signed.by, "演练验收人");
+  assert.deepEqual(
+    final.steps
+      .filter((x) => x.reused === first.id)
+      .map((x) => x.id)
+      .sort(),
+    ["S.web", "proof.R2"],
+  );
+  assert.equal(
+    (await call({ op: "flowRead", id: first.id })).archived.replacement,
+    final.id,
+  );
+  await shot(p, "refund-pass", p.getByText("← 所有运行", { exact: true }));
+}
