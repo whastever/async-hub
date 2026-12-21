@@ -1838,3 +1838,77 @@ test("0.8 A4 系统回执超时后晚到，保留未知且不能按明确失败�
   assert.deepEqual(notices, [change.id]);
   engine.close();
 });
+
+test("1.0 持续运行 · 交替断网和认证失效后只补查一次，同账号续期不重放", async (t) => {
+  const { engine, time, id, db, notices } = fixture();
+  t.after(() => engine.close());
+  let offline = false,
+    attempts = 0,
+    revision = 1,
+    reason = "";
+  // 每轮以同一个测试账号重新认证。网络故障单独由注册的执行器模拟。
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    Response.json(url.includes("/user?") ? { id: 8, username: "demo" } : []),
+  );
+  engine.register("gitlab", async () => {
+    attempts++;
+    if (offline) throw new Problem(reason);
+    return [{ ...row, sha: String(revision) }];
+  });
+  /** 对一段离线期间连发两次恢复信号，手动请求复用已排队的任务。 */
+  async function resume() {
+    const before = attempts;
+    engine.resume();
+    engine.resume();
+    const r = await ended(db, engine.trigger(id));
+    assert.equal(r.way, "补查");
+    assert.equal(attempts, before + 1);
+    return r;
+  }
+  await ended(db, engine.trigger(id));
+  assert.equal(notices.length, 0);
+  for (let week = 0; week < 52; week++) {
+    const day = 5 + week * 7;
+    offline = true;
+    reason = week % 2 ? "认证失败" : "网络不可用";
+    time.now = at("10:25", day);
+    const missed = await resume();
+    assert.equal(missed.result, "失败");
+    assert.equal(notices.at(-1), missed.id);
+    engine.receipt(missed.id, true);
+    time.now = at("10:55", day);
+    assert.equal((await resume()).result, "失败");
+    assert.equal(notices.length, week * 2 + 1);
+    await engine.handle({
+      op: "authenticate",
+      data: {
+        name: "测试账号",
+        id: c.authId,
+        s: c.s,
+        host: c.host,
+        token: "temporary",
+      },
+      save: true,
+    });
+    assert.equal(db.task(id).range, 1);
+    assert.equal(db.list(id)?.[0].sha, String(revision));
+    revision++;
+    offline = false;
+    time.now = at("11:25", day);
+    const fixed = await resume();
+    assert.equal(fixed.result, "成功");
+    assert.equal(fixed.n, 1);
+    assert.equal(db.list(id)?.[0].sha, String(revision));
+    assert.equal(db.task(id).error, undefined);
+    assert.equal(notices.at(-1), fixed.id);
+    engine.receipt(fixed.id, true);
+    assert.equal((await ended(db, engine.trigger(id))).n, 0);
+    assert.equal(notices.length, week * 2 + 2);
+  }
+  const state = db.snapshot(true);
+  assert.equal(new Set(notices).size, 104);
+  assert.equal(attempts, 209);
+  assert.equal(state.summary?.logs, 209);
+  assert.equal(state.logs.length, 100);
+  assert.equal(db.pending().length, 0);
+});
