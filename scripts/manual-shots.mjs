@@ -405,3 +405,22 @@ export async function guideBuild({ p, menu, call }) {
     server.close();
   }
 }
+
+/** 从新建的本机示例查看通知偏好与已添加但未接收消息的 DWS 账号。 */
+export async function guideReceivers({ p, call }) {
+  const text = (name) => p.getByText(name, { exact: true });
+  await text("服务健康与通知").click();
+  await text("任务通知偏好与工作时段").click();
+  await p.getByLabel("新提交通知").selectOption("定时汇总");
+  await shot(p, "schedule", text("保存提醒设置"));
+  await p.keyboard.press("Escape");
+  await p.locator("dialog[open]").waitFor({ state: "hidden" });
+  await text("钉钉消息").first().click();
+  await text("接收设置").waitFor();
+  await shot(p, "inbox");
+  await text("接收设置").click();
+  await text("示例钉钉").first().click();
+  await text("检查登录状态").waitFor();
+  await shot(p, "dws");
+  assert.deepEqual((await call({ op: "state" })).dwsStatus, {});
+}
