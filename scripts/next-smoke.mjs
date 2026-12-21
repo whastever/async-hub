@@ -23,6 +23,7 @@ import {
   guideChat,
   guideRoles,
   guideCanvas,
+  guideEvidence,
   guideReceivers,
   guideSettings,
   guideHistory,
@@ -982,6 +983,7 @@ async function checkTrace({ menu, p, call }) {
     .waitFor();
   await d.getByText(/本次不受影响的已有证据.*Web/).waitFor();
   await shot(p, "trace");
+  await shot(p, "impact", d.getByText(/本次不受影响的已有证据.*Web/));
   await d.getByText("在画布定位").click();
   await d.waitFor({ state: "hidden" });
   await p.getByText("从报告追溯依据").click();
@@ -1099,6 +1101,7 @@ async function checkRecheck({ menu, p, call }, { auth, build, sample }) {
     .getByText(/构建.*一致/)
     .first()
     .waitFor();
+  await shot(p, "recheck-ok");
   await button.click();
   await d.waitFor({ state: "hidden" });
   assert.equal(
@@ -1681,6 +1684,7 @@ const cases = {
   "guide-chat": [() => {}, guideChat],
   "guide-roles": [() => {}, guideRoles],
   "guide-canvas": [() => {}, guideCanvas],
+  "guide-evidence": [() => flowHelpers.examplePlan(["web"]), guideEvidence],
   "guide-receivers": [
     (db) => {
       // 只展示合成的登录状态。未配置 inbox，不会启动 DWS 客户端或消息订阅。
