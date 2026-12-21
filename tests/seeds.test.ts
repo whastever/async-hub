@@ -125,6 +125,30 @@ test("0.7.2 草稿增改顺序沿用稳定编号，旧版静态读取不回写",
   assert.equal(next.revision, 2);
 });
 
+test("1.0 逐条读取刚保存的草稿，其他版本和已删除内容不带入", async (t) => {
+  const { engine, db } = flowFixture(t);
+  const mine = sample(),
+    other = sample();
+  await engine.handle({ op: "taskSeed", data: mine });
+  await engine.handle({ op: "taskSeed", data: other });
+  const latest = db.record<TaskSeed>("seed", mine.id)!;
+  await engine.handle({
+    op: "taskSeed",
+    data: { ...latest, criteria: "验".repeat(4001) },
+  });
+  assert.deepEqual(await engine.handle({ op: "taskSeeds", id: mine.id }), [
+    db.record("seed", mine.id),
+  ]);
+  assert.equal(
+    ((await engine.handle({ op: "taskSeeds" })) as TaskSeed[]).length,
+    2,
+  );
+  await engine.handle({ op: "seedRemove", id: mine.id });
+  assert.deepEqual(await engine.handle({ op: "taskSeeds", id: mine.id }), []);
+  assert.deepEqual(await engine.handle({ op: "taskSeeds" }), [
+    db.record("seed", other.id),
+  ]);
+});
 test("0.7.2 草稿逐条生成可验证条件，报告保留来源和目标", async (t) => {
   const f = flowFixture(t),
     s = sample();

@@ -140,6 +140,34 @@ async function checkDraft({ p, call }) {
   assert((await call({ op: "taskSeeds" }))[0].criteria.endsWith("仍在末尾"));
   await p.getByText("转为编排计划").click();
   await form.getByText("保存任务草稿").waitFor();
+  assert((await form.getByLabel("验收条件").inputValue()).endsWith("仍在末尾"));
+  await p.keyboard.press("Escape");
+  await form.waitFor({ state: "hidden" });
+  // 在引擎回执返回的同一轮事件内点击，避免依赖列表刷新速度。
+  for (const [action, tail] of [
+    ["编辑", "再改一遍"],
+    ["审阅拆解建议", "审阅当前版"],
+  ]) {
+    await p.evaluate(
+      async ({ id, action, tail }) => {
+        const [seed] = await window.hub.call({ op: "taskSeeds", id });
+        const btn = [...document.querySelectorAll("button")].find(
+          (x) => x.innerText === action,
+        );
+        await window.hub.call({
+          op: "taskSeed",
+          data: { ...seed, criteria: "乙".repeat(4000) + tail },
+        });
+        btn.click();
+      },
+      { id: s.id, action, tail },
+    );
+    await form.getByText("保存任务草稿").waitFor();
+    assert((await form.getByLabel("验收条件").inputValue()).endsWith(tail));
+    await p.keyboard.press("Escape");
+    await form.waitFor({ state: "hidden" });
+  }
+  assert.equal((await call({ op: "flowIndex" })).plans.length, 0);
 }
 /** 对照两个独立条件，排除需填写依据。保存草稿不触发运行。 */
 async function checkPlan({ p, call }) {

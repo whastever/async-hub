@@ -459,9 +459,8 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
     if (target.startsWith("suggest-space:"))
       suggest({ release: seedPlan(dev, space!.id) });
     else if (target.startsWith("seed:") || target.startsWith("suggest-seed:"))
-      void call({ op: "taskSeeds" }).then(
-        (list) => {
-          const x = list.find((t) => t.id === target.split(":")[1]);
+      void call({ op: "taskSeeds", id: target.split(":")[1] }).then(
+        ([x]) => {
           if (!x) return fail("任务草稿已移除");
           try {
             if (target.startsWith("suggest-seed:"))

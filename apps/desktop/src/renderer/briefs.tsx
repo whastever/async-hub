@@ -771,6 +771,7 @@ export function AssistantPage(props: DevProps) {
   const open = useContext(BriefContext);
   const [rows, set] = useState<BriefDraft[]>([]),
     [seeds, list] = useState<TaskSeed[]>([]),
+    [readingSeed, reading] = useState(false),
     [remove, ask] = useState<{ id: string; seed: boolean }>(),
     [error, fail] = useState("");
   useEffect(() => {
@@ -791,6 +792,34 @@ export function AssistantPage(props: DevProps) {
       live = false;
     };
   }, [props.state]);
+  /** 保存回执可能先于列表刷新。按编号取当前版本，再决定留在编辑器还是进入编排。 */
+  async function openLatestSeed(
+    button: HTMLButtonElement,
+    id: string,
+    action: "编辑" | "转计划" | "拆解",
+  ) {
+    if (readingSeed) return;
+    reading(true);
+    fail("");
+    try {
+      const [seed] = await call({ op: "taskSeeds", id });
+      // 读取期间若切换了模块或已进入其他编辑器，不再打断新的动作。
+      if (!button.isConnected || document.querySelector("dialog[open]")) return;
+      if (!seed) return fail("任务草稿已移除，请刷新后重新选择");
+      const suggest = action === "拆解";
+      if (
+        action === "编辑" ||
+        (suggest ? seedLimits(seed, 0, 0) : seedLimits(seed)).length ||
+        (seedWarnings(seed).length && !seed.review?.trim())
+      )
+        return open({ seed });
+      props.go(12, undefined, (suggest ? "suggest-seed:" : "seed:") + seed.id);
+    } catch (e) {
+      fail(reason(e));
+    } finally {
+      reading(false);
+    }
+  }
   return (
     <div className="dev-page">
       <section className="dev-card">
@@ -885,22 +914,18 @@ export function AssistantPage(props: DevProps) {
             </span>
             <button
               className="btn"
-              onClick={() =>
-                seedLimits(seed).length ||
-                (seedWarnings(seed).length && !seed.review?.trim())
-                  ? open({ seed })
-                  : props.go(12, undefined, "seed:" + seed.id)
+              disabled={readingSeed}
+              onClick={(e) =>
+                void openLatestSeed(e.currentTarget, seed.id, "转计划")
               }
             >
               转为编排计划
             </button>
             <button
               className="link"
-              onClick={() =>
-                seedLimits(seed, 0, 0).length ||
-                (seedWarnings(seed).length && !seed.review?.trim())
-                  ? open({ seed })
-                  : props.go(12, undefined, "suggest-seed:" + seed.id)
+              disabled={readingSeed}
+              onClick={(e) =>
+                void openLatestSeed(e.currentTarget, seed.id, "拆解")
               }
             >
               审阅拆解建议
@@ -913,7 +938,13 @@ export function AssistantPage(props: DevProps) {
                 原对话
               </button>
             )}
-            <button className="link" onClick={() => open({ seed })}>
+            <button
+              className="link"
+              disabled={readingSeed}
+              onClick={(e) =>
+                void openLatestSeed(e.currentTarget, seed.id, "编辑")
+              }
+            >
               编辑
             </button>
             <button
