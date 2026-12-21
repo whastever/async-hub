@@ -1666,4 +1666,187 @@ async function run(name) {
     rmSync(test.profile, { recursive: true, force: true });
   }
 }
-for (const name of process.argv.slice(2)) await run(name);
+
+/** 只对隔离目录里当前平台的解包产物验证登录参数、托盘、单实例、通知跳转和退出重开。 */
+async function packaged() {
+  const executablePath =
+    process.platform === "darwin"
+      ? join(
+          process.cwd(),
+          "release",
+          "mac-" + process.arch,
+          "Orbit.app",
+          "Contents",
+          "MacOS",
+          "Orbit",
+        )
+      : process.platform === "win32"
+        ? join(process.cwd(), "release", "win-unpacked", "Orbit.exe")
+        : undefined;
+  assert(executablePath);
+  const test = desktopTest({ executablePath });
+  let app, p;
+  const errors = [];
+  /** 首次打开与重建后均确认未显示、未聚焦且引擎在线。 */
+  async function ready() {
+    p = await app.firstWindow({ timeout: 18000 });
+    p.setDefaultTimeout(6000);
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.locator("h1").waitFor();
+    await p.getByText("正在连接任务引擎…").waitFor({ state: "hidden" });
+    const state = await call({ op: "state" });
+    assert.equal(state.summary.logs, 180);
+    assert.equal(state.items.filter((x) => !x.read).length, 2);
+    assert(
+      await app.evaluate(
+        ({ app, BrowserWindow }) =>
+          app.isPackaged &&
+          app.getVersion() === "1.0.0" &&
+          BrowserWindow.getAllWindows().every(
+            (w) => !w.isVisible() && !w.isFocused(),
+          ),
+      ),
+    );
+  }
+  /** 只向本次测试进程的预加载接口发送命令。 */
+  async function call(message) {
+    return p.evaluate((m) => window.hub.call(m), message);
+  }
+  /** 等待托盘刷新或收到通知，不靠猜测单个界面更新时长。 */
+  async function observe(get) {
+    for (let i = 0; i < 100; i++) {
+      if (await get()) return;
+      await sampleAfter(50);
+    }
+    throw Error("未观察到预期的进程状态");
+  }
+  /** 捕获菜单，替换本次进程的系统通知和自启服务，不修改用户系统设置。 */
+  async function intercept() {
+    await app.evaluate(({ Tray, app, Notification, dialog, shell }) => {
+      const original = Tray.prototype.setContextMenu;
+      Tray.prototype.setContextMenu = function (menu) {
+        globalThis.trayMock = menu;
+        return original.call(this, menu);
+      };
+      Notification.prototype.show = function () {
+        globalThis.toastMock = this;
+        this.emit("show");
+      };
+      dialog.showMessageBoxSync = (_win, options) =>
+        options.buttons?.[0] === "关闭到托盘" ? 0 : options.cancelId;
+      shell.openExternal = async () => {};
+      let item = { openAtLogin: false };
+      Object.defineProperties(app, {
+        setLoginItemSettings: {
+          value: (settings) => {
+            item = settings;
+          },
+        },
+        getLoginItemSettings: { value: () => item },
+      });
+    });
+  }
+  try {
+    const db = new Store(join(test.profile, "hub.sqlite"));
+    seedHistory(db, 1);
+    const row = db.snapshot(true).logs[0];
+    db.putRun({ ...row, delivery: "投递失败", summary: "本机提醒演练" });
+    db.close();
+    app = await test.launch(true);
+    await intercept();
+    await observe(() =>
+      app.evaluate(({ app }) =>
+        app.getAppMetrics().some((x) => x.name === "Orbit Engine"),
+      ),
+    );
+    assert.equal(
+      await app.evaluate(
+        ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
+      ),
+      0,
+    );
+    await test.secondLaunch(app);
+    await ready();
+    const snapshot = await call({ op: "upgradeStatus" });
+    assert(snapshot.quick && snapshot.database === 3);
+    const report = await call({ op: "diagnosticPreview" });
+    assert.match(JSON.stringify(report), /1.0.0 · 安装包/);
+    await call({ op: "pref", data: { alerts: true, pause: true, auto: true } });
+    assert((await call({ op: "permission" })).boot);
+    await call({ op: "pref", data: { auto: false } });
+    assert(!(await call({ op: "permission" })).boot);
+    await observe(() =>
+      app.evaluate(() =>
+        globalThis.trayMock?.items.some((i) => i.label === "恢复全局调度"),
+      ),
+    );
+    const closed = p.waitForEvent("close");
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].close(),
+    );
+    await closed;
+    assert.equal(app.process().exitCode, null);
+    assert.equal(
+      await app.evaluate(
+        ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
+      ),
+      0,
+    );
+    await app.evaluate(() => globalThis.trayMock.items[2].click());
+    await observe(() =>
+      app.evaluate(() => globalThis.trayMock.items[2].label === "暂停全局调度"),
+    );
+    await app.evaluate(() => globalThis.trayMock.items[0].click());
+    await ready();
+    assert.equal((await call({ op: "state" })).prefs.pause, false);
+    await test.secondLaunch(app);
+    const perm = await call({ op: "permission" });
+    if (perm.system && perm.permission !== "已拒绝") {
+      await call({ op: "retryNotice", id: row.id });
+      await observe(() =>
+        app.evaluate(() => globalThis.toastMock?.title === "Orbit"),
+      );
+      await app.evaluate(() => globalThis.toastMock.emit("click"));
+      await p.getByRole("dialog", { name: "执行详情" }).waitFor();
+      assert.equal(
+        (await call({ op: "state" })).logs.find((x) => x.id === row.id)
+          .delivery,
+        "已提交",
+      );
+      console.log("PASS 替身通知回执与原记录跳转");
+    } else console.log("未执行通知跳转", perm.permission);
+    await call({ op: "pref", data: { mode: 2 } });
+    const exit = app.waitForEvent("close", { timeout: 9000 });
+    await app.evaluate(() => {
+      setTimeout(
+        () =>
+          globalThis.trayMock.items
+            .find((x) => x.label === "退出 Orbit")
+            .click(),
+        50,
+      );
+    });
+    await exit;
+    app = await test.launch();
+    await intercept();
+    await ready();
+    assert.equal((await call({ op: "state" })).prefs.mode, 2);
+    assert.deepEqual(errors, []);
+    console.log(
+      "PASS 10-package ·",
+      process.platform,
+      process.arch,
+      "静默登录、托盘、暂停恢复、单实例、自启替身、显式退出和重启",
+    );
+  } finally {
+    if (app)
+      await app.close().catch(() => {
+        if (app.process().exitCode === null) app.process().kill();
+      });
+    rmSync(test.profile, { recursive: true, force: true });
+  }
+}
+for (const name of process.argv.slice(2)) {
+  if (name === "10-package") await packaged();
+  else await run(name);
+}
