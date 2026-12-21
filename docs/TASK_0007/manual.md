@@ -23,3 +23,7 @@
 ## 05 · 工作台与监控
 
 补充[工作台与个人待办](../operation%20manual/03-desk.md)、[服务认证与定时检查](../operation%20manual/04-monitors.md)。按工作台聚合、监控编辑器和协议校验核对提醒计数、失败构建跟进窗口、连接引用、查询计划、试查与基准的区别。图取自本轮隔离桌面。累计 5 个页面、25 个相对链接、16 张图片校验通过。
+
+## 06 · 提醒与研发工作区
+
+新增[提醒时间线](../operation%20manual/05-notices.md)、[需求和关联](../operation%20manual/06-workspace.md)、[报告与研发统计](../operation%20manual/07-assistant.md)。按 notices、reminders、delivery、workspace、activity 和 brief 核对状态转移、人工归属、统计分母与材料外发。隔离执行 `node --import tsx scripts/next-smoke.mjs --manual guide-work` 通过，核实编辑关联、查看统计及两种空白服务表单，无真实连接。手册累计 8 页、45 处相对链接、27 张图片通过检查。
