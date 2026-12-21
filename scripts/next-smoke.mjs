@@ -20,6 +20,7 @@ import {
   guideTour,
   guideWork,
   guideBuild,
+  guideReceivers,
   guideSettings,
   guideHistory,
 } from "./manual-shots.mjs";
@@ -1672,6 +1673,25 @@ const cases = {
   "guide-tour": [seedGuide, guideTour],
   "guide-work": [seedGuide, guideWork],
   "guide-build": [() => {}, guideBuild],
+  "guide-receivers": [
+    (db) => {
+      // 只展示合成的登录状态。未配置 inbox，不会启动 DWS 客户端或消息订阅。
+      const tested = Date.now();
+      db.putDwsAuth({
+        id: randomUUID(),
+        profile: "manual-demo",
+        org: "示例研发组",
+        user: "demo",
+        name: "示例钉钉",
+        authenticated: true,
+        refreshable: true,
+        tested,
+        expires: tested + 3600000,
+        refreshUntil: tested + 86400000,
+      });
+    },
+    guideReceivers,
+  ],
   "guide-task": [seedGuide, guideTask],
   "guide-settings": [() => {}, guideSettings],
   "guide-history": [(db) => seedHistory(db, 1), guideHistory],
