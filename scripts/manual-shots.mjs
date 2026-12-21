@@ -264,3 +264,41 @@ export async function guideExample({ p, menu, call }) {
     "演练负责人",
   );
 }
+
+/** 用已停用来源的退款示例核实手工关联与统计入口，所有服务表单只看字段。 */
+export async function guideWork({ p, menu }) {
+  await menu("研发工作区", "需求工作区");
+  await p.getByText("编辑与关联", { exact: true }).click();
+  const edit = p.getByRole("dialog", { name: "编辑需求与关联" });
+  await edit.getByLabel("搜索关联").waitFor();
+  await shot(p, "workspace-form");
+  await shot(p, "workspace-links", edit.getByLabel("搜索关联"));
+  await p.keyboard.press("Escape");
+  await edit.waitFor({ state: "hidden" });
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await p.getByText("新建任务草稿", { exact: true }).waitFor();
+  await shot(p, "assistant");
+  await p.getByText("研发统计", { exact: true }).click();
+  await p.getByLabel("统计需求").waitFor();
+  await p.getByText(/本机材料 · 已选 \d+ \/ [1-9]/).waitFor();
+  await shot(p, "statistics");
+  await p.keyboard.press("Escape");
+  await p.locator("dialog[open]").waitFor({ state: "hidden" });
+  await p.getByTitle("设置", { exact: true }).click();
+  await p
+    .getByRole("navigation", { name: "设置目录" })
+    .getByText("服务管理", { exact: true })
+    .click();
+  await p
+    .getByRole("article", { name: "服务管理", exact: true })
+    .getByText("添加服务", { exact: true })
+    .click();
+  const dialog = p.getByRole("dialog", { name: "添加服务" });
+  const service = dialog.getByRole("combobox", { name: "服务类型" });
+  await service.selectOption({ label: "Jenkins" });
+  await dialog.getByLabel("Jenkins 用户名").waitFor();
+  await shot(p, "jenkins");
+  await service.selectOption({ label: "Telegram Bot" });
+  await dialog.getByLabel("Bot Token").waitFor();
+  await shot(p, "telegram");
+}
