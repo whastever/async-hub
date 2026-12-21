@@ -24,6 +24,7 @@ import {
   guideRoles,
   guideCanvas,
   guideEvidence,
+  guideTemplates,
   guideReceivers,
   guideSettings,
   guideHistory,
@@ -1684,6 +1685,7 @@ const cases = {
   "guide-chat": [() => {}, guideChat],
   "guide-roles": [() => {}, guideRoles],
   "guide-canvas": [() => {}, guideCanvas],
+  "guide-templates": [() => {}, guideTemplates],
   "guide-evidence": [() => flowHelpers.examplePlan(["web"]), guideEvidence],
   "guide-receivers": [
     (db) => {

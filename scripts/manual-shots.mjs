@@ -776,3 +776,88 @@ export async function guideEvidence({ p, menu, call }, plan) {
   await shot(p, "replay");
   assert.deepEqual((await read()).report, current.report);
 }
+
+/** 从已签收的三步图提取模板，再新建两步通用验证，核实多个实例之间不串线。 */
+export async function guideTemplates(ctx) {
+  const { p, menu, call } = ctx;
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  await guideExample(ctx);
+  await button("提取子流程").click();
+  for (const task of ["核对评审", "核对构建", "汇总风险"])
+    await field(task + " · 人工举证").check();
+  await shot(p, "extract");
+  await button("预览脱敏模板").click();
+  await field("模板名称").fill("双项验证再汇总");
+  await p.getByText("交接与条件 · 4 个字段", { exact: true }).waitFor();
+  await shot(p, "extracted", field("模板名称"));
+  await button("保存为 v1").click();
+  await button("保存为 v1").waitFor({ state: "hidden" });
+  const extracted = (await call({ op: "recipeIndex" })).find(
+    (x) => x.title === "双项验证再汇总",
+  );
+  assert.equal(extracted.steps.length, 3);
+  assert.ok(
+    !/demo-v1|风险后验收|演练复核人|核对评审/.test(JSON.stringify(extracted)),
+  );
+  await menu("智能体编排", "子流程库");
+  await button("新建通用子流程").click();
+  const title = "材料核对与复核";
+  await field("模板名称").fill(title);
+  await field("验证标准 1").fill("核对来源、实际版本和记录时间");
+  await button("补充验证").click();
+  await field("验证标准 2").fill("依据第一步的事实与判断核对是否有遗漏");
+  await field("1 补充验证").check();
+  await p.getByText("交接与条件 · 0 个字段", { exact: true }).click();
+  await field("事实摘要").check();
+  await field("判断").check();
+  await p.getByLabel("本人复核", { exact: true }).last().check();
+  await shot(p, "template-fields", field("事实摘要"));
+  await button("保存为 v1").click();
+  await button("保存为 v1").waitFor({ state: "hidden" });
+  const card = p.locator(".dev-pair>.dev-card").filter({ hasText: title });
+  await card.getByRole("button", { name: "编辑新版本" }).click();
+  await field("验证标准 2").fill("逐项核对出处和判断，缺少材料时列出待补项");
+  await button("保存为 v2").click();
+  await button("保存为 v2").waitFor({ state: "hidden" });
+  const version = field(title + "版本");
+  await version.locator("option").nth(1).waitFor({ state: "attached" });
+  assert.equal(await version.locator("option").count(), 2);
+  await version.selectOption({ label: "v1" });
+  await card.getByText("工具与验收要求", { exact: true }).click();
+  await shot(p, "template-old", card.getByText("使用此版本"));
+  await card.getByRole("button", { name: "使用此版本" }).click();
+  await field("画布名称").fill("两组材料独立复核");
+  await field("画布目标").fill(
+    "分别检查甲乙两组材料，核实两次流程展开后的来源",
+  );
+  await field("插入通用子流程").selectOption({ label: title + " · v1" });
+  assert.equal(await p.locator(".canvas-tile").count(), 7);
+  await button("智能体与技能").click();
+  await shot(p, "template-groups", button("解除本组绑定"));
+  await button("解除本组绑定").click();
+  await button("解除本组绑定").waitFor({ state: "hidden" });
+  await button("撤销").click();
+  await button("解除本组绑定").waitFor();
+  await button("保存草稿").click();
+  await button("保存草稿").waitFor({ state: "hidden" });
+  const index = await call({ op: "flowIndex" });
+  const saved = await call({
+    op: "flowPlan",
+    id: index.plans.find((x) => x.name === "两组材料独立复核").id,
+  });
+  assert.equal(index.runs.length, 1);
+  assert.equal(saved.fragments.length, 2);
+  assert.equal(new Set(saved.fragments.flatMap((x) => x.nodes)).size, 4);
+  for (const part of saved.fragments) {
+    assert.equal(part.source.version, 1);
+    const [from, to] = part.nodes;
+    const end = saved.nodes.find((x) => x.id === to);
+    assert.deepEqual(end.deps, [from]);
+    assert.deepEqual(
+      end.transfers.map((x) => x.from),
+      [from, from],
+    );
+    assert.match(end.check, /是否有遗漏/);
+  }
+}
