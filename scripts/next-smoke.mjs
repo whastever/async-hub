@@ -394,6 +394,7 @@ async function checkMerge({ menu, p, call }) {
   await menu("研发工作区", "需求工作区");
   await p.getByText("创建提测检查", { exact: true }).click();
   const d = p.locator("dialog[open]").last();
+  await shot(p, "mr-pending", d.getByLabel(/范围决定 !22/));
   await d.getByLabel(/范围决定 !21/).selectOption("本次目标");
   await d.getByLabel(/范围决定 !22/).selectOption("合并覆盖");
   await d.getByLabel("决定依据 !22").fill("合并记录 56 含 !22");
@@ -404,6 +405,7 @@ async function checkMerge({ menu, p, call }) {
     .click();
   await d.getByLabel("合并提交 1").fill("merged-web");
   await d.getByLabel("关联依据 1").fill("合并记录 56 含 !21");
+  await shot(p, "mr-owner", d.getByLabel("关联依据 1"));
   await d.getByLabel("构建证据 !22").selectOption({ index: 1 });
   await d.getByText("按当前依据重新确认共享").waitFor();
   assert.equal(await d.getByLabel("合并提交 2").inputValue(), "merged-web");
