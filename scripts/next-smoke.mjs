@@ -1235,6 +1235,45 @@ async function openData(p) {
     .getByText("数据与迁移")
     .click();
 }
+/** 用临时环境自身导出的配置验证重名连接不能静默复用登录身份，取消时保持原库。 */
+async function guideConfig({ p, call }) {
+  await openData(p);
+  const btn = (name) => p.getByRole("button", { name, exact: true });
+  await btn("导出").click();
+  await btn("导出 JSON").waitFor();
+  await shot(p, "json-export");
+  await btn("取消").click();
+  const data = await call({ op: "export" });
+  const before = await call({ op: "state" });
+  assert.ok(data.tasks.length >= 2 && data.connections.length);
+  assert.ok(data.connections.every((x) => !("authId" in x)));
+  const name = "退款验收 · 异机导入";
+  data.tasks[0].name = name;
+  /** 用选择器注入本机演示包，避免下载到系统目录。 */
+  const open = async () =>
+    p
+      .locator('input[type="file"][accept=".json"]')
+      .setInputFiles({
+        name: "orbit-demo.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(data)),
+      });
+  await open();
+  const d = p.getByRole("dialog", { name: "导入预览" });
+  await d.getByText(/需重新选择连接的任务.*异机导入/).waitFor();
+  await shot(p, "json-import");
+  await btn("取消").click();
+  assert.deepEqual((await call({ op: "state" })).tasks, before.tasks);
+  await open();
+  await btn("确认导入").click();
+  await d.waitFor({ state: "hidden" });
+  const after = await call({ op: "state" });
+  assert.equal(after.tasks.length, before.tasks.length + 1);
+  const imported = after.tasks.find((t) => t.name === name);
+  assert.equal(imported.conn, "");
+  assert.equal(imported.on, false);
+  assert.equal(imported.due, null);
+}
 /** 验证口令、选择器取消、周期、只读资料、恢复与 Jenkins 待绑定流程。 */
 async function checkTransfer({ app, p, test, call }, pack) {
   const password = "演练口令-2026-10";
@@ -1274,6 +1313,7 @@ async function checkTransfer({ app, p, test, call }, pack) {
     assert(await d.getByText("保护本机并应用").isDisabled());
     if (!apply) {
       await shot(p, "restore");
+      await shot(p, "restore-confirm", d.getByLabel(/已核对范围/));
       await press("取消恢复");
       assert.equal((await call({ op: "state" })).tasks.length, 0);
     } else {
@@ -1284,12 +1324,15 @@ async function checkTransfer({ app, p, test, call }, pack) {
   }
   await d.getByRole("button", { name: /只读资料 [1-9]/ }).click();
   await d.getByLabel("资料类别").selectOption("files");
+  await d.getByText(/附件 · 说明/).waitFor();
+  await shot(p, "archive-list");
   await d.getByText(/附件 · 说明/).click();
   await d.getByText("仅附件", { exact: true }).waitFor();
   await press("关闭");
   await press("关闭");
   await press("待绑定 1");
   await d.getByLabel("目标 Jenkins").selectOption({ index: 1 });
+  await shot(p, "restore-job");
   await press("确认绑定");
   await d.getByText(/未提交构建/).waitFor();
   const state = await call({ op: "state" });
@@ -1367,6 +1410,7 @@ async function checkDiagnostic({ app, p, test }) {
     report,
     /退款|原始错误标记|example.test|fixture|示例秘密|独立消息|仅附件/,
   );
+  await shot(p, "diagnostic", save);
   const path = join(test.profile, "diagnostic.txt");
   await app.evaluate(({ dialog }, path) => {
     let canceled = true;
@@ -1679,6 +1723,7 @@ function seedGuide(db) {
 }
 const cases = {
   "guide-start": [() => {}, guideStart],
+  "guide-config": [seedGuide, guideConfig],
   "guide-example": [() => {}, guideExample],
   "guide-tour": [seedGuide, guideTour],
   "guide-work": [seedGuide, guideWork],
