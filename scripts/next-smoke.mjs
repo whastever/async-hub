@@ -25,6 +25,7 @@ import {
   guideCanvas,
   guideEvidence,
   guideTemplates,
+  guideRefund,
   guideReceivers,
   guideSettings,
   guideHistory,
@@ -1502,7 +1503,7 @@ async function checkFields({ p, menu, call }) {
   const d = p.locator("dialog[open]").last();
   await d.getByText("双端一致性", { exact: true }).click();
   await d.getByText("带入画布").click();
-  await shot(p, "parity-editor");
+  await shot(p, "fields-editor");
   await d.getByRole("button", { name: /目标与范围/ }).click();
   await d.getByLabel("共同业务条件").fill("审批 P03，自采，退回后重提");
   await d.getByLabel("必查字段", { exact: true }).fill("举证，备注");
@@ -1512,7 +1513,7 @@ async function checkFields({ p, menu, call }) {
   await d.getByLabel("R1 关联字段 举证").check();
   await d.getByLabel("R2 关联字段 备注").check();
   await d.getByLabel("适用目标 R2").selectOption("web");
-  await shot(p, "criteria", d.getByLabel("R1 关联字段 举证"));
+  await shot(p, "fields-criteria", d.getByLabel("R1 关联字段 举证"));
   await d.getByText("保存草稿", { exact: true }).click();
   await d.waitFor({ state: "hidden" });
   const a = (await call({ op: "flowIndex" })).plans[0];
@@ -1527,7 +1528,7 @@ async function checkFields({ p, menu, call }) {
     .click();
   await shot(
     p,
-    "differences",
+    "fields-differences",
     p.getByRole("button", { name: /关联要求 R1 · 举证规则一致/ }),
   );
   await p.getByRole("button", { name: /关联要求 R1 · 举证规则一致/ }).click();
@@ -1686,6 +1687,17 @@ const cases = {
   "guide-roles": [() => {}, guideRoles],
   "guide-canvas": [() => {}, guideCanvas],
   "guide-templates": [() => {}, guideTemplates],
+  "guide-refund": [
+    () => ({
+      id: randomUUID(),
+      time: Date.now(),
+      ...protocol.parseSeed(
+        "退款",
+        "目标：双端退款\n范围：Web 与 H5\n约束：仅使用本机材料\n验收：两端举证均为必填\n验收：Web 备注默认为空",
+      ),
+    }),
+    guideRefund,
+  ],
   "guide-evidence": [() => flowHelpers.examplePlan(["web"]), guideEvidence],
   "guide-receivers": [
     (db) => {
