@@ -831,11 +831,14 @@ async function parityDemo(call) {
   plan.parity.condition = "审批 P03，自采，退回后重提";
   plan.parity.fields = ["举证", "备注"];
   plan.subjects.forEach((s) => (s.sha = s.id + "-v1"));
-  const saved = await call({ op: "flowSave", plan });
+  return parityResult(call, await call({ op: "flowSave", plan }));
+}
+/** 提交仅来自本机的版本材料和逐条人工验收，允许带入编辑器保存的含草稿版本。 */
+async function parityResult(call, plan) {
   const view = await call({
     op: "flowPreview",
-    id: saved.id,
-    version: saved.version,
+    id: plan.id,
+    version: plan.version,
   });
   assert.deepEqual(view.issues, []);
   let run = await call({
@@ -872,6 +875,15 @@ async function parityDemo(call) {
       },
     });
   }
+  run = await flowHelpers.supply(run, async (id, node, proof) =>
+    call({
+      op: "flowProof",
+      id,
+      node,
+      epoch: protocol.stepOf(run, node).epoch,
+      proof,
+    }),
+  );
   assert.equal(run.report.grade, "不通过");
   return run;
 }
@@ -1384,7 +1396,49 @@ async function checkUpgradeExit({ app, test }) {
   }
   assert.equal(await open(), protocol.newerDatabaseExit);
 }
+/** 从原文创建双端计划，用真实编辑器绑定要求与必查字段，再从差异打开原始验收。 */
+async function checkFields({ p, menu, call }) {
+  const seed = {
+    id: randomUUID(),
+    time: Date.now(),
+    ...protocol.parseSeed(
+      "退款",
+      "目标：双端退款校验\n范围：Web、H5\n约束：数据留在本机\n验收：举证规则一致\n验收：备注默认值为空",
+    ),
+  };
+  await call({ op: "taskSeed", data: seed });
+  await p.getByText("研发助手", { exact: true }).first().click();
+  await p.getByText("审阅拆解建议", { exact: true }).click();
+  const d = p.locator("dialog[open]").last();
+  await d.getByText("双端一致性", { exact: true }).click();
+  await d.getByText("带入画布").click();
+  await d.getByRole("button", { name: /目标与范围/ }).click();
+  await d.getByLabel("共同业务条件").fill("审批 P03，自采，退回后重提");
+  await d.getByLabel("必查字段", { exact: true }).fill("举证，备注");
+  await d.getByLabel("Web 目标版本").fill("merged-web");
+  await d.getByLabel("H5 目标版本").fill("sha-23");
+  await d.getByRole("button", { name: /验收与预算/ }).click();
+  await d.getByLabel("R1 关联字段 举证").check();
+  await d.getByLabel("R2 关联字段 备注").check();
+  await d.getByLabel("适用目标 R2").selectOption("web");
+  await d.getByText("保存草稿", { exact: true }).click();
+  await d.waitFor({ state: "hidden" });
+  const a = (await call({ op: "flowIndex" })).plans[0];
+  const item = await call({ op: "flowPlan", id: a.id });
+  assert.deepEqual(item.criteria.find((x) => x.id === "R1").fields, ["举证"]);
+  const r = await parityResult(call, item);
+  await menu("智能体编排", "运行与验收");
+  await p
+    .locator(".dev-click")
+    .filter({ hasText: r.plan.name })
+    .first()
+    .click();
+  await p.getByRole("button", { name: /关联要求 R1 · 举证规则一致/ }).click();
+  await d.getByText("原始验收 R1", { exact: false }).first().waitFor();
+  await d.getByText("测试证据 proof.R1", { exact: false }).first().waitFor();
+}
 const cases = {
+  "10-fields": [() => {}, checkFields],
   "10-upgrade": [() => {}, checkUpgradeExit],
   "10-update": [fixtures.seedDelivery, checkUpdate],
   "10-diagnostic": [seedDiagnostic, checkDiagnostic],

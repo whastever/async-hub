@@ -225,6 +225,22 @@ export function ParityView({
             <small>
               {x.left} → {x.right}
             </small>
+            {plan.seedTrace?.items.length ? (
+              x.requirements?.length ? (
+                x.requirements.map((id) => (
+                  <button
+                    key={id}
+                    className="link"
+                    onClick={() => trace("proof." + id)}
+                  >
+                    关联要求 {id} ·{" "}
+                    {plan.seedTrace?.items.find((r) => r.id === id)?.text}
+                  </button>
+                ))
+              ) : (
+                <small>未标注对应要求，请核对整体一致性及原始验收清单。</small>
+              )
+            ) : null}
             <span className="desk-actions">
               {plan.subjects.map((s) => {
                 const n = plan.nodes.find(

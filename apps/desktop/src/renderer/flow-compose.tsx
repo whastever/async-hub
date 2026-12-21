@@ -69,6 +69,53 @@ export function RecipePicker({ plan, set, recipes, subject: s }: Link) {
     </>
   );
 }
+/** 可选的人工映射。已选字段即使被改名也保留原值，直到用户明确解除关联。 */
+export function RequirementFields({ plan, set, id }: Edit & { id: string }) {
+  const c = plan.criteria.find((x) => x.id === id);
+  if (!c || !plan.parity) return null;
+  const selected = c.fields ?? [];
+  const available = plan.parity.fields.filter((x) => x.trim());
+  const fields = Array.from(new Set([...available, ...selected]));
+  /** 映射仅标注差异影响，原始验收节点的人工材料仍需单独提交。 */
+  function toggle(field: string, checked: boolean) {
+    const changed = checked
+      ? [...selected, field]
+      : selected.filter((x) => x !== field);
+    set({
+      ...plan,
+      criteria: plan.criteria.map((x) =>
+        x === c ? { ...x, fields: changed.length ? changed : undefined } : x,
+      ),
+    });
+  }
+  return (
+    <div>
+      <small>
+        关联必查字段（选填） ·{" "}
+        {fields.length
+          ? "字段差异将标出对应要求，仍须逐项举证。"
+          : "请先填写双端必查字段。"}
+      </small>
+      <div className="desk-actions">
+        {fields.map((field) => (
+          <label
+            key={field}
+            className={!available.includes(field) ? "warn" : undefined}
+          >
+            <input
+              type="checkbox"
+              aria-label={id + " 关联字段 " + field}
+              checked={selected.includes(field)}
+              onChange={(e) => toggle(field, e.target.checked)}
+            />
+            {field}
+            {!available.includes(field) && "（已移除，请取消或恢复字段）"}
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
 /** 两端共享业务前提，约定只匹配当时的目标、版本、条件和差值。 */
 export function ParitySetup({
   plan,

@@ -239,7 +239,10 @@ export function combine(run: FlowRun, scopeChanges: string[] = []): Outcome {
           "，" +
           b.name +
           " " +
-          diff.right;
+          diff.right +
+          (diff.requirements?.length
+            ? " · 关联要求 " + diff.requirements.join("、")
+            : "");
         if (diff.basis) warnings.push(why + " · 已引用差异约定 " + diff.basis);
         else failures.push(why);
       }
@@ -304,6 +307,7 @@ export function conclusion(
           ...plan.seedTrace.items.map((r) => {
             const excluded = plan.exclusions?.find((x) => x.id === r.id);
             const node = plan.nodes.find((n) => n.id === "proof." + r.id);
+            const fields = plan.criteria.find((c) => c.id === r.id)?.fields;
             return (
               "- " +
               r.id +
@@ -313,6 +317,7 @@ export function conclusion(
                 : "草稿第 " + r.line + " 行") +
               " · " +
               r.text +
+              (fields?.length ? " · 关联字段 " + fields.join("、") : "") +
               " → " +
               (excluded
                 ? "本版排除 · " + excluded.reason

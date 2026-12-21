@@ -18,6 +18,11 @@ function inputs(plan: SavedPlan, n: FlowNode) {
   const sub = plan.subjects.find((s) => s.id === n.subject);
   return {
     "目标版本、分支、环境或合并依据变化": [sub, sourceMR(plan, n.subject)],
+    // 原始要求选「整体交付」时不能只比较空的 subject，任一目标变化都须复核。
+    整体验收所含目标变化:
+      !n.subject && plan.seedTrace?.items.some((x) => "proof." + x.id === n.id)
+        ? plan.subjects
+        : [],
     需求或账号范围变化: [
       plan.space,
       plan.spaceAuth,

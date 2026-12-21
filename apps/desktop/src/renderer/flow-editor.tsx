@@ -1,5 +1,5 @@
 import { PlanSuggestions } from "./plan-suggestions";
-import { ParitySetup, RecipePicker } from "./flow-compose";
+import { ParitySetup, RecipePicker, RequirementFields } from "./flow-compose";
 import {
   bindingIssues,
   bindRecipe,
@@ -1045,6 +1045,9 @@ export function PlanEditor({
                             ))}
                           </NativeSelect>
                         </label>
+                      )}
+                      {n && !excluded && plan.parity && (
+                        <RequirementFields id={r.id} plan={plan} set={set} />
                       )}
                       {excluded && (
                         <label>

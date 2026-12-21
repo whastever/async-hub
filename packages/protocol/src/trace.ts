@@ -169,7 +169,10 @@ export function exceptionPoints(run: FlowRun): ExceptionPoint[] {
           " " +
           b.sha +
           " " +
-          x.right,
+          x.right +
+          (x.requirements?.length
+            ? " · 关联要求 " + x.requirements.join("、")
+            : ""),
         match: x.match,
       }));
     return [

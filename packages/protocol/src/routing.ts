@@ -177,6 +177,7 @@ export type Difference = {
   left: string;
   right: string;
   match: string;
+  requirements?: string[];
   basis?: string;
 };
 /** 比对同一场景、环境和两端版本的可用证据，缺失的信息留给单项检查。 */
@@ -215,6 +216,14 @@ export function differences(plan: FlowPlan, steps: Step[]) {
     r: string,
   ) => {
     if (l === r || l.includes("已隐藏") || r.includes("已隐藏")) return;
+    // 仅给有明确字段关系的差异附上要求编号。整体顺序与提交结果仍单独判断。
+    const requirements =
+      dimension === "字段顺序" || dimension === "提交结果"
+        ? []
+        : plan.criteria
+            .filter((c) => c.required && c.fields?.includes(field))
+            .map((c) => c.id)
+            .sort();
     const match = JSON.stringify([
       plan.id,
       plan.space,
@@ -232,6 +241,7 @@ export function differences(plan: FlowPlan, steps: Step[]) {
       field,
       l,
       r,
+      ...(requirements.length ? [requirements] : []),
     ]);
     result.push({
       dimension,
@@ -239,6 +249,7 @@ export function differences(plan: FlowPlan, steps: Step[]) {
       left: l,
       right: r,
       match,
+      ...(requirements.length ? { requirements } : {}),
       basis: plan.parity!.exceptions.find((x) => x.match === match)?.basis,
     });
   };
