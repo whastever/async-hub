@@ -666,3 +666,113 @@ export async function guideCanvas({ p, menu, call }) {
   assert.equal(end.transfers.length, 2);
   assert.equal(index.runs.length, 0);
 }
+
+/** 通过三个真实举证表单提交一份错版构建，定向补验后回放两份结论，核对证据隔离。 */
+export async function guideEvidence({ p, menu, call }, plan) {
+  plan.name = "退款提测 · 版本复核";
+  const saved = await call({ op: "flowSave", plan });
+  const preview = await call({
+    op: "flowPreview",
+    id: saved.id,
+    version: saved.version,
+  });
+  assert.deepEqual(preview.issues, []);
+  assert.ok(
+    preview.permissions.every((x) => ["本机规则", "人工举证"].includes(x.tool)),
+  );
+  const run = await call({
+    op: "flowStart",
+    token: preview.token,
+    grants: preview.permissions.map((x) => ({ id: x.node, logs: false })),
+  });
+  const read = () => call({ op: "flowRead", id: run.id });
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  const tile = (name) => p.locator(".canvas-tile").filter({ hasText: name });
+  await menu("智能体编排", "运行与验收");
+  await p.locator(".dev-click").filter({ hasText: plan.name }).first().click();
+  await button("暂停").click();
+  await button("继续").waitFor();
+  assert.equal((await read()).phase, "已暂停");
+  await button("继续").click();
+  await button("暂停").waitFor();
+  /** 每次都打开空白材料表单，避免用旧版本号误覆盖本次输入。 */
+  async function begin(name, citation, facts) {
+    await tile(name)
+      .filter({ hasText: "待举证" })
+      .locator(".flow-node")
+      .click();
+    await button("补充证据").click();
+    assert.equal(await field("证据出处").inputValue(), "");
+    await field("证据出处").fill(citation);
+    await field("实际情况与差异").fill(facts);
+  }
+  /** 构建状态均为成功，只改变构建号和实际提交。 */
+  async function build(number, version) {
+    await begin(
+      "web · 构建",
+      "web/test #" + number,
+      "TEST 构建成功，产物提交为 " + version,
+    );
+    await field("实际提交或版本").fill(version);
+    await field("实际 Job").fill("web/test");
+    await field("构建号").fill(number);
+    await field("实际环境").fill("TEST");
+    await field("构建结果").selectOption("成功");
+    if (number === "8") await shot(p, "proof-build");
+    await button("提交本次证据").click();
+  }
+  await begin(
+    "web · 审核",
+    "web !21 · 演练评审记录",
+    "同一提交已批准，讨论清零",
+  );
+  await field("实际提交或版本").fill("web-v1");
+  await field("实际目标分支").fill("main");
+  await field("审核结论").selectOption("已批准");
+  await field("未解决讨论数").fill("0");
+  await shot(p, "proof-mr");
+  await button("提交本次证据").click();
+  await build("8", "web-v0");
+  await begin(
+    "需求缺陷",
+    "产品 1 · 需求 5635 缺陷清单",
+    "核对全部分页，#43 需复测，本轮无阻塞",
+  );
+  await field("实际产品编号").fill("1");
+  await field("实际需求编号").fill("5635");
+  await field("待验证编号").fill("#43");
+  await field("已核对产品、需求、全部分页及筛选范围").check();
+  await field("已逐项核实阻塞情况，空列表表示确认无阻塞").check();
+  await shot(p, "proof-bug");
+  await button("提交本次证据").click();
+  await button("签收报告").waitFor();
+  const old = await read();
+  assert.equal(old.report.grade, "不通过");
+  assert.match(old.report.why.join(" "), /web-v0.*web-v1/);
+  assert.equal(old.steps.find((x) => x.id === "C.web").current.grade, "通过");
+  await shot(p, "version-block", p.locator(".flow-summary").first());
+  await tile("web · 构建").locator(".flow-node").click();
+  await button("局部重跑").click();
+  await field("理由与补验要求").fill("测试环境已改用构建 #9，重新核对实际版本");
+  await shot(p, "rerun");
+  await button("确认重跑").click();
+  await build("9", "web-v1");
+  await button("签收报告").waitFor();
+  const current = await read();
+  assert.equal(current.report.grade, "通过");
+  assert.equal(current.history.at(-1).grade, "不通过");
+  assert.match(current.report.warnings.join(" "), /仍需验证 #43/);
+  assert.equal(current.steps.find((x) => x.id === "C.web").attempts.length, 2);
+  for (const node of ["B.web", "D"])
+    assert.deepEqual(
+      current.steps.find((x) => x.id === node),
+      old.steps.find((x) => x.id === node),
+    );
+  await button("回放与比较").click();
+  await p.getByText(/原结论 通过.*回放 通过/).waitFor();
+  await field("回放报告").selectOption({ index: 1 });
+  await p.getByText(/原结论 不通过.*回放 不通过/).waitFor();
+  await shot(p, "replay");
+  assert.deepEqual((await read()).report, current.report);
+}
