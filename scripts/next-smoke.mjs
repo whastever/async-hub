@@ -11,6 +11,7 @@ import portableHistory from "../apps/engine/src/portable-history.ts";
 import portableFile from "../apps/engine/src/portable-file.ts";
 import { join } from "node:path";
 import { desktopTest } from "./desktop-test.mjs";
+import { checkReader } from "./manual/verify.mjs";
 import {
   prepareShots,
   shot,
@@ -1722,6 +1723,7 @@ function seedGuide(db) {
   return sample;
 }
 const cases = {
+  "guide-html": [() => {}, checkReader],
   "guide-start": [() => {}, guideStart],
   "guide-config": [seedGuide, guideConfig],
   "guide-example": [() => {}, guideExample],
