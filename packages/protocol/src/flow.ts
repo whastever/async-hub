@@ -104,6 +104,8 @@ export type Subject = z.infer<typeof subject>;
 // 草稿允许新项目尚未填写的条件，运行前由 inspectPlan 拦截。
 export const criterion = z.strictObject({
   id: key,
+  // 双端原始验收可显式关联字段，未选时只报告整体差异，不从自然语言猜对应关系。
+  fields: z.array(title).max(60).optional(),
   title: z.string().trim().max(180),
   required: z.boolean(),
 });

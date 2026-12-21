@@ -4,6 +4,11 @@ import { randomUUID } from "node:crypto";
 import { flowFixture, examplePlan, supply } from "./flow-fixture";
 import {
   bindingIssues,
+  applySeed,
+  parseSeed,
+  type TaskSeed,
+  requirementGaps,
+  planChanges,
   bindRecipe,
   builtins,
   builtinAgents,
@@ -628,4 +633,64 @@ test("0.9 B4 例外逐字段签收，拒绝漏项、过期和伪造，补验保�
   );
   assert.equal(next.report!.accepted, undefined);
   assert.equal(next.history.at(-1)?.accepted?.length, 2);
+});
+
+test("1.0 双端差异只追溯明确关联的要求，整体目标、字段和版本变更均重新核对", async (t) => {
+  const f = flowFixture(t);
+  const data = {
+    id: randomUUID(),
+    time: 1,
+    ...parseSeed(
+      "举证",
+      "目标：两端核对\n验收：两端举证规则相同\n验收：Web 备注验证",
+    ),
+  };
+  await f.engine.handle({ op: "taskSeed", data });
+  const plan = applySeed(
+    await prepare(f),
+    f.db.record<TaskSeed>("seed", data.id)!,
+  );
+  plan.criteria.find((x) => x.id === "R1")!.fields = ["举证"];
+  plan.criteria.find((x) => x.id === "R2")!.fields = ["备注"];
+  plan.nodes.find((n) => n.id === "proof.R2")!.subject = "web";
+  const missing = structuredClone(plan);
+  missing.parity!.fields = ["凭证", "备注"];
+  assert.match(requirementGaps(missing)[0].reason, /R1.*关联字段/);
+  const invalid = structuredClone(plan);
+  invalid.criteria.find((c) => c.id === "R2")!.fields = ["备注", "备注"];
+  assert.match(requirementGaps(invalid)[0].reason, /R2.*关联字段/);
+  const start = await f.preview(plan);
+  assert.deepEqual(start.issues, []);
+  const run = await supply(await both(f, await f.start(start), false), f.post);
+  const diffs = differences(plan, run.steps);
+  assert.deepEqual(diffs[0].requirements, ["R1"]);
+  assert.match(run.report!.body, /必填不同，Web 是，H5 否 · 关联要求 R1/);
+  assert.match(run.report!.body, /R2 .* 关联字段 备注/);
+  assert.match(exceptionPoints(run)[0].description, /关联要求 R1/);
+  const changed = structuredClone(plan);
+  changed.parity!.exceptions.push({
+    match: diffs[0].match,
+    basis: "此约定仅适用于原要求",
+  });
+  changed.criteria.find((x) => x.id === "R2")!.fields = ["备注", "举证"];
+  assert.deepEqual(differences(changed, run.steps)[0].requirements, [
+    "R1",
+    "R2",
+  ]);
+  assert.equal(differences(changed, run.steps)[0].basis, undefined);
+  assert(planChanges(plan, changed).some((x) => x.includes("R2 关联字段")));
+  const edit = editable(run.plan);
+  edit.subjects[1].sha = "h5-v2";
+  const next = await f.preview(edit, run.id);
+  assert.ok(next.reuse.includes("proof.R2"));
+  assert.ok(!next.reuse.includes("proof.R1"));
+  assert.match(
+    next.reuseDetails!.find((x) => x.node === "proof.R1")!.reason,
+    /整体验收/,
+  );
+  const redo = await f.start(next);
+  const pass = await supply(await both(f, redo, true), f.post);
+  assert.equal(pass.report?.grade, "通过");
+  assert.equal(stepOf(pass, "proof.R2").reused, run.id);
+  assert.equal(stepOf(pass, "proof.R1").reused, undefined);
 });

@@ -412,6 +412,19 @@ export function requirementGaps(plan: FlowPlan) {
   const issues: FlowIssue[] = [];
   const trace = plan.seedTrace,
     exclusions = plan.exclusions ?? [];
+  for (const c of plan.criteria) {
+    if (!c.fields?.length) continue;
+    if (
+      !plan.parity ||
+      !trace?.items.some((r) => r.id === c.id) ||
+      new Set(c.fields).size !== c.fields.length ||
+      c.fields.some((x) => !plan.parity!.fields.includes(x))
+    )
+      issues.push({
+        node: "proof." + c.id,
+        reason: c.id + " · 请在验收与预算核对已移除或重复的关联字段",
+      });
+  }
   if (!trace) return issues;
   const join = plan.nodes.find((n) => n.kind === "组合验收");
   const included = new Set(join ? ancestors(plan, [join.id]) : []);
@@ -1201,6 +1214,14 @@ export function planChanges(
       out.push("新增目标 " + x.name + " · " + x.sha);
   for (const x of a.criteria) {
     const y = b.criteria.find((s) => s.id === x.id);
+    if (y && JSON.stringify(x.fields ?? []) !== JSON.stringify(y.fields ?? []))
+      out.push(
+        x.id +
+          " 关联字段 " +
+          (x.fields?.join("、") || "无") +
+          " → " +
+          (y.fields?.join("、") || "无"),
+      );
     if (!y) out.push("移除条件 " + x.title);
     else if (y.title !== x.title || y.required !== x.required)
       out.push(

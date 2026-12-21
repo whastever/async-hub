@@ -53,3 +53,7 @@
 `tests/upgrade.test.ts`、历史迁移与保护用例按名称执行 8 项通过，`tsc --noEmit` 通过。模拟保护目录不可写和中途建索引失败，核对原库与副本的完整性、基准、回滚和独立副本恢复。隐藏桌面 `10-upgrade` 由真实工具进程依次返回迁移失败与库过新两个退出码。没有对用户原库操作，也未弹出原生错误框。
 
 从 `69fefd0` 用 `git archive` 取 apps、packages、tests、package.json 和 tsconfig.json 到临时旧版目录，在其上级提供同一套 node_modules。`node --import tsx scripts/upgrade-070.mjs <旧版源码目录>` 通过。用 0.7.0 的 Store 和 Engine 写入测试库，1.0 连开两次只生成一份保护副本。任务、三条 MR 基准、预设和工作区关联保留，旧运行暂停、提交中变提交未确认、对话停止，未发出外部动作。此项验证数据库升级，不代表安装器覆盖升级。
+
+## 13 · 从字段差异回到原始验收
+
+`tests/composition.test.ts` 连同原始要求和复用相关用例按名称复核 14 项通过，`tsc --noEmit` 通过。初版为无关节点传入空指纹导致复用检查失败，统一使用可序列化的空集合后复测通过。隐藏桌面 `10-fields 09-trace 09-exception 072-plan` 通过。实际从草稿选择双端模板，回「目标与范围」填字段，保存后确认差异跳转到 R1 独立证据。
