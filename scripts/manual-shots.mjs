@@ -597,3 +597,72 @@ export async function guideRoles({ p, menu, call }) {
   assert.equal(a.skills.length, 1);
   assert.equal((await call({ op: "flowIndex" })).runs.length, 0);
 }
+
+/** 从空白画布拆出并行任务，逐条配置交接并检查存档后的依赖和防环判断。 */
+export async function guideCanvas({ p, menu, call }) {
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  const tile = (name) =>
+    p.locator(".canvas-tile").filter({ hasText: name }).locator(".flow-node");
+  const tasks = ["核对接口", "检查交互", "汇总差异"];
+  const [a, b, c] = tasks;
+  await menu("智能体编排", "任务编排");
+  await button("新建空白画布").click();
+  await field("画布名称").fill("退款交付核对");
+  await field("画布目标").fill("分别核对退款接口和页面，再汇总差异");
+  await button("批量拆解").click();
+  await field("拆解清单").fill(tasks.join("\n"));
+  await shot(p, "split");
+  await button("生成 3 个任务").click();
+  await tile(c).click();
+  await button("依赖与交接").click();
+  await p
+    .locator(".canvas-inspector")
+    .getByLabel("开始", { exact: true })
+    .uncheck();
+  for (const [from, label] of [
+    [a, "事实摘要 · 文字"],
+    [b, "判断 · 文字"],
+  ]) {
+    await button("输出 " + from).click();
+    await tile(c).click();
+    await p
+      .locator(".connection-info")
+      .getByLabel(label, { exact: true })
+      .check();
+    if (from === a) await shot(p, "canvas-wire");
+    await button("关闭连接详情").click();
+  }
+  await button("输出 " + c).click();
+  await tile(a).click();
+  await p.locator(".canvas-message").filter({ hasText: "循环" }).waitFor();
+  await shot(p, "canvas-cycle");
+  await button("取消连线提示").click();
+  await button("自动布局").click();
+  await button("适应画布").click();
+  await tile(c).click();
+  await button("依赖与交接").click();
+  await button("任务树").click();
+  await shot(p, "canvas-tree");
+  await button("任务树").click();
+  await p.getByRole("button", { name: /验收与预算/ }).click();
+  await shot(p, "canvas-budget");
+  await shot(
+    p,
+    "canvas-limits",
+    p.getByText("费用上限（美元）", { exact: true }),
+  );
+  await button("仅检查计划").click();
+  await p.getByText("依赖与验收覆盖检查通过", { exact: true }).waitFor();
+  await button("保存草稿").click();
+  await button("打开画布").waitFor();
+  const index = await call({ op: "flowIndex" });
+  const saved = await call({ op: "flowPlan", id: index.plans[0].id });
+  const end = saved.nodes.find((n) => n.name === c);
+  assert.deepEqual(
+    end.deps.map((id) => saved.nodes.find((n) => n.id === id).name).sort(),
+    [a, b].sort(),
+  );
+  assert.equal(end.transfers.length, 2);
+  assert.equal(index.runs.length, 0);
+}
