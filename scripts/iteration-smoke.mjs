@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { desktopTest } from "./desktop-test.mjs";
+import { seedHistory } from "./history-fixture.mjs";
 import { rmSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -8,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 const require = createRequire(import.meta.url);
 const { Store } = require("../apps/engine/src/store.ts");
-const { defaults } = require("../packages/protocol/src/index.ts");
 const version = process.argv[2];
 assert.match(version ?? "", /^0\.[2-7]$/, "请指定要复核的版本 0.2 至 0.7");
 const mockCalls = [];
@@ -36,106 +36,12 @@ async function modelServer() {
   await once(server, "listening");
   return server;
 }
-const info = {
-  authId: randomUUID(),
-  id: randomUUID(),
-  user: "example",
-  uid: "8",
-  name: "测试账号",
-  s: 0,
-  active: true,
-  host: "https://example.test",
-  tested: 1,
-};
-const taskIds = Array.from({ length: 4 }, () => randomUUID());
-/** 临时数据只模拟完整快照与历史，不访问外部服务。 */
+/** 在隔离用户目录写入与新版本相同的监控历史和指定版本的本地项目。 */
 function seed(profile, days) {
-  const db = new Store(join(profile, "hub.sqlite")),
-    now = Date.now() - 1000;
+  const db = new Store(join(profile, "hub.sqlite"));
   try {
-    db.setPrefs({ ...db.settings(), alerts: false, mode: 1 });
-    db.putAuth({ ...info, id: info.authId, cipher: "test-placeholder" });
-    db.putConn(info);
+    seedHistory(db, days);
     if (version === "0.5") seedProject(profile, db);
-    const tasks = taskIds.map((id, i) => ({
-      ...defaults,
-      id,
-      conn: info.id,
-      name: "演示检查" + i,
-      version: 1,
-      range: 1,
-      arch: false,
-      due: null,
-      on: false,
-      zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      last: now,
-    }));
-    for (const t of tasks) db.putTask(t);
-    db.replace(tasks[0].id, [
-      {
-        s: 0,
-        key: "1:42",
-        code: "!42",
-        title: "供价反馈",
-        who: "示例作者",
-        url: info.host + "/demo/app/-/merge_requests/42",
-        repo: "demo/app",
-        updated: "",
-        status: "开放",
-        reviewRequested: true,
-        from: "feature/5635",
-        to: "main",
-        sha: "a1",
-        discovered: now,
-      },
-    ]);
-    db.tx(() => {
-      for (let i = 0; i < days * 45 * 4; i++) {
-        const t = tasks[i % 4],
-          slot = Math.floor(i / 4),
-          id = randomUUID(),
-          time =
-            now - (Math.floor(slot / 45) * 86400000 + (slot % 45) * 600000);
-        db.putRun({
-          id,
-          task: t.id,
-          s: i % 2,
-          name: t.name,
-          version: 1,
-          range: 1,
-          scope: i % 2 ? "指派给我" : "指定我审核",
-          way: "定时",
-          time,
-          plan: time,
-          started: time + 15,
-          end: time + 490,
-          result: "成功",
-          count: 8,
-          n: i < 2 ? 1 : 0,
-          pages: 2,
-          tries: 0,
-          note: "已读取全部分页，移出范围 0 条",
-        });
-        if (i < 2)
-          db.add({
-            id: randomUUID(),
-            run: id,
-            time,
-            task: t.id,
-            key: i ? "873" : "1:71",
-            s: i % 2,
-            who: "示例账号",
-            repo: "演示项目",
-            code: i ? "#873" : "!71",
-            title: i ? "禅道跟进项" : "GitLab 跟进项",
-            url: "https://example.test",
-            status: i ? "激活" : "开放",
-            updated: "",
-            type: i ? "重新激活" : "新增审核",
-            read: false,
-          });
-      }
-    });
   } finally {
     db.close();
   }

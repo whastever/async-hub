@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
+import { setTimeout as sampleAfter } from "node:timers/promises";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { rmSync, readFileSync, writeFileSync } from "node:fs";
+import { seedHistory } from "./history-fixture.mjs";
+import { rmSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import migration from "../tests/portable-fixture.ts";
 import portableHistory from "../apps/engine/src/portable-history.ts";
 import portableFile from "../apps/engine/src/portable-file.ts";
@@ -1437,7 +1439,140 @@ async function checkFields({ p, menu, call }) {
   await d.getByText("原始验收 R1", { exact: false }).first().waitFor();
   await d.getByText("测试证据 proof.R1", { exact: false }).first().waitFor();
 }
+/** 记录工作集和实际库文件体积，仅比较本次隔离进程，工作集可能包含进程间共享页。 */
+async function footprint(app, test) {
+  const usage = await app.evaluate(({ app }) =>
+    app.getAppMetrics().map((x) => [x.type, x.memory.workingSetSize]),
+  );
+  return {
+    db: statSync(join(test.profile, "hub.sqlite")).size,
+    processes: usage.length,
+    workingMiB: Math.round(usage.reduce((sum, row) => sum + row[1], 0) / 1024),
+  };
+}
+/** 从菜单触发 React 点击到十行数据进入布局。隐藏窗口不以真实屏幕绘制为测量口径。 */
+async function showHistory(p) {
+  const button = p.getByText("执行记录", { exact: true }).first();
+  await button.waitFor();
+  return button.evaluate(
+    (el) =>
+      new Promise((resolve, reject) => {
+        const start = performance.now();
+        const limit = setTimeout(() => {
+          watch.disconnect();
+          reject(Error("没有读到十条首屏历史"));
+        }, 5000);
+        const watch = new MutationObserver(() => {
+          const rows = document.querySelectorAll("button.tr.record");
+          if (rows.length !== 10 || rows[9].getBoundingClientRect().height <= 0)
+            return;
+          clearTimeout(limit);
+          watch.disconnect();
+          resolve(performance.now() - start);
+        });
+        watch.observe(document.body, { childList: true, subtree: true });
+        el.click();
+      }),
+  );
+}
+/** 预热一次，分别取五次状态和首屏读取的中位数；翻页后再复核可定位的详情。 */
+async function checkVolume({ p, app, call, test }, count) {
+  const metrics = await p.evaluate(async () => {
+    const get = () => window.hub.call({ op: "state" });
+    const state = await get();
+    const times = [];
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now();
+      await get();
+      times.push(performance.now() - start);
+    }
+    return {
+      total: state.summary.logs,
+      returned: state.logs.length,
+      unread: state.items.filter((x) => !x.read).length,
+      bytes: new TextEncoder().encode(JSON.stringify(state)).length,
+      median: +times.sort((a, b) => a - b)[2].toFixed(2),
+    };
+  });
+  assert.equal(metrics.total, count);
+  assert.equal(metrics.returned, 100);
+  assert.equal(metrics.unread, 2);
+  const layout = [];
+  for (let i = 0; i < 6; i++) {
+    const duration = await showHistory(p);
+    if (i) layout.push(duration);
+    if (i !== 5) {
+      await p.getByText("任务管理", { exact: true }).first().click();
+      await p
+        .locator("button.tr.record")
+        .first()
+        .waitFor({ state: "detached" });
+    }
+  }
+  await p.getByRole("button", { name: "下一页", exact: true }).click();
+  await p.getByText(/11–20/).first().waitFor();
+  await p.locator("button.tr.record").first().click();
+  await p.getByText("执行详情", { exact: true }).first().waitFor();
+  assert.equal((await call({ op: "state" })).summary.logs, count);
+  console.log(
+    "历史采样",
+    JSON.stringify({
+      ...metrics,
+      layoutMedian: +layout.sort((a, b) => a - b)[2].toFixed(2),
+      ...(await footprint(app, test)),
+    }),
+  );
+}
+
+/** 在真实引擎的 5 秒调度间隔上采样十分钟。只模拟恢复事件，监控全部关闭。 */
+async function checkStability({ app, p, test, call }, count) {
+  const start = performance.now(),
+    times = [];
+  const snap = async () => {
+    const tick = performance.now(),
+      data = await call({ op: "state" });
+    times.push(performance.now() - tick);
+    assert.equal(data.logs.length, 100);
+    assert.equal(data.summary.logs, count);
+    assert.equal(data.items.filter((x) => !x.read).length, 2);
+    assert(data.tasks.every((x) => !x.on));
+    assert.equal(data.builds.length, 0);
+  };
+  for (let step = 0; step <= 120; step++) {
+    if (step) await sampleAfter(5000);
+    await snap();
+    if (step % 12 === 0) {
+      await app.evaluate(({ powerMonitor }) => {
+        powerMonitor.emit("resume");
+        powerMonitor.emit("resume");
+      });
+      const layout = await showHistory(p);
+      await p.getByText("任务管理", { exact: true }).first().click();
+      await p
+        .locator("button.tr.record")
+        .first()
+        .waitFor({ state: "detached" });
+      const ordered = [...times].sort((a, b) => a - b);
+      console.log(
+        "连续观察",
+        JSON.stringify({
+          step,
+          seconds: Math.round((performance.now() - start) / 1000),
+          ...(await footprint(app, test)),
+          layout: +layout.toFixed(2),
+          median: +ordered[Math.floor(times.length / 2)].toFixed(2),
+          p95: +ordered[Math.ceil(times.length * 0.95) - 1].toFixed(2),
+        }),
+      );
+    }
+  }
+  await snap();
+}
 const cases = {
+  "10-stability": [(db) => seedHistory(db, 220), checkStability],
+  "10-volume-20": [(db) => seedHistory(db, 20), checkVolume],
+  "10-volume-220": [(db) => seedHistory(db, 220), checkVolume],
+  "10-volume-1": [(db) => seedHistory(db, 1), checkVolume],
   "10-fields": [() => {}, checkFields],
   "10-upgrade": [() => {}, checkUpgradeExit],
   "10-update": [fixtures.seedDelivery, checkUpdate],
