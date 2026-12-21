@@ -24,7 +24,8 @@ function anchor(label) {
 /** 标题只读正文，避免把操作样例中的井号当成章节。 */
 function pageSource(file, label, group, detail) {
   const id = file === "README.md" ? "home" : file.slice(0, -3);
-  const md = readFileSync(join(folder, file), "utf8");
+  // Git 可按系统换行检出 Markdown。统一换行后再划分目录、标题与示例。
+  const md = readFileSync(join(folder, file), "utf8").replaceAll("\r\n", "\n");
   const blocks = md.split(/^```[^\n]*$/gm);
   assert(blocks.length % 2 === 1, file + " 代码围栏没有配对");
   const headings = [
