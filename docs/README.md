@@ -18,6 +18,7 @@
 
 | 主题 | 相关记录 |
 | --- | --- |
+| 0.7.1 至 1.0 交付 | [分版需求与过程](TASK_0007.md) · [节点与提交](TASK_0007/milestones.md) · [平台矩阵](TASK_0007/1.0/platforms.md) |
 | 0.7.0 改进建议 | [待办与提醒](TASK_0006/actions.md) · [任务拆解与验收范围](TASK_0006/coverage.md) · [智能体与技能反馈](TASK_0006/agents.md) · [复现证据](TASK_0006/evidence.md) |
 | 智能体与 Skill | [技能依赖与执行反馈](TASK_0005/orchestration/agents-skills.md) · [画布拆解与运行](TASK_0005/orchestration/canvas.md) · [授权和验收](TASK_0005/orchestration/acceptance.md) |
 | 任务组合 | [提测检查](TASK_0005/versions/0.6-orchestration.md) · [子流程与跨端比对](TASK_0005/versions/0.7-composition.md) |

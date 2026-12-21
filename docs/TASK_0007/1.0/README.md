@@ -1,6 +1,6 @@
 # Orbit 1.0 · 备份、恢复与稳定交付
 
-[版本总览](../../TASK_0007.md) · [实现与变更](changes.md) · [验收记录](verification.md) · [评审依据](../../TASK_0006/roadmap.md)
+[版本总览](../../TASK_0007.md) · [平台验证](platforms.md) · [实现与变更](changes.md) · [验收记录](verification.md) · [评审依据](../../TASK_0006/roadmap.md)
 
 ## 需求来源与边界
 
