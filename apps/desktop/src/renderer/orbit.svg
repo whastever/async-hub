@@ -1,28 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
   <defs>
-    <linearGradient id="rise" x1="0" y1="1" x2=".65" y2="0">
-      <stop stop-color="#3166FF"/>
-      <stop offset="1" stop-color="#8170FF"/>
+    <linearGradient id="loop" x1=".07" y1=".85" x2=".88" y2=".12">
+      <stop stop-color="#2D68FC"/>
+      <stop offset=".5" stop-color="#514BFA"/>
+      <stop offset="1" stop-color="#855DF7"/>
     </linearGradient>
-    <linearGradient id="fold" x1=".15" y1=".15" x2=".65" y2="1">
-      <stop stop-color="#4135C8"/>
-      <stop offset="1" stop-color="#5D54FF"/>
+    <linearGradient id="flight" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#4230CE"/>
+      <stop offset=".7" stop-color="#5272FF"/>
+      <stop offset="1" stop-color="#669AFF"/>
     </linearGradient>
-    <linearGradient id="arc" x1="0" y1=".7" x2="1" y2=".3">
-      <stop stop-color="#416DFF"/>
-      <stop offset="1" stop-color="#8B50F5"/>
+    <linearGradient id="satellite" x1=".3" y1="1" x2=".7" y2="0">
+      <stop stop-color="#5331E3"/>
+      <stop offset="1" stop-color="#A168FF"/>
     </linearGradient>
-    <path id="trail" d="M23 49 C9 60 5 69 12 70 C25 73 72 53 88 37 C73 59 15 90 5 75 Q-3 65 23 49Z"/>
-    <!-- 星轨穿过 A 的横画位置，透明间隙让单色托盘和深色背景也能看清交叠。 -->
+    <path id="trail" d="M7 61C-7 94 75 61 91 33C84 62 40 86 13 82Q-6 79 7 61Z"/>
+    <!-- 星轨和卫星周围留出透明间隙，托盘单色显示时仍能看清 O 的轮廓。 -->
     <mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
       <rect width="100" height="100" fill="white"/>
-      <use href="#trail" fill="black" stroke="black" stroke-width="5" stroke-linejoin="round"/>
+      <use href="#trail" fill="black" stroke="black" stroke-width="7.5" stroke-linejoin="round"/>
+      <circle cx="85.5" cy="21" r="13.5" fill="black"/>
     </mask>
   </defs>
-  <g mask="url(#gap)">
-    <path fill="url(#fold)" d="M40 19 Q49 3 59 17 L88 86 H68 L47 33Z"/>
-    <path fill="url(#rise)" d="M12 86 40 18 C44 8 55 8 59 17 L64 29 Q56 22 52 34 L32 86Z"/>
-  </g>
-  <use href="#trail" fill="url(#arc)"/>
-  <circle cx="88" cy="25" r="8" fill="url(#arc)"/>
+  <circle cx="50" cy="50" r="32.5" fill="none" stroke="url(#loop)" stroke-width="16" mask="url(#gap)"/>
+  <use href="#trail" fill="url(#flight)"/>
+  <circle cx="85.5" cy="21" r="9" fill="url(#satellite)"/>
 </svg>
