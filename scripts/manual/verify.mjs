@@ -218,6 +218,39 @@ export async function checkReader({ app }) {
       await p.locator("article:visible").count(),
       await p.locator("article").count(),
     );
+    if (process.argv.includes("--manual")) {
+      // 输出到测试目录，页脚只写版本和页码，不携带文档的本机地址或用户信息。
+      const file = join(
+        process.cwd(),
+        "test-results/operation-manual/Orbit-" + version + ".pdf",
+      );
+      await p.evaluate((v) => {
+        document.title = "Orbit " + v + " · 操作手册";
+      }, version);
+      const bytes = await win.evaluate(
+        async (w, { file, version }) => {
+          const pdf = await w.webContents.printToPDF({
+            pageSize: "A4",
+            preferCSSPageSize: true,
+            printBackground: true,
+            generateTaggedPDF: true,
+            generateDocumentOutline: true,
+            displayHeaderFooter: true,
+            headerTemplate: "<span></span>",
+            footerTemplate:
+              '<div style="margin:0 16mm 4mm;width:100%;font-size:9px;color:#5b6c84;font-family:sans-serif;letter-spacing:1px;display:flex;justify-content:space-between;border-top:1px solid #d9dee6;padding-top:7px"><span>Orbit　/　' +
+              version +
+              '　·　操作手册</span><span><span class="pageNumber"></span>　/　<span class="totalPages"></span></span></div>',
+          });
+          if (pdf.subarray(0, 5).toString() !== "%PDF-")
+            throw Error("打印产物格式无效");
+          process.getBuiltinModule("node:fs").writeFileSync(file, pdf);
+          return pdf.length;
+        },
+        { file, version },
+      );
+      console.log("A4 打印版", bytes, "bytes");
+    }
     await p.emulateMedia({ media: "screen" });
     await p.evaluate(() => dispatchEvent(new Event("afterprint")));
     assert.equal(await p.locator("article:visible").count(), 1);
