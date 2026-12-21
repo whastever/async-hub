@@ -113,3 +113,7 @@
 ## 19 · 刚保存的草稿按编号重新核对
 
 `node --import tsx --test --test-name-pattern='0.7.2|1.0 逐条读取' tests/seeds.test.ts` 命中 7 项通过，`tsc --noEmit` 和隔离副本构建通过。`node --import tsx scripts/next-smoke.mjs --manual 072-draft 072-plan 09-source 10-fields` 均通过。除原路径外，在保存回执返回的同一轮事件中触发编辑和审阅，分别核对末尾新内容，错误转换没有生成计划。正常草稿仍可进模板、画布和关联字段。
+
+## 20 · 含两处修复的双平台复验
+
+`pnpm pack:mac`、`pnpm pack:win` 及 `hdiutil verify` 均通过。原生只读挂载后 `codesign --verify --deep --strict` 通过，主程序、通知模块和应用包与解包构建一致，镜像内及解包应用分别通过 `10-package`，镜像已卸载。Windows 归档 73 个文件自检通过，内层 x64 程序与解包目录逐字节一致，应用归档内容和指纹与 macOS 一致。未做 Windows 实机运行和公开发布。
