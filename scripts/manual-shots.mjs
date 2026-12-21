@@ -207,3 +207,60 @@ export async function guideHistory({ p }) {
   await p.getByRole("dialog", { name: "执行详情" }).waitFor();
   await shot(p, "history");
 }
+
+/** 逐步操作手册首个无账号示例，校验两路事实、本人复核和具名签收。 */
+export async function guideExample({ p, menu, call }) {
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const tile = (name) => p.locator(".canvas-tile").filter({ hasText: name });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  await menu("智能体编排", "任务编排");
+  await button("打开示例画布").click();
+  await button("仅检查计划").click();
+  await p.getByText("依赖与验收覆盖检查通过", { exact: true }).waitFor();
+  await button("收起检查").click();
+  await button("保存并预览授权").click();
+  await button("确认授权并运行").waitFor();
+  await shot(p, "example-grants");
+  await button("确认授权并运行").click();
+  await p.locator(".live-flow").waitFor();
+  for (const [name, source, actual] of [
+    ["核对评审", "演练 MR !21", "demo-v1 已评审，无未解决讨论"],
+    ["核对构建", "演练构建 #8", "demo-v1 在 TEST 构建成功"],
+    ["汇总风险", "演练核对单 01", "两路记录均指向 demo-v1，未发现阻塞"],
+  ]) {
+    await tile(name).filter({ hasText: "待举证" }).waitFor();
+    await tile(name).locator(".flow-node").click();
+    await button("补充证据").click();
+    await field("证据出处").fill(source);
+    await field("实际提交或版本").fill("demo-v1");
+    await field("人工结论").selectOption({ label: "通过" });
+    await field("实际情况与差异").fill(actual);
+    if (name === "汇总风险") await shot(p, "handoff");
+    await button("提交本次证据").click();
+    await button("复核证据").click();
+    await field("处理人").fill("演练复核人");
+    await field("复核结果").selectOption({ label: "通过" });
+    await field("理由与补验要求").fill("版本和出处已核对");
+    if (name === "核对评审") await shot(p, "review");
+    await button("确认复核").click();
+    await tile(name).filter({ hasText: "已完成" }).waitFor();
+    if (name === "核对评审")
+      await tile("汇总风险").filter({ hasText: "等待依赖" }).waitFor();
+  }
+  await button("签收报告").waitFor();
+  assert.equal(await field("执行进度").getAttribute("value"), "100");
+  const { runs } = await call({ op: "flowIndex" });
+  const run = await call({ op: "flowRead", id: runs[0].id });
+  assert.equal(run.report.grade, "通过");
+  const summary = run.plan.nodes.find((n) => n.name === "汇总风险");
+  assert.equal(run.steps.find((s) => s.id === summary.id).received.length, 4);
+  await button("签收报告").click();
+  await field("处理人").fill("演练负责人");
+  await field("理由与补验要求").fill("仅演练，核对通过");
+  await button("确认签收").click();
+  await button("提取子流程").waitFor();
+  assert.equal(
+    (await call({ op: "flowRead", id: run.id })).signed.by,
+    "演练负责人",
+  );
+}
