@@ -2,6 +2,17 @@
 
 [Orbit 使用说明](../README.md) · [0.7.0 迭代后评审](TASK_0006.md) · [0.2–0.7 版本索引](TASK_0005.md#分版本实施记录) · [交付复核与未测范围](TASK_0005/verification.md)
 
+## 使用与演示
+
+[1.0 手册首页与 25 章目录](operation%20manual/README.md) · [离线阅读页](operation%20manual/index.html) · [按症状排查](operation%20manual/25-help.md) · [生成和更新手册](TASK_0007/manual-maintenance.md)
+
+| 我想了解 | 直接查阅 |
+| --- | --- |
+| 先试用，后接账号 | [内置示例](operation%20manual/02-example.md) · [GitLab 与禅道](operation%20manual/04-monitors.md) · [排查提醒](operation%20manual/05-notices.md) |
+| 管理智能体和 Skill | [智能体](operation%20manual/14-agents.md) · [技能依赖与升级](operation%20manual/15-skills.md) · [子流程](operation%20manual/21-templates.md) |
+| 从拆任务到交付 | [原始验收](operation%20manual/16-planning.md) · [自由画布](operation%20manual/17-canvas.md) · [运行进度](operation%20manual/19-run.md) · [组合验收](operation%20manual/20-verify.md) · [案例](operation%20manual/22-refund.md) |
+| 保存和迁移 | [配置、备份与恢复](operation%20manual/23-backup.md) · [清理和诊断](operation%20manual/24-maintenance.md) |
+
 ## 按任务编号
 
 | 任务 | 查阅内容 |
