@@ -27,3 +27,7 @@
 ## 06 · 提醒与研发工作区
 
 新增[提醒时间线](../operation%20manual/05-notices.md)、[需求和关联](../operation%20manual/06-workspace.md)、[报告与研发统计](../operation%20manual/07-assistant.md)。按 notices、reminders、delivery、workspace、activity 和 brief 核对状态转移、人工归属、统计分母与材料外发。隔离执行 `node --import tsx scripts/next-smoke.mjs --manual guide-work` 通过，核实编辑关联、查看统计及两种空白服务表单，无真实连接。手册累计 8 页、45 处相对链接、27 张图片通过检查。
+
+## 07 · Jenkins 构建
+
+[构建操作](../operation%20manual/08-jenkins.md)按测试预设、环境映射、核对页、状态判断和版本排障展开。新增 `guide-build`，修正初始化时误传新账号 ID 后，隐藏窗口连接回环 Jenkins，通过目录、三类字段、保存预设、重开回填、临时选择 prod、提交禁用和返回保值断言。模拟服务收到的全部请求均为 GET，未提交构建。手册累计 9 页、54 个链接、33 张图校验通过。
