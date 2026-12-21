@@ -15,6 +15,7 @@ import {
   prepareShots,
   shot,
   guideStart,
+  guideExample,
   guideTask,
   guideTour,
   guideSettings,
@@ -1665,6 +1666,7 @@ function seedGuide(db) {
 }
 const cases = {
   "guide-start": [() => {}, guideStart],
+  "guide-example": [() => {}, guideExample],
   "guide-tour": [seedGuide, guideTour],
   "guide-task": [seedGuide, guideTask],
   "guide-settings": [() => {}, guideSettings],
