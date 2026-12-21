@@ -21,6 +21,7 @@ import {
   guideWork,
   guideBuild,
   guideChat,
+  guideRoles,
   guideReceivers,
   guideSettings,
   guideHistory,
@@ -1675,6 +1676,7 @@ const cases = {
   "guide-work": [seedGuide, guideWork],
   "guide-build": [() => {}, guideBuild],
   "guide-chat": [() => {}, guideChat],
+  "guide-roles": [() => {}, guideRoles],
   "guide-receivers": [
     (db) => {
       // 只展示合成的登录状态。未配置 inbox，不会启动 DWS 客户端或消息订阅。

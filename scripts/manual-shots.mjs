@@ -520,3 +520,80 @@ export async function guideChat({ p, call }) {
     server.close();
   }
 }
+
+/** 复现手册里的技能导入、三级依赖、角色挂载和画布选择，验证挂载不等于调用。 */
+export async function guideRoles({ p, menu, call }) {
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  await menu("智能体编排", "智能体管理");
+  await button("新建智能体").waitFor();
+  await shot(p, "agents");
+  await button("新建智能体").click();
+  await field("名称").fill("退款复核人");
+  await field("职责").fill("核对同一退款场景的字段行为，指出证据缺口");
+  await field("交付格式").fill("版本、角色、差异、证据出处和下一步");
+  await field("默认验证方式").fill(
+    "逐项对照原始截图和提交记录，缺证时保留待验证",
+  );
+  await button("保存角色").click();
+  await p.getByText("退款复核人", { exact: true }).first().waitFor();
+  await button("管理技能").click();
+  const src = [
+    "---",
+    "name: 退款举证复核",
+    "description: 核对同一场景下 Web 与 H5 的退款举证。",
+    "---",
+    "1. 对照两端的环境、角色和版本。",
+    "2. 记录举证字段的顺序、显隐、必填和默认值。",
+    "3. 附提交结果及证据出处，缺少材料时写待验证。",
+  ].join("\n");
+  await field("导入技能文件").setInputFiles({
+    name: "SKILL.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(src),
+  });
+  assert.equal(await field("技能名称").inputValue(), "退款举证复核");
+  await field("前置技能 · 跨端对照").check();
+  await shot(p, "skill-import", field("前置技能 · 跨端对照"));
+  await button("保存技能 v1").click();
+  await p
+    .getByText("退款举证复核 v1 → 跨端对照 v1 → 证据核对 v1", { exact: true })
+    .waitFor();
+  await button("挂载到智能体 →").click();
+  await p
+    .locator(".skill-attach button")
+    .filter({ hasText: "退款复核人" })
+    .click();
+  assert(await field("挂载技能 · 退款举证复核").isChecked());
+  await shot(p, "agent-config", field("挂载技能 · 退款举证复核"));
+  await button("保存角色").click();
+  await button("退款复核人 · v1").waitFor();
+  await menu("智能体编排", "任务编排");
+  await button("新建空白画布").click();
+  await field("画布名称").fill("双端退款复核");
+  await field("画布目标").fill("核对字段差异与实际提交结果");
+  await button("从智能体添加").click();
+  await field("查找可用智能体").fill("退款举证复核");
+  await button("放入退款复核人 · 人工举证").dragTo(p.locator(".orbit-scene"), {
+    targetPosition: { x: 352, y: 130 },
+  });
+  const skill = field("本节点技能 · 退款举证复核");
+  assert.equal(await skill.isChecked(), false);
+  await skill.check();
+  assert.equal(await skill.isChecked(), true);
+  await p
+    .locator(".canvas-inspector")
+    .getByText("查看实际使用顺序与说明")
+    .first()
+    .click();
+  await shot(
+    p,
+    "agent-skill",
+    p.locator(".canvas-inspector").getByText("查看实际使用顺序与说明").first(),
+  );
+  const a = (await call({ op: "flowIndex" })).agents.find(
+    (x) => x.name === "退款复核人",
+  );
+  assert.equal(a.skills.length, 1);
+  assert.equal((await call({ op: "flowIndex" })).runs.length, 0);
+}
