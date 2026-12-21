@@ -85,6 +85,7 @@ async function checkReminder({ p, menu, call }, { id, key }) {
   await p.getByText("提醒记录 · 待核对 1").click();
   const audit = p.locator("dialog[open]");
   await audit.getByText("结果未知", { exact: true }).waitFor();
+  await shot(p, "receipts");
   await audit.getByText("标记已核对").click();
   await audit.getByText("已人工核对").waitFor();
   await p.keyboard.press("Escape");
@@ -94,6 +95,7 @@ async function checkReminder({ p, menu, call }, { id, key }) {
   await row.getByText("跟进", { exact: true }).click();
   const note = p.locator("dialog[open] textarea");
   assert.equal(await note.inputValue(), "确认退款路径");
+  await shot(p, "follow");
   await note.fill("已定位");
   await p.getByText("保存跟进", { exact: true }).click();
   await note.waitFor({ state: "hidden" });
@@ -130,6 +132,7 @@ async function checkDraft({ p, call }) {
   assert.equal(await form.getByLabel("约束与限制").inputValue(), "只读");
   await form.getByText("对照原文", { exact: false }).click();
   assert((await form.locator("pre").innerText()).includes("5　验收：H5 必填"));
+  await shot(p, "draft");
   await form.getByLabel("验收条件").fill("甲".repeat(4000) + "仍在末尾");
   await form.getByText("第 4001 字符起", { exact: false }).waitFor();
   await form.getByText("保存任务草稿").click();
@@ -221,6 +224,7 @@ async function checkHome({ p, call }) {
     .filter({ hasText: "核对评审" })
     .click();
   await p.getByText("补充证据", { exact: true }).waitFor();
+  await shot(p, "running");
   const result = await call({ op: "flowRead", id: run.id });
   assert.equal(result.phase, "运行中");
   assert.equal(result.steps.filter((x) => x.state === "待举证").length, 2);
@@ -368,6 +372,7 @@ async function checkMerge({ menu, p, call }) {
   await d.getByLabel("构建证据 !22").selectOption({ index: 1 });
   await d.getByText("按当前依据重新确认共享").waitFor();
   assert.equal(await d.getByLabel("合并提交 2").inputValue(), "merged-web");
+  await shot(p, "merge", d.getByLabel("构建证据 !22"));
   await d.getByText("保存草稿", { exact: true }).click();
   await d.waitFor({ state: "hidden" });
   const { plans, runs } = await call({ op: "flowIndex" });
@@ -416,6 +421,7 @@ async function checkDelivery({ menu, p, call }, { space, plan }) {
   const card = p.getByLabel("交付清单", { exact: true });
   await card.getByText(/3 条 MR · 2 次构建 · 1 个待验证缺陷/).waitFor();
   await card.getByText(/本机范围与记录一致/).waitFor();
+  await shot(p, "delivery", card.getByText(/本机范围与记录一致/));
   assert.equal(await card.getByText("审核节点").count(), 3);
   await card.getByText(/共用 !21/).waitFor();
   await call({ op: "workSave", data: { ...space, runs: space.runs.slice(1) } });
@@ -443,6 +449,12 @@ async function checkSearch({ p, call }, { plan }) {
     await p.getByLabel("搜索任务、动态", { exact: true }).click();
     await modal.getByLabel("搜索分类").selectOption(kind);
     await modal.locator("input").first().fill(text);
+    if (kind === "编排计划")
+      await shot(
+        p,
+        "search",
+        modal.locator(".dev-hit").filter({ hasText: kind }).first(),
+      );
     await modal.locator(".dev-hit").filter({ hasText: kind }).first().click();
   }
   await locate("编排计划", "5635 v1");
@@ -453,6 +465,7 @@ async function checkSearch({ p, call }, { plan }) {
   await p.keyboard.press("Escape");
   await locate("子流程", "单端检查 v1");
   await p.getByLabel("单端检查版本").waitFor();
+  await shot(p, "templates");
   await locate("技能", protocol.builtinSkills[0].name);
   await p
     .locator(".flow-page")
@@ -484,6 +497,7 @@ async function checkNotice({ p, call, menu }, { id, key }) {
     .filter({ hasText: "为什么没提醒" })
     .last();
   await trail.getByText("到期提醒 · 结果未知").waitFor();
+  await shot(p, "trail");
   await trail.getByText("刷新记录").click();
   assert.deepEqual(await call(query), before);
   await p.keyboard.press("Escape");
@@ -533,6 +547,7 @@ async function checkAssets({ p, call }, { plan }) {
   const d = p.locator("dialog[open]").last();
   await d.getByText("计划版本 · 1", { exact: true }).waitFor();
   await d.getByText("编排运行与证据 · 1", { exact: true }).waitFor();
+  await shot(p, "assets");
   await d.getByLabel("搜索资产引用").fill("双端退款提测");
   await d
     .getByText(/依赖智能体/)
@@ -565,6 +580,7 @@ async function checkStarter({ p, call, menu }) {
   await d.getByText("双端一致性", { exact: true }).click();
   const graph = d.getByLabel("拆解预览图");
   await graph.getByText("H5 · 单端检查", { exact: true }).waitFor();
+  await shot(p, "decompose");
   await d.getByText("自由编排", { exact: true }).click();
   await graph.getByText("原始验收 R2").click();
   await d.getByText(/依据.*原文第 3 行/).waitFor();
@@ -613,6 +629,7 @@ async function checkSuggestions({ p, call, menu }) {
     await d.getByText("预览模型请求").click();
     const modal = p.getByRole("dialog", { name: "核对模型与外发材料" });
     const exact = await modal.getByLabel("实际发送内容").inputValue();
+    await shot(p, "consent");
     assert.equal(received.length, 0);
     assert.equal(
       await modal.getByText("确认发送", { exact: true }).isEnabled(),
@@ -639,6 +656,7 @@ async function checkSuggestions({ p, call, menu }) {
       false,
     );
     await d.getByRole("button", { name: "选入此项", exact: true }).click();
+    await shot(p, "accept", d.getByRole("button", { name: /采纳所选/ }));
     await d.getByRole("button", { name: /采纳所选/ }).click();
     await d.waitFor({ state: "hidden" });
     await p.getByRole("button", { name: "撤销", exact: true }).click();
@@ -675,6 +693,8 @@ async function checkRoles({ menu, p, call }) {
     await d.getByText(/与预期一致/).waitFor({ state: "hidden" });
     await d.getByText("本机示例试运行").click();
     await d.getByText(/预期结论.*通过/).waitFor();
+    if (role === "代码评审")
+      await shot(p, "trial", d.getByText(/预期结论.*通过/));
     await p.keyboard.press("Escape");
     await d.waitFor({ state: "hidden" });
   }
@@ -732,6 +752,7 @@ async function checkFeedback({ menu, p, call }) {
   const d = p.locator(".agent-feedback");
   await d.getByText(/采纳 1\/1.*业务阻塞 1/).waitFor();
   await d.getByText(/实际 .*evidence/).waitFor();
+  await shot(p, "feedback");
   await d
     .getByRole("button")
     .filter({ hasText: /业务阻塞.*采纳/ })
@@ -754,6 +775,7 @@ async function checkCompare({ menu, p, call }) {
   await menu("智能体编排", "技能管理");
   await p.locator(".skill-nav").filter({ hasText: "MR 评审" }).click();
   await p.getByText("MR 评审 v1 → 证据核对 v1", { exact: true }).waitFor();
+  await shot(p, "skills");
   await p.getByText("编辑为新版").click();
   const d = p.getByRole("dialog", { name: /编辑技能/ });
   await d.getByLabel("执行说明", { exact: true }).fill("目标分支、讨论数量");
@@ -762,6 +784,11 @@ async function checkCompare({ menu, p, call }) {
   await d.getByLabel("禁止遗漏项", { exact: true }).fill("讨论数量");
   await d.getByText("讨论数量 · MR 评审 v2", { exact: true }).waitFor();
   await d.getByText("讨论数量 · 未见原词，请核对", { exact: true }).waitFor();
+  await shot(
+    p,
+    "compare",
+    d.getByText("讨论数量 · 未见原词，请核对", { exact: true }),
+  );
   await d.getByLabel("预期结论", { exact: true }).selectOption("通过");
   await d.getByText(/本机结果.*不通过.*与预期不符/).waitFor();
   assert.equal(
@@ -798,6 +825,7 @@ async function checkUpgrade({ menu, p, call }) {
   await rev.getByRole("checkbox", { name: "升级测试计划 v1" }).check();
   assert.ok(await apply.isDisabled());
   await rev.getByRole("checkbox", { name: "代码评审 v1" }).check();
+  await shot(p, "skill-update");
   await apply.click();
   await rev.getByText(/已另存 1 个角色和 1 份计划/).waitFor();
   assert.equal((await call({ op: "flowPlan", id: plan.id })).version, 2);
@@ -823,6 +851,7 @@ async function checkReuse({ menu, p, call }) {
     .waitFor();
   await d.getByRole("checkbox", { name: /重新取证 h5.*构建/i }).check();
   await d.getByText(/需重新取证.*本人选择/).waitFor();
+  await shot(p, "reuse", d.getByText(/需重新取证.*本人选择/));
   await d.getByRole("button", { name: "确认授权并运行", exact: true }).click();
   await d.waitFor({ state: "hidden" });
   const row = (await call({ op: "flowIndex" })).runs.find(
@@ -915,6 +944,7 @@ async function checkTrace({ menu, p, call }) {
     .first()
     .waitFor();
   await d.getByText(/本次不受影响的已有证据.*Web/).waitFor();
+  await shot(p, "trace");
   await d.getByText("在画布定位").click();
   await d.waitFor({ state: "hidden" });
   await p.getByText("从报告追溯依据").click();
@@ -1019,6 +1049,7 @@ async function checkRecheck({ menu, p, call }, { auth, build, sample }) {
   await check.check();
   await d.getByText(/只读复查所选项/).click();
   await d.getByText(/成功 → 失败/).waitFor();
+  await shot(p, "recheck");
   assert.equal(await button.isEnabled(), false);
   assert.deepEqual(
     (await call({ op: "flowRead", id: run.id })).report,
@@ -1063,6 +1094,7 @@ async function checkException({ call, menu, p }) {
     .getByRole("checkbox", { name: /接受例外.*举证.*必填.*h5-v1/ })
     .check();
   await d.getByLabel("例外意见 1").fill("H5 下版再验");
+  await shot(p, "sign");
   await btn.click();
   await d.waitFor({ state: "hidden" });
   await p
@@ -1109,6 +1141,7 @@ async function checkGroups({ menu, p, call }, { auth, build, sample }) {
   await group.check();
   await h5.uncheck();
   assert.equal(await group.evaluate((x) => x.indeterminate), true);
+  await shot(p, "groups", group);
   assert.equal(
     await d
       .getByRole("checkbox", { name: /另行同意/ })
@@ -1348,6 +1381,7 @@ async function checkUpdate({ app, p, test }) {
   await p.getByTitle("关于 Orbit").click();
   await d.getByText("版本更新与校验").click();
   await d.getByText(/数据库 v3/).waitFor();
+  await shot(p, "update");
   assert.equal(await app.evaluate(() => globalThis.demoReads), 0);
   await d.getByText("检查正式版").click();
   await d.getByText("可更新至 v1.12.0").waitFor();
@@ -1427,6 +1461,7 @@ async function checkFields({ p, menu, call }) {
   const d = p.locator("dialog[open]").last();
   await d.getByText("双端一致性", { exact: true }).click();
   await d.getByText("带入画布").click();
+  await shot(p, "parity-editor");
   await d.getByRole("button", { name: /目标与范围/ }).click();
   await d.getByLabel("共同业务条件").fill("审批 P03，自采，退回后重提");
   await d.getByLabel("必查字段", { exact: true }).fill("举证，备注");
@@ -1436,6 +1471,7 @@ async function checkFields({ p, menu, call }) {
   await d.getByLabel("R1 关联字段 举证").check();
   await d.getByLabel("R2 关联字段 备注").check();
   await d.getByLabel("适用目标 R2").selectOption("web");
+  await shot(p, "criteria", d.getByLabel("R1 关联字段 举证"));
   await d.getByText("保存草稿", { exact: true }).click();
   await d.waitFor({ state: "hidden" });
   const a = (await call({ op: "flowIndex" })).plans[0];
@@ -1448,6 +1484,11 @@ async function checkFields({ p, menu, call }) {
     .filter({ hasText: r.plan.name })
     .first()
     .click();
+  await shot(
+    p,
+    "differences",
+    p.getByRole("button", { name: /关联要求 R1 · 举证规则一致/ }),
+  );
   await p.getByRole("button", { name: /关联要求 R1 · 举证规则一致/ }).click();
   await d.getByText("原始验收 R1", { exact: false }).first().waitFor();
   await d.getByText("测试证据 proof.R1", { exact: false }).first().waitFor();

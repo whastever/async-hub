@@ -11,3 +11,7 @@
 ## 02 · 图示核验和操作反馈
 
 先用 `guide-start guide-task guide-tour guide-settings guide-history` 取得 17 张隔离界面图。核对发现配置规则和备份页面的复选框挤掉说明，已修复并补上尺寸断言，见 [1.0 节点 18](1.0/verification.md#18--备份与审核选项可读性)。日常验证和维护配图共用脚本，只接受本轮隐藏窗口，不读取真实账号。选择配图后与对应章节一并纳入版本。
+
+## 03 · 编排与签收配图
+
+在已有业务断言处增加显式采集点。隔离桌面通过 `071-history 074-home 08-merge 08-delivery 08-search 08-notice 08-assets 09-source 09-suggest 09-trials 09-feedback 09-compare 09-upgrade 09-reuse 09-trace 09-recheck 09-exception 09-groups 10-fields 10-update` 的界面复核。仅启用 `--manual` 时输出。模型和构建证据取自本机回环示例。`072-draft` 捕获到保存后立即转换超长草稿的时序问题，单独修正。
