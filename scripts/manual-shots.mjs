@@ -424,3 +424,99 @@ export async function guideReceivers({ p, call }) {
   await shot(p, "dws");
   assert.deepEqual((await call({ op: "state" })).dwsStatus, {});
 }
+
+/** 仅在回环地址提供模型目录和一轮计划答复，核验转入草稿的原文与两项验收。 */
+export async function guideChat({ p, call }) {
+  const calls = [];
+  const answer = [
+    "## 目标",
+    "核对双端退款举证",
+    "## 范围",
+    "Web 与 H5",
+    "## 约束与限制",
+    "只读检查，不提交构建",
+    "## 输入",
+    "两端同一版本的退款表单记录",
+    "## 交付物",
+    "字段对照表和差异说明",
+    "## 验收条件",
+    "两端举证规则一致",
+    "Web 备注默认值为空",
+  ].join("\n");
+  const server = createServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({ data: [{ id: "demo-plan" }, { id: "demo-lite" }] }),
+      );
+      return;
+    }
+    if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push(JSON.parse(body));
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(
+      "data: " +
+        JSON.stringify({ choices: [{ delta: { content: answer } }] }) +
+        "\n\ndata: [DONE]\n\n",
+    );
+  });
+  const button = (name) => p.getByRole("button", { name, exact: true });
+  const field = (name) => p.getByLabel(name, { exact: true });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await button("对话").click();
+    await button("配置模型").click();
+    await button("新增供应商").click();
+    await field("供应商名称").fill("本机演示");
+    await field("服务地址").fill(
+      "http://127.0.0.1:" + server.address().port + "/v1",
+    );
+    await button("获取模型").click();
+    await button("demo-plan").click();
+    await button("展开 demo-plan").click();
+    await field("显示名称 demo-plan").fill("示例计划助手");
+    await shot(p, "model-details", field("显示名称 demo-plan"));
+    await button("保存供应商").click();
+    await button("检查连接 本机演示").click();
+    await p.getByText(/目录可访问 · 2 个模型/).waitFor();
+    assert.equal(calls.length, 0);
+    await shot(p, "models");
+    await button("对话").click();
+    await button("新建项目").click();
+    await p.getByRole("textbox", { name: "新建项目" }).fill("5635 双端退款");
+    await button("确定").click();
+    await p.getByText("在 5635 双端退款 中开始对话").waitFor();
+    await button("计划").click();
+    await field("输入消息").fill(
+      "请制定双端退款表单的只读核对计划，保留独立的举证规则和备注默认值检查。",
+    );
+    await shot(p, "chat-new");
+    await button("发送消息").click();
+    await button("转为任务草稿").waitFor();
+    await shot(p, "chat-plan", button("转为任务草稿"));
+    await button("转为任务草稿").click();
+    assert.equal(
+      await field("验收条件").inputValue(),
+      "两端举证规则一致\nWeb 备注默认值为空",
+    );
+    await shot(p, "chat-seed", p.getByText(/验收对照 · 2 条/));
+    await button("保存任务草稿").click();
+    await button("保存任务草稿").waitFor({ state: "hidden" });
+    const [saved] = await call({ op: "taskSeeds" });
+    assert.equal(saved.original, answer);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].model, "demo-plan");
+    assert.match(calls[0].messages[0].content, /计划模式/);
+    assert.equal((await call({ op: "flowIndex" })).count, 0);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
