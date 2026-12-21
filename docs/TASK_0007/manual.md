@@ -19,3 +19,7 @@
 ## 04 · 启动、导航与首次演练
 
 写入 [01 启动与菜单](../operation%20manual/01-start.md)和[02 本机示例](../operation%20manual/02-example.md)。在 `ca337ca` 构建上以 `node --import tsx scripts/next-smoke.mjs --manual guide-example` 从空库实际点击仅检查、预览、启动，提交和复核三项证据，核对等待依赖、交接四个字段、进度 100%、通过及签收人。未接入企业服务。8 张图和 12 个手册相对链接检查通过，补齐 [节点 18–20](milestones.md#10) 的提交对照。
+
+## 05 · 工作台与监控
+
+补充[工作台与个人待办](../operation%20manual/03-desk.md)、[服务认证与定时检查](../operation%20manual/04-monitors.md)。按工作台聚合、监控编辑器和协议校验核对提醒计数、失败构建跟进窗口、连接引用、查询计划、试查与基准的区别。图取自本轮隔离桌面。累计 5 个页面、25 个相对链接、16 张图片校验通过。
