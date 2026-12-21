@@ -2,13 +2,13 @@
 
 [版本需求](README.md) · [验收记录](verification.md) · [构建配置](../../../electron-builder.yml) · [验证入口](../../../scripts/next-smoke.mjs)
 
-2026-12-21 在 macOS 27.2.1（26B131，arm64）以 `43fa4eb` 的已提交源码做隔离构建。Node 22.23.2、pnpm 12.16.1、Electron 45.7.0。输出只在临时目录，未覆盖开发实例、用户目录或安装目录。下表为这次测试样本的指纹。重新打包后需重新核对，不能用这里的指纹替代发布方校验信息。
+2026-12-21 在 macOS 27.2.1（26B131，arm64）完成验证。用 `43fa4eb` 初验后，改用包含布局与草稿修复的 `ca337ca` 再次隔离构建并复验。Node 22.23.2、pnpm 12.16.1、Electron 45.7.0。输出只在临时目录，未覆盖开发实例、用户目录或安装目录。下表为这次测试样本的指纹。重新打包后需重新核对，不能用这里的指纹替代发布方校验信息。
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `Orbit-1.0.0-arm64.dmg` | `5eecded65344ec468b4d4dc071381358e0d4c946fed20d651091eb9b49840336` |
-| `Orbit Setup 1.0.0.exe` | `97cc2137425c5ac7a41bde1ce919f5cc892157b8c8e268399892997a244d4ddf` |
-| 两包内的 `app.asar` | `4d875edac9f3e391874566e4fe18ca40dbaca848238bafb00bc68a8fdebe405f` |
+| `Orbit-1.0.0-arm64.dmg` | `aa13c377114618947cf004c61ec77650c108c36672868f447fa791df439e4d64` |
+| `Orbit Setup 1.0.0.exe` | `c104e95d918c5a20637615b224d7372a46daeb22a3d1c7e0621d9bf82b4126ab` |
+| 两包内的 `app.asar` | `dcef9e9e06c3fc417d40620c8641cbed02922cdc7f1c2e5d96cef7b02119b2e3` |
 
 ## 实际覆盖
 
