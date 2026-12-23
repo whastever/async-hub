@@ -93,12 +93,14 @@ export function mentionSize(text: string) {
 }
 /** 预览与历史共用可复制的正文。选区按原始字符串计算，保留 CRLF 文件的字节顺序。 */
 export function MentionPreview({
+  persistent = false,
   file,
   close,
   choose,
   error,
 }: {
   file: ChatFile;
+  persistent?: boolean;
   close: () => void;
   choose?: (item: ChatFile) => void;
   error?: string;
@@ -145,7 +147,7 @@ export function MentionPreview({
           <>
             <p>
               {mention || choose || file.slot
-                ? (mention?.source.kind ?? "文件") + " · 仅本轮发送"
+                ? (mention?.source.kind ?? "文件") + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
                 : "文件附件"}{" "}
               · {value.length.toLocaleString()} 字符 · 约{" "}
               {mentionSize(value).toLocaleString()} tokens
@@ -184,7 +186,7 @@ export function MentionPreview({
           </>
         ) : type === "file" ? (
           <>
-            <p>{fileSummary(file)} · {choose || file.slot ? "仅本轮发送" : "普通附件"}</p>
+            <p>{fileSummary(file)} · {choose || file.slot ? persistent ? "当前对话可继续使用" : "仅本轮发送" : "普通附件"}</p>
             <p>本地 Codex 可按需读取所选副本。此处不预览文件内容。</p>
           </>
         ) : (
@@ -581,6 +583,7 @@ export function useMentions({
         {pending &&
           (file ? (
             <MentionPreview
+              persistent={draft.choice?.protocol === "codex" && draft.choice.mode === "chat" && !draft.skills?.length && !draft.tool && !draft.codexMode}
               file={file}
               close={close}
               choose={choose}
