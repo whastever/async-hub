@@ -16,6 +16,7 @@ export * from "./mr-scope";
 export * from "./flow-status";
 export * from "./trace";
 export * from "./actions";
+export * from "./agent";
 import { flowRequests, type FlowReplies } from "./flow";
 export * from "./flow";
 export * from "./skill-types";
