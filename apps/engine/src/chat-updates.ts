@@ -1,7 +1,10 @@
+import type { CodexRuntime } from "./codex";
 import { chatSuggestion, type ChatTurn } from "../../../packages/protocol/src";
 
 /** 仅桌面对话接收公开进度。条目标识留在生成进程，界面和历史只保留有限的纯文本。 */
 export class ChatUpdates {
+  // 仅在本轮内存中绑定补充请求的本机账号，不写入对话或渲染进程。
+  account?: string;
   // 按来源条目合并流式片段和最终全文，防止长对话随每个 token 反复传输全部过程。
   private lines = new Map<string, string>();
 
@@ -9,7 +12,24 @@ export class ChatUpdates {
   constructor(
     private turn: ChatTurn,
     private changed: () => void,
+    readonly runtime?: CodexRuntime,
   ) {}
+
+  // 同一轮可能生成多张图片，全部完成才退出绘制状态。
+  private drawing = new Set<string>();
+
+  /** 只按 App Server 实际工具事件切换状态，普通文本不触发生图提示。 */
+  imageStep(id: string, started: boolean) {
+    if (started) this.drawing.add(id);
+    else this.drawing.delete(id);
+    this.turn.imageGeneration = this.drawing.size > 0;
+    this.step("image:" + id, started ? "已开始绘制图片" : "图片已生成");
+  }
+
+  /** 图片仅随终态持久化，避免重复传输。 */
+  images(values: string[]) {
+    this.turn.generatedImages = values;
+  }
 
   /** 只接纳本轮已返回的预测，完成前不作为草稿展示。 */
   predict(value: unknown) {
@@ -26,7 +46,11 @@ export class ChatUpdates {
     this.lines.set(key, next);
     if (this.lines.size > 24)
       this.lines.delete(this.lines.keys().next().value!);
-    this.turn.activity = [...this.lines.values()].filter((line) => line.trim());
+    const visible = [...this.lines].filter(([,line]) => line.trim());
+    this.turn.activity = visible.map(([,line]) => line);
+    const tool = visible.findIndex(([id]) => id === "tool");
+    if (tool < 0) delete this.turn.toolActivity;
+    else this.turn.toolActivity = tool;
     this.changed();
   }
 
