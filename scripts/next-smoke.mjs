@@ -1487,9 +1487,60 @@ function seedDiagnostic(db) {
   const { task } = migration.migrationFixture(db);
   db.putTask({ ...task, on: false, error: "网络不可达 · 原始错误标记" });
 }
-/** 先取消再保存，比较 UI 中可见的完整文本与实际文件。 */
+/** 隐藏窗口只截获原生弹出动作，仍由真实菜单项回调向隔离引擎提交操作。 */
+async function pickSchedule(app, status, toggle, index) {
+  await app.evaluate(({ Menu }) => {
+    const popup = Menu.prototype.popup;
+    globalThis.schedulePopup = new Promise((resolve) => {
+      Menu.prototype.popup = function () {
+        Menu.prototype.popup = popup;
+        resolve(this.items);
+      };
+    });
+  });
+  await status.click({ button: "right" });
+  const labels = await app.evaluate(async (_, index) => {
+    const items = await Promise.race([
+      globalThis.schedulePopup,
+      new Promise((resolve) => setTimeout(() => resolve([]), 4500)),
+    ]);
+    delete globalThis.schedulePopup;
+    const item = items[index];
+    if (item?.enabled) item.click();
+    return items.map((entry) => entry.enabled && entry.label);
+  }, index);
+  assert.deepEqual(labels, ["立即检查全部启用任务", toggle]);
+}
+/** 复核顶栏的合并入口，再比较诊断预览与实际导出文件。 */
 async function checkDiagnostic({ app, p, test }) {
-  await p.getByTitle("查看任务概览").click();
+  const status = p.getByRole("button", { name: /^查看任务概览/ });
+  const overview = p.getByRole("dialog", { name: "任务概览" });
+  assert.equal(await p.locator(".tools .schedule").count(), 0);
+  const paused = status.locator(".lucide-alarm-clock-off");
+  await pickSchedule(app, status, "暂停全局调度", 1);
+  await paused.waitFor();
+  assert.equal(await overview.isVisible(), false);
+  await pickSchedule(app, status, "恢复全局调度", 0);
+  await pickSchedule(app, status, "恢复全局调度", 1);
+  await paused.waitFor({ state: "hidden" });
+  await pickSchedule(app, status, "暂停全局调度", 1);
+  await paused.waitFor();
+  // 迁移样例含一项合并请求监控和一项 Bug 监控。
+  assert.equal(await status.innerText(), "2");
+  assert.equal(await status.locator("svg").count(), 1);
+  // 停留超过旧版延时，确保经过顶栏不会展开抽屉。
+  await status.hover();
+  await sampleAfter(500);
+  assert.equal(await overview.isVisible(), false);
+  await status.click();
+  await overview.waitFor();
+  await overview.getByRole("button", { name: "恢复调度" }).click();
+  await status.locator(".lucide-alarm-clock-off").waitFor({ state: "hidden" });
+  await p.keyboard.press("Escape");
+  await overview.waitFor({ state: "hidden" });
+  await status.focus();
+  await p.keyboard.press("Enter");
+  await overview.waitFor();
   await p.getByText("本机诊断与导出", { exact: true }).click();
   const d = p.locator("dialog[open]").last(),
     save = d.getByText("导出脱敏诊断", { exact: true });

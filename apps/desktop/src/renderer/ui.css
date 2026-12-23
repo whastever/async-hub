@@ -344,14 +344,31 @@ kbd {
 .tools .icon {
   color: var(--text);
 }
-.tools .schedule.running {
-  color: var(--good);
+.tools .task-status {
+  --status-color: var(--good);
+  color: var(--status-color);
 }
-.tools .schedule.idle {
-  color: var(--sub);
+.task-status.idle {
+  --status-color: var(--sub);
 }
-.tools .schedule.attention {
-  color: var(--orange);
+.task-status.attention {
+  --status-color: var(--orange);
+}
+.task-status > span {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--status-color);
+  color: var(--paper);
+  box-shadow: 0 0 0 2px var(--paper);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 15px;
+  text-align: center;
+  pointer-events: none;
 }
 .demo {
   font-size: 12px;
