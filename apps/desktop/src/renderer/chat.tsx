@@ -1,3 +1,5 @@
+import {requestsCanvas} from "../../../../packages/protocol/src/discussion";
+import { openDemands } from "./demands";
 import { openReviews } from "./reviews";
 import { ToolApproval } from "./codex-tools";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -100,6 +102,7 @@ export default function ChatPage({ session, settings }: Props) {
   const providers = inProject
     ? configured.filter((p) => p.allowProjects !== false)
     : configured;
+  const [hiddenHints,hideHint]=useState<Set<string>>(()=>new Set());
   const saved = draft.choice ?? thread?.choice ?? defaultModel(providers);
   const local =
     !archive && (!active || thread) && saved?.protocol === "codex"
@@ -344,6 +347,10 @@ export default function ChatPage({ session, settings }: Props) {
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
   function send(retry?: ChatTurn) {
     if (busy || running) return;
+    if(!retry&&thread&&!archive&&!draft.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
+      openDemands({thread:thread.id,turns,text:draft.text});
+      return;
+    }
     if (!choice || !usable(providers, choice))
       return report("请先选择可用模型");
     if (local && !codexModel)
@@ -453,6 +460,18 @@ export default function ChatPage({ session, settings }: Props) {
           )}
           <button
             className="link"
+            onClick={() =>
+              openDemands({
+                thread: !archive ? thread?.id : undefined,
+                turns: !archive ? turns : [],
+                text: draft.text,
+              })
+            }
+          >
+            {thread && !archive ? "整理为需求" : "需求画布"}
+          </button>
+          <button
+            className="link"
             onClick={() => openReviews({ source: "chat", turns })}
           >
             分配评审
@@ -465,6 +484,11 @@ export default function ChatPage({ session, settings }: Props) {
             <Icon label="关闭提示" i={X} size={14} onClick={() => report("")} />
           </div>
         )}
+        {thread&&!archive&&turns.length>=2&&!hiddenHints.has(thread.id)&&turns.some(t=>t.status==="已完成"&&/我想做|需求范围|需要实现|验收条件/.test(t.input.text))&&
+          <div className="chat-restore">
+            <button className="link" onClick={()=>openDemands({thread:thread.id,turns})}>选择几轮讨论，整理成需求画布</button>
+            <Icon label="不再提示整理" i={X} size={14} onClick={()=>hideHint(old=>new Set(old).add(thread.id))}/>
+          </div>}
         {!ready || (active && !thread) ? (
           <p className="chat-placeholder">正在读取对话…</p>
         ) : archive && !thread ? (
