@@ -17,6 +17,8 @@
 
 | 任务 | 查阅内容 |
 | --- | --- |
+| [TASK_0012 对话中的 @ 引用](TASK_0012.md) | 六类资料、发送边界与桌面验证 |
+| [TASK_0012 对话驱动的需求画布](TASK_0012/canvas/README.md) | 独立原型、Orbit 首版、交互与验证边界 |
 | [TASK_0011 从讨论生成并持续调整需求画布](TASK_0011.md) | 首版已接入 · [验证与缺口](TASK_0011/results.md) · [产品设计](TASK_0011/design.md) · [技术设计](TASK_0011/runtime.md) · [24 项任务](TASK_0011/tasks.md) · [32 个验收场景](TASK_0011/acceptance.md) |
 | [TASK_0010 对话驱动的需求画布与逐步验收](TASK_0010.md) | 接续 TASK_0009 阶段 5～8 · [对话与画布](TASK_0010/design.md) · [运行与恢复](TASK_0010/runtime.md) · [48 项接续任务](TASK_0010/tasks.md) · [验收场景](TASK_0010/acceptance.md) · [78 项结果与平台范围](TASK_0010/results.md) |
 | [TASK_0009 智能体、技能与工作流升级](TASK_0009.md) | 九阶段设计 · [评审对照](TASK_0009/review.md) · [阶段 0 结果](TASK_0009/experiment-results.md) · [命令隔离](TASK_0009/isolation.md) · [运行时协议](TASK_0009/runtime.md) · [开发任务](TASK_0009/tasks.md) · [验收](TASK_0009/acceptance.md) |
