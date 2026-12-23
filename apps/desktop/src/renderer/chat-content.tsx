@@ -38,6 +38,7 @@ import {
   label,
   type ChatFile,
   type ChatTurn,
+  type ChatStats,
 } from "../../../../packages/protocol/src";
 import { Icon } from "./components";
 export { Answer, CopyButton };
@@ -103,7 +104,14 @@ function TurnTime({ start, title }: { start: number; title: string }) {
 }
 
 /** 只展示公开事件。生成期间允许主动收起，进入终态时自动折叠并停止计时。 */
-const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
+const Activity = memo(function Activity({
+  turn,
+  recovered,
+}: {
+  turn: ChatTurn;
+  recovered?: ChatStats;
+}) {
+  const stats = turn.stats ?? recovered;
   const running = turn.status === "生成中";
   const [expanded, expand] = useState(running);
   const progress = turn.progress;
@@ -133,7 +141,7 @@ const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
     <>
       <Layers size={14} />
       <span>
-        {turn.stats?.toolCalls ? turn.stats.toolCalls + " 项操作" : "过程摘要"}
+        {stats?.toolCalls ? stats.toolCalls + " 项操作" : "过程摘要"}
       </span>
     </>
   ) : (
@@ -202,7 +210,7 @@ const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
   return (
     <div className="chat-receipt">
       {activity}
-      <TurnStats turn={turn} />
+      <TurnStats turn={turn} recovered={recovered} />
     </div>
   );
 });
@@ -315,6 +323,26 @@ export function Timeline({
   retry,
   adopt,
 }: Props) {
+  // 时间线按会话挂载，异步补读不阻塞首屏，也不将历史统计带入后续模型请求。
+  const [history, setHistory] = useState<Map<string, ChatStats>>();
+  const missing = turns.some(
+    (t) => !t.stats && t.status === "已完成" && t.choice.protocol === "codex",
+  );
+  useEffect(() => {
+    if (!thread || !missing) return;
+    let current = true;
+    void window.hub
+      .call({ op: "chatHistoryStats", id: thread })
+      .then((rows) => {
+        if (current) setHistory(new Map(rows.map((row) => [row.id, row.stats])));
+      })
+      .catch(() => {
+        // 本机文件不可用时保留原有计时。
+      });
+    return () => {
+      current = false;
+    };
+  }, [thread, missing]);
   const edit = useContext(BriefContext);
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
@@ -412,7 +440,7 @@ export function Timeline({
                   )}
                 </div>
               </div>
-              <Activity turn={t} />
+              <Activity turn={t} recovered={history?.get(t.id)} />
               {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
               {t.generatedImages?.map((src,i) => <ReplyImage key={i} src={src} alt={`生成图片 ${i+1}`}/>)}
               {t.status !== "生成中" && (

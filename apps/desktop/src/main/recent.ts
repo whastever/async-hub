@@ -264,6 +264,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatMentions":
     case "chatMentionRead":
     case "chatSearch":
+    case "chatHistoryStats":
     case "chatRead":
     case "chatProgress":
     case "chatProject":
