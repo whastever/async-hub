@@ -155,6 +155,8 @@ export const discussionRequests = [
   z.strictObject({
     op: z.literal("draftManual"),
     thread: id,
+    // 快速建图仅引用本人指定的完整轮次，不接受客户端拼装的材料或附件。
+    localTurns: z.array(id).min(1).max(256).optional(),
     goal: draftItem.shape.text,
     requestId: id,
     project: z.string().optional(),

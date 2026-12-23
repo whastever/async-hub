@@ -13,6 +13,7 @@ import {
   type DemandBoard,
 } from "../../../packages/protocol/src";
 import { discussionSource } from "./discussion-source";
+import { canvasChildren } from "../../../packages/protocol/src/canvas-intent";
 import type { Store } from "./store";
 import type { Chat } from "./chat";
 import { fingerprint } from "./agent-access";
@@ -200,6 +201,30 @@ export function extractItems(content: string, rows: DiscussionMaterial[]) {
   }
   return items;
 }
+/** 只从本人原话提取显式目标和功能清单。未表达的拆解留在根讨论继续补充。 */
+export function localCanvasItems(rows: DiscussionMaterial[]): DraftItem[] {
+  const lines = rows.flatMap(({question}, ref) => question.split(/[。；\n]/).map(s => ({text:s.trim(), ref}))).filter(x=>x.text);
+  const goal = lines.find(x=>/^(?:我想|我要|需求[：:]|目标[：:]|我们需要|帮我做|需要实现)/.test(x.text)) ?? lines[0];
+  if (!goal) throw new Problem("请先补充本次需求目标");
+  const title = goal.text.split(/[，,]/)[0].replace(/^(?:我想做|我要做|目标[：:]|需求[：:]|帮我做)(?:一个)?\s*/, "") || goal.text;
+  const items: DraftItem[] = [{
+    id: randomUUID(), kind:"目标", text: Array.from(title).slice(0,90).join(""),
+    author:"本人原话", refs:[goal.ref], included:true,
+  }];
+  for (const {text,ref} of lines) {
+    if (/[?？“”「」]|不做|暂缓|别做|以后再|暂不|不要|不需要|取消|例如|如果|移除|先不|排除/.test(text)) continue;
+    const list = text.match(/(?:^|[，,])\s*(?:功能(?:包括|有|清单)?|需要支持|包括|包含|需要实现|主要有|支持)[：: ]?(.+)$/);
+    const names = canvasChildren(text) ?? (list && canvasChildren("新增"+list[1]));
+    for (const name of names ?? []) {
+      if (name === items[0].text || items.length >= 61) continue;
+      const existing = items.find(x=>x.text===name);
+      if (existing) {
+        if (!existing.refs.includes(ref)) existing.refs.push(ref);
+      } else items.push({id:randomUUID(),kind:"功能",text:name,author:"本人原话",refs:[ref],included:true});
+    }
+  }
+  return items;
+}
 type GenerateRequest = Extract<
   DiscussionRequest,
   { op: "draftGenerate" | "draftManual" | "draftPreview" }
@@ -339,7 +364,15 @@ export class Discussions {
     }
     let items: DraftItem[],
       sources: DiscussionDraft["sources"] = [];
-    if (m.op === "draftManual") {
+    if (m.op === "draftManual" && m.localTurns) {
+      if (m.canvas || m.project || m.base !== undefined) throw new Problem("快速建图仅支持新建独立需求");
+      const {rows} = discussionSource(this.db, {
+        thread: m.thread,
+        parts: m.localTurns.map(turn=>({turn, side:"问答", files:[]})),
+      });
+      sources = rows.map(r=>r.source);
+      items = localCanvasItems(rows);
+    } else if (m.op === "draftManual") {
       items = [
         {
           id: randomUUID(),
@@ -453,7 +486,7 @@ export class Discussions {
       history: [],
       items,
       sources,
-      reason: m.op === "draftManual" ? "手工填写" : "从讨论生成",
+      reason: m.op === "draftManual" ? (m.localTurns ? "从本人原话建图" : "手工填写") : "从讨论生成",
     };
     this.db.tx(() => {
       store.save(draft, 0);

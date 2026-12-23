@@ -8,6 +8,55 @@ import { join } from "node:path";
 import { Store, DatabaseUpgradeError } from "../apps/engine/src/store";
 import { request, type DiscussionDraft } from "../packages/protocol/src";
 import { flowFixture } from "./flow-fixture";
+import { canvasChildren } from "../packages/protocol/src/canvas-intent";
+
+test("画布直达 · 拆解明确指令，否定和引用仍留在对话", () => {
+  assert.deepEqual(canvasChildren("帮我拆成空状态和筛选。"), ["空状态","筛选"]);
+  assert.deepEqual(canvasChildren("新增子任务：消息通知"), ["消息通知"]);
+  for (const text of ["怎么拆成 A 和 B","拆成接口和前端吗","拆成A和B？","拆成重复和重复","新增节点后怎么执行","新增一个按钮，然后删除任务","「新增登录」","新增消息\n新增推送","先不拆成AB和CD"]) {
+    assert.equal(canvasChildren(text),undefined,text);
+  }
+});
+
+test("画布直达 · 本机生成、来源追溯、原子拆解与撤销",async t=>{
+  const {engine}=flowFixture(t),db=engine.db;
+  /** 通过公开协议走完整的字段校验。 */
+  const call=<M extends Request>(m:M)=>engine.handle(request.parse(m)) as Promise<Result<M>>;
+  const {thread:key,turns}=thread(db,[uuid(),uuid(),uuid()],"演练");
+  for(const [i,text] of ["我想做一个消息中心，包含前端交互、接口设计和测试验收。","移动端暂缓","先不做离线通知"].entries()){
+    const row=db.linkedChatTurn(key,turns[i])!;
+    db.putChatTurn(key,{...row,input:{...row.input,text},reply:i===1?row.reply:"新增模型擅自推荐"});
+  }
+  const args={op:"draftManual" as const,thread:key,goal:"不采信此标题",localTurns:turns,requestId:uuid()};
+  const d=await call(args);
+  assert.deepEqual(await call(args),d);
+  assert.deepEqual(d.items.map(x=>x.text),["消息中心","前端交互","接口设计","测试验收"]);
+  assert.equal(db.records("discussionUsage").length,0);
+  const canvas=uuid();
+  /** 所有变更在同一基准上预览并确认。 */
+  async function change(revision:number,action:import("../packages/protocol/src").DemandAction){
+    const m={requestId:uuid(),revision,action,canvas};
+    const {ticket}=await call({...m,op:"demandPreview"});
+    return call({...m,op:"demandDecide",ticket,accept:true});
+  }
+  await change(0,discussionAction(d));
+  const parent=d.items[1].id;
+  const split={kind:"拆解" as const,parent,chain:false,names:["空状态","筛选"],question:"拆成空状态和筛选"};
+  await assert.rejects(()=>change(1,{...split,names:["未经确认"]}),/拆解指令/);
+  await change(1,split);
+  const view=await call({op:"demandRead",canvas,room:parent});
+  assert(view.origins?.some(x=>x.node===parent&&x.ordinal===1));
+  assert.equal(view.nodes.filter(x=>x.parent===parent).length,2);
+  assert(view.messages.some(x=>x.question===split.question&&x.room===parent));
+  await assert.rejects(()=>change(2,split),/同名/);
+  await change(2,{kind:"撤销"});
+  const undo=await call({op:"demandRead",canvas});
+  assert.equal(undo.nodes.length,4);
+  assert.equal(undo.rooms.find(r=>r.id===parent)?.turns.length,0);
+  assert(!JSON.stringify(undo).includes("PRIVATE_FILE"));
+  db.removeChatTurn(key,turns[0]);
+  await assert.rejects(()=>call({op:"demandRead",canvas}),/失效/);
+});
 
 /** 旧画布可拥有同名阶段，不能参与讨论草稿索引。 */
 function seed(): DiscussionDraft {
