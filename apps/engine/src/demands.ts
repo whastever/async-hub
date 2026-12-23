@@ -14,6 +14,7 @@ import { DemandWorkService, emptyWork } from "./demand-work";
 import { DemandDelivery } from "./demand-delivery";
 import type { Reviews } from "./reviews";
 import { applySteps } from "./demand-plan";
+import { seedMessageCenter } from "./demand-sample";
 import { coverageOf, coverageDiff, reviseRequirement } from "./demand-coverage";
 import type { SourceRefKey } from "./demand-sources";
 import { randomUUID } from "node:crypto";
@@ -1000,21 +1001,9 @@ export class Demands {
       root.scope = a.scope;
       if(a.sample){
         if(a.plan||a.source||a.project)throw new Problem("示例仅使用独立本机数据");
-        root.check="逐项复核推送、断线补偿和独立文案";
-        root.delivery="消息中心验收单";
-        root.sign=true;
-        const samples=[
-          ["选择推送方案","对比两种传输方式并说明约束"],
-          ["验证断线补偿","模拟断线恢复后核对不丢失、不重复"],
-          ["检查提示文案","检查空状态和失败提示"]
-        ];
-        for(const [name,check] of samples){
-          const n=addNode(b,name,id);
-          n.goal=name;n.check=check;n.delivery=name+"记录";
-          if(b.nodes.length===3)n.deps=[b.nodes[1].id];
-          reviseRequirement(b,{kind:"调整要求",title:name,nodes:[n.id],required:true,reason:"本机消息中心示例"},randomUUID());
-        }
-        c.summary.push("仅建立人工任务，根任务需本人签收，不读取外部资料。",...samples.map(x=>x.join(" · ")));
+        c.room = seedMessageCenter(b, push);
+        c.turn = undefined;
+        c.summary.push("示例含本机模拟讨论和 SSE 决定。仅建立人工任务，不启动执行，不读取外部资料，根任务需本人签收。");
       }
       if (a.plan) importPlan(b, a.plan);
       c.summary.push(
