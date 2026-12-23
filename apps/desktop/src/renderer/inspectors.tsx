@@ -1,3 +1,4 @@
+import { openReviews } from "./reviews";
 import { BriefContext } from "./brief-context";
 import { useContext } from "react";
 import { useState } from "react";
@@ -46,6 +47,12 @@ export function MrInspect({ row }: { row: PendingItem }) {
   return (
     <div className="dev-detail">
       <div className="desk-actions">
+        <button
+          className="btn"
+          onClick={() => openReviews({ source: "mr", identity: row.identity })}
+        >
+          分配评审
+        </button>
         <button className="btn" disabled={loading} onClick={load}>
           {loading ? "读取中…" : "读取 MR 详情"}
         </button>

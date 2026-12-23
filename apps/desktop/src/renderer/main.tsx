@@ -2,6 +2,7 @@ import { TraceButton } from "./notice-trail";
 import { DailyPanel } from "./daily";
 import { FlowPage } from "./flow-pages";
 import { AutomationPage } from "./automation";
+import { ReviewCenter, openReviews } from "./reviews";
 import { BriefContext, type Editor } from "./brief-context";
 import { AssistantPage, Editing } from "./briefs";
 import { NativeSelect } from "./components";
@@ -365,7 +366,9 @@ function App() {
         return;
       }
       if (e.kind === "navigate") {
-        if (e.id === "desk:palette") {
+        if (e.id?.startsWith("review:"))
+          openReviews({ source: "direct", id: e.id.slice(7) });
+        else if (e.id === "desk:palette") {
           if (!document.querySelector("dialog[open]")) show("search");
         } else if (e.id?.startsWith("desk:digest:")) {
           setStack([{ kind: "log", id: e.id.slice("desk:digest:".length) }]);
@@ -810,6 +813,7 @@ function App() {
   );
   return (
     <BriefContext.Provider value={editing}>
+      <ReviewCenter />
       <div className="app">
         <Sidebar
           page={page}
@@ -841,6 +845,16 @@ function App() {
                     onClick={all}
                     disabled={!active.some((t) => t.on) || !!busy.size}
                   />
+                )}
+                {page === 1 && (
+                  <button
+                    className="link"
+                    onClick={() =>
+                      openReviews({ source: "direct", history: true })
+                    }
+                  >
+                    智能体任务
+                  </button>
                 )}
                 {page === 1 && (
                   <>

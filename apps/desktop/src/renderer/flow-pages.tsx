@@ -1,3 +1,4 @@
+import { openReviews } from "./reviews";
 import { PlanStarter } from "./plan-starter";
 import { TemplatePage } from "./template-page";
 import { useState, useEffect } from "react";
@@ -847,6 +848,12 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       {page === 13 && (
         <>
           <div className="dev-row agent-toolbar">
+            <button
+              className="btn"
+              onClick={() => openReviews({ source: "direct" })}
+            >
+              只读评审
+            </button>
             <span>
               <h2>
                 智能体管理 <small>{index.agents.length} 个智能体</small>
