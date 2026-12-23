@@ -4,11 +4,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
-  PanelRightClose,
-  PanelRightOpen,
   Blocks,
   Workflow,
   ChevronRight,
@@ -190,7 +189,7 @@ export function RecentRail({
       ref={rail}
       aria-label="最近执行"
       className="activity-panel"
-      style={{ width: layout.collapsed ? undefined : width }}
+      style={{ "--recent-width": width + "px" } as CSSProperties}
     >
       {!layout.collapsed && (
         <div
@@ -245,32 +244,24 @@ export function RecentRail({
           onPointerCancel={cancel}
         />
       )}
-      <div className="activity-heading">
-        <button
-          className="icon"
-          title={title}
-          aria-label={title}
-          aria-expanded={!layout.collapsed}
-          aria-controls="recent-body"
-          onClick={() => save({ ...layout, collapsed: !layout.collapsed })}
-        >
-          {layout.collapsed ? (
-            <PanelRightOpen size={17} />
-          ) : (
-            <PanelRightClose size={17} />
-          )}
-        </button>
-        {!layout.collapsed && (
-          <>
-            <h2>最近执行</h2>
-            <button className="link muted" onClick={more}>
-              查看全部 <ArrowRight size={14} />
-            </button>
-          </>
-        )}
-      </div>
-      <div id="recent-body" hidden={layout.collapsed}>
-        {children}
+      <button
+        className="activity-toggle"
+        title={title}
+        aria-label={title}
+        aria-expanded={!layout.collapsed}
+        aria-controls="recent-body"
+        onClick={() => save({ ...layout, collapsed: !layout.collapsed })}
+      >
+        <ChevronRight size={14} />
+      </button>
+      <div className="activity-content" inert={layout.collapsed}>
+        <div className="activity-heading">
+          <h2>最近执行</h2>
+          <button className="link muted" onClick={more}>
+            查看全部 <ArrowRight size={14} />
+          </button>
+        </div>
+        <div id="recent-body">{children}</div>
       </div>
     </aside>
   );

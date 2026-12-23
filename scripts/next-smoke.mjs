@@ -401,21 +401,35 @@ async function checkDaily({ p, call }) {
   const handle = rail.getByRole("separator");
   const before = await handle.boundingBox();
   const initial = await rail.boundingBox();
-  const startX = before.x + before.width / 2, startY = before.y + before.height / 2;
+  const startX = before.x + before.width / 2, startY = before.y + before.height / 4;
   await p.mouse.move(startX, startY);
+  assert.equal(await handle.evaluate(el => getComputedStyle(el).cursor), "col-resize");
+  assert.equal(await handle.evaluate(el => getComputedStyle(el, "::after").content), "none");
   await p.mouse.down();
   await p.mouse.move(startX - 36, startY, { steps: 4 });
   await p.mouse.up();
   const resized = await rail.boundingBox();
   assert(resized.width > initial.width, "向左拖动应加宽");
   await rail.getByRole("button", { name: "收起最近执行" }).click();
-  assert((await rail.boundingBox()).width < initial.width);
+  // 等待开合过渡完成，减少动态效果模式下可直接检查布局。
+  const settleRail = () => rail.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+  });
+  await settleRail();
+  assert.equal(await rail.evaluate(el => el.getBoundingClientRect().width), 0, "收起后右栏不占宽度");
   await p.reload();
-  await rail.getByRole("button", { name: "展开最近执行" }).click();
+  const expandRecent = rail.getByRole("button", { name: "展开最近执行" });
+  assert.equal(
+    await expandRecent.evaluate(el => el.getBoundingClientRect().right),
+    await p.locator("main.workbench").evaluate(el => el.getBoundingClientRect().right),
+    "展开按钮应贴合工作台右边缘",
+  );
+  await expandRecent.click();
+  await settleRail();
   assert.equal((await rail.boundingBox()).width, resized.width);
   await handle.press("ArrowRight");
   assert((await rail.boundingBox()).width < resized.width);
-  await handle.dblclick();
+  await handle.dblclick({ position: { x: before.width / 2, y: before.height / 4 } });
   assert.equal((await rail.boundingBox()).width, initial.width);
   await home.getByText("轮到我 2").waitFor();
   assert.equal(layout.titles.length, 2);
