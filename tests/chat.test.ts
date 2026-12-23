@@ -2596,3 +2596,288 @@ test("阶段3 A07 A09 A23 Codex 技能快照、独立核验、参数和账号漂
     ),
   );
 });
+test("对话 @ 引用按项目检索，发送所选片段，变更、伪造和撤权会阻止发送", async (t) => {
+  const { call, provider, queue, end, seen, db } = fixture(t);
+  const choice = await provider();
+  const projectId = await call({
+    op: "chatProject",
+    name: "产品",
+    pinned: false,
+  });
+  queue.push(answer("只引用这一句"), answer("已读"), answer("后续"));
+  const thread = await call({ op: "chatSend", projectId, input, choice });
+  const turn = await end(thread);
+  assert.equal(
+    (await call({ op: "chatMentions", category: "对话", query: "这一句" })).items.length,
+    0,
+  );
+  for (const query of ["", "对话", "这一句"]) {
+    const main = await call({ op: "chatMentions", category:"画布", projectId, query });
+    assert(!main.items.some(item => item.source.kind === "对话"));
+  }
+  const result = await call({ op: "chatMentions", category: "对话", projectId, query: "这一句" });
+  assert.equal(result.items.length, 1);
+  const source = result.items[0].source;
+  assert.deepEqual(source, { kind: "对话", thread, turn: turn.id });
+  await assert.rejects(call({ op: "chatMentionRead", source }), /失效/);
+  const file = await call({ op: "chatMentionRead", projectId, source });
+  const start = file.data.indexOf("只引用");
+  assert(start > 0);
+  const part = {
+    ...file,
+    data: file.data.slice(start),
+    mention: { ...file.mention!, start },
+  };
+  const send = {
+    op: "chatSend" as const,
+    projectId,
+    choice,
+    input: { text: "分析", files: [part] },
+  };
+  await assert.rejects(
+    call({
+      ...send,
+      input: { ...input, files: [{ ...part, data: "伪造内容" }] },
+    }),
+    /变化/,
+  );
+  const current = await call(send);
+  assert.equal((await end(current)).status, "已完成");
+  assert.match(JSON.stringify(seen[1].body), /只引用这一句/);
+  assert.doesNotMatch(JSON.stringify(seen[1].body), /生成示例|version|mention/);
+  db.removeChatThread(thread);
+  await assert.rejects(call(send), /已删除/);
+  await call({ op: "chatSend", id: current, choice, input });
+  await end(current);
+  assert.doesNotMatch(JSON.stringify(seen[2].body), /只引用这一句/);
+  assert.equal(seen.length, 3);
+});
+
+test("对话 @ 引用不会递归带出附件与依赖附件的回答", async (t) => {
+  const { call, provider, queue, end } = fixture(t);
+  const choice = await provider();
+  queue.push(answer("未授权回复"));
+  const id = await call({
+    op: "chatSend",
+    choice,
+    input: {
+      text: "普通问题",
+      files: [{ name: "a.md", data: "未授权附件", type: "text" }],
+    },
+  });
+  await end(id);
+  assert.equal(
+    (await call({ op: "chatMentions", category: "对话", query: "未授权" })).items.length,
+    0,
+  );
+  const { items } = await call({ op: "chatMentions", category: "对话", query: "普通问题" });
+  const file = await call({ op: "chatMentionRead", source: items[0].source });
+  assert.match(file.data, /普通问题/);
+  assert.doesNotMatch(file.data, /未授权/);
+});
+
+test("对话 @ 工作区、画布、任务与 Bug 摘要按真实身份回读，排除密钥和过期快照", async (t) => {
+  const { call, db, provider, seen } = fixture(t);
+  const id = randomUUID(),
+    node = randomUUID();
+  const board = {
+    id,
+    revision: 1,
+    nodes: [
+      { id: randomUUID(), name: "登录方案", goal: "目标", deps: [] },
+      { id: node, name: "登录测试", check: "验收", deps: [] },
+    ],
+  };
+  db.putRecord("demand", id, board);
+  db.putRecord("workspace", id, {
+    id,
+    name: "登录",
+    number: "91",
+    authId: randomUUID(),
+    updated: 1,
+    product: "产品",
+    owner: "本人",
+  });
+  db.putRecord("story", id, {
+    time: 100,
+    tasks: [
+      {
+        id: "27",
+        name: "登录任务",
+        status: "进行中",
+        url: "https://private.test",
+      },
+    ],
+  });
+  t.mock.method(db, "checklist", () => [
+    {
+      s: 1,
+      code: "#18",
+      identity: "internal-account",
+      repo: "登录产品",
+      title: "登录异常",
+      status: "激活",
+      who: "password=hidden",
+    },
+  ]);
+  assert.deepEqual((await call({op:"chatMentions",category:"对话",query:"登录"})).items,[]);
+  const items=[];
+  for(const category of ["需求","任务","画布","Bug"] as const){
+    const page=await call({op:"chatMentions",category,query:"登录"});
+    assert(page.items.every(({source})=>source.kind===category||(category==="任务"&&source.kind==="子任务")));
+    items.push(...page.items);
+  }
+  assert(!request.safeParse({op:"chatMentions",query:"登录"}).success);
+  assert.deepEqual(
+    items.map((x) => x.source.kind).sort(),
+    ["需求", "任务", "子任务", "画布", "Bug"].sort(),
+  );
+  const files = await Promise.all(
+    items.map(({ source }) => call({ op: "chatMentionRead", source })),
+  );
+  const text = JSON.stringify(files);
+  assert.doesNotMatch(text, /internal-account|private.test|hidden/);
+  assert.match(text, /验收/);
+  assert.match(text, /TASK-27/);
+  assert.match(text, /Bug-18/);
+  const choice = await provider();
+  db.putRecord("demand", id, { ...board, revision: 2 });
+  await assert.rejects(
+    call({ op: "chatSend", input: { ...input, files }, choice }),
+    /变化/,
+  );
+  db.putRecord("demandDeleted", id, { id });
+  assert.equal(
+    (await call({ op: "chatMentions",category:"画布", query: "登录方案" })).items.length,
+    0,
+  );
+  assert.equal(seen.length, 0);
+});
+
+test("对话 @ 知识校验授权目录及版本，记忆只允许有效确认项", async (t) => {
+  const { engine, call, db, provider, seen } = fixture(t);
+  const projectId = await call({
+    op: "chatProject",
+    name: "示例",
+    pinned: false,
+  });
+  const projects = (await engine.handle({ op: "knowledgeIndex" })) as {
+    projects: { key: string }[];
+  };
+  const project = projects.projects[0].key;
+  const dir = fs.realpathSync(mkdtempSync(join(tmpdir(), "mention-kb-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(join(dir, "sample.md"), "示例规范");
+  await engine.handle({ op: "knowledgeBind", project }, dir);
+  for (const state of ["候选", "已确认", "已撤销"]) {
+    const id = randomUUID();
+    db.putRecord("kbMemory", id, {
+      id,
+      scope: project,
+      revision: 1,
+      topic: "示例" + state,
+      text: "内容",
+      state,
+      kind: "事实",
+      expires: null,
+    });
+  }
+  assert.equal(
+    (await call({ op: "chatMentions", category:"知识", query: "示例" })).items.length,
+    0,
+  );
+  const items=[];
+  for(const category of ["知识","记忆"] as const){
+    const page=await call({op:"chatMentions",category,projectId,query:"示例"});
+    assert(page.items.every(({source})=>source.kind===category));
+    items.push(...page.items);
+  }
+  assert.equal(items.length, 2);
+  assert(items.some((x) => x.title === "示例已确认"));
+  const source = items.find((x) => x.source.kind === "知识")!.source;
+  const file = await call({ op: "chatMentionRead", projectId, source });
+  assert.match(file.data, /示例规范/);
+  const choice = await provider();
+  fs.writeFileSync(join(dir, "sample.md"), "已修改");
+  await assert.rejects(
+    call({
+      op: "chatSend",
+      choice,
+      projectId,
+      input: { ...input, files: [file] },
+    }),
+    /版本已变化/,
+  );
+  assert.equal(seen.length, 0);
+});
+test("对话 @ 本地 Codex 按标记发送，多轮保留普通附件，来源变化阻止重试", async (t) => {
+  const { call, provider, db, end } = fixture(t);
+  const { messages, state } = mockCodex(t);
+  const choice = await provider({ ...local, models: ["first"] });
+  const id = randomUUID();
+  const record = {
+    id,
+    scope: "user",
+    topic: "回复偏好",
+    kind: "偏好",
+    state: "已确认",
+    text: "只在这一轮展示",
+    expires: null,
+    revision: 1,
+  };
+  db.putRecord("kbMemory", id, record);
+  const file = await call({
+    op: "chatMentionRead",
+    source: { kind: "记忆", id },
+  });
+  const files = [
+    { ...file, slot: 1 },
+    { type: "text" as const, name: "notes.md", data: "普通附件内容" },
+  ];
+  const command = {
+    op: "chatSend" as const,
+    choice,
+    input: { text: "核对 @【记忆1】", files },
+  };
+  assert(
+    !request.safeParse({ ...command, input: { files, text: "内容已删除" } })
+      .success,
+  );
+  assert(
+    !request.safeParse({
+      ...command,
+      input: { files: [files[0], files[0]], text: command.input.text },
+    }).success,
+  );
+  const chips = { ...command, input: { text: "请分析", files: [{...files[0], chip:true as const},files[1]] } };
+  assert(!request.safeParse({...chips,input:{text:"请分析",files:[{...file,chip:true}]}}).success);
+  const thread = await call(chips);
+  assert.equal((await end(thread)).status, "已完成");
+  const sent = JSON.stringify(
+    messages.find((m) => m.method === "turn/start")?.params,
+  );
+  assert.match(sent, /只在这一轮展示/);
+  assert.match(sent, /@【记忆1】/);
+  assert.doesNotMatch(sent, /kbMemory|revision/);
+  await call({ op: "chatSend", id: thread, choice, input });
+  await end(thread);
+  const previous = JSON.stringify(
+    messages.find((m) => m.method === "thread\/inject_items")?.params,
+  );
+  assert.match(previous, /普通附件内容/);
+  assert.doesNotMatch(previous, /只在这一轮展示/);
+  state.login = false;
+  const retryId = await call(command);
+  const failed = await end(retryId);
+  assert.equal(failed.status, "失败");
+  state.login = true;
+  db.putRecord("kbMemory", id, { ...record, state: "已撤销" });
+  await assert.rejects(
+    call({ ...command, id: retryId, retry: failed.id }),
+    /失效/,
+  );
+  assert.equal(
+    (await call({ op: "chatRead", id: retryId })).turns[0].id,
+    failed.id,
+  );
+});

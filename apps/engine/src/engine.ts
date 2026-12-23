@@ -240,7 +240,8 @@ export class Engine {
       if (prior.status !== next.status) this.flows.changedBuild(next);
       this.rules.tick();
     });
-    this.chat = new Chat(db, host, now);
+    this.knowledge = new Knowledge(db, now);
+    this.chat = new Chat(db, host, now, this.knowledge);
     this.discussions=new Discussions(db,this.chat,now);
     this.agents.configure({
       parallel: 3,
@@ -253,7 +254,6 @@ export class Engine {
     this.flows = new Flows(db, host, this.workspace, this.chat, now);
     this.capabilities = new Capabilities(db, this.flows.skills);
     this.patches = new Patches(db,now,publisher(host.patchAddon),undefined,()=>this.demands.patchBranches());
-    this.knowledge = new Knowledge(db, now);
     this.reviews = new Reviews(
       db,
       host,
@@ -1116,6 +1116,8 @@ export class Engine {
       case "chatRemoveProvider":
       case "chatDefault":
       case "chatList":
+      case "chatMentions":
+      case "chatMentionRead":
       case "chatSearch":
       case "chatRead":
       case "chatProgress":

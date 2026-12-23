@@ -491,6 +491,17 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatSaveProvider"), data: providerInput }),
   z.strictObject({ op: z.literal("chatRemoveProvider"), id }),
   z.strictObject({ op: z.literal("chatDefault"), id, model: modelId }),
+  z.strictObject({
+    op: z.literal("chatMentions"),
+    category: z.enum(mentionCategories),
+    projectId: id.optional(),
+    query: z.string().max(160),
+  }),
+  z.strictObject({
+    op: z.literal("chatMentionRead"),
+    projectId: id.optional(),
+    source: mentionSource,
+  }),
   z.strictObject({ op: z.literal("chatList") }),
   z.strictObject({
     op: z.literal("chatSearch"),
@@ -541,6 +552,8 @@ export const chatRequests = [
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
 export type ChatReplies = {
+  chatMentions: { items: MentionHit[]; note?: string };
+  chatMentionRead: ChatFile;
   chatProviders: ModelProvider[];
   chatModels: string[];
   chatCodexEfforts: CodexModel[];

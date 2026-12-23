@@ -9,6 +9,7 @@ import {
   modelRoute,
   incompatibleHistory,
   promptInput,
+  mentionTag,
   sameDestination,
   chatSuggestion,
   followUp,
@@ -23,6 +24,8 @@ import {
 import type { Store, StoredProvider } from "./store";
 import type { Host } from "./engine";
 import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } from "./model-api";
+import { ChatMentions } from "./chat-mentions";
+import { Knowledge } from "./knowledge";
 import { ChatUpdates } from "./chat-updates";
 import {
   executeCodexTool,
@@ -73,7 +76,9 @@ export class Chat {
     private db: Store,
     private host: Host,
     private now: () => number,
+    knowledge = new Knowledge(db,now),
   ) {
+    this.mentions = new ChatMentions(db, knowledge);
     const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex");
     if (local) void this.efforts(local).catch(() => {});
   }
@@ -99,6 +104,7 @@ export class Chat {
     this.runtime = new CodexRuntime();
     this.catalogs.clear();
   }
+  private readonly mentions: ChatMentions;
 
   /** 窗口只可知道密钥是否存在。 */
   private providers(): ModelProvider[] {
@@ -441,6 +447,7 @@ export class Chat {
     if (thread.projectId && p.allowProjects === false)
       throw new Problem("此供应商未允许项目使用，请选择其他模型");
     if (thread.projectId) this.project(thread.projectId);
+    this.mentions.check(thread.projectId, input.files, p.allowProjects);
     const history = m.id ? this.db.chatTurns(id) : [];
     if (p.protocol !== "codex") {
       const issue = incompatibleHistory(history);
@@ -529,11 +536,31 @@ export class Chat {
       const { protocol, auth } = modelRoute(provider, turn.choice.model);
       const access = await this.access(provider, auth === "none");
       signal.throwIfAborted();
+      // HTTP 在获取凭据后复核。本地 Codex 还要等待线程就绪，交给适配器在发送前复核。
+      const recheck = turn.input.files.some((file) => file.mention)
+        ? () => this.mentions.check(
+            this.db.chatThread(id).projectId,
+            turn.input.files,
+            this.checkChoice(turn.choice).allowProjects,
+          )
+        : undefined;
+      if (protocol !== "codex") recheck?.();
+      route = { ...access, protocol, auth };
       await generate(
-        route = { ...access, protocol, auth },
+        route,
         turn.choice,
         history,
-        turn.input,
+        {
+          ...turn.input,
+          // 会话标题通常由首问生成。只给模型发送选中的问答，避免标题泄漏未选片段。
+          files: turn.input.files.map((file) =>
+            file.mention?.source.kind === "对话"
+              ? { ...file, name: mentionTag(file) || "@对话片段" }
+              : file.slot
+                ? { ...file, name: mentionTag(file) + " " + (file.mention ? file.name.replace(/^@[^ ]+ · /, "") : file.name) }
+                : file,
+          ),
+        },
         signal,
         (text) => {
           if (signal.aborted) return;
@@ -543,6 +570,7 @@ export class Chat {
         this.db.settings().codexItems,
         {
           prefs: () => this.db.settings(),
+          recheck,
           approve: (tool, args, signal) =>
             this.approve(id, job, tool, args, signal),
         },
@@ -742,6 +770,10 @@ export class Chat {
           projects: this.db.chatProjects(),
           running: [...this.jobs.keys()],
         };
+      case "chatMentions":
+        return this.mentions.search(m.projectId, m.query, m.category);
+      case "chatMentionRead":
+        return this.mentions.read(m.projectId, m.source);
       case "chatSearch":
         return this.db.searchChats(m.query, m.limit);
       case "chatProgress": {
