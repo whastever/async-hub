@@ -18,6 +18,10 @@ export * from "./trace";
 export * from "./actions";
 export * from "./agent";
 export * from "./review";
+export * from "./discussion";
+import { discussionRequests,type DiscussionReplies } from "./discussion";
+export * from "./demand";
+import { demandRequests, type DemandReplies } from "./demand";
 export * from "./development";
 import { developmentRequests, type DevelopmentReplies } from "./development";
 export * from "./knowledge";
@@ -577,6 +581,8 @@ export const request = z.discriminatedUnion("op", [
   ...diagnosticRequests,
   ...updateRequests,
   ...automationRequests,
+  ...discussionRequests,
+  ...demandRequests,
   ...developmentRequests,
   ...knowledgeRequests,
   ...capabilityRequests,
@@ -669,6 +675,8 @@ export type Replies = AssetReplies &
   MaintenanceReplies &
   MigrationReplies &
   TemplatesReplies &
+  DiscussionReplies &
+  DemandReplies &
   DevelopmentReplies &
   KnowledgeReplies &
   CapabilityReplies &

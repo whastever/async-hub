@@ -34,9 +34,11 @@ export const ruleInput = z
     notify: z.boolean(),
     logs: z.boolean(),
     relay: relay.optional(),
+    draft:z.strictObject({pattern:id,version:z.int().positive(),canvas:id.optional(),until:z.int().positive().optional(),limit:z.int().positive()}).optional(),
   })
   .refine(
     (x) =>
+      (!x.draft||!x.logs&&(!x.relay||!!x.draft.until)&&!x.notify&&(x.kind==="日报草稿"||!!x.task||!!x.job))&&
       (!x.logs || x.kind === "构建失败") &&
       (!x.relay || x.kind !== "日报草稿") &&
       (!x.relay || (x.kind === "构建失败" ? !!x.job : !!x.task)) &&
@@ -99,6 +101,7 @@ export type NoticeTrace = {
   code?: string;
 };
 export type RuleReview = {
+  approval?:string;
   event?: string;
   hit: boolean;
   why: string;
@@ -147,6 +150,7 @@ export const automationRequests = [
   }),
   z.strictObject({
     op: z.literal("ruleSave"),
+    approval:id.optional(),
     data: ruleInput,
     enabled: z.boolean(),
   }),
