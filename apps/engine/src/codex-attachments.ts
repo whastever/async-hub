@@ -103,6 +103,13 @@ export class CodexAttachments {
     return this.files.length > 0;
   }
 
+  /** 按本轮已授权的索引取得显示名称，调用参数和文件内容不进入进度。 */
+  describe(args: unknown) {
+    const parsed = query.safeParse(args);
+    const file = parsed.success ? this.files[parsed.data.index - 1] : undefined;
+    return { name: file?.name, image: file?.type.startsWith("image/") };
+  }
+
   /** 只按本次索引定位。解析错误不回传库异常、系统路径或损坏文件片段。 */
   async read(args: unknown, signal: AbortSignal): Promise<AttachmentPart> {
     signal.throwIfAborted();

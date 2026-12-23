@@ -8,6 +8,7 @@ import { ReviewCenter, openReviews } from "./reviews";
 import { BriefContext, type Editor } from "./brief-context";
 import { AssistantPage, Editing } from "./briefs";
 import { NativeSelect } from "./components";
+import { SearchInput } from "./search-input";
 import { WorkspacePage, ReposPage, TodosPage } from "./workspace";
 import { MrInspect } from "./inspectors";
 import {
@@ -727,15 +728,12 @@ function App() {
   );
   const logList = history.logs;
   const searchBox = (
-    <div className="find">
-      <Search size={15} />
-      <input
-        placeholder="搜索任务"
-        aria-label="搜索任务"
-        value={term}
-        onChange={(e) => setTerm(e.target.value)}
-      />
-    </div>
+    <SearchInput
+      placeholder="搜索任务"
+      aria-label="搜索任务"
+      value={term}
+      onChange={(e) => setTerm(e.target.value)}
+    />
   );
   /** 跳转前按最新快照确认对象仍存在。已删除的记录回到所属模块，不自动重做操作。 */
   function visit(row: ActivityRow) {

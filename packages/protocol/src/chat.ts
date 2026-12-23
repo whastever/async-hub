@@ -431,6 +431,29 @@ export type ChatStats = {
   toolMs?: number;
 };
 
+// 引擎保存可供旧版本读取的单行文案，界面复用同一套状态词。
+export const operationLabels = {
+  search: { title: "网页搜索", running: "正在搜索网页", done: "已搜索网页", failed: "网页搜索失败" },
+  command: { title: "命令执行", running: "正在运行", done: "已运行", failed: "运行失败" },
+  read: { title: "读取文件", running: "正在读取文件", done: "已读取文件", failed: "读取文件失败" },
+  fileSearch: { title: "文件搜索", running: "正在搜索文件", done: "已搜索文件", failed: "搜索文件失败" },
+  view: { title: "查看图像", running: "正在查看图像", done: "已查看图像", failed: "查看图像失败" },
+  draw: { title: "生成图片", running: "正在生成图片", done: "已生成图片", failed: "生成图片失败" },
+  edit: { title: "修改文件", running: "正在修改文件", done: "已修改文件", failed: "修改文件失败" },
+  code: { title: "代码执行", running: "正在执行代码", done: "已执行代码", failed: "执行代码失败" },
+  tool: { title: "工具调用", running: "正在调用工具", done: "已调用工具", failed: "调用工具失败" },
+};
+
+/** 只标记服务实际返回的事件。公开说明不计入工具调用次数。 */
+export type ChatOperation = {
+  kind: keyof typeof operationLabels | "note";
+  // 命令解析出的子操作只参与分组摘要，不重复计入工具调用。
+  actions?: { read: number; search: number; other: number };
+  // 仅指向本轮上传的图片副本，不能用服务端路径加载预览。
+  imageIndex?: number;
+  state: "running" | "done" | "failed";
+};
+
 export type ChatTurn = {
   id: string;
   time: number;
@@ -442,7 +465,7 @@ export type ChatTurn = {
   imageGeneration?: boolean;
   // 仅对实际收到的公开事件计时，阶段和正文使用同一个时间起点。
   progress?: {
-    stage: "准备上下文" | "等待响应" | "推理中" | "联网搜索" | "生成回复";
+    stage: "准备上下文" | "等待响应" | "推理中" | "联网搜索" | "运行命令" | "生成回复";
     since: number;
     reasoningMs: number;
     firstTextMs?: number;
@@ -452,6 +475,8 @@ export type ChatTurn = {
   generatedImages?: string[];
   // 用户可见的过程摘要和续问预测独立于回答，不随历史重放给模型。
   activity?: string[];
+  // 下标对应本次快照的可见行，不保存供应商的工具标识。
+  operations?: Record<number, ChatOperation>;
   // 只标记引擎实际执行的工具行，不根据模型输出的文字猜测工具状态。
   toolActivity?: number;
   // 终态记录整轮耗时，旧对话没有计时时不推算。
@@ -475,7 +500,7 @@ export function chatSuggestion(value: unknown) {
 }
 
 // 同轮内摘要可以替换为更短的定稿，不能用文本长度判断快照先后。
-export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity" | "toolActivity" | "imageGeneration" | "progress"> & {
+export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity" | "operations" | "toolActivity" | "imageGeneration" | "progress"> & {
   revision: number;
 };
 export const chatRequests = [
