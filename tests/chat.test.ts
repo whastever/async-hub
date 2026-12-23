@@ -14,6 +14,7 @@ import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { capturePortable } from "../apps/engine/src/portable-history";
 import { describeAction } from "../apps/desktop/src/main/recent";
+import { codexIdentity } from "../apps/engine/src/codex";
 import {
   followUp,
   codexHost,
@@ -138,6 +139,9 @@ function mockCodex(t: TestContext) {
   const messages: { method: string; params: Record<string, unknown> }[] = [];
   const state = {
     login: true,
+    // 仅在绑定认证的用例中按临时目录返回独立身份。
+    identities: new Map<string, string>(),
+    roots: [] as string[],
     // 只统计模拟进程，不启动用户的 Codex。
     starts: 0,
     ends: 0,
@@ -184,6 +188,8 @@ function mockCodex(t: TestContext) {
         "stdio://",
       ]);
       assert.equal(options.shell, false);
+      const root = options.env?.CODEX_HOME ?? "";
+      state.roots.push(root);
       const stdin = new PassThrough(),
         stdout = new PassThrough();
       const child = Object.assign(new EventEmitter(), {
@@ -234,6 +240,7 @@ function mockCodex(t: TestContext) {
           return write({
             id,
             result: {
+              ...(state.identities.has(root) && {userId:state.identities.get(root),workspaceRouting:{chatgptAccountId:"demo"}}),
               account: state.login
                 ? { type: "chatgpt", email: state.reviewAccount }
                 : null,
@@ -536,6 +543,50 @@ function mockCodex(t: TestContext) {
   );
   return { state, messages };
 }
+
+test("Codex 认证绑定 · 目录、探测、生成按供应商选择，改绑后拦截旧会话和错号", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-auth-choice-"));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  const {call, db, engine, end} = fixture(t, join(dir, "hub.sqlite"));
+  const {state, messages} = mockCodex(t);
+  const [a,b]=["个人","工作"].map(name=>{
+    const id=randomUUID(),homeKey=randomUUID();
+    const root=join(db.codexRoot(),homeKey);
+    fs.mkdirSync(root,{recursive:true});
+    state.identities.set(root,id);
+    db.putCodexAccount({
+      id,name,homeKey,source:"managed",status:"已登录",plan:"plus",displayEmail:"***",
+      checkedAt:1,createdAt:1,identityKey:codexIdentity({userId:id,workspaceRouting:{chatgptAccountId:"demo"}}),
+    });
+    return {id,root};
+  });
+  const data={...base,...local,codexAuthId:a.id,models:["first"]};
+  const providerId=await call({op:"chatSaveProvider",data});
+  const choice:ChatChoice={...local,providerId,codexAuthId:a.id,model:"first",mode:"chat",effort:"auto"};
+  assert.equal((await call({op:"chatProviders"}))[0].codexAuthName,"个人");
+  await assert.rejects(engine.handle({op:"codexAccounts",action:{kind:"remove",id:a.id}}),/供应商/);
+  await assert.rejects(call({op:"chatModels",data:{...local,id:providerId}}),/认证/);
+  assert(!request.safeParse({op:"chatSaveProvider",data:{...base,codexAuthId:a.id}}).success);
+  await call({op:"chatModels",data:{...local,codexAuthId:a.id}});
+  await call({op:"chatCodexEfforts",id:providerId});
+  await call({op:"chatTest",data:{...local,codexAuthId:a.id},model:"first"});
+  const id=await call({op:"chatSend",choice,input});
+  assert.equal((await end(id)).status,"已完成");
+  assert.deepEqual(new Set(state.roots),new Set([a.root]));
+  state.roots.length=0;
+  await call({op:"chatSaveProvider",data:{...data,id:providerId,codexAuthId:b.id}});
+  await assert.rejects(call({op:"chatSend",id,choice,input}),/模型配置已变化/);
+  const next={...choice,codexAuthId:b.id};
+  await assert.rejects(call({op:"chatSend",id,choice:next,input}),/请确认/);
+  await call({op:"chatSend",id,choice:next,input,confirmHistory:true});
+  assert.equal((await end(id)).status,"已完成");
+  assert.deepEqual(new Set(state.roots),new Set([b.root]));
+  state.identities.set(b.root,a.id);
+  const count=messages.filter(m=>m.method==="turn/start").length;
+  await call({op:"chatSend",id,choice:next,input});
+  assert.match((await end(id)).error??"",/认证已变化/);
+  assert.equal(messages.filter(m=>m.method==="turn/start").length,count);
+});
 
 test("对话本地 Codex 拒绝混用网关地址、路径、协议和密钥，保持原默认项", async (t) => {
   const { call, provider, seen } = fixture(t);

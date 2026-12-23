@@ -27,6 +27,7 @@ import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } 
 import { ChatMentions } from "./chat-mentions";
 import { Knowledge } from "./knowledge";
 import { ChatUpdates } from "./chat-updates";
+import { CodexAccounts } from "./codex-accounts";
 import {
   executeCodexTool,
   listCodexTools,
@@ -35,6 +36,7 @@ import {
   CodexRuntime,
   codexSkills,
   codexModes,
+  reviewAccount,
 } from "./codex";
 
 type Job = {
@@ -77,19 +79,21 @@ export class Chat {
     private host: Host,
     private now: () => number,
     knowledge = new Knowledge(db,now),
+    private accounts = new CodexAccounts(db, now),
   ) {
     this.mentions = new ChatMentions(db, knowledge);
-    const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex");
+    // 仅旧配置复用常驻进程，显式绑定的认证在实际使用时才开短连接。
+    const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex" && !p.codexAuthId);
     if (local) void this.efforts(local).catch(() => {});
   }
 
   /** 冷启动不阻塞引擎就绪。每次刷新都会重新检查账号与目录。 */
   private efforts(provider: StoredProvider) {
-    const key = JSON.stringify([provider.id, provider.codexEffort]);
+    const key = JSON.stringify([provider.id, provider.codexAuthId, provider.codexEffort]);
     let request = this.catalogs.get(key);
     if (!request) {
       const signal = AbortSignal.any([this.stopped.signal, AbortSignal.timeout(30000)]);
-      request = codexEfforts(signal, provider.codexEffort, this.runtime).finally(() => {
+      request = this.accounts.use(provider.codexAuthId,()=>codexEfforts(signal, provider.codexEffort, this.runtime)).finally(() => {
         if (this.catalogs.get(key) === request) this.catalogs.delete(key);
       });
       this.catalogs.set(key, request);
@@ -99,7 +103,7 @@ export class Chat {
 
   /** 禁用最后一个本地供应商时不再保留后台进程。 */
   private releaseUnused() {
-    if (this.db.chatProviders().some(p => p.enabled && p.protocol === "codex")) return;
+    if (this.db.chatProviders().some(p => p.enabled && p.protocol === "codex" && !p.codexAuthId)) return;
     this.runtime.close();
     this.runtime = new CodexRuntime();
     this.catalogs.clear();
@@ -108,9 +112,12 @@ export class Chat {
 
   /** 窗口只可知道密钥是否存在。 */
   private providers(): ModelProvider[] {
+    const auths=this.db.codexAccounts();
     return this.db
       .chatProviders()
-      .map(({ cipher, ...p }) => ({ ...p, hasKey: !!cipher }));
+      .map(({ cipher, ...p }) => ({ ...p, hasKey: !!cipher,
+        ...(p.codexAuthId && {codexAuthName:auths.find(a=>a.id===p.codexAuthId)?.name??"认证已移除"}),
+      }));
   }
 
   /** 旧窗口不能引用已被移除的供应商。 */
@@ -124,6 +131,8 @@ export class Chat {
   private original(data: ModelAccess) {
     if (!data.id) return;
     const old = this.provider(data.id);
+    if (old.codexAuthId && !data.codexAuthId)
+      throw new Problem("请重新选择 Codex 认证");
     if ((old.protocol === "codex") !== (data.protocol === "codex"))
       throw new Problem("请新建供应商以切换本地 Codex 和 HTTP 服务");
     return old;
@@ -192,6 +201,7 @@ export class Chat {
   private async save(data: ProviderInput) {
     const { id = randomUUID(), token, ...config } = data;
     const old = this.original(data);
+    if(data.codexAuthId)this.accounts.resolve(data.codexAuthId);
     const cipher = token
       ? await this.vault("seal", id, data, token)
       : this.retained(old, data);
@@ -251,13 +261,13 @@ export class Chat {
         if (provider.protocol !== "codex" || !provider.enabled)
           throw new Problem("请选择已启用的本地 Codex 供应商");
         if (m.op === "chatCodexShortcuts") {
-          const { entries } = await codexDirectory(signal);
+          const { entries } = await this.accounts.use(provider.codexAuthId,()=>codexDirectory(signal));
           const policy = this.db.settings().codexItems;
           return entries.filter((e) => codexEnabled(e, policy));
         }
         if (m.op === "chatCodexSkills")
-          return await codexSkills(signal, this.db.settings().codexItems);
-        if (m.op === "chatCodexModes") return await codexModes(signal);
+          return await this.accounts.use(provider.codexAuthId,()=>codexSkills(signal, this.db.settings().codexItems));
+        if (m.op === "chatCodexModes") return await this.accounts.use(provider.codexAuthId,()=>codexModes(signal));
         const enabled = new Set(enabledModels(provider));
         return (await this.efforts(provider)).filter((m) =>
           enabled.has(m.model),
@@ -267,12 +277,13 @@ export class Chat {
         m.data,
         m.op === "chatTest" && m.auth === "none",
       );
-      if (m.op === "chatModels") return await discoverModels(access, signal);
+      if (m.op === "chatModels") return await this.accounts.use(m.data.codexAuthId,()=>discoverModels(access, signal));
       const protocol = m.modelProtocol ?? access.protocol;
-      return await generate(
+      return await this.accounts.use(m.data.codexAuthId,()=>generate(
         { ...access, protocol, auth: m.auth },
         {
           providerId: m.data.id ?? randomUUID(),
+          codexAuthId: m.data.codexAuthId,
           model: m.model,
           host: access.host,
           protocol,
@@ -283,7 +294,7 @@ export class Chat {
         { text: "请只回复 OK", files: [] },
         signal,
         () => {},
-      );
+      ));
     } catch (e) {
       throw new Problem(failure(e, signal));
     }
@@ -332,10 +343,12 @@ export class Chat {
     if (
       !p.enabled ||
       p.host !== choice.host ||
+      p.codexAuthId !== choice.codexAuthId ||
       modelRoute(p, choice.model).protocol !== choice.protocol ||
       !enabledModels(p).includes(choice.model)
     )
       throw new Problem("模型配置已变化，请重新选择可用模型");
+    if(p.codexAuthId)this.accounts.resolve(p.codexAuthId);
     if (choice.protocol === "messages" && choice.effort !== "auto")
       throw new Problem("该接口只支持自动推理强度");
     return p;
@@ -347,6 +360,12 @@ export class Chat {
     if (p.allowProjects === false)
       throw new Problem("当前供应商不允许携带项目资料");
     return fingerprint([choice, p.cipher ?? null, modelRoute(p, choice.model)]);
+  }
+
+  /** 预览与正式发送必须使用同一条供应商认证，不能从其他登录签发确认。 */
+  reviewAccount(choice:ChatChoice) {
+    this.checkChoice(choice);
+    return this.accounts.use(choice.codexAuthId,()=>reviewAccount(AbortSignal.timeout(15000)));
   }
 
   /** 解密期间配置可能改变，发送前和接纳回执时分别复核。 */
@@ -366,7 +385,7 @@ export class Chat {
     const access = await this.access(p, route.auth === "none");
     if (this.reviewBinding(choice) !== binding)
       throw new Problem("模型配置已变化");
-    const result = await reviewModel(
+    const result = await this.accounts.use(p.codexAuthId,()=>reviewModel(
       { ...access, ...route },
       choice,
       account,
@@ -380,7 +399,7 @@ export class Chat {
         recheck();
       },
       onText,
-    );
+    ));
     if (this.reviewBinding(choice) !== binding)
       throw new Problem("模型配置已变化");
     return result;
@@ -548,8 +567,8 @@ export class Chat {
         : undefined;
       if (protocol !== "codex") recheck?.();
       route = { ...access, protocol, auth };
-      await generate(
-        route,
+      await this.accounts.use(provider.codexAuthId,()=>generate(
+        route!,
         turn.choice,
         history,
         {
@@ -577,7 +596,7 @@ export class Chat {
             this.approve(id, job, tool, args, signal),
         },
         updates,
-      );
+      ));
       turn.status = "已完成";
     } catch (e) {
       turn.status = "失败";
@@ -602,7 +621,7 @@ export class Chat {
     // 限制后台等待，晚到结果没有重试价值。
     const signal = AbortSignal.any([controller.signal, this.stopped.signal, AbortSignal.timeout(30000)]);
     try {
-      const text = await generateFollowUp(route, turn, account, signal);
+      const text = await this.accounts.use(turn.choice.codexAuthId,()=>generateFollowUp(route, turn, account, signal));
       if (signal.aborted) return;
       const prediction = chatSuggestion(text);
       if (prediction && this.db.saveChatSuggestion(id, turn.id, prediction))
@@ -667,7 +686,7 @@ export class Chat {
     signal: AbortSignal,
   ) {
     signal.throwIfAborted();
-    if (tool.reusable && this.grants.get(tool.source)?.has(id + ":" + tool.key))
+    if (tool.reusable && this.grants.get(tool.source)?.has(id + ":" + (job.turn.choice.codexAuthId??"") + ":" + tool.key))
       return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       const { key, name, label, source, readOnly, reusable } = tool;
@@ -704,7 +723,7 @@ export class Chat {
         if (m.decision === "session") {
           if (!r.reusable) throw new Problem("此工具需要逐次确认");
           const grants = this.grants.get(r.tool.source) ?? new Set<string>();
-          grants.add(m.id + ":" + r.tool.key);
+          grants.add(m.id + ":" + (job.turn.choice.codexAuthId??"") + ":" + r.tool.key);
           this.grants.set(r.tool.source, grants);
         }
         job.decide(m.decision !== "deny");
