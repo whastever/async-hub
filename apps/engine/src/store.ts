@@ -429,6 +429,14 @@ export class Store {
       sql`INSERT INTO chat_turns VALUES(${thread},${turn.id},${JSON.stringify(turn)}) ON CONFLICT(thread,id) DO UPDATE SET data=excluded.data`,
     );
   }
+  /** 迟到的建议只能补写原会话最后一轮，禁止重建已删除的记录或覆盖已有预测。 */
+  saveChatSuggestion(thread: string, turn: string, text: string) {
+    const { stmt, args } = this.compile(sql`UPDATE chat_turns SET data=json_set(data,'$.prediction',${text})
+      WHERE thread=${thread} AND id=${turn} AND json_extract(data,'$.status')='已完成'
+      AND json_extract(data,'$.prediction') IS NULL
+      AND rowid=(SELECT MAX(rowid) FROM chat_turns WHERE thread=${thread})`);
+    return stmt.run(...args).changes === 1;
+  }
   /** 重试仅替换末尾未完成的轮次。 */
   removeChatTurn(thread: string, id: string) {
     this.write(sql`DELETE FROM chat_turns WHERE thread=${thread} AND id=${id}`);
