@@ -185,11 +185,6 @@ dialog.modal:has(.flow-plan) > .sheet > .sheetfoot .select {
 .flow-plan .dev-lines summary {
   font-size: 13px;
 }
-@media (max-width: 880px) {
-  .flow-page .dev-pair {
-    grid-template-columns: 1fr;
-  }
-}
 
 .flow-trace {
   overflow-wrap: anywhere;

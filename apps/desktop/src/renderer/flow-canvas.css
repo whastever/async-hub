@@ -127,10 +127,10 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
 }
 .flow-board {
   flex: 1;
-  min-height: 360px;
+  min-height: min(360px, 48dvh);
 }
 .flow-split {
-  height: clamp(460px, 65vh, 820px);
+  height: 62dvh;
 }
 .flow-split > section.dev-card,
 .flow-board > .canvas-inspector {
@@ -689,12 +689,14 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
   .flow-plan.is-canvas > .flow-tabs > small {
     display: none;
   }
+}
+@container workspace (max-width: 860px) {
   .flow-split {
     height: auto;
     grid-template-columns: minmax(0, 1fr);
   }
   .flow-split .orbit-scene {
-    height: 470px;
+    height: 60dvh;
   }
   .flow-split > section.dev-card {
     height: auto;
@@ -707,11 +709,11 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
     flex: none;
   }
   .flow-board .orbit-scene {
-    height: 430px;
+    height: 56dvh;
   }
   .flow-board > .canvas-inspector {
     height: auto;
-    max-height: 460px;
+    max-height: 60dvh;
   }
   .flow-naming {
     order: 2;
@@ -802,9 +804,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
   color: var(--accent);
   font-weight: 500;
 }
-.flow-page.live-flow {
-  max-width: 1500px;
-}
 .flow-board .agent-choice {
   display: grid;
   justify-items: start;
@@ -873,6 +872,10 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
   }
 }
 
+/* 全图模式会放大字号，让三行文字共享节点剩余高度，保持连线坐标不变。 */
+.canvas-world.compact.overview .flow-node {
+  gap: 0;
+}
 .canvas-world.compact.overview .canvas-card-title {
   font-size: 24px;
 }
@@ -967,9 +970,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
 .live-flow > .dev-card:first-child > p:not(.note) {
   margin-bottom: 0;
 }
-.live-flow .flow-split {
-  height: clamp(400px, calc(100dvh - 310px), 860px);
-}
 .live-flow .flow-split > .dev-card {
   scrollbar-gutter: stable;
 }
@@ -998,9 +998,4 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
   display: block;
   color: var(--sub);
   line-height: 1.65;
-}
-@media (max-width: 970px) {
-  .live-flow .flow-split {
-    height: auto;
-  }
 }

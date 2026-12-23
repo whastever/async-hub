@@ -361,6 +361,64 @@ async function checkPages({ menu, p }) {
 async function checkDaily({ p, call }) {
   const home = p.getByLabel("今日行动", { exact: true });
   await home.getByText("轮到我 2").waitFor();
+  // 比较元素实际边界，不依赖侧栏宽度、字体或固定窗口尺寸。
+  const layout = await home.evaluate((panel) => {
+    const stats = document.querySelector(".desk-counts");
+    const activity = document.querySelector(".activity-panel");
+    const filter = panel.querySelector(".desk-actions").getBoundingClientRect();
+    return {
+      offset: stats.getBoundingClientRect().right -
+        document.querySelector(".feed").getBoundingClientRect().right,
+      top: activity.getBoundingClientRect().top -
+        document.querySelector("main > header").getBoundingClientRect().bottom,
+      edge: activity.getBoundingClientRect().right -
+        document.querySelector("main").getBoundingClientRect().right,
+      titles: Array.from(panel.querySelectorAll(".daily-open b"), (title) =>
+        title.getBoundingClientRect().left - filter.left),
+    };
+  });
+  assert(Math.abs(layout.offset) < 1, "统计行应与主列表对齐");
+  assert(Math.abs(layout.top) < 1 && Math.abs(layout.edge) < 1, "侧栏应紧靠工作台右上角");
+  const rail = p.locator(".activity-panel");
+  const handle = rail.getByRole("separator");
+  const before = await handle.boundingBox();
+  const initial = await rail.boundingBox();
+  const startX = before.x + before.width / 2, startY = before.y + before.height / 2;
+  await p.mouse.move(startX, startY);
+  await p.mouse.down();
+  await p.mouse.move(startX - 36, startY, { steps: 4 });
+  await p.mouse.up();
+  const resized = await rail.boundingBox();
+  assert(resized.width > initial.width, "向左拖动应加宽");
+  await rail.getByRole("button", { name: "收起最近执行" }).click();
+  assert((await rail.boundingBox()).width < initial.width);
+  await p.reload();
+  await rail.getByRole("button", { name: "展开最近执行" }).click();
+  assert.equal((await rail.boundingBox()).width, resized.width);
+  await handle.press("ArrowRight");
+  assert((await rail.boundingBox()).width < resized.width);
+  await handle.dblclick();
+  assert.equal((await rail.boundingBox()).width, initial.width);
+  await home.getByText("轮到我 2").waitFor();
+  assert.equal(layout.titles.length, 2);
+  assert(layout.titles.every((gap) => Math.abs(gap) < 1), "今日行动应左对齐");
+  // 悬停在两个独立入口时，底色都应覆盖整行，且操作列与筛选栏对齐。
+  const row = p.locator(".feed .work-row").first();
+  for (const button of [".pending-row", ".link"]) {
+    await row.locator(button).hover();
+    const result = await row.evaluate((element) => {
+      const bar = element.parentElement.querySelector(".bar");
+      const tile = element.querySelector(".tile");
+      const follow = element.querySelector(".link");
+      return {
+        background: getComputedStyle(element).backgroundColor,
+        left: tile.getBoundingClientRect().left - bar.firstElementChild.getBoundingClientRect().left,
+        right: follow.getBoundingClientRect().right - bar.lastElementChild.getBoundingClientRect().right,
+      };
+    });
+    assert.notEqual(result.background, "rgba(0, 0, 0, 0)");
+    assert(Math.abs(result.left) < 1 && Math.abs(result.right) < 1);
+  }
   const [x, y] = (await call({ op: "workIndex" })).actions;
   await call({ op: "follow", key: x.id, data: { status: "等待他人" } });
   await call({
