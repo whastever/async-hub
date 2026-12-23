@@ -66,7 +66,7 @@
 .dev-detail b {
   color: var(--ink);
 }
-.dev-page input:not([type="checkbox"]),
+.dev-page input:not([type="checkbox"], :where(.find input)),
 .dev-page textarea,
 .dev-page select.dev-native {
   background: var(--paper);
