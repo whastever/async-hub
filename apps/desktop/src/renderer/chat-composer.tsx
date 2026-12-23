@@ -47,6 +47,7 @@ type Props = {
   reloadCatalog: () => void;
   providers: ModelProvider[];
   projectRestricted: boolean;
+  queue?: React.ReactNode;
   busy: boolean;
   running: boolean;
   update: (draft: ChatDraft) => void;
@@ -70,6 +71,7 @@ export function Composer({
   providers,
   projectRestricted,
   busy,
+  queue,
   running,
   update,
   settings,
@@ -185,7 +187,7 @@ export function Composer({
 
   /** 回车单独输入斜杠命令时只修改本地模式，不发送给供应商。 */
   function submit() {
-    if (!target || !choice || busy || running || loading) return;
+    if (!target || !choice || busy || loading) return;
     const command = text.trim();
     if (command === "/new") {
       update({ ...draft, text: "" });
@@ -222,6 +224,7 @@ export function Composer({
   }
   return (
     <div className="chat-width chat-compose-wrap">
+      {queue}
       {suggestions.mentions}
       {suggestions.detail}
       {draft.tool && (
@@ -293,7 +296,7 @@ export function Composer({
               : plan
                 ? "描述目标，先一起制定计划…"
                 : running
-                  ? "可以先写下下一条消息…"
+                  ? "输入下一条消息，按 Enter 排队…"
                   : local
                     ? "输入消息，@ 引用资料，/ 查看命令，$ 选择本机技能"
                     : "输入消息，@ 引用资料，/ 查看命令")
@@ -483,6 +486,10 @@ export function Composer({
                 ))}
               </NativeSelect>
             )}
+          {running && (text.trim() || files.length > 0) && (
+            <button className="chat-enqueue" onMouseDown={e => e.preventDefault()} disabled={busy || loading || waiting || !target}
+              onClick={() => { if (!suggestions.accept()) submit(); }}>排队</button>
+          )}
           <SendControl
             stop={running ? stop : undefined}
             disabled={busy || loading || waiting || !target || (!text.trim() && !files.length)}
@@ -523,7 +530,7 @@ export function Composer({
                 : "请先在「设置 → 模型与集成」添加或启用供应商"}
           </span>
         )}
-        <span>Enter 发送 · Shift Enter 换行</span>
+        <span>Enter {running ? "排队" : "发送"} · Shift Enter 换行</span>
       </div>
     </div>
   );

@@ -93,7 +93,13 @@ try {
   await box.press("ArrowUp");
   assert.equal(await box.inputValue(), question);
   await box.press("Enter");
+  const queued = page.locator(".queue-row");
+  await queued.filter({ hasText: question }).waitFor();
   assert.equal(count, 1);
+  assert.equal(await button("引导").count(), 0);
+  await button("删除排队消息").click();
+  await queued.waitFor({ state: "hidden" });
+  await box.focus();
   await box.press("ArrowDown");
   assert.equal(await box.inputValue(), "");
   publish();
