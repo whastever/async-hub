@@ -53,6 +53,7 @@ function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
     provider &&
     JSON.stringify([
       provider.id,
+      provider.codexAuthId,
       provider.codexEffort,
       enabledModels(provider),
     ]);
@@ -657,7 +658,7 @@ export default function ChatPage({ session, settings }: Props) {
       {pending && (
         <Sheet
           center
-          title="切换对话供应商？"
+          title={pending.choice.codexAuthId ? "切换对话接收方？" : "切换对话供应商？"}
           close={() => confirm(undefined)}
           foot={
             <>
@@ -680,6 +681,7 @@ export default function ChatPage({ session, settings }: Props) {
           </p>
           <p className="chat-endpoint">
             {modelDestination(pending.choice.host)}
+            {pending.choice.codexAuthId && " · 认证 " + usable(providers, pending.choice)?.codexAuthName}
           </p>
         </Sheet>
       )}

@@ -11,6 +11,7 @@ import {
   modelRoute,
   providerInput,
   type ModelAccess,
+  type CodexAccount,
   type ModelProvider,
   type ProviderInput,
 } from "../../../../packages/protocol/src";
@@ -23,6 +24,7 @@ import {
   type ExitGuard,
 } from "./components";
 import { ModelCatalog, ProviderIcon, type Probe } from "./model-catalog";
+import { findProviderIcons } from "./provider-icons";
 
 const { call } = window.hub;
 const templates = [
@@ -77,7 +79,7 @@ function initialForm(provider?: ModelProvider): ProviderInput {
       catalogPath: "/models",
       allowProjects: true,
     };
-  const { hasKey, preferred, ...fields } = provider;
+  const { hasKey, preferred, codexAuthName, ...fields } = provider;
   return {
     ...fields,
     catalogPath:
@@ -115,6 +117,21 @@ async function readIcon(file: File) {
 export function ProviderEditor({ provider, guard, saved, close }: Props) {
   const [form, setForm] = useState(() => initialForm(provider));
   const local = form.protocol === "codex";
+  const [accounts, setAccounts] = useState<CodexAccount[]>();
+  useEffect(() => {
+    if (!local) return;
+    let active = true;
+    void call({ op: "codexAccounts", action: { kind: "list" } })
+      .then((rows) => {
+        if (active) setAccounts(rows);
+      })
+      .catch(() => {
+        if (active) setAccounts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [local]);
   const [manual, enter] = useState("");
   const [found, setFound] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
@@ -126,6 +143,8 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
   const [pricing, explain] = useState(false);
   const [results, record] = useState(new Map<string, Probe>());
   const [dialog, ask] = useState<"remove" | "probe">();
+  const [iconQuery, searchIcons] = useState<string>();
+  const iconButton = useRef<HTMLButtonElement>(null);
   const icon = useRef<HTMLInputElement>(null);
   // 退出编辑区后不再启动下一条可能收费的探测，已发出的单次请求由引擎超时处理。
   const stop = useRef(false);
@@ -154,7 +173,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
       delta.token = undefined;
       reveal(false);
     }
-    if ("token" in delta || "catalogPath" in delta) {
+    if ("token" in delta || "catalogPath" in delta || "codexAuthId" in delta) {
       setFound([]);
       record(new Map());
     } else if (delta.models || delta.modelOptions) {
@@ -192,6 +211,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
             modelOptions: undefined,
             pricingUrl: undefined,
             codexEffort: undefined,
+            codexAuthId: undefined,
           }
         : {}),
       name:
@@ -203,11 +223,18 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
       catalogPath: protocol === "codex" ? undefined : "/models",
     });
   }
+  /** 收起图标库并把键盘焦点还给入口，避免跳到表单外。 */
+  function closeIcons() {
+    searchIcons(undefined);
+    iconButton.current?.focus();
+  }
+
   /** 读图时锁定表单，异步解码失败不替换原图标。 */
   async function upload(file: File) {
     setBusy("icon");
     try {
       patch({ icon: await readIcon(file) });
+      searchIcons(undefined);
     } catch {
       report("请选择有效的 PNG、JPEG 或 WebP 图标，最大 2 MB");
     } finally {
@@ -217,7 +244,20 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
 
   /** 校验实际请求的根地址，改址、改协议均不得隐式复用旧密钥。 */
   function access(): ModelAccess {
-    if (local) return { id: form.id, protocol: "codex", host: codexHost };
+    if (local) {
+      if (
+        !accounts?.some(
+          (a) => a.id === form.codexAuthId && a.status === "已登录",
+        )
+      )
+        throw Error("请选择可用认证，或先到「认证管理」添加并验证 Codex 服务");
+      return {
+        id: form.id,
+        protocol: "codex",
+        host: codexHost,
+        codexAuthId: form.codexAuthId,
+      };
+    }
     const host = modelHost.safeParse(form.host);
     if (!host.success)
       throw Error("请填写有效的 HTTP 或 HTTPS 服务地址，不含账号、参数或锚点");
@@ -385,6 +425,15 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
       }}
       foot={(requestClose) => (
         <>
+          {provider && (
+            <button
+              className="link danger provider-delete"
+              disabled={!!busy}
+              onClick={() => ask("remove")}
+            >
+              删除供应商
+            </button>
+          )}
           <div className="provider-feedback">
             {error && (
               <div role="alert" className="danger">
@@ -409,7 +458,10 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
             )}
             {!notice &&
               !error &&
-              (dirty ? "更改尚未保存" : !provider && "填写服务地址并添加模型")}
+              (dirty
+                ? "更改尚未保存"
+                : !provider &&
+                  (local ? "选择认证并获取模型" : "填写服务地址并添加模型"))}
           </div>
           <button className="btn" disabled={persisting} onClick={requestClose}>
             取消
@@ -426,277 +478,362 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
     >
       <div className="provider-editor">
         <fieldset className="provider-form" disabled={!!busy}>
-          <div className="provider-brand">
-            <span>供应商图标</span>
-            <ProviderIcon icon={form.icon} size={25} />
-            <input
-              hidden
-              ref={icon}
-              type="file"
-              aria-label="上传供应商图标"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (file) void upload(file);
-              }}
-            />
-            <button className="btn" onClick={() => icon.current?.click()}>
-              更换图标
-            </button>
-            <button
-              className="btn"
-              disabled={!form.icon}
-              onClick={() => patch({ icon: undefined })}
-            >
-              恢复默认
-            </button>
-            <span className="flex" />
-            <span>启用供应商</span>
-            <Toggle
-              label="启用供应商"
-              on={form.enabled}
-              change={(enabled) => patch({ enabled })}
-            />
-          </div>
-          <div className="provider-grid">
-            <Field title="快捷模板">
-              <NativeSelect
-                aria-label="快捷模板"
-                disabled={!!provider && local}
-                value={Math.max(0, template)}
-                onChange={(e) => applyTemplate(Number(e.target.value))}
+          <section className="provider-config" aria-label="供应商设置">
+            <div className="provider-header">
+              <div
+                className="provider-brand"
+                role="group"
+                aria-label="供应商图标"
               >
-                {templates.map((t, i) => (
-                  <option
-                    key={t.label}
-                    value={i}
-                    disabled={!!provider && (t.protocol === "codex") !== local}
-                  >
-                    {t.label}
-                  </option>
-                ))}
-              </NativeSelect>
-            </Field>
-            <Field title="供应商名称">
-              <input
-                aria-label="供应商名称"
-                placeholder="例如，团队网关"
-                maxLength={100}
-                value={form.name}
-                onChange={(e) => patch({ name: e.target.value })}
-              />
-            </Field>
-            {!local && (
-              <>
-                <Field title="服务地址">
+                <span className="provider-preview">
+                  <ProviderIcon icon={form.icon} size={30} />
+                </span>
+                <input
+                  hidden
+                  ref={icon}
+                  type="file"
+                  aria-label="上传供应商图标"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void upload(file);
+                  }}
+                />
+                <button
+                  className="link"
+                  ref={iconButton}
+                  aria-expanded={iconQuery !== undefined}
+                  onClick={() =>
+                    searchIcons(iconQuery === undefined ? "" : undefined)
+                  }
+                >
+                  {iconQuery === undefined ? "更换图标" : "收起图标"}
+                </button>
+                <button
+                  className="link"
+                  disabled={!form.icon}
+                  onClick={() => {
+                    patch({ icon: undefined });
+                    closeIcons();
+                  }}
+                >
+                  恢复默认
+                </button>
+              </div>
+            </div>
+            {iconQuery !== undefined && (
+              <section
+                className="provider-icon-picker"
+                aria-label="供应商图标库"
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Escape" &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeIcons();
+                  }
+                }}
+              >
+                <div>
                   <input
-                    aria-label="服务地址"
-                    title={form.host}
-                    spellCheck={false}
-                    placeholder="https://api.example.com/v1"
-                    value={form.host}
-                    onChange={(e) => patch({ host: e.target.value })}
+                    autoFocus
+                    type="search"
+                    aria-label="搜索供应商图标"
+                    placeholder="搜索供应商图标"
+                    value={iconQuery}
+                    onChange={(event) => searchIcons(event.target.value)}
                   />
-                </Field>
-                <Field title="模型目录路径">
-                  <input
-                    aria-label="模型目录路径"
-                    spellCheck={false}
-                    placeholder="/models"
-                    value={form.catalogPath}
-                    onChange={(e) => patch({ catalogPath: e.target.value })}
-                  />
-                </Field>
-                <Field title={provider?.hasKey ? "替换 API Key" : "API Key"}>
-                  <div className="provider-input">
-                    <input
-                      aria-label="API Key"
-                      type={visible ? "text" : "password"}
-                      autoComplete="new-password"
-                      spellCheck={false}
-                      value={form.token ?? ""}
-                      placeholder={
-                        form.token === ""
-                          ? "保存后将清除密钥"
-                          : provider?.hasKey
-                            ? changed
-                              ? "地址或协议已改变，请重新填写"
-                              : "已保存，留空保留现有密钥"
-                            : "免认证服务可留空"
-                      }
-                      onChange={(e) =>
-                        patch({ token: e.target.value || undefined })
-                      }
-                    />
-                    <Icon
-                      i={visible ? EyeOff : Eye}
-                      label={visible ? "隐藏输入的密钥" : "查看输入的密钥"}
-                      disabled={!form.token}
-                      onClick={() => reveal(!visible)}
-                    />
-                  </div>
-                </Field>
-                <Field title="价格源地址">
-                  <div className="provider-input">
-                    <input
-                      aria-label="价格源地址"
-                      title={form.pricingUrl}
-                      placeholder="可选，JSON 地址"
-                      spellCheck={false}
-                      value={form.pricingUrl ?? ""}
-                      onChange={(e) =>
-                        patch({ pricingUrl: e.target.value || undefined })
-                      }
-                    />
+                  <button className="btn" onClick={() => icon.current?.click()}>
+                    上传本地图标
+                  </button>
+                </div>
+                <div className="provider-icon-options" key={iconQuery}>
+                  {findProviderIcons(iconQuery).map((item) => (
                     <button
-                      className="btn"
-                      disabled={!form.pricingUrl || !form.models.length}
-                      onClick={() => run("prices")}
+                      key={item.id}
+                      title={item.name}
+                      aria-pressed={item.src === form.icon}
+                      onClick={() => {
+                        patch({ icon: item.src });
+                        closeIcons();
+                      }}
                     >
-                      更新价格
+                      <ProviderIcon icon={item.src} size={26} />
+                      <span>{item.name}</span>
                     </button>
-                    <Icon
-                      i={Settings}
-                      label="价格源格式说明"
-                      aria-expanded={pricing}
-                      onClick={() => explain(!pricing)}
-                    />
-                  </div>
-                </Field>
-              </>
+                  ))}
+                </div>
+                <p>未找到匹配图标，可换个关键词或上传本地图标。</p>
+              </section>
             )}
-            <label className="project-access">
-              <input
-                type="checkbox"
-                checked={form.allowProjects}
-                onChange={(e) => patch({ allowProjects: e.target.checked })}
-              />
-              允许项目使用此供应商
-            </label>
-            {local && (
-              <Field title="默认推理强度">
-                <NativeSelect
-                  aria-label="默认推理强度"
-                  value={form.codexEffort ?? ""}
-                  onChange={(e) =>
-                    patch({ codexEffort: e.target.value || undefined })
-                  }
-                >
-                  <option value="">跟随本机 Codex</option>
-                  {[...codexEffortLabels].map(([id, label]) =>
-                    id === "auto" ? null : (
-                      <option key={id} value={id}>
-                        {label}（{id}）
-                      </option>
-                    ),
-                  )}
-                </NativeSelect>
+            <div className="provider-grid">
+              <Field title="供应商名称">
+                <input
+                  aria-label="供应商名称"
+                  placeholder="例如，团队网关"
+                  maxLength={100}
+                  value={form.name}
+                  onChange={(e) => patch({ name: e.target.value })}
+                />
               </Field>
-            )}
-            {local ? (
-              <button className="btn primary" onClick={() => run("models")}>
-                {busy === "models"
-                  ? "连接中…"
-                  : found.length
-                    ? "刷新模型"
-                    : "连接并获取模型"}
-              </button>
-            ) : (
-              <Field title="默认接口协议">
+              <Field title="快捷模板">
                 <NativeSelect
-                  aria-label="默认接口协议"
-                  value={form.protocol}
-                  onChange={(e) =>
-                    patch({
-                      protocol: e.target.value as ModelAccess["protocol"],
-                    })
-                  }
+                  aria-label="快捷模板"
+                  disabled={!!provider && local}
+                  value={Math.max(0, template)}
+                  onChange={(e) => applyTemplate(Number(e.target.value))}
                 >
-                  {Object.entries(chatProtocols).map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
+                  {templates.map((t, i) => (
+                    <option
+                      key={t.label}
+                      value={i}
+                      disabled={
+                        !!provider && (t.protocol === "codex") !== local
+                      }
+                    >
+                      {t.label}
                     </option>
                   ))}
                 </NativeSelect>
               </Field>
+              {!local && (
+                <>
+                  <Field title="服务地址">
+                    <input
+                      aria-label="服务地址"
+                      title={form.host}
+                      spellCheck={false}
+                      placeholder="https://api.example.com/v1"
+                      value={form.host}
+                      onChange={(e) => patch({ host: e.target.value })}
+                    />
+                  </Field>
+                  <Field title="模型目录路径">
+                    <input
+                      aria-label="模型目录路径"
+                      spellCheck={false}
+                      placeholder="/models"
+                      value={form.catalogPath}
+                      onChange={(e) => patch({ catalogPath: e.target.value })}
+                    />
+                  </Field>
+                  <Field title={provider?.hasKey ? "替换 API Key" : "API Key"}>
+                    <div className="provider-input">
+                      <input
+                        aria-label="API Key"
+                        type={visible ? "text" : "password"}
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        value={form.token ?? ""}
+                        placeholder={
+                          form.token === ""
+                            ? "保存后将清除密钥"
+                            : provider?.hasKey
+                              ? changed
+                                ? "地址或协议已改变，请重新填写"
+                                : "已保存，留空保留现有密钥"
+                              : "免认证服务可留空"
+                        }
+                        onChange={(e) =>
+                          patch({ token: e.target.value || undefined })
+                        }
+                      />
+                      <Icon
+                        i={visible ? EyeOff : Eye}
+                        label={visible ? "隐藏输入的密钥" : "查看输入的密钥"}
+                        disabled={!form.token}
+                        onClick={() => reveal(!visible)}
+                      />
+                    </div>
+                  </Field>
+                  <Field title="默认接口协议">
+                    <NativeSelect
+                      aria-label="默认接口协议"
+                      value={form.protocol}
+                      onChange={(e) =>
+                        patch({
+                          protocol: e.target.value as ModelAccess["protocol"],
+                        })
+                      }
+                    >
+                      {Object.entries(chatProtocols).map(([id, label]) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                  <div className="provider-pricing">
+                    <Field title="价格源地址">
+                      <div className="provider-input">
+                        <input
+                          aria-label="价格源地址"
+                          title={form.pricingUrl}
+                          placeholder="可选，JSON 地址"
+                          spellCheck={false}
+                          value={form.pricingUrl ?? ""}
+                          onChange={(e) =>
+                            patch({ pricingUrl: e.target.value || undefined })
+                          }
+                        />
+                        <button
+                          className="btn"
+                          disabled={!form.pricingUrl || !form.models.length}
+                          onClick={() => run("prices")}
+                        >
+                          更新价格
+                        </button>
+                        <Icon
+                          i={Settings}
+                          label="价格源格式说明"
+                          aria-expanded={pricing}
+                          onClick={() => explain(!pricing)}
+                        />
+                      </div>
+                    </Field>
+                  </div>
+                </>
+              )}
+              {local && (
+                <Field title="Codex 认证">
+                  <NativeSelect
+                    aria-label="Codex 认证"
+                    value={form.codexAuthId ?? ""}
+                    disabled={!accounts?.length}
+                    onChange={(e) => patch({ codexAuthId: e.target.value })}
+                  >
+                    <option value="" disabled>
+                      {!accounts
+                        ? "读取中…"
+                        : accounts.length
+                          ? "请选择认证"
+                          : "请先到认证管理添加 Codex"}
+                    </option>
+                    {accounts?.map((a) => (
+                      <option
+                        key={a.id}
+                        value={a.id}
+                        disabled={a.status !== "已登录"}
+                      >
+                        {a.name} · {a.displayEmail} · {a.status}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              )}
+              {local && (
+                <Field title="默认推理强度">
+                  <NativeSelect
+                    aria-label="默认推理强度"
+                    value={form.codexEffort ?? ""}
+                    onChange={(e) =>
+                      patch({ codexEffort: e.target.value || undefined })
+                    }
+                  >
+                    <option value="">跟随本机 Codex</option>
+                    {[...codexEffortLabels].map(([id, label]) =>
+                      id === "auto" ? null : (
+                        <option key={id} value={id}>
+                          {label}（{id}）
+                        </option>
+                      ),
+                    )}
+                  </NativeSelect>
+                </Field>
+              )}
+            </div>
+            {local && (
+              <p className="provider-note">
+                {!form.codexAuthId &&
+                  "可在「认证管理 → 添加服务」中添加 Codex。"}
+                消息和附件将发送给 OpenAI，使用所选账号的额度。
+                {provider &&
+                  provider.codexAuthId !== form.codexAuthId &&
+                  " 更换认证后，已有对话需重新选择模型并确认是否携带历史。"}
+              </p>
             )}
-          </div>
-          {local && (
-            <p className="provider-note">
-              此设置只影响 Orbit 对话。跟随本机或模型不支持所选档位时，先读取
-              config.toml 中的 model_reasoning_effort，再用模型推荐值。
-              <br />
-              使用本机 Codex 当前登录的 ChatGPT 账号。消息和附件会发送给
-              OpenAI，使用账号额度。仅用于对话，不读取项目文件或执行命令。
+            {pricing && (
+              <p className="provider-note">
+                匿名读取 JSON，按模型 ID 匹配。如{" "}
+                <code>{'{"data":[{"id":"demo","input":1,"output":2}]}'}</code>
+                ，单位为美元 / 百万 tokens。也可提供按单个 token 计价的
+                pricing.prompt 和 pricing.completion。单价仅供参考。
+              </p>
+            )}
+            {/^http:/i.test(form.host.trim()) && (
+              <p>HTTP 会明文传输密钥和对话，建议使用 HTTPS。</p>
+            )}
+
+            <div className="provider-permissions">
+              <label>
+                启用供应商
+                <Toggle
+                  label="启用供应商"
+                  on={form.enabled}
+                  change={(enabled) => patch({ enabled })}
+                />
+              </label>
+              <label>
+                允许项目使用此供应商
+                <Toggle
+                  label="允许项目使用此供应商"
+                  on={form.allowProjects ?? true}
+                  change={(allowProjects) => patch({ allowProjects })}
+                />
+              </label>
+            </div>
+            {!local && (
+              <button
+                className="link"
+                disabled={!provider?.hasKey && !form.token}
+                onClick={() => {
+                  reveal(false);
+                  patch({
+                    token:
+                      form.token === "" || !provider?.hasKey ? undefined : "",
+                  });
+                }}
+              >
+                {form.token === "" ? "撤销清除" : "清除密钥"}
+              </button>
+            )}
+          </section>
+          <section className="provider-models" aria-label="模型管理">
+            <ModelCatalog
+              key={local ? "codex" : "http"}
+              form={form}
+              found={found}
+              manual={manual}
+              enter={enter}
+              patch={patch}
+              results={results}
+              verify={(id) => run("test", id)}
+              fetching={busy === "models"}
+              fetchModels={() => run("models")}
+            />
+            <p className="probe-hint">
+              验证会向首个启用模型发送测试短句。能力探测会逐个验证，可能产生费用。
             </p>
-          )}
-          {pricing && (
-            <p className="provider-note">
-              匿名读取 JSON，按模型 ID 匹配。如{" "}
-              <code>{'{"data":[{"id":"demo","input":1,"output":2}]}'}</code>
-              ，单位为美元 / 百万 tokens。也可提供按单个 token 计价的
-              pricing.prompt 和 pricing.completion。单价仅供参考。
-            </p>
-          )}
-          {/^http:/i.test(form.host.trim()) && (
-            <p>HTTP 会明文传输密钥和对话，建议使用 HTTPS。</p>
-          )}
-          <ModelCatalog
-            key={local ? "codex" : "http"}
-            form={form}
-            found={found}
-            manual={manual}
-            enter={enter}
-            patch={patch}
-            results={results}
-            verify={(id) => run("test", id)}
-          />
-        </fieldset>
-        <p className="probe-hint">
-          验证发送固定短句给首个启用模型。能力探测会逐个验证，可能产生费用。
-        </p>
-        <fieldset className="provider-actions" disabled={!!busy}>
-          {!local && (
-            <button className="btn" onClick={() => run("models")}>
-              {busy === "models" ? "获取中…" : "获取模型"}
-            </button>
-          )}
-          <button
-            className="btn"
-            disabled={!enabled.length}
-            onClick={() => run("test")}
-          >
-            验证真实请求
-          </button>
-          <button
-            className="btn"
-            disabled={!enabled.length}
-            onClick={() => ask("probe")}
-          >
-            能力探测
-          </button>
-          {!local && (
-            <button
-              className="btn"
-              disabled={!provider?.hasKey && !form.token}
-              onClick={() => {
-                reveal(false);
-                patch({
-                  token:
-                    form.token === "" || !provider?.hasKey ? undefined : "",
-                });
-              }}
-            >
-              {form.token === "" ? "撤销清除" : "清除密钥"}
-            </button>
-          )}
-          <span className="flex" />
-          {provider && (
-            <button className="btn danger" onClick={() => ask("remove")}>
-              删除供应商
-            </button>
-          )}
+            <div className="provider-actions">
+              <button
+                className="btn"
+                disabled={!enabled.length}
+                onClick={() => run("test")}
+              >
+                验证真实请求
+              </button>
+              <button
+                className="btn"
+                disabled={!enabled.length}
+                onClick={() => ask("probe")}
+              >
+                能力探测
+              </button>
+            </div>
+          </section>
         </fieldset>
       </div>
       {dialog && (
