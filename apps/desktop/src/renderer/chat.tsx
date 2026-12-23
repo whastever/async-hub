@@ -313,7 +313,7 @@ export default function ChatPage({ session, settings }: Props) {
               revision: delta.revision,
               turns: [
                 ...prior.turns.slice(0, -1),
-                { ...last, reply: delta.reply, activity: delta.activity, toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration, progress: delta.progress },
+                { ...last, reply: delta.reply, activity: delta.activity, operations: delta.operations, toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration, progress: delta.progress },
               ],
             };
           });

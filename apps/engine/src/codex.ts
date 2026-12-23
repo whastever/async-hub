@@ -78,6 +78,15 @@ const chatItem = z.object({
   phase: z.string().nullish(),
   text: z.string().optional(),
   summary: z.array(z.unknown()).optional(),
+  // 工具说明仅提取公开字段，命令输出和工作目录不进入对话。
+  query: z.unknown().optional(),
+  action: z.unknown().optional(),
+  command: z.unknown().optional(),
+  commandActions: z.unknown().optional(),
+  path: z.unknown().optional(),
+  durationMs: z.unknown().optional(),
+  status: z.unknown().optional(),
+  exitCode: z.unknown().optional(),
 });
 const page = z.object({
   data: z.array(
@@ -1128,8 +1137,10 @@ export async function generateWithCodex(
           calls.add(p.callId);
           if (reader && p.tool === attachmentTool.name) {
             access?.recheck?.();
-            updates?.tool("attachment:" + p.callId, true);
-            updates?.step("attachment", "正在读取附件");
+            const file = attachments.describe(p.arguments);
+            const kind = file.image ? "view" : "read";
+            const key = "attachment:" + p.callId;
+            updates?.operation(kind, key, true, file);
             let result: AttachmentPart;
             try {
               result = await attachments.read(p.arguments, signal);
@@ -1137,15 +1148,13 @@ export async function generateWithCodex(
               signal.throwIfAborted();
               if (!(e instanceof Problem)) throw e;
               client.reply(id, { type: "inputText", text: e.message }, false);
-              updates?.step("attachment", "本次附件读取失败");
+              updates?.operation(kind, key, false, { ...file, status: "failed" });
               continue;
-            } finally {
-              updates?.tool("attachment:" + p.callId, false);
             }
             // 解析期间可能撤权。此类错误必须终止本轮，不能作为工具结果交付。
             access?.recheck?.();
             client.reply(id, result);
-            updates?.step("attachment", "已读取附件");
+            updates?.operation(kind, key, false, file);
             continue;
           }
           if (used || !tool || !access?.approve || p.tool !== "orbit_tool")
@@ -1299,8 +1308,10 @@ export async function generateWithCodex(
               if (method === "item/started") {
                 updates.imageStep(id, true);
               } else {
-                if (failure || status !== "completed" || (!result && !fileId))
+                if (failure || status !== "completed" || (!result && !fileId)) {
+                  updates.imageStep(id, false, true);
                   throw new Problem("Codex 生图未完成，请检查图片额度和提示词");
+                }
                 images.set(id, result || null);
                 updates.imageStep(id, false);
               }
@@ -1310,11 +1321,17 @@ export async function generateWithCodex(
           const item = chatItem.safeParse(p.item);
           if (!item.success) continue;
           const { type, id, text, phase, summary } = item.data;
+          if ((type === "imageView" || type === "fileChange") && updates) {
+            updates.operation(type === "imageView" ? "view" : "edit", id, method === "item/started", item.data);
+            continue;
+          }
           if (type === "webSearch" && search && updates) {
-            const started = method === "item/started";
-            updates.tool("web:" + id, started);
-            updates.stage(started ? "联网搜索" : "等待响应");
-            updates.step("web:" + id, started ? "正在搜索网页" : "已完成网页搜索");
+            updates.operation("search", id, method === "item/started", item.data);
+            continue;
+          }
+          // 只展示本轮公开回执，不开启本地 Shell，也不处理执行请求。
+          if (type === "commandExecution" && updates) {
+            updates.operation("command", id, method === "item/started", item.data);
             continue;
           }
           if (type === "reasoning" && updates) {

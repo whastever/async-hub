@@ -13,7 +13,7 @@
   flex: 0 0 100%;
   min-width: 0;
 }
-.chat-receipt .chat-activity summary,
+.chat-receipt .chat-activity > summary,
 .chat-stats-trigger {
   background: var(--fill);
   height: 25px;
@@ -24,7 +24,7 @@
   line-height: 1;
   gap: 6px;
 }
-.chat-receipt .chat-activity summary {
+.chat-receipt .chat-activity > summary {
   border-radius: 7px 0 0 7px;
   border-right: 1px solid var(--line);
 }
