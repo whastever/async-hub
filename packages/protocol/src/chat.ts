@@ -95,11 +95,19 @@ const access = z
       a.protocol !== "codex" ||
       (a.token === undefined && a.catalogPath === undefined),
   );
+// 目录和提交共用标识格式，允许 CLI 增加新档位，发送前再按模型验证归属。
+export const effortId = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9._-]*$/i);
 export const providerInput = access
   .safeExtend({
     name,
     enabled: z.boolean(),
     allowProjects: z.boolean().optional(),
+    // 省略表示跟随本机 Codex，供应商偏好不写回用户的 config.toml。
+    codexEffort: effortId.refine((v) => v !== "auto").optional(),
     icon: z
       .string()
       .max(32768)
@@ -114,6 +122,7 @@ export const providerInput = access
       .max(500)
       .refine((ids) => new Set(ids).size === ids.length),
   })
+  .refine((p) => p.protocol === "codex" || p.codexEffort === undefined)
   .refine(({ protocol, pricingUrl, models, modelOptions = [] }) => {
     if (
       protocol === "codex" &&
@@ -171,12 +180,17 @@ export const httpEfforts = {
   high: "高",
   xhigh: "极高",
 };
-// 目录和提交共用标识格式，允许 CLI 增加新档位，发送前再按模型验证归属。
-export const effortId = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[a-z0-9][a-z0-9._-]*$/i);
+// 仅供供应商偏好和中文显示使用，对话可选项始终来自当前模型目录。
+export const codexEffortLabels = new Map(
+  Object.entries({
+    none: "无",
+    minimal: "最低",
+    ...httpEfforts,
+    persistent: "持续",
+    max: "Max",
+    ultra: "Ultra",
+  }),
+);
 export type CodexModel = {
   model: string;
   efforts: string[];

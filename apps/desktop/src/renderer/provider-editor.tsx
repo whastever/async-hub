@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Settings } from "lucide-react";
 import {
   chatProtocols,
+  codexEffortLabels,
   codexHost,
   catalogPath,
   enabledModels,
@@ -186,7 +187,12 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
     }
     patch({
       ...(switching
-        ? { models: [], modelOptions: undefined, pricingUrl: undefined }
+        ? {
+            models: [],
+            modelOptions: undefined,
+            pricingUrl: undefined,
+            codexEffort: undefined,
+          }
         : {}),
       name:
         !form.name || templates.some((t) => t.name === form.name)
@@ -568,6 +574,26 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
               />
               允许项目使用此供应商
             </label>
+            {local && (
+              <Field title="默认推理强度">
+                <NativeSelect
+                  aria-label="默认推理强度"
+                  value={form.codexEffort ?? ""}
+                  onChange={(e) =>
+                    patch({ codexEffort: e.target.value || undefined })
+                  }
+                >
+                  <option value="">跟随本机 Codex</option>
+                  {[...codexEffortLabels].map(([id, label]) =>
+                    id === "auto" ? null : (
+                      <option key={id} value={id}>
+                        {label}（{id}）
+                      </option>
+                    ),
+                  )}
+                </NativeSelect>
+              </Field>
+            )}
             {local ? (
               <button className="btn primary" onClick={() => run("models")}>
                 {busy === "models"
@@ -598,6 +624,9 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
           </div>
           {local && (
             <p className="provider-note">
+              此设置只影响 Orbit 对话。跟随本机或模型不支持所选档位时，先读取
+              config.toml 中的 model_reasoning_effort，再用模型推荐值。
+              <br />
               使用本机 Codex 当前登录的 ChatGPT 账号。消息和附件会发送给
               OpenAI，使用账号额度。仅用于对话，不读取项目文件或执行命令。
             </p>
