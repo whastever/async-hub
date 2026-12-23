@@ -26,7 +26,7 @@ import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
 import { Composer, type ChatDraft } from "./chat-composer";
-import { followUp } from "./chat-followup";
+import { followUp } from "../../../../packages/protocol/src";
 import { Timeline } from "./chat-content";
 import "./chat.css";
 

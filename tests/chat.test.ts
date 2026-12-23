@@ -13,8 +13,8 @@ import { setImmediate as tick } from "node:timers/promises";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { describeAction } from "../apps/desktop/src/main/recent";
-import { followUp } from "../apps/desktop/src/renderer/chat-followup";
 import {
+  followUp,
   codexHost,
   modelHost,
   request,

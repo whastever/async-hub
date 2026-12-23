@@ -1,7 +1,7 @@
 import {
   chatSuggestion,
   type ChatTurn,
-} from "../../../../packages/protocol/src";
+} from "./chat";
 
 /** 优先采用本轮预测，旧会话和没有预测的供应商只取回答里明确提出的下一步。 */
 export function followUp(
