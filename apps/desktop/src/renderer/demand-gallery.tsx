@@ -117,7 +117,7 @@ export function Gallery({
   open: (id: string) => void;
   label: (key?: string) => string;
 }) {
-  const [list, set] = useState(false),
+  const [list, set] = useState(true),
     [query, search] = useState(""),
     [limit, more] = useState(9);
   const matches = rows.filter((x) =>
