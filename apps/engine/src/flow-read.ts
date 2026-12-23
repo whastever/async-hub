@@ -108,6 +108,7 @@ export function permission(db: Store, plan: SavedPlan, n: FlowNode): Approved {
         !p ||
         !p.enabled ||
         p.host !== choice.host ||
+        p.codexAuthId !== choice.codexAuthId ||
         !enabledModels(p).includes(choice.model) ||
         modelRoute(p, choice.model).protocol !== choice.protocol
       )
