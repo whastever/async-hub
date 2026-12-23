@@ -45,7 +45,7 @@ export function TurnStats({ turn }: { turn: ChatTurn }) {
     elapsed && model !== undefined
       ? Math.round((model / elapsed) * 100)
       : undefined;
-  const first = stats ? stats.firstTextMs : progress?.firstTextMs;
+  const first = stats?.firstTextMs ?? progress?.firstTextMs;
 
   /** 以整组的左边缘为起点，空间不足时翻到按钮下方。 */
   function show() {
@@ -147,31 +147,45 @@ export function TurnStats({ turn }: { turn: ChatTurn }) {
               用量
             </strong>
             <div>
-              <span title={input?.toLocaleString()}>
-                输入 <b>{tokens(input)}</b>
-              </span>
-              <span title={output?.toLocaleString()}>
-                输出 <b>{tokens(output)}</b>
-              </span>
+              {!stats ? (
+                <span>此轮未保存 Token 用量</span>
+              ) : (
+                <>
+                  <span title={input?.toLocaleString()}>
+                    输入 <b>{tokens(input)}</b>
+                  </span>
+                  <span title={output?.toLocaleString()}>
+                    输出 <b>{tokens(output)}</b>
+                  </span>
+                </>
+              )}
             </div>
           </div>
-          <div className="stats-row">
-            <strong>
-              <Zap />
-              性能
-            </strong>
-            <div>
-              <span title="输出 Token 数除以本轮非工具耗时">
-                输出速率 <b>{rate ?? "未知"}</b>
-              </span>
-              <span title="从发送到收到首段正文">
-                首次响应延迟 <b>{duration(first)}</b>
-              </span>
-              <span title="HTTP 按本轮生成请求计，Codex 按本轮可区分的用量回执计">
-                请求 <b>{stats?.requests ?? "未知"}</b>
-              </span>
+          {(rate || first !== undefined || stats?.requests !== undefined) && (
+            <div className="stats-row">
+              <strong>
+                <Zap />
+                性能
+              </strong>
+              <div>
+                {rate && (
+                  <span title="输出 Token 数除以本轮非工具耗时">
+                    输出速率 <b>{rate}</b>
+                  </span>
+                )}
+                {first !== undefined && (
+                  <span title="从发送到收到首段正文">
+                    首次响应延迟 <b>{duration(first)}</b>
+                  </span>
+                )}
+                {stats?.requests !== undefined && (
+                  <span title="HTTP 按本轮生成请求计，Codex 按本轮可区分的用量回执计">
+                    请求 <b>{stats.requests}</b>
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </div>
         <div className="stats-row stats-timing">
           <strong>
@@ -189,21 +203,31 @@ export function TurnStats({ turn }: { turn: ChatTurn }) {
                 )}
               </div>
             )}
-            <span title="总耗时扣除可观测的工具执行时间，包含准备与等待">
-              <i />
-              模型响应 <b>{duration(model)}</b>{" "}
-              {percent !== undefined && percent + "%"}
-            </span>
-            <span
-              title={
-                stats &&
-                "已记录 " + stats.toolCalls + " 次工具调用，并行时间只计一次"
-              }
-            >
-              <i className="stats-tool" />
-              工具调用 <b>{duration(tool)}</b>{" "}
-              {percent !== undefined && 100 - percent + "%"}
-            </span>
+            {model === undefined ? (
+              <span>
+                总耗时 <b>{duration(elapsed)}</b>
+              </span>
+            ) : (
+              <>
+                <span title="总耗时扣除可观测的工具执行时间，包含准备与等待">
+                  <i />
+                  模型响应 <b>{duration(model)}</b>{" "}
+                  {percent !== undefined && percent + "%"}
+                </span>
+                <span
+                  title={
+                    stats &&
+                    "已记录 " +
+                      stats.toolCalls +
+                      " 次工具调用，并行时间只计一次"
+                  }
+                >
+                  <i className="stats-tool" />
+                  工具调用 <b>{duration(tool)}</b>{" "}
+                  {percent !== undefined && 100 - percent + "%"}
+                </span>
+              </>
+            )}
             {!!progress?.reasoningMs && (
               <span>
                 推理 <b>{duration(progress.reasoningMs)}</b>
