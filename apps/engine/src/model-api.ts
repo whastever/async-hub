@@ -338,7 +338,7 @@ function responseActivity(
       updates.summary(row.item_id, row.summary_index, part.text);
   }
   const output =
-    row.type === "response.output_item.done"
+    row.type === "response.output_item.done" || row.type === "response.output_item.added"
       ? [row.item]
       : json || row.type === "response.completed"
         ? object(json ? row : row.response).output
@@ -346,7 +346,17 @@ function responseActivity(
   if (!Array.isArray(output)) return;
   for (const item of output) {
     const { type, id, summary } = object(item);
-    if (type !== "reasoning" || !Array.isArray(summary)) continue;
+    const started = row.type === "response.output_item.added";
+    const kind = type === "web_search_call" ? "search"
+      : type === "file_search_call" ? "fileSearch"
+      : type === "image_generation_call" ? "draw"
+      : type === "code_interpreter_call" ? "code"
+      : type === "mcp_call" ? "tool" : undefined;
+    if (kind && typeof id === "string") {
+      updates.operation(kind, id, started, object(item));
+      continue;
+    }
+    if (started || type !== "reasoning" || !Array.isArray(summary)) continue;
     summary.forEach((part, index) => {
       const entry = object(part);
       if (entry.type === "summary_text") updates.summary(id, index, entry.text);
@@ -434,37 +444,6 @@ function responseStats(
     return;
   }
   if (protocol === "responses") {
-    const item = object(row.item);
-    if (
-      (row.type === "response.output_item.added" ||
-        row.type === "response.output_item.done") &&
-      typeof item.id === "string" &&
-      typeof item.type === "string" &&
-      [
-        "web_search_call",
-        "file_search_call",
-        "code_interpreter_call",
-        "image_generation_call",
-        "mcp_call",
-      ].includes(item.type)
-    ) {
-      const started = row.type === "response.output_item.added";
-      updates.tool(item.id, started);
-      const label =
-        item.type === "web_search_call"
-          ? "网页搜索"
-          : item.type === "file_search_call"
-            ? "文件搜索"
-            : item.type === "image_generation_call"
-              ? "图片生成"
-              : item.type === "mcp_call"
-                ? "MCP 工具"
-                : "代码执行";
-      updates.step(
-        "operation:" + item.id,
-        (started ? "正在进行" : "已结束") + label,
-      );
-    }
     if (row.type && row.type !== "response.completed") return;
   }
   // Messages 的 input_tokens 不含缓存写入和读取。增量报告中的 output_tokens 已是累计值。
