@@ -24,7 +24,7 @@ export function findFlows(
   const words = terms.filter((x) => x !== token);
   if (version !== undefined && !Number.isSafeInteger(version))
     return { hits, limited };
-  /** 每类取前一百项，统计截断时提示缩小范围。 */
+  /** 全局搜索共享剩余名额，未指定上限的调用仍按类别判断截断。 */
   function collect(
     kind: FlowHit["kind"],
     rows: Omit<FlowHit, "kind">[],
@@ -42,7 +42,7 @@ export function findFlows(
           ))
       )
         continue;
-      if (++count > 100) {
+      if (m.limit ? hits.length >= m.limit : ++count > 100) {
         limited = true;
         break;
       }
@@ -62,10 +62,16 @@ export function findFlows(
   }
   for (const kind of ["编排计划", "编排运行"] as const) {
     if (m.kind && m.kind !== kind) continue;
+    if (hits.length === m.limit) break;
     collect(
       kind,
       db.summaries
-        .search(kind === "编排计划", words, version)
+        .search(
+          kind === "编排计划",
+          words,
+          version,
+          m.limit ? m.limit - hits.length : undefined,
+        )
         .map((x) => ({
           id: x.id,
           version: x.version,
@@ -77,7 +83,7 @@ export function findFlows(
       true,
     );
   }
-  if (!m.kind || m.kind === "智能体") {
+  if (hits.length !== m.limit && (!m.kind || m.kind === "智能体")) {
     const current = agents();
     const prior = db.records<AgentConfig>("agentHistory");
     collect(
@@ -90,7 +96,7 @@ export function findFlows(
       })),
     );
   }
-  if (!m.kind || m.kind === "技能")
+  if (hits.length !== m.limit && (!m.kind || m.kind === "技能"))
     collect(
       "技能",
       skills().map((x) => ({
@@ -100,7 +106,7 @@ export function findFlows(
         hint: x.disabled ? "已停用" : "技能版本",
       })),
     );
-  if (!m.kind || m.kind === "子流程")
+  if (hits.length !== m.limit && (!m.kind || m.kind === "子流程"))
     collect(
       "子流程",
       recipes().map((x) => ({

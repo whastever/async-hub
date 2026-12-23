@@ -659,7 +659,7 @@ export class Chat {
           running: [...this.jobs.keys()],
         };
       case "chatSearch":
-        return this.db.searchChats(m.query);
+        return this.db.searchChats(m.query, m.limit);
       case "chatProgress": {
         const job = this.jobs.get(m.id);
         if (!job) return null;

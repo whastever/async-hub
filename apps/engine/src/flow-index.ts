@@ -163,7 +163,7 @@ export class SummaryIndex {
     };
   }
   /** 全版本只检索明确列出的元数据。旧运行从对应已存计划补需求号，证据与输入不进入结果。 */
-  search(plans: boolean, words: string[], version?: number) {
+  search(plans: boolean, words: string[], version?: number, limit = 101) {
     const filters = words.map(
       () => "instr(lower(concat_ws(' ',name,story,id,'v'||version)),?)>0",
     );
@@ -184,10 +184,10 @@ export class SummaryIndex {
         : "LEFT JOIN orbit_records p ON p.kind='plan' AND p.id=json_extract(s.data,'$.plan')||':'||json_extract(s.data,'$.version') WHERE s.kind='flowSummary'") +
       ") SELECT * FROM info " +
       (filters.length ? "WHERE " + filters.join(" AND ") : "") +
-      " ORDER BY updated DESC,id,version DESC LIMIT 101";
+      " ORDER BY updated DESC,id,version DESC LIMIT ?";
     return this.db
       .prepare(query)
-      .all(...args)
+      .all(...args, limit)
       .map((x) => ({
         id: String(x.id),
         name: String(x.name),

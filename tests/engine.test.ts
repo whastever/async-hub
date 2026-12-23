@@ -1680,6 +1680,9 @@ test("0.2 历史分页固定快照，筛选跨页已读不波及其他来源和�
     source: 1,
   };
   const first = db.history(q);
+  const top = db.history({ ...q, topOnly: true, limit: 3 });
+  assert.equal(top.total, 3);
+  assert.deepEqual(top.items, first.items.slice(0, 3));
   const recent = randomUUID();
   db.add({
     ...row,

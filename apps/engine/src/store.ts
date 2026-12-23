@@ -383,11 +383,12 @@ export class Store {
     );
   }
   /** 按字面值检索本地标题、提问和回答。排除附件数据与配置字段。 */
-  searchChats(query: string) {
+  searchChats(query: string, limit?: number) {
     const { stmt, args } = this.compile(sql`
       SELECT id FROM chat_threads WHERE instr(lower(json_extract(data,'$.title')),lower(${query}))
-      UNION SELECT thread FROM chat_turns WHERE instr(lower(json_extract(data,'$.input.text')),lower(${query}))
-      OR instr(lower(json_extract(data,'$.reply')),lower(${query}))`);
+      OR id IN (SELECT thread FROM chat_turns WHERE instr(lower(json_extract(data,'$.input.text')),lower(${query}))
+        OR instr(lower(json_extract(data,'$.reply')),lower(${query})))
+      ORDER BY json_extract(data,'$.updated') DESC,rowid DESC LIMIT ${limit ?? -1}`);
     return stmt.all(...args).map((row) => String(row.id));
   }
   /** 打开、续聊和分支操作前确认会话仍存在。 */
@@ -1051,7 +1052,7 @@ export class Store {
     }
     const clause =
       " FROM " + table + (where.length ? " WHERE " + where.join(" AND ") : "");
-    const total = Number(
+    const total = q.topOnly ? undefined : Number(
       this.db.prepare("SELECT count(*) n" + clause).get(...args)?.n,
     );
     const rows = this.db
@@ -1063,7 +1064,7 @@ export class Store {
       .all(...args, q.limit, q.offset)
       .map((row) => JSON.parse(String(row.data)));
     return {
-      total,
+      total: total ?? rows.length,
       logs: log ? (rows as Run[]) : [],
       items: log ? [] : (rows as Change[]),
     };

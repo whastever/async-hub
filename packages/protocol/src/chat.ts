@@ -395,6 +395,7 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatList") }),
   z.strictObject({
     op: z.literal("chatSearch"),
+    limit: z.number().int().min(1).max(10).optional(),
     query: z.string().trim().min(1).max(200),
   }),
   z.strictObject({ op: z.literal("chatRead"), id }),

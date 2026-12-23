@@ -26,6 +26,8 @@ test("0.8 A2 名称、版本和需求号能找回实际运行，不查证据、�
     ["编排计划", "编排运行"],
   );
   assert.equal(pair[1].id, run.id);
+  const top = await f.call({ op: "flowSearch", query: "5635 v1", limit: 1 });
+  assert.deepEqual(top.hits, pair.slice(0, 1));
   assert.equal((await hits("退款 v2"))[0].version, v2.plan.version);
   for (const term of [
     "私有附件内容",
