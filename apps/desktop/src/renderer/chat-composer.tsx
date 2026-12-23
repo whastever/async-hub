@@ -261,6 +261,7 @@ export function Composer({
         {suggestions.menu}
         <Attachments
           files={files}
+          persistent={local && !plan && !draft.skills?.length && !draft.tool && !draft.codexMode}
           remove={(i) => (
             <Icon
               label={"移除 " + files[i].name}
@@ -508,7 +509,7 @@ export function Composer({
                     ? "将发送所选 SKILL.md 正文给 OpenAI · 无终端、项目文件或 MCP 权限"
                      : plan || draft.codexMode
                       ? "通过本机 Codex App Server 将对话和附件发送给 OpenAI"
-                      : "Codex App Server · 按需生图 · 对话、附件和最近生成图发送给 OpenAI"
+                      : "本地 Codex · 按需联网、生图 · 当前对话和引用会发送给 OpenAI"
                 : "仅发送本对话内容和附件给 " + target.name}
           </span>
         ) : (

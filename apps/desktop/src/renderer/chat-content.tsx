@@ -270,10 +270,12 @@ const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
 
 /** 仅展示用户亲自选取的文件，图片预览直接来自选中的内嵌数据。 */
 export function Attachments({
+  persistent = false,
   files,
   remove,
 }: {
   files: ChatFile[];
+  persistent?: boolean;
   remove?: (index: number) => ReactNode;
 }) {
   const [view, inspect] = useState<ChatFile>();
@@ -319,7 +321,7 @@ export function Attachments({
         const Source = mentionIcon(f);
         const title = mentionTitle(f);
         const hint = f.slot
-          ? (f.mention?.source.kind ?? "文件") + " · " + title + " · 仅本轮发送"
+          ? (f.mention?.source.kind ?? "文件") + " · " + title + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
           : title;
         return (
           <div
@@ -350,7 +352,7 @@ export function Attachments({
         );
       })}
       {view && files.includes(view) && (
-        <MentionPreview file={view} close={() => inspect(undefined)} />
+        <MentionPreview persistent={persistent} file={view} close={() => inspect(undefined)} />
       )}
     </div>
   );
@@ -408,7 +410,7 @@ export function Timeline({
             <section key={t.id} className="chat-turn" aria-label="对话轮次">
               <div className="chat-question">
                 <div className="chat-bubble">
-                  <Attachments files={t.input.files} />
+                  <Attachments files={t.input.files} persistent={t.retainedReferences} />
                   {t.input.tool && (
                     <small>
                       所选工具 · {t.input.tool.label} / {t.input.tool.name}
