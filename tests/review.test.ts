@@ -1398,3 +1398,18 @@ test("阶段4 A27 回环模型容量先保留必选规则与原始引用，超�
   assert.equal((await tooBig.read()).session.status, "已阻塞");
   assert.equal(net.received.length, 1);
 });
+
+test("T8.3 A18 A30 离线采纳与业务通过独立，未评价不入分母，重复读取不增样本",async t=>{
+ const f=setup(t),r=(await f.call({op:"reviewList"})).roles[0];
+ for(const [i,sample] of (["分页缺陷","正常","折叠"] as const).entries()){
+ const q=await f.draft(r,{target:{sample}});
+ await q.control("plan");await q.control("start");
+ if(i<2)await q.control(i?"return":"accept","本人核对结果");
+ }
+ const read=async()=>await f.engine.handle({op:"demandMetrics"}) as import("../packages/protocol/src").DemandMetric[];
+ const rows=await read();assert.deepEqual(rows,await read());assert.equal(rows.length,3);
+ const {counts}=await import("../apps/desktop/src/renderer/demand-metrics");
+ assert.equal(counts(rows).adoption,"1 / 2");assert.equal(counts(rows).passed,"0 / 0");
+ assert.ok(rows.every(x=>x.group==="试跑"&&x.model==="替身"&&x.role?.includes(" v1")));
+ assert.doesNotMatch(JSON.stringify(rows),/本人核对结果/);
+});
