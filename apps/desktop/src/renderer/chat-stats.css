@@ -40,7 +40,7 @@
 }
 .chat-stats-trigger {
   gap: 10px;
-  cursor: help;
+  cursor: pointer;
 }
 .chat-stats-trigger:is(:hover, :focus-visible),
 .chat-stats:has(:popover-open) .chat-stats-trigger {
