@@ -1,5 +1,5 @@
 import "./chat-stats.css";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Clock3, CircleGauge, Zap } from "lucide-react";
 import type { ChatTurn } from "../../../../packages/protocol/src";
 
@@ -21,13 +21,20 @@ function tokens(value?: number) {
 }
 
 /** 统计条只读取终态快照，悬浮时在顶层显示，避开正文滚动区和窗口边缘。 */
-export function TurnStats({ turn }: { turn: ChatTurn }) {
+export function TurnStats({
+  turn,
+  recovered,
+}: {
+  turn: ChatTurn;
+  recovered?: ChatTurn["stats"];
+}) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
-  const { stats, elapsedMs: elapsed, progress } = turn;
+  const { elapsedMs: elapsed, progress } = turn;
+  const stats = turn.stats ?? recovered;
   const input = stats?.inputTokens;
   const output = stats?.outputTokens;
   const total =
@@ -52,8 +59,7 @@ export function TurnStats({ turn }: { turn: ChatTurn }) {
     window.clearTimeout(timer.current);
     const popup = panel.current!;
     const button = trigger.current!;
-    if (popup.matches(":popover-open")) return;
-    popup.showPopover();
+    if (!popup.matches(":popover-open")) popup.showPopover();
     const rect = button.getBoundingClientRect();
     const left = (
       button.closest(".chat-receipt") ?? button
@@ -69,6 +75,11 @@ export function TurnStats({ turn }: { turn: ChatTurn }) {
           : Math.min(rect.bottom + 7, innerHeight - popup.offsetHeight - 8),
       ) + "px";
   }
+
+  // 指针先于本机用量到达时，按补齐后的浮层高度重新定位。
+  useLayoutEffect(() => {
+    if (recovered && panel.current?.matches(":popover-open")) show();
+  }, [recovered]);
 
   /** 允许鼠标跨过浮层间隙，键盘焦点离开和 Escape 则立即收起。 */
   function hide() {
@@ -142,7 +153,9 @@ export function TurnStats({ turn }: { turn: ChatTurn }) {
       >
         <div className="stats-main">
           <div className="stats-row">
-            <strong>
+            <strong
+              title={recovered ? "从本机 Codex 会话按轮次读取" : undefined}
+            >
               <CircleGauge />
               用量
             </strong>
