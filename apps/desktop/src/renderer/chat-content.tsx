@@ -173,8 +173,37 @@ export const Answer = memo(function Answer({ text }: { text: string }) {
   );
 });
 
+/** 正文按帧追上增量，结束、回退和减少动态效果时直接使用完整原文。 */
+function StreamAnswer({ text, running }: { text: string; running: boolean }) {
+  const [visible, show] = useState(() => running ? "" : text);
+  const target = useRef(text);
+  useLayoutEffect(() => {
+    target.current = text;
+  }, [text]);
+  useEffect(() => {
+    if (!running || visible === text) return;
+    if (!text.startsWith(visible) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      show(text);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const full = target.current;
+      let end = visible.length + Math.max(2, Math.ceil((full.length - visible.length) / 4));
+      if (/[\uD800-\uDBFF]/.test(full.charAt(end - 1))) end++;
+      show(full.slice(0, end));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [running, visible, text]);
+  if (!running) return <Answer text={text} />;
+  // 不把正在流入的一行表格当作完整行排版，避免列宽和标题来回跳动。
+  const prefix = text.startsWith(visible) ? visible : text;
+  const last = prefix.lastIndexOf("\n") + 1;
+  const stable = /^\s*\|/.test(prefix.slice(last)) ? prefix.slice(0, last) : prefix;
+  return stable ? <Answer text={stable} /> : null;
+}
+
 /** 计时组件独立刷新，长回答无需每秒重新渲染 Markdown。 */
-function TurnTime({start, elapsed}: {start:number;elapsed?:number}) {
+function TurnTime({start, elapsed, title}: {start:number;elapsed?:number;title?:string}) {
   const [now,setNow]=useState(Date.now);
   useEffect(()=>{
     if(elapsed!==undefined)return;
@@ -182,7 +211,7 @@ function TurnTime({start, elapsed}: {start:number;elapsed?:number}) {
     return ()=>window.clearInterval(timer);
   },[elapsed]);
   const seconds=Math.floor(Math.max(0,elapsed??(now-start))/1000);
-  return <span className="chat-elapsed" title="从发送到本轮结束，包含等待与生成时间">
+  return <span className="chat-elapsed" title={title ?? "从发送到本轮结束，包含等待与生成时间"}>
     {seconds>=60?Math.floor(seconds/60)+" 分 ":""}{seconds%60} 秒
   </span>;
 }
@@ -191,15 +220,28 @@ function TurnTime({start, elapsed}: {start:number;elapsed?:number}) {
 const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
   const running=turn.status==="生成中";
   const [expanded,expand]=useState(running);
-  useEffect(()=>{if(!running)expand(false)},[running]);
-  const lines=turn.activity??[];
-  if(!running&&!lines.length)return null;
+  const progress = turn.progress;
+  const writing = !!turn.reply && (!progress || progress.stage === "生成回复");
+  useEffect(() => { if (!running || (writing && progress)) expand(false); }, [running, writing, !!progress]);
+  const lines = turn.activity ?? [];
+  const reasoning = progress?.reasoningMs ?? 0;
+  if (!running && !lines.length && !progress) return null;
   const latest=lines.at(-1)?.trim().split("\n",1)[0].replace(/\*\*/g,"");
-  const label=running ? turn.imageGeneration ? "正在生成图片" : turn.reply?"正在生成回复": "思考中" : "过程摘要";
-  const header=<>
-    {running?<LoaderCircle size={15} className="chat-spinner"/>:<Clock3 size={14}/>}
+  const stage = progress?.stage;
+  const label = !running ? lines.length ? "过程摘要" : "总用时"
+    : turn.imageGeneration ? "正在生成图片"
+    : writing ? "正在生成回复"
+    : stage === "联网搜索" ? "正在搜索网页"
+    : stage === "准备上下文" ? "正在准备上下文"
+    : stage === "等待响应" ? "等待模型响应" : "思考中";
+  const header = <>
+    {running && !writing ? <LoaderCircle size={15} className="chat-spinner"/> : <Clock3 size={14}/>}
     <span>{label}</span>
-    {(running||turn.elapsedMs!==undefined)&&<TurnTime start={turn.time} elapsed={turn.elapsedMs}/>}
+    {(running || turn.elapsedMs !== undefined) &&
+      <TurnTime start={running && progress ? progress.since : turn.time}
+        elapsed={turn.elapsedMs} title={running && progress ? "当前阶段用时" : undefined}/>}
+    {reasoning > 0 && stage !== "推理中" && <span className="chat-duration">推理 {(reasoning / 1000).toFixed(1)} 秒</span>}
+    {!running && progress?.firstTextMs !== undefined && <span className="chat-duration">首字 {(progress.firstTextMs / 1000).toFixed(1)} 秒</span>}
   </>;
   if(!lines.length)return <div className="chat-generating" role="status">{header}</div>;
   return (
@@ -397,7 +439,7 @@ export function Timeline({
                 </div>
               </div>
               <Activity turn={t} />
-              {t.reply && <Answer text={t.reply} />}
+              {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
               {t.generatedImages?.map((src,i) => <ReplyImage key={i} src={src} alt={`生成图片 ${i+1}`}/>)}
               {t.status !== "生成中" && (
                 <>

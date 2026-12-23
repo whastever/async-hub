@@ -748,6 +748,9 @@ main.chat-page {
   line-height:1.6;
   min-height:24px;
 }
+.chat-generating, .chat-activity summary { flex-wrap:wrap; row-gap:2px }
+.chat-duration { font-size:12px; font-variant-numeric:tabular-nums; color:var(--sub) }
+.chat-duration::before { content:"·"; margin-right:7px }
 .chat-generating svg, .chat-activity summary svg { flex:none }
 .chat-spinner { color:var(--accent) }
 @media (prefers-reduced-motion:no-preference) {
