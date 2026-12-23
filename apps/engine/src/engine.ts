@@ -1059,6 +1059,8 @@ export class Engine {
     case "demandSearch":
       case "demandRead":
       case "demandPosition":
+      case "demandProgress":
+      case "demandStop":
       case "demandPreview":
       case "demandDecide":
         return this.demands.handle(m);

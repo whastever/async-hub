@@ -99,6 +99,7 @@ type Change = {
   input?: DemandPreview["input"];
   stamp: string;
   manifest?: Record<string, unknown>;
+  scopeKey?: (account: string, latest?: Turn) => string;
   previewOnly?: string;
   account?: string;
   binding?: string;
@@ -148,7 +149,13 @@ export class Demands {
   >();
   private dispatch:DemandDispatch;
   private delivery: DemandDelivery;
-  private pending = new Map<string, string>();
+  // 临时文本只供发起本轮的讨论读取，结束、取消或失败均不保留增量。
+  private pending = new Map<string, {
+    canvas: string;
+    requestId: string;
+    controller: AbortController;
+    read: () => string;
+  }>();
   // 删除预览绑定原修订、保护状态和在途动作。重启后重新预览。
   private removals=new Map<string,{stamp:string;expires:number}>();
   /** 引擎独占存储与时钟。重启即丢弃未确认的外发许可。 */
@@ -759,7 +766,14 @@ export class Demands {
       notes.push(row.name + " · 省略已排除来源的派生内容");
     }
     packed = packReview(rows, goal, limits);
+    // 普通讨论无需二次点击。自动召回的记忆也属于额外材料，不能只检查输入框附件。
+    const included = new Set(packed.fields.map(field => field.name));
     const input = {
+      materials: [
+        ...parts.filter(({ref}) => included.has(ref.name)).map(({ref}) => ref.kind + " · " + ref.label),
+        ...a.files.filter((_, i) => included.has("附件" + i)).map(file => "附件 · " + file.name),
+        ...transfers.map(field => "上游交接 · " + field.field),
+      ],
       recipient:
         a.choice.host + " · " + a.choice.model + " · " + a.choice.providerId,
       instructions,
@@ -847,7 +861,21 @@ export class Demands {
       used: packed.used,
       hash: fingerprint([instructions, input.text]),
     };
-    return { input, proof, binding, manifest };
+    /** 有额外资料时，仅在接收方、资料及讨论路径未变的续聊中沿用确认。 */
+    function scopeKey(account: string, latest?: Turn) {
+      const history = manifest.fields.filter((f) => f.name.startsWith("问答"))
+        .map((f) => [f.name, f.version]);
+      if (latest) history.unshift([
+        "问答" + latest.id, fingerprint(JSON.stringify([latest.question, latest.answer])),
+      ]);
+      return fingerprint([
+        b.id, r.id, r.node, manifest.path, manifest.purpose, binding, account,
+        a.library, a.files, a.omit, manifest.omitted, proof.consumed,
+        manifest.fields.filter((f) => f.name !== "提问" && !f.name.startsWith("问答")),
+        history,
+      ]);
+    }
+    return { input, proof, binding, manifest, scopeKey };
   }
 
   /** 在独立快照计算差异。预览与采纳都走这条路径，只有提交事务可以写入。 */
@@ -1232,6 +1260,7 @@ export class Demands {
           c.input = ctx.input;
           c.binding = ctx.binding;
           c.manifest = ctx.manifest;
+          c.scopeKey = ctx.scopeKey;
           x.proof = ctx.proof;
           x.model = a.choice.model;
           sources.push(
@@ -1625,7 +1654,7 @@ export class Demands {
       }
       if (m.action.kind === "解除关联")
         this.db.demandSources.detachWithin(m.action.turn);
-      if (m.action.kind === "恢复主线") {
+      if (m.action.kind === "恢复主线" || (m.action.kind === "新建" && m.action.sample)) {
         const last = this.db.record<Saved>("demandPosition", b.id);
         this.db.putRecord("demandPosition", b.id, {
           seen: b.revision,
@@ -1722,7 +1751,9 @@ export class Demands {
     const a = m.action;
     if (a.kind !== "咨询" || this.pending.has(a.room))
       throw new Problem("本讨论已有待处理咨询");
-    this.pending.set(a.room, m.requestId);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]);
+    let partial = "";
     try {
       this.db.putRecord("demandReceipt", m.requestId, {
         ...receipt,
@@ -1736,6 +1767,15 @@ export class Demands {
           throw new Problem("模型、讨论或来源已变化，旧回复未采用");
         return next;
       };
+      this.pending.set(a.room, {
+        canvas: m.canvas, requestId: m.requestId, controller,
+        read: () => {
+          signal.throwIfAborted();
+          // 读取前核实来源权限，累计后再脱敏，避免按网络分片拆开敏感字段。
+          if (partial) fresh();
+          return redact(partial);
+        },
+      });
       let dispatched = false;
       const result = await this.chat.review(
         a.choice,
@@ -1743,7 +1783,7 @@ export class Demands {
         account,
         instructions,
         c.input!.text,
-        AbortSignal.timeout(120000),
+        signal,
         () => {},
         () => {
           const updated = fresh();
@@ -1758,7 +1798,9 @@ export class Demands {
             dispatched = true;
           }
         },
+        (text) => { partial = text; },
       );
+      signal.throwIfAborted();
       this.db.putRecord("demandUsage", m.requestId, {
         ...c.manifest,
         requestId: m.requestId,
@@ -1771,6 +1813,7 @@ export class Demands {
       next.messages[0].answer = redact(result.content);
       return this.commit(next, m, {
         ...receipt,
+        nextScopeKey: next.scopeKey?.(account, next.messages[0]),
         revision: next.board.revision,
         turn: next.turn,
       });
@@ -1872,6 +1915,14 @@ export class Demands {
       return !this.db.record("settings","demandOff");
     }
     if(this.db.record("settings","demandOff")&&["demandPreview","demandDecide","demandTrial","demandSegments","demandSuggestion"].includes(m.op))throw new Problem("需求画布已停用，仅可查阅");
+    if (m.op === "demandProgress" || m.op === "demandStop") {
+      const job = this.pending.get(m.room);
+      if (!job || job.canvas !== m.canvas || job.requestId !== m.requestId)
+        return m.op === "demandStop" ? false : null;
+      if (m.op === "demandProgress") return job.read();
+      job.controller.abort(new Problem("已停止生成"));
+      return true;
+    }
     if(m.op==="demandSync"){
       // 重新核对来源和证据期限。摘要仅用于省略相同字段，绝不作为访问许可。
       const view=this.read({op:"demandRead",canvas:m.canvas,room:m.room,around:m.around,since:m.since,windowed:true});
@@ -2001,6 +2052,7 @@ export class Demands {
       if (account) c.summary.push("本机账号 " + account.slice(0, 10));
       return {
         ticket,
+        scopeKey: c.scopeKey?.(account ?? c.binding!),
         summary: c.summary,
         previewOnly: c.previewOnly,
         issues: inspectDemand(c.board),

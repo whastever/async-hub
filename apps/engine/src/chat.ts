@@ -359,6 +359,7 @@ export class Chat {
     signal: AbortSignal,
     progress: (size: number) => void,
     recheck: () => void,
+    onText?: (content: string) => void,
   ) {
     const p = this.checkChoice(choice),
       route = modelRoute(p, choice.model);
@@ -378,6 +379,7 @@ export class Chat {
           throw new Problem("模型配置已变化");
         recheck();
       },
+      onText,
     );
     if (this.reviewBinding(choice) !== binding)
       throw new Problem("模型配置已变化");

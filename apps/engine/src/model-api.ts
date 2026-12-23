@@ -482,16 +482,18 @@ export async function reviewModel(
   signal: AbortSignal,
   progress: (size: number) => void,
   recheck?: () => void,
+  onText?: (content: string) => void,
 ) {
   let content = "",
     usage: { input: number; output: number; costMicros: null } | null = null,
     window: number | undefined;
-  /** 增量仅用于展示进度，完整内容在本轮校验后丢弃。 */
+  /** 行动只展示进度，画布可另行展示临时文本，完成凭据校验前不作为正式回复。 */
   function append(delta: string) {
     signal.throwIfAborted();
     content += delta;
     if (content.length > 65536) throw new Problem("行动超限");
     progress(content.length);
+    onText?.(content);
   }
   /** 保留供应商上报的计量，缺失时不估零。 */
   function meter(input: number, output: number, limit?: number) {

@@ -340,6 +340,8 @@ export const demandRequests = [
     serial: rev,
     position,
   }),
+  z.strictObject({ op: z.literal("demandProgress"), canvas: id, room: id, requestId: id }),
+  z.strictObject({ op: z.literal("demandStop"), canvas: id, room: id, requestId: id }),
   z.strictObject({ op: z.literal("demandPreview"), ...change }),
   z.strictObject({
     op: z.literal("demandDecide"),
@@ -533,11 +535,15 @@ export type DemandView = DemandBoard & {
   lastSeen: number;
 };
 export type DemandPreview = {
+  // 仅供当前窗口判断是否需要再次展示材料，不代替本轮一次性票据。
+  scopeKey?: string;
   ticket: string;
   previewOnly?: string;
   summary: string[];
   issues: string[];
   input?: {
+    // 引擎按实际装入的附件、知识和交接项列出额外资料。空列表表示仅使用画布上下文。
+    materials: string[];
     recipient: string;
     instructions: string;
     text: string;
@@ -547,6 +553,7 @@ export type DemandPreview = {
   };
 };
 export type DemandReceipt = {
+  nextScopeKey?: string;
   card?:{id:string;kind:string;base:number;feedback?:SuggestionFeedback};
   canvas: string;
   revision: number;
@@ -586,6 +593,8 @@ export type DemandReplies = {
   demandSearch: { hits: DemandHit[]; total: number };
   demandRead: DemandView;
   demandPosition: number;
+  demandProgress: string | null;
+  demandStop: boolean;
   demandPreview: DemandPreview;
   demandDecide: DemandReceipt;
 };

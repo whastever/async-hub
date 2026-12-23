@@ -355,6 +355,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "demandSearch":
     case "demandRead":
     case "demandPosition":
+    case "demandProgress":
+    case "demandStop":
     case "demandPreview":
     case "demandDecide":
     case "knowledgeIndex":
