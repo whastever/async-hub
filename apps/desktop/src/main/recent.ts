@@ -237,6 +237,10 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "recipePlan":
     case "flowReplay":
     case "flowCopy":
+    // 回复内容、地址及路径不进入最近操作。
+    case "replyBrowse":
+    case "replyReveal":
+    case "replySave":
     case "state":
     case "chatProviders":
     case "codexAccounts":

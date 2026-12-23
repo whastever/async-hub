@@ -599,6 +599,20 @@ export const request = z.discriminatedUnion("op", [
   ...buildRequests,
   ...chatRequests,
   ...codexAccountRequests,
+  z.strictObject({
+    op: z.literal("replyBrowse"),
+    url: z.string().min(1).max(8192),
+  }),
+  z.strictObject({
+    op: z.literal("replyReveal"),
+    repo: z.string().min(1).max(128),
+    file: z.string().min(1).max(4096),
+  }),
+  z.strictObject({
+    op: z.literal("replySave"),
+    format: z.enum(["txt", "csv", "png"]),
+    content: z.string().min(1).max(16 * 1024 * 1024),
+  }),
   z.object({ op: z.literal("state") }),
   z.object({ op: z.literal("save"), id: id.optional(), data: draft }),
   z.object({ op: z.literal("archive"), id, value: z.boolean() }),
@@ -697,6 +711,8 @@ export type Replies = AssetReplies &
   ChatReplies &
   CodexAccountReplies &
   DeskReplies & {
+    replySave: boolean;
+    replyBrowse: boolean;
     state: Snapshot;
     save: string;
     run: string;

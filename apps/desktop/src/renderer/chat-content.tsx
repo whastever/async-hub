@@ -6,7 +6,7 @@ import {
 } from "./chat-mentions";
 import { BriefContext } from "./brief-context";
 import { TurnStats } from "./chat-stats";
-import { streamBlocks, streamEnd } from "./chat-stream";
+import { streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
 import { parseSeed } from "../../../../packages/protocol/src";
@@ -17,7 +17,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from "react";
 import {
@@ -25,7 +24,6 @@ import {
   Check,
   ChevronRight,
   ClipboardList,
-  Copy,
   GitBranch,
   Pencil,
   RefreshCw,
@@ -34,173 +32,15 @@ import {
   Clock3,
   Layers,
 } from "lucide-react";
-import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
-import gfm from "remark-gfm";
+import { Answer } from "./reply-markdown";
+import { CopyButton, ReplyImage } from "./reply-tools";
 import {
   label,
   type ChatFile,
   type ChatTurn,
 } from "../../../../packages/protocol/src";
-import { Icon, Sheet } from "./components";
-
-/** 只在用户点击时写入剪贴板。失败时提示手动复制，不在错误消息中拼接原文。 */
-export function CopyButton({
-  text,
-  label = "复制消息",
-}: {
-  text: string;
-  label?: string;
-}) {
-  const [state, set] = useState("");
-  useEffect(() => {
-    if (!state) return;
-    const timer = setTimeout(() => set(""), 1800);
-    return () => clearTimeout(timer);
-  }, [state]);
-  return (
-    <Icon
-      i={state === "已复制" ? Check : Copy}
-      label={state || label}
-      size={14}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          set("已复制");
-        } catch {
-          set("请手动复制");
-        }
-      }}
-    >
-      {state === "请手动复制" && <span role="alert">{state}</span>}
-    </Icon>
-  );
-}
-
-/** 高亮常见代码标记。只生成 React 文本节点，未知语言保持原文。 */
-function codeTokens(text: string, language?: string) {
-  if (!language ||
-      !/^(?:js|jsx|ts|tsx|javascript|typescript|json|py|python|bash|sh|shell|zsh|sql|java|go|rust|css)$/i.test(language)) return text;
-  const tokens = /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\/\/[^\n]*|#[^\n]*|-- [^\n]*|\b(?:const|let|var|function|class|import|export|from|as|return|if|else|for|while|in|of|async|await|new|throw|try|catch|def|fn|func|public|static|void|select|where|order|by|insert|into|update|and|or|node|npm|pnpm|echo|cd|true|false|null|none|\d+(?:\.\d+)?)\b)/gi;
-  return text.split(tokens).map((part, i) => {
-    if (!(i % 2)) return part;
-    const kind = /^(?:#|\/\/|-- )/.test(part) ? "comment"
-      : /^["'`]/.test(part) ? "string" : "keyword";
-    return <span className={"chat-token-" + kind} key={i}>{part}</span>;
-  });
-}
-
-// 允许随消息到达的图片数据，绝不自动读取模型指定的网络或本地路径。
-const embeddedImage = /^data:image\/(?:svg\+xml|png|jpeg|gif|webp|avif)(?:;(?:charset=utf-8|utf8))?(?:;base64)?,/i;
-
-/** SVG 始终通过浏览器的图片解码器展示，不注入页面或在独立文档中执行。 */
-function ReplyImage({src,alt}:{src?:string;alt:string}) {
-  const [broken,fail]=useState(false);
-  const [preview,open]=useState(false);
-  if(!src || !embeddedImage.test(src) || broken) {
-    return <span className="chat-image-note">{alt} · {broken?"图片数据无法解析":"未提供内嵌图片"}
-      {src && /^https?:\/\//i.test(src) && <CopyButton text={src} label="复制图片链接"/>}
-    </span>;
-  }
-  return <>
-    <button type="button" className="chat-reply-image" aria-label={"放大查看 "+alt} onClick={()=>open(true)}>
-      <img src={src} alt={alt} onError={()=>fail(true)}/>
-    </button>
-    {preview && <Sheet title={alt} center wide close={()=>open(false)}>
-      <img className="chat-image-large" alt={alt} src={src}/>
-    </Sheet>}
-  </>;
-}
-
-/** 只在完整 SVG 到达后提供预览，避免流式片段反复触发解码错误。 */
-function svgSource(text:string) {
-  const source=text.trim();
-  if(!/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(source)||!/<\/svg>$/i.test(source))return;
-  const normalized=source.replace(/<svg(?=[\s>])([^>]*)>/i,(tag:string,attrs:string)=>
-    /\sxmlns\s*=/.test(attrs)?tag:'<svg xmlns="http://www.w3.org/2000/svg"'+attrs+'>');
-  return "data:image/svg+xml;charset=utf-8,"+encodeURIComponent(normalized.replace(/[\uD800-\uDFFF]/gu,"�"));
-}
-
-/** 保留原始代码换行，按块复制时不带语言、行号和控制按钮。 */
-function CodeBlock({ className, children }: ComponentProps<"code">) {
-  const language = className?.match(/language-(\S+)/)?.[1];
-  if (!language && !String(children).endsWith("\n"))
-    return <code>{children}</code>;
-  const svg=(!language||/^(svg|xml)$/i.test(language))?svgSource(String(children)):undefined;
-  const code = (
-    <div className="chat-code">
-      <div className="between">
-        <span>{language || "代码"}</span>
-        <CopyButton
-          text={String(children).replace(/\n$/, "")}
-          label="复制代码"
-        />
-      </div>
-      <pre>
-        <code>{codeTokens(String(children), language)}</code>
-      </pre>
-    </div>
-  );
-  return svg ? <>
-    <ReplyImage key={svg} src={svg} alt="SVG 插图"/>
-    <details className="chat-svg-source"><summary>查看 SVG 源码</summary>{code}</details>
-  </> : code;
-}
-
-// 不解析原始 HTML，不从模型输出加载外链或图片。链接可复制到用户选定的浏览器。
-const components: Components = {
-  pre: ({ children }) => <>{children}</>,
-  code: CodeBlock,
-  img: ({ src,alt }) => <ReplyImage key={src} src={src} alt={alt||"图片"}/>,
-  a: ({ href, children }) => (
-    <span className="chat-url" title={href}>
-      {children}
-      {href && <CopyButton text={href} label="复制链接" />}
-    </span>
-  ),
-  table: ({ children }) => (
-    <div className="chat-table">
-      <table>{children}</table>
-    </div>
-  ),
-};
-/** 已稳定的段落沿用上次解析结果，尾段继续使用相同的 GFM 和链接安全策略。 */
-const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
-  return (
-    <Markdown
-      skipHtml
-      remarkPlugins={[gfm]}
-      components={components}
-      urlTransform={(url, key, node) =>
-        key === "src" && node.tagName === "img" && embeddedImage.test(url)
-          ? url
-          : defaultUrlTransform(url)
-      }
-    >
-      {text}
-    </Markdown>
-  );
-});
-
-/** 定稿始终整篇解析，保留跨段引用及完整 SVG 的原有语义。 */
-export const Answer = memo(function Answer({
-  text,
-  streaming = false,
-}: {
-  text: string;
-  streaming?: boolean;
-}) {
-  const svg = /^\s*<svg[\s>]/i.test(text) && /<\/svg>\s*$/i.test(text);
-  const source = svg ? "~~~~svg\n" + text + "\n~~~~" : text;
-  // GFM 会为缺失的列补空单元格，正文行无需等到换行才展示。
-  const blocks = streaming ? streamBlocks(source) : [source];
-  return (
-    <div className="chat-answer">
-      {blocks.map((block, i) => (
-        <MarkdownBlock key={i} text={block} />
-      ))}
-    </div>
-  );
-});
+import { Icon } from "./components";
+export { Answer, CopyButton };
 
 /** 首包和切回会话时直接展示已有内容。随后只平滑追加，不重播历史。 */
 function StreamAnswer({ text, running }: { text: string; running: boolean }) {
@@ -529,6 +369,7 @@ export function Timeline({
     <div className="chat-timeline">
       <div
         className="chat-transcript"
+        style={{ overflowAnchor: away ? "auto" : "none" }}
         ref={scroll}
         onScroll={(e) => {
           const el = e.currentTarget;

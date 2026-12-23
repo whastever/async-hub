@@ -20,8 +20,7 @@ const minBlock = 512;
 /** 只在顶层段落之间拆分预览。整表、围栏和列表续项留在同一个解析上下文中。 */
 export function streamBlocks(text: string): string[] {
   // 跨段引用、脚注和原始 HTML 依赖全文上下文，交给原有的完整解析器处理。
-  if (text.length < minBlock || /^ {0,3}(?:\[.+?\]:|<)/m.test(text))
-    return [text];
+  if (needsContext(text)) return [text];
   const blocks: string[] = [];
   let start = 0;
   let fence = "";
@@ -42,7 +41,9 @@ export function streamBlocks(text: string): string[] {
     }
     if (
       blank &&
-      line.index - start >= minBlock &&
+      (line.index - start >= minBlock ||
+        /^(?:\||~{3,}|\x60{3,})/.test(value) ||
+        /^(?:\||~{3,}|\x60{3,})/.test(text.slice(start, start + 3))) &&
       !/^(?:\s|[-+*>]|\d+[.)])/.test(value)
     ) {
       blocks.push(text.slice(start, line.index));
@@ -53,4 +54,33 @@ export function streamBlocks(text: string): string[] {
   }
   blocks.push(text.slice(start));
   return blocks;
+}
+
+/** 跨段引用、原始 HTML 和块级公式保留全文解析语境。 */
+function needsContext(text: string) {
+  return /^ {0,3}(?:\[.+?\]:|<|\$\$)/m.test(text);
+}
+
+export type Preview = {
+  text: string;
+  blocks: string[];
+  tail: number;
+  whole: boolean;
+};
+
+/** 仅在连续追加时复用前缀。新增引用定义或正文替换时回退，避免沿用旧分段。 */
+export function nextPreview(text: string, last?: Preview): Preview {
+  const append = last && text.startsWith(last.text) ? last : undefined;
+  const offset = append?.tail ?? 0;
+  const tail = text.slice(offset);
+  const whole = append?.whole || needsContext(tail);
+  const blocks = whole
+    ? [text]
+    : [...(append?.blocks.slice(0, -1) ?? []), ...streamBlocks(tail)];
+  return {
+    text,
+    blocks,
+    tail: text.length - blocks[blocks.length - 1].length,
+    whole,
+  };
 }

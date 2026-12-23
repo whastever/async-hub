@@ -1,3 +1,4 @@
+import { replyFile, replyWebUrl } from "./reply-actions";
 import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
 import { release } from "node:os";
@@ -582,6 +583,47 @@ async function dispatch(cmd: Request) {
       await call({ op: "codexAccounts", action: { kind: "cancel", ticket: cmd.ticket } }).catch(() => {});
       throw new Problem("无法打开登录页面，请检查默认浏览器");
     }
+  }
+  if (cmd.op === "replyBrowse") {
+    const url = replyWebUrl(cmd.url);
+    if (!(await confirmDesktop("在系统浏览器中打开回复里的链接？", url)))
+      return { data: false };
+    try {
+      await shell.openExternal(url);
+    } catch {
+      throw new Problem("无法打开链接，请复制后自行访问");
+    }
+    return { data: true };
+  }
+  if (cmd.op === "replyReveal") {
+    const root = await call({ op: "repoOpen", id: cmd.repo, app: "目录" });
+    const path = await replyFile(root, cmd.file);
+    shell.showItemInFolder(path);
+    return { data: undefined };
+  }
+  if (cmd.op === "replySave") {
+    const owner = win;
+    if (!owner) throw new Problem("请打开主窗口");
+    // 代码只按纯文本写出。图片来自画布重新编码，不把模型提供的 SVG 保存成活动文档。
+    const ext = cmd.format;
+    const data = ext === "png" ? Buffer.from(cmd.content, "base64") : cmd.content;
+    if (Buffer.isBuffer(data) && data.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")
+      throw new Problem("图片格式无效");
+    const name = { txt: "代码", csv: "表格", png: "图片" }[ext];
+    const save = await dialog.showSaveDialog(owner, {
+      title: "保存回复中的" + name,
+      defaultPath: "Orbit-" + name + "." + ext,
+      filters: [{ name, extensions: [ext] }],
+    });
+    if (save.canceled || !save.filePath) return { data: false };
+    if (win !== owner || !save.filePath.toLowerCase().endsWith("." + ext))
+      throw new Problem("请选择 ." + ext + " 文件名");
+    try {
+      writeFileSync(save.filePath, data, { flag: "wx", mode: 0o600 });
+    } catch {
+      throw new Problem("文件已存在或无法写入，请另选文件名");
+    }
+    return { data: true };
   }
   if (cmd.op === "patchExport") {
     const owner = win,
