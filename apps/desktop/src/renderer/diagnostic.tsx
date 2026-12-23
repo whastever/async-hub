@@ -99,7 +99,7 @@ export function Diagnostic({
         {error && <div className="warn">{error}</div>}
         <h3>本机排查 · 不随报告导出</h3>
         {!issues.length && (
-          <p>当前任务未记录异常。实际连通性请在服务管理中测试。</p>
+          <p>当前任务未记录异常。实际连通性请在认证管理中测试。</p>
         )}
         {issues.map(({ t, issue }) => (
           <div key={t.id} className="dev-row">
@@ -113,7 +113,7 @@ export function Diagnostic({
               </button>
             )}
             <button className="btn" onClick={() => go(t.conn)}>
-              去服务管理
+              去认证管理
             </button>
           </div>
         ))}

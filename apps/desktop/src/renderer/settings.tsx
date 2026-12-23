@@ -275,7 +275,7 @@ const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
-  services: { title: "服务管理", icon: Blocks, Page: ServiceSettings },
+  services: { title: "认证管理", icon: Blocks, Page: ServiceSettings },
   plugins: { title: "插件", icon: Puzzle, Page: PluginSettings },
   about: { title: "关于", icon: Info, Page: About },
 };

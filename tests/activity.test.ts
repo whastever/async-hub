@@ -84,7 +84,7 @@ test("工作台只合并同一任务同日无变化的定时成功，跳转定�
   );
 });
 
-test("工作台操作摘要不记录凭据或响应，关联服务消失后回到服务管理", () => {
+test("工作台操作摘要不记录凭据或响应，关联服务消失后回到认证管理", () => {
   const state = snapshot();
   const data = {
     name: "服务",
@@ -117,7 +117,7 @@ test("工作台操作摘要不记录凭据或响应，关联服务消失后回�
   state.auths = [];
   state.conns = [];
   assert.equal(serviceFor(state, action.id), undefined);
-  assert.equal(activities(state, true)[0].detail, "服务管理");
+  assert.equal(activities(state, true)[0].detail, "认证管理");
 });
 
 test("Telegram 最近操作只定位目标机器人，移除后不再显示账号", () => {
@@ -159,7 +159,7 @@ test("Telegram 最近操作只定位目标机器人，移除后不再显示账�
   assert.ok(activities(state, true).every((a) => a.title === "研发提醒"));
   state.telegramBots.pop();
   assert.equal(serviceFor(state, route.id), undefined);
-  assert.ok(activities(state, true).every((a) => a.detail === "服务管理"));
+  assert.ok(activities(state, true).every((a) => a.detail === "认证管理"));
 });
 
 test("工作台不重复记录检查或后台刷新，保留提交和续期失败", () => {

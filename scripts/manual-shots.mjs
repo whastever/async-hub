@@ -188,9 +188,9 @@ export async function guideSettings({ p }) {
   await shot(p, "provider");
   await p.keyboard.press("Escape");
   await p.locator("dialog[open]").waitFor({ state: "hidden" });
-  await nav.getByText("服务管理", { exact: true }).click();
+  await nav.getByText("认证管理", { exact: true }).click();
   await p
-    .getByRole("article", { name: "服务管理", exact: true })
+    .getByRole("article", { name: "认证管理", exact: true })
     .getByText("添加服务", { exact: true })
     .click();
   const d = p.getByRole("dialog", { name: "添加服务" });
@@ -289,10 +289,10 @@ export async function guideWork({ p, menu }) {
   await p.getByTitle("设置", { exact: true }).click();
   await p
     .getByRole("navigation", { name: "设置目录" })
-    .getByText("服务管理", { exact: true })
+    .getByText("认证管理", { exact: true })
     .click();
   await p
-    .getByRole("article", { name: "服务管理", exact: true })
+    .getByRole("article", { name: "认证管理", exact: true })
     .getByText("添加服务", { exact: true })
     .click();
   const dialog = p.getByRole("dialog", { name: "添加服务" });

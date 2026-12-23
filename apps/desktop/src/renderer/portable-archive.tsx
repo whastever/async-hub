@@ -205,7 +205,7 @@ export function JobRebind({
     >
       <div className="portable">
         <p className="note">
-          在服务管理中先添加
+          在认证管理中先添加
           Jenkins。核对目录与账号后仅恢复收藏和预设草稿，请在常用构建中补齐参数再保存。
         </p>
         {error && <div className="warn">{error}</div>}
