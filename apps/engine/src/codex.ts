@@ -16,6 +16,7 @@ import {
   selectedSkills,
 } from "./codex-directory";
 import childProcess from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 import fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -202,7 +203,7 @@ function revision(file: string) {
 }
 
 /** 每个进程持有自己的解析器与 RPC 序号，跨轮次复用握手。 */
-function connect(file: string, discovery: boolean, extraArgs: string[]) {
+function connect(file: string, discovery: boolean, extraArgs: string[], env?: NodeJS.ProcessEnv) {
   const child = childProcess.spawn(
     file,
     [
@@ -218,6 +219,7 @@ function connect(file: string, discovery: boolean, extraArgs: string[]) {
     ],
     {
       cwd: tmpdir(),
+      env,
       windowsHide: true,
       shell: false,
       stdio: ["pipe", "pipe", "ignore"],
@@ -243,6 +245,42 @@ function connect(file: string, discovery: boolean, extraArgs: string[]) {
 }
 
 type Connection = ReturnType<typeof connect>;
+
+// 每次模型调用仅在自身异步链传递认证，嵌套的目录、技能与工具读取也使用同一目录。
+export const codexLoginScope = new AsyncLocalStorage<{ root?: string; identityKey: string } | undefined>();
+
+/** 认证检查和实际请求使用相同的用户与工作区标识，避免将套餐变化误认为换号。 */
+export function codexIdentity(account: unknown) {
+  const result = z.object({
+    userId: z.string().trim().min(1),
+    workspaceRouting: z.object({chatgptAccountId: z.string().trim().min(1)}),
+  }).safeParse(account);
+  if (result.success)
+    return directoryKey("codex-user-workspace", result.data.userId, result.data.workspaceRouting.chatgptAccountId);
+}
+
+/** 账号维护和显式绑定认证的调用共用环境策略，不从默认登录池借用已绑定其他身份的进程。 */
+function isolatedConnection(file:string, root: string | undefined, discovery: boolean, extraArgs:string[]) {
+  const env = { ...process.env };
+  const args = [...extraArgs];
+  if (root) {
+    env.CODEX_HOME = root;
+    args.push("-c", 'cli_auth_credentials_store="file"');
+    // 受管登录使用官方服务，避免继承调试用的授权、刷新和撤销地址。
+    for (const key of Object.keys(env))
+      if (/^(?:CODEX_(?:APP_SERVER_.*|REFRESH_TOKEN_URL_OVERRIDE|REVOKE_TOKEN_URL_OVERRIDE|API_KEY|ACCESS_TOKEN|AUTHAPI_BASE_URL)|OPENAI_(?:BASE_URL|API_KEY))$/i.test(key))
+        delete env[key];
+  }
+  return connect(file, discovery, args, env);
+}
+
+/** 独立的登录维护通道不依赖已登录校验。 */
+export function accountConnection(root?: string) {
+  const file = programs.find((path) => fs.existsSync(path));
+  if (!file) throw new Problem("未找到本机 Codex，请安装或更新 ChatGPT 桌面版");
+  const connection = isolatedConnection(file, root, false, ["-c", "features.apps=false"]);
+  return { ...connection, close: (force = false) => dispose(connection, force) };
+}
 
 // 退订和退出共用 CLI 清理等待时间，避免服务故障拖住已完成的消息。
 const cleanupMs = 1500;
@@ -333,8 +371,11 @@ async function withCodex<T>(
   signal.throwIfAborted();
   const file = programs.find((path) => fs.existsSync(path));
   if (!file) throw new Problem("未找到本机 Codex，请安装或更新 ChatGPT 桌面版");
-  const lease = runtime?.acquire(file, extraArgs);
-  const connection = lease?.connection ?? connect(file, discovery, extraArgs);
+  const expected = codexLoginScope.getStore();
+  const lease = expected ? undefined : runtime?.acquire(file, extraArgs);
+  const connection = expected
+    ? isolatedConnection(file, expected.root, discovery, extraArgs)
+    : lease?.connection ?? connect(file, discovery, extraArgs);
   const { child, stream } = connection;
   connection.budget.bytes = 0;
   const reused = connection.initialized;
@@ -404,6 +445,8 @@ async function withCodex<T>(
       connection.initialized = true;
     }
     const account = await call("account/read", { refreshToken: false });
+    if (expected && codexIdentity(account) !== expected.identityKey)
+      throw new Problem("Codex 认证已变化或失效，请在认证管理中重新核对");
     if (
       !z
         .object({ account: z.object({ type: z.literal("chatgpt") }) })

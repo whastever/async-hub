@@ -50,6 +50,8 @@ import {
 export * from "./desk";
 import { z } from "zod";
 import { endpoint } from "./address";
+import { codexAccountRequests, type CodexAccountReplies } from "./codex-accounts";
+export * from "./codex-accounts";
 import {
   chatChoice,
   chatRequests,
@@ -506,6 +508,7 @@ export type RecentAction = {
   outcome: "完成" | "已提交" | "失败";
 };
 export type Snapshot = {
+  codexAccounts?: import("./codex-accounts").CodexAccount[];
   buildPresets: BuildPreset[];
   buildMappings?: EnvironmentMapping[];
   buildFavorites: BuildTarget[];
@@ -593,6 +596,7 @@ export const request = z.discriminatedUnion("op", [
   ...deskRequests,
   ...buildRequests,
   ...chatRequests,
+  ...codexAccountRequests,
   z.object({ op: z.literal("state") }),
   z.object({ op: z.literal("save"), id: id.optional(), data: draft }),
   z.object({ op: z.literal("archive"), id, value: z.boolean() }),
@@ -689,6 +693,7 @@ export type Replies = AssetReplies &
   WorkspaceReplies &
   BuildReplies &
   ChatReplies &
+  CodexAccountReplies &
   DeskReplies & {
     state: Snapshot;
     save: string;
