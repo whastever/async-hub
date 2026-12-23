@@ -1,0 +1,136 @@
+/* 折叠的过程入口和统计条同排，展开内容单独占一行。 */
+.chat-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0 0 7px;
+}
+.chat-receipt .chat-activity {
+  display: contents;
+}
+.chat-receipt .chat-activity::details-content {
+  order: 1;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.chat-receipt .chat-activity summary,
+.chat-stats-trigger {
+  background: var(--fill);
+  height: 25px;
+  border-radius: 7px;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  gap: 6px;
+}
+.chat-receipt .chat-activity summary {
+  border-radius: 7px 0 0 7px;
+  border-right: 1px solid var(--line);
+}
+.chat-receipt .chat-activity + .chat-stats .chat-stats-trigger {
+  border-radius: 0 7px 7px 0;
+}
+.chat-stats {
+  display: flex;
+  --model: color-mix(in srgb, var(--accent) 54%, var(--violet));
+  --tool: #10a6df;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.chat-stats-trigger {
+  gap: 10px;
+  cursor: help;
+}
+.chat-stats-trigger:is(:hover, :focus-visible),
+.chat-stats:has(:popover-open) .chat-stats-trigger {
+  background: color-mix(in srgb, var(--model) 11%, var(--paper));
+  color: var(--model);
+}
+.chat-stats-trigger span,
+.stats-row strong,
+.stats-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.chat-stats-trigger .chat-elapsed::before {
+  content: none;
+}
+.chat-stats svg {
+  width: 13px;
+  height: 13px;
+}
+.chat-stats-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  width: min(434px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow:
+    0 8px 28px #1220431c,
+    0 2px 6px #12204308;
+  color: var(--sub);
+  font: 12px/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.stats-main,
+.stats-timing {
+  padding: 10px 14px;
+}
+.stats-main {
+  display: grid;
+  gap: 6px;
+}
+.stats-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.stats-row strong {
+  gap: 6px;
+}
+.stats-row strong svg {
+  width: 11px;
+  opacity: 0.8;
+}
+.stats-row > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.stats-row b {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 18px;
+}
+.chat-stats-panel .stats-timing {
+  background: color-mix(in srgb, var(--fill) 65%, var(--paper));
+  border-top: 1px solid var(--line);
+}
+.stats-timing i {
+  height: 6px;
+  width: 6px;
+  border-radius: 6px;
+  background: var(--model);
+}
+.stats-timing .stats-tool {
+  background: var(--tool);
+}
+.stats-bar {
+  display: flex;
+  flex: 0 0 100%;
+  margin-top: 6px;
+  gap: 2px;
+}
+.stats-bar i {
+  min-width: 3px;
+}

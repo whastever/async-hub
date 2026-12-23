@@ -793,7 +793,7 @@ main.chat-page {
   color:var(--sub);
   font-size:13px;
   line-height:1.6;
-  min-height:24px;
+  min-height:25px;
 }
 .chat-generating, .chat-activity summary { flex-wrap:wrap; row-gap:2px }
 .chat-duration { font-size:12px; font-variant-numeric:tabular-nums; color:var(--sub) }
@@ -806,7 +806,8 @@ main.chat-page {
 @keyframes chat-spin { to { transform:rotate(360deg) } }
 .chat-elapsed { font-variant-numeric:tabular-nums; font-size:12px }
 .chat-elapsed::before { content:"·"; margin-right:7px }
-.chat-activity { margin:0 0 8px }
+/* 与完成后的统计条等高，避免切换时正文上下跳动。 */
+.chat-generating, .chat-activity { margin:0 0 7px }
 .chat-activity summary { width:fit-content; max-width:100%; white-space:nowrap; cursor:pointer; user-select:none }
 .chat-activity summary:hover { color:var(--ink) }
 .chat-latest { overflow:hidden; text-overflow:ellipsis }

@@ -5,6 +5,7 @@ import {
   questionText,
 } from "./chat-mentions";
 import { BriefContext } from "./brief-context";
+import { TurnStats } from "./chat-stats";
 import { streamBlocks, streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
@@ -31,6 +32,7 @@ import {
   Wrench,
   LoaderCircle,
   Clock3,
+  Layers,
 } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import gfm from "remark-gfm";
@@ -245,68 +247,123 @@ function StreamAnswer({ text, running }: { text: string; running: boolean }) {
 }
 
 /** 计时组件独立刷新，长回答无需每秒重新渲染 Markdown。 */
-function TurnTime({start, elapsed, title}: {start:number;elapsed?:number;title?:string}) {
-  const [now,setNow]=useState(Date.now);
-  useEffect(()=>{
-    if(elapsed!==undefined)return;
-    const timer=window.setInterval(()=>setNow(Date.now()),1000);
-    return ()=>window.clearInterval(timer);
-  },[elapsed]);
-  const seconds=Math.floor(Math.max(0,elapsed??(now-start))/1000);
-  return <span className="chat-elapsed" title={title ?? "从发送到本轮结束，包含等待与生成时间"}>
-    {seconds>=60?Math.floor(seconds/60)+" 分 ":""}{seconds%60} 秒
-  </span>;
+function TurnTime({ start, title }: { start: number; title: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.floor(Math.max(0, now - start) / 1000);
+  return (
+    <span className="chat-elapsed" title={title}>
+      {seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : ""}
+      {seconds % 60} 秒
+    </span>
+  );
 }
 
 /** 只展示公开事件。生成期间允许主动收起，进入终态时自动折叠并停止计时。 */
 const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
-  const running=turn.status==="生成中";
-  const [expanded,expand]=useState(running);
+  const running = turn.status === "生成中";
+  const [expanded, expand] = useState(running);
   const progress = turn.progress;
   const writing = !!turn.reply && (!progress || progress.stage === "生成回复");
-  useEffect(() => { if (!running || (writing && progress)) expand(false); }, [running, writing, !!progress]);
+  // 部分网关只返回摘要和正文，没有阶段事件。首段绘制前收起，避免定稿时整段上移。
+  useLayoutEffect(() => {
+    if (!running || writing) expand(false);
+  }, [running, writing]);
   const lines = turn.activity ?? [];
   const reasoning = progress?.reasoningMs ?? 0;
-  if (!running && !lines.length && !progress) return null;
-  const latest=lines.at(-1)?.trim().split("\n",1)[0].replace(/\*\*/g,"");
+  if (!running && !lines.length && !progress && turn.elapsedMs === undefined)
+    return null;
+  const latest = lines.at(-1)?.trim().split("\n", 1)[0].replace(/\*\*/g, "");
   const stage = progress?.stage;
-  const label = !running ? lines.length ? "过程摘要" : "总用时"
-    : turn.imageGeneration ? "正在生成图片"
-    : writing ? "正在生成回复"
-    : stage === "联网搜索" ? "正在搜索网页"
-    : stage === "准备上下文" ? "正在准备上下文"
-    : stage === "等待响应" ? "等待模型响应" : "思考中";
-  const header = <>
-    {running && !writing ? <LoaderCircle size={15} className="chat-spinner"/> : <Clock3 size={14}/>}
-    <span>{label}</span>
-    {(running || turn.elapsedMs !== undefined) &&
-      <TurnTime start={running && progress ? progress.since : turn.time}
-        elapsed={turn.elapsedMs} title={running && progress ? "当前阶段用时" : undefined}/>}
-    {reasoning > 0 && stage !== "推理中" && <span className="chat-duration">推理 {(reasoning / 1000).toFixed(1)} 秒</span>}
-    {!running && progress?.firstTextMs !== undefined && <span className="chat-duration">首字 {(progress.firstTextMs / 1000).toFixed(1)} 秒</span>}
-  </>;
-  if(!lines.length)return <div className="chat-generating" role="status">{header}</div>;
-  return (
-    <details className="chat-activity" data-running={running} open={expanded}
-      onToggle={e=>expand(e.currentTarget.open)}>
+  const label = turn.imageGeneration
+    ? "正在生成图片"
+    : writing
+      ? "正在生成回复"
+      : stage === "联网搜索"
+        ? "正在搜索网页"
+        : stage === "准备上下文"
+          ? "正在准备上下文"
+          : stage === "等待响应"
+            ? "等待模型响应"
+            : "思考中";
+  const header = !running ? (
+    <>
+      <Layers size={14} />
+      <span>
+        {turn.stats?.toolCalls ? turn.stats.toolCalls + " 项操作" : "过程摘要"}
+      </span>
+    </>
+  ) : (
+    <>
+      {!writing ? (
+        <LoaderCircle size={15} className="chat-spinner" />
+      ) : (
+        <Clock3 size={14} />
+      )}
+      <span>{label}</span>
+      <TurnTime
+        start={progress?.since ?? turn.time}
+        title={progress ? "当前阶段用时" : "从发送到现在的用时"}
+      />
+      {reasoning > 0 && stage !== "推理中" && (
+        <span className="chat-duration">
+          推理 {(reasoning / 1000).toFixed(1)} 秒
+        </span>
+      )}
+    </>
+  );
+  if (running && !lines.length)
+    return (
+      <div className="chat-generating" role="status">
+        {header}
+      </div>
+    );
+  const activity = lines.length ? (
+    <details
+      className="chat-activity"
+      data-running={running}
+      open={expanded}
+      onToggle={(e) => expand(e.currentTarget.open)}
+    >
       <summary>
         {header}
-        <ChevronRight size={14}/>
-        {!expanded&&running&&<span className="chat-latest" role="status">{latest}</span>}
+        <ChevronRight size={14} />
+        {!expanded && running && (
+          <span className="chat-latest" role="status">
+            {latest}
+          </span>
+        )}
       </summary>
       <ol>
-        {lines.map((line,index)=>{
-          const tool=index===turn.toolActivity;
-          const current=running && index===lines.length-1 && !turn.reply;
-          return <li key={index} data-current={current} data-tool={tool}
-            role={current?"status":undefined}>
-            {tool&&<Wrench size={13}/>}
-            {tool && !running && line.startsWith("正在调用工具 · ") ?
-              line.replace("正在调用工具 · ","工具未返回 · ") : line.trim().replace(/\*\*/g,"")}
-          </li>;
+        {lines.map((line, index) => {
+          const tool = index === turn.toolActivity;
+          const current = running && index === lines.length - 1 && !turn.reply;
+          return (
+            <li
+              key={index}
+              data-current={current}
+              data-tool={tool}
+              role={current ? "status" : undefined}
+            >
+              {tool && <Wrench size={13} />}
+              {tool && !running && line.startsWith("正在调用工具 · ")
+                ? line.replace("正在调用工具 · ", "工具未返回 · ")
+                : line.trim().replace(/\*\*/g, "")}
+            </li>
+          );
         })}
       </ol>
     </details>
+  ) : null;
+  if (running) return activity;
+  return (
+    <div className="chat-receipt">
+      {activity}
+      <TurnStats turn={turn} />
+    </div>
   );
 });
 

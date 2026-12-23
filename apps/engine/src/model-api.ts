@@ -90,6 +90,10 @@ function body(
   return {
     model,
     stream: true,
+    // 只向直连 OpenAI 的桌面对话请求用量，兼容网关保持原参数。
+    stream_options: desktop && choice.host === "https://api.openai.com/v1"
+      ? { include_usage: true }
+      : undefined,
     reasoning_effort: reasoning,
     messages: [{ role: "system", content: system }, ...messages],
   };
@@ -137,8 +141,13 @@ async function request(access: Route, signal: AbortSignal, payload?: object) {
 }
 
 /** 逐块解码，限制异常服务响应大小，避免一次性读取无界正文。 */
-async function* chunks(stream: ReadableStream<Uint8Array>) {
+async function* chunks(stream: ReadableStream<Uint8Array>, cutoff?: AbortSignal) {
   const reader = stream.getReader();
+  /** 只在正文明确完成后才可能触发，兼容保持连接且不发送尾帧的网关。 */
+  function closeTail() {
+    void reader.cancel().catch(() => {});
+  }
+  cutoff?.addEventListener("abort", closeTail, { once: true });
   const decoder = new TextDecoder();
   let size = 0;
   try {
@@ -152,6 +161,7 @@ async function* chunks(stream: ReadableStream<Uint8Array>) {
     }
     yield decoder.decode();
   } finally {
+    cutoff?.removeEventListener("abort", closeTail);
     await reader.cancel().catch(() => {});
   }
 }
@@ -245,10 +255,10 @@ export async function fetchPrices(url: string, signal: AbortSignal) {
 }
 
 /** 同时接受标准 SSE 和忽略 stream 参数的 JSON 网关。帧和 UTF-8 字符均可跨网络分块。 */
-async function* frames(stream: ReadableStream<Uint8Array>) {
+async function* frames(stream: ReadableStream<Uint8Array>, cutoff?: AbortSignal) {
   let pending = "",
     json = false;
-  for await (const chunk of chunks(stream)) {
+  for await (const chunk of chunks(stream, cutoff)) {
     pending += chunk;
     if (!pending.trim()) {
       pending = "";
@@ -406,6 +416,69 @@ export async function generateFollowUp(
   return result;
 }
 
+/** 只取各协议公开的数值字段，不保存响应内容或调用参数。 */
+function responseStats(
+  updates: ChatUpdates,
+  protocol: Protocol,
+  row: Record<string, unknown>,
+) {
+  if (protocol === "chat") {
+    const usage = object(row.usage);
+    updates.usageSnapshot(usage.prompt_tokens, usage.completion_tokens);
+    return;
+  }
+  if (protocol === "responses") {
+    const item = object(row.item);
+    if (
+      (row.type === "response.output_item.added" ||
+        row.type === "response.output_item.done") &&
+      typeof item.id === "string" &&
+      typeof item.type === "string" &&
+      [
+        "web_search_call",
+        "file_search_call",
+        "code_interpreter_call",
+        "image_generation_call",
+        "mcp_call",
+      ].includes(item.type)
+    ) {
+      const started = row.type === "response.output_item.added";
+      updates.tool(item.id, started);
+      const label =
+        item.type === "web_search_call"
+          ? "网页搜索"
+          : item.type === "file_search_call"
+            ? "文件搜索"
+            : item.type === "image_generation_call"
+              ? "图片生成"
+              : item.type === "mcp_call"
+                ? "MCP 工具"
+                : "代码执行";
+      updates.step(
+        "operation:" + item.id,
+        (started ? "正在进行" : "已结束") + label,
+      );
+    }
+    if (row.type && row.type !== "response.completed") return;
+  }
+  const payload =
+    protocol === "messages" ? object(row.message) : object(row.response);
+  const usage = object(payload.usage ?? row.usage);
+  // Messages 的 input_tokens 不含缓存写入和读取。增量报告中的 output_tokens 已是累计值。
+  let input = usage.input_tokens;
+  if (protocol === "messages" && typeof input === "number") {
+    const write = usage.cache_creation_input_tokens ?? 0;
+    const read = usage.cache_read_input_tokens ?? 0;
+    if (
+      typeof write === "number" &&
+      typeof read === "number" &&
+      [input, write, read].every((n) => Number.isSafeInteger(n) && n >= 0)
+    )
+      input += write + read;
+  }
+  updates.usageSnapshot(input, usage.output_tokens);
+}
+
 /** 普通回答与独立追问共用流式协议校验，断流内容不作为完整结果。 */
 async function generateHttp(
   access: Route,
@@ -415,11 +488,16 @@ async function generateHttp(
   append: (text: string) => void,
   updates?: ChatUpdates,
 ) {
+  // Chat Completions 可能把用量放在 stop 之后。单独限制尾帧等待，不让未关闭的网关拖住终态。
+  const tail =
+    updates && choice.protocol === "chat" ? new AbortController() : undefined;
+  updates?.httpRequest();
   const stream = await request(access, signal, payload);
   let complete = false,
     received = false,
     streaming = false;
-  for await (const { data, json } of frames(stream)) {
+  const events = frames(stream, tail?.signal);
+  for await (const { data, json } of events) {
     streaming ||= !json;
     if (data.trim() === "[DONE]") {
       complete = true;
@@ -428,6 +506,7 @@ async function generateHttp(
     const row = parse(data);
     if (row.error || row.type === "error" || row.type === "response.failed")
       throw new Problem("供应商返回错误，请核对模型、参数和额度");
+    if (updates) responseStats(updates, choice.protocol, row);
     let text = "";
     if (choice.protocol === "chat") {
       const item = first(row.choices);
@@ -465,7 +544,24 @@ async function generateHttp(
       append(text);
       received ||= !!text.trim();
     }
-    if (complete) break;
+    if (!complete) continue;
+    if (tail && updates && !json && !row.usage) {
+      const timer = setTimeout(() => tail.abort(), 250);
+      try {
+        const next = await events.next();
+        if (!next.done && next.value.data.trim() !== "[DONE]") {
+          const extra = parse(next.value.data);
+          if (Array.isArray(extra.choices) && !extra.choices.length)
+            responseStats(updates, "chat", extra);
+        }
+      } catch {
+        // 仅忽略已确认 stop 后的可选统计异常，用户停止及总超时仍然生效。
+        signal.throwIfAborted();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    break;
   }
   if (!received) throw new Problem(invalid);
   if (!complete) throw new Problem(incomplete);

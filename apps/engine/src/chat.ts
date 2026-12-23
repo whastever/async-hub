@@ -743,6 +743,7 @@ export class Chat {
         signal,
         (text) => {
           if (signal.aborted) return;
+          if (text.trim()) updates?.firstText();
           turn.reply += text;
           changed();
         },
@@ -797,6 +798,7 @@ export class Chat {
     clearTimeout(job.timer);
     delete job.turn.imageGeneration;
     job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
+    if (job.updates) job.turn.stats = job.updates.finishStats(job.turn.elapsedMs);
     if (job.turn.status !== "已完成") delete job.turn.prediction;
     try {
       this.db.tx(() => {

@@ -47,9 +47,9 @@ function emit(event) {
 }
 
 /** 只有桌面已经显示中间状态后才交付最终回复。 */
-function finish(text) {
+function finish(text, usage) {
   emit({ type: "response.output_text.delta", delta: text });
-  emit({ type: "response.completed", response: { output_text: text } });
+  emit({ type: "response.completed", response: { output_text: text, usage } });
   response.end();
 }
 
@@ -118,9 +118,33 @@ try {
   });
   emit({type:"response.output_text.delta",delta:"已整理"});
   await page.locator(".chat-activity summary").filter({hasText:"正在生成回复"}).waitFor();
-  finish("输入框的交互。\n\n**下一步建议**：" + suggestion);
+  // 生成结束时统计条替换原进度，正在阅读的首段应保持原位。
+  const answer = page.locator(".chat-answer");
+  await page.locator(".chat-activity:not([open])").waitFor();
+  const answerOffset = await answer.evaluate((el) => el.offsetTop);
+  finish("输入框的交互。\n\n**下一步建议**：" + suggestion, {
+    input_tokens: 97000,
+    output_tokens: 338,
+  });
   await preview.waitFor();
-  await page.locator(".chat-activity:not([open]) .chat-elapsed").waitFor();
+  await page.locator(".chat-receipt:has(.chat-activity:not([open])) .chat-elapsed").waitFor();
+  assert.equal(await answer.evaluate((el) => el.offsetTop), answerOffset);
+  const stats = button("本轮统计");
+  const panel = page.getByRole("tooltip");
+  await stats.hover();
+  await panel.waitFor();
+  assert.match(await stats.innerText(), /97.3K/);
+  assert.match(await panel.innerText(), /输入\s*97K\s*输出\s*338/);
+  assert.match(await panel.innerText(), /请求\s*1/);
+  await panel.hover();
+  await page.waitForTimeout(200);
+  assert.ok(await panel.isVisible());
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await stats.focus();
+  await panel.waitFor();
+  await box.focus();
+  await panel.waitFor({ state: "hidden" });
   assert.equal(await box.getAttribute("placeholder"), suggestion);
   assert.equal(await box.inputValue(), "");
   assert.ok(await button("发送消息").isDisabled());
@@ -201,6 +225,12 @@ try {
   assert.equal(supplements, 0);
   finish("下一步：请检查会话切换。");
   await button("停止生成").waitFor({ state: "hidden" });
+  const unknown = page.locator(".chat-stats-trigger").last();
+  await unknown.hover();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /输入\s*未知\s*输出\s*未知/);
+  await box.hover();
+  await panel.waitFor({ state: "hidden" });
   await box.press("ArrowDown");
   assert.equal(await box.inputValue(), "第二轮");
   await box.press("ArrowDown");
