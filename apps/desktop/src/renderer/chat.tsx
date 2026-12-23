@@ -253,7 +253,7 @@ export default function ChatPage({ session, settings }: Props) {
               revision: delta.revision,
               turns: [
                 ...prior.turns.slice(0, -1),
-                { ...last, reply: delta.reply, activity: delta.activity },
+                { ...last, reply: delta.reply, activity: delta.activity, toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration },
               ],
             };
           });

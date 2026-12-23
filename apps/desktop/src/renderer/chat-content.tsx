@@ -1,8 +1,16 @@
+import {
+  MentionPreview,
+  mentionIcon,
+  mentionTitle,
+  questionText,
+} from "./chat-mentions";
 import { BriefContext } from "./brief-context";
+import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
 import { parseSeed } from "../../../../packages/protocol/src";
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -16,23 +24,24 @@ import {
   ChevronRight,
   ClipboardList,
   Copy,
-  FileText,
   GitBranch,
   Pencil,
   RefreshCw,
-  SquareTerminal,
+  Wrench,
+  LoaderCircle,
+  Clock3,
 } from "lucide-react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import gfm from "remark-gfm";
 import {
   label,
   type ChatFile,
   type ChatTurn,
 } from "../../../../packages/protocol/src";
-import { Icon } from "./components";
+import { Icon, Sheet } from "./components";
 
 /** 只在用户点击时写入剪贴板。失败时提示手动复制，不在错误消息中拼接原文。 */
-function CopyButton({
+export function CopyButton({
   text,
   label = "复制消息",
 }: {
@@ -64,12 +73,57 @@ function CopyButton({
   );
 }
 
+/** 高亮常见代码标记。只生成 React 文本节点，未知语言保持原文。 */
+function codeTokens(text: string, language?: string) {
+  if (!language ||
+      !/^(?:js|jsx|ts|tsx|javascript|typescript|json|py|python|bash|sh|shell|zsh|sql|java|go|rust|css)$/i.test(language)) return text;
+  const tokens = /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`\n]*`|\/\/[^\n]*|#[^\n]*|-- [^\n]*|\b(?:const|let|var|function|class|import|export|from|as|return|if|else|for|while|in|of|async|await|new|throw|try|catch|def|fn|func|public|static|void|select|where|order|by|insert|into|update|and|or|node|npm|pnpm|echo|cd|true|false|null|none|\d+(?:\.\d+)?)\b)/gi;
+  return text.split(tokens).map((part, i) => {
+    if (!(i % 2)) return part;
+    const kind = /^(?:#|\/\/|-- )/.test(part) ? "comment"
+      : /^["'`]/.test(part) ? "string" : "keyword";
+    return <span className={"chat-token-" + kind} key={i}>{part}</span>;
+  });
+}
+
+// 允许随消息到达的图片数据，绝不自动读取模型指定的网络或本地路径。
+const embeddedImage = /^data:image\/(?:svg\+xml|png|jpeg|gif|webp|avif)(?:;(?:charset=utf-8|utf8))?(?:;base64)?,/i;
+
+/** SVG 始终通过浏览器的图片解码器展示，不注入页面或在独立文档中执行。 */
+function ReplyImage({src,alt}:{src?:string;alt:string}) {
+  const [broken,fail]=useState(false);
+  const [preview,open]=useState(false);
+  if(!src || !embeddedImage.test(src) || broken) {
+    return <span className="chat-image-note">{alt} · {broken?"图片数据无法解析":"未提供内嵌图片"}
+      {src && /^https?:\/\//i.test(src) && <CopyButton text={src} label="复制图片链接"/>}
+    </span>;
+  }
+  return <>
+    <button type="button" className="chat-reply-image" aria-label={"放大查看 "+alt} onClick={()=>open(true)}>
+      <img src={src} alt={alt} onError={()=>fail(true)}/>
+    </button>
+    {preview && <Sheet title={alt} center wide close={()=>open(false)}>
+      <img className="chat-image-large" alt={alt} src={src}/>
+    </Sheet>}
+  </>;
+}
+
+/** 只在完整 SVG 到达后提供预览，避免流式片段反复触发解码错误。 */
+function svgSource(text:string) {
+  const source=text.trim();
+  if(!/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(source)||!/<\/svg>$/i.test(source))return;
+  const normalized=source.replace(/<svg(?=[\s>])([^>]*)>/i,(tag:string,attrs:string)=>
+    /\sxmlns\s*=/.test(attrs)?tag:'<svg xmlns="http://www.w3.org/2000/svg"'+attrs+'>');
+  return "data:image/svg+xml;charset=utf-8,"+encodeURIComponent(normalized.replace(/[\uD800-\uDFFF]/gu,"�"));
+}
+
 /** 保留原始代码换行，按块复制时不带语言、行号和控制按钮。 */
 function CodeBlock({ className, children }: ComponentProps<"code">) {
   const language = className?.match(/language-(\S+)/)?.[1];
   if (!language && !String(children).endsWith("\n"))
     return <code>{children}</code>;
-  return (
+  const svg=(!language||/^(svg|xml)$/i.test(language))?svgSource(String(children)):undefined;
+  const code = (
     <div className="chat-code">
       <div className="between">
         <span>{language || "代码"}</span>
@@ -79,17 +133,21 @@ function CodeBlock({ className, children }: ComponentProps<"code">) {
         />
       </div>
       <pre>
-        <code>{children}</code>
+        <code>{codeTokens(String(children), language)}</code>
       </pre>
     </div>
   );
+  return svg ? <>
+    <ReplyImage key={svg} src={svg} alt="SVG 插图"/>
+    <details className="chat-svg-source"><summary>查看 SVG 源码</summary>{code}</details>
+  </> : code;
 }
 
 // 不解析原始 HTML，不从模型输出加载外链或图片。链接可复制到用户选定的浏览器。
 const components: Components = {
   pre: ({ children }) => <>{children}</>,
   code: CodeBlock,
-  img: ({ alt }) => <span>〔图片{alt ? " · " + alt : ""}〕</span>,
+  img: ({ src,alt }) => <ReplyImage key={src} src={src} alt={alt||"图片"}/>,
   a: ({ href, children }) => (
     <span className="chat-url" title={href}>
       {children}
@@ -103,35 +161,66 @@ const components: Components = {
   ),
 };
 /** 输入新问题时复用已完成回复的渲染结果。 */
-const Answer = memo(function Answer({ text }: { text: string }) {
+export const Answer = memo(function Answer({ text }: { text: string }) {
   return (
     <div className="chat-answer">
-      <Markdown skipHtml remarkPlugins={[gfm]} components={components}>
-        {text}
+      <Markdown skipHtml remarkPlugins={[gfm]} components={components}
+        urlTransform={(url,key,node)=>key==="src" && node.tagName==="img" && embeddedImage.test(url)
+          ? url : defaultUrlTransform(url)}>
+        {/^\s*<svg[\s>]/i.test(text) && /<\/svg>\s*$/i.test(text) ? "~~~~svg\n"+text+"\n~~~~" : text}
       </Markdown>
     </div>
   );
 });
 
-/** 生成时显示最新公开步骤，结束后可展开回看。纯文本展示，避免把工具或模型说明当作可执行内容。 */
+/** 计时组件独立刷新，长回答无需每秒重新渲染 Markdown。 */
+function TurnTime({start, elapsed}: {start:number;elapsed?:number}) {
+  const [now,setNow]=useState(Date.now);
+  useEffect(()=>{
+    if(elapsed!==undefined)return;
+    const timer=window.setInterval(()=>setNow(Date.now()),1000);
+    return ()=>window.clearInterval(timer);
+  },[elapsed]);
+  const seconds=Math.floor(Math.max(0,elapsed??(now-start))/1000);
+  return <span className="chat-elapsed" title="从发送到本轮结束，包含等待与生成时间">
+    {seconds>=60?Math.floor(seconds/60)+" 分 ":""}{seconds%60} 秒
+  </span>;
+}
+
+/** 只展示公开事件。生成期间允许主动收起，进入终态时自动折叠并停止计时。 */
 const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
-  const running = turn.status === "生成中" && !turn.reply;
-  const lines = turn.activity;
-  if (!lines?.length) return null;
-  const latest = lines.at(-1)!.trim().split("\n", 1)[0].replace(/\*\*/g, "");
+  const running=turn.status==="生成中";
+  const [expanded,expand]=useState(running);
+  useEffect(()=>{if(!running)expand(false)},[running]);
+  const lines=turn.activity??[];
+  if(!running&&!lines.length)return null;
+  const latest=lines.at(-1)?.trim().split("\n",1)[0].replace(/\*\*/g,"");
+  const label=running ? turn.imageGeneration ? "正在生成图片" : turn.reply?"正在生成回复": "思考中" : "过程摘要";
+  const header=<>
+    {running?<LoaderCircle size={15} className="chat-spinner"/>:<Clock3 size={14}/>}
+    <span>{label}</span>
+    {(running||turn.elapsedMs!==undefined)&&<TurnTime start={turn.time} elapsed={turn.elapsedMs}/>}
+  </>;
+  if(!lines.length)return <div className="chat-generating" role="status">{header}</div>;
   return (
-    <details className="chat-activity" data-running={running}>
+    <details className="chat-activity" data-running={running} open={expanded}
+      onToggle={e=>expand(e.currentTarget.open)}>
       <summary>
-        <SquareTerminal size={15} />
-        <span role={running ? "status" : undefined}>
-          {running ? latest || "正在生成摘要…" : "过程摘要 · " + lines.length}
-        </span>
-        <ChevronRight size={14} />
+        {header}
+        <ChevronRight size={14}/>
+        {!expanded&&running&&<span className="chat-latest" role="status">{latest}</span>}
       </summary>
       <ol>
-        {lines.map((line, index) => (
-          <li key={index}>{line.trim().replace(/\*\*/g, "")}</li>
-        ))}
+        {lines.map((line,index)=>{
+          const tool=index===turn.toolActivity;
+          const current=running && index===lines.length-1 && !turn.reply;
+          return <li key={index} data-current={current} data-tool={tool}
+            role={current?"status":undefined}>
+            {tool&&<Wrench size={13}/>}
+            {tool && !running && line.startsWith("正在调用工具 · ") ?
+              line.replace("正在调用工具 · ","工具未返回 · ") : line.trim().replace(/\*\*/g,"")}
+          </li>;
+        })}
       </ol>
     </details>
   );
@@ -145,20 +234,82 @@ export function Attachments({
   files: ChatFile[];
   remove?: (index: number) => ReactNode;
 }) {
+  const [view, inspect] = useState<ChatFile>();
+  const strip = useRef<HTMLDivElement>(null);
+  const lastCount = useRef(0);
+  const pinned = useRef(true);
+  // 浏览器可能在换行完成后才投递上一次自动滚动的事件，不能把旧位置当成用户上翻。
+  const autoTop = useRef<number | undefined>(undefined);
+  const editing = !!remove;
+  /** 只调整附件区，避免连带移动会话和输入框。 */
+  const follow = useCallback(() => {
+    const row = strip.current;
+    if (editing && pinned.current && row) {
+      row.scrollTop = row.scrollHeight;
+      autoTop.current = row.scrollTop;
+    }
+  }, [editing]);
+  useLayoutEffect(() => {
+    // 追加后跟随末项。用户回看时，窗口变窄或图片加载引起的换行不能抢走滚动位置。
+    if (files.length > lastCount.current) pinned.current = true;
+    lastCount.current = files.length;
+    const row = strip.current;
+    if (!editing || !row) return;
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [files.length, editing, follow]);
   if (!files.length) return null;
+  const multiple = files.filter((f) => f.slot).length > 1;
   return (
-    <div className="chat-files">
-      {files.map((f, i) => (
-        <div key={i} title={f.name}>
-          {f.type === "text" ? (
-            <FileText size={16} />
-          ) : (
-            <img alt={f.name} src={"data:" + f.type + ";base64," + f.data} />
-          )}
-          <span>{f.name}</span>
-          {remove?.(i)}
-        </div>
-      ))}
+    <div
+      className="chat-files"
+      ref={strip}
+      onScroll={(e) => {
+        const row = e.currentTarget;
+        if (row.scrollTop === autoTop.current) return;
+        autoTop.current = undefined;
+        pinned.current = row.scrollHeight - row.scrollTop - row.clientHeight < 2;
+      }}
+    >
+      {files.map((f, i) => {
+        const Source = mentionIcon(f);
+        const title = mentionTitle(f);
+        const hint = f.slot
+          ? (f.mention?.source.kind ?? "文件") + " · " + title + " · 仅本轮发送"
+          : title;
+        return (
+          <div
+            key={i}
+            data-reference={!!f.slot}
+            title={f.type === "file" ? hint + " · " + fileSummary(f) : hint}
+          >
+            <button
+              type="button"
+              className="mention-label"
+              aria-label={"预览 " + f.name}
+              onClick={() => inspect(f)}
+            >
+              {f.type === "text" || f.type === "file" ? (
+                <Source size={15} />
+              ) : (
+                <img
+                  alt={title}
+                  src={"data:" + f.type + ";base64," + f.data}
+                  onLoad={follow}
+                />
+              )}
+              {multiple && f.slot && <small>{f.slot}</small>}
+              <span>{title}</span>
+            </button>
+            {remove?.(i)}
+          </div>
+        );
+      })}
+      {view && files.includes(view) && (
+        <MentionPreview file={view} close={() => inspect(undefined)} />
+      )}
     </div>
   );
 }
@@ -222,7 +373,7 @@ export function Timeline({
                       <br />
                     </small>
                   )}
-                  {t.input.text}
+                  {questionText(t.input)}
                 </div>
                 <div className="chat-message-tools">
                   {t.choice.mode === "plan" && (
@@ -232,8 +383,8 @@ export function Timeline({
                     </span>
                   )}
                   <time>{label(t.time)}</time>
-                  {t.input.text && (
-                    <CopyButton text={t.input.text} label="复制提问" />
+                  {questionText(t.input).trim() && (
+                    <CopyButton text={questionText(t.input)} label="复制提问" />
                   )}
                   {!archived && (
                     <Icon
@@ -247,14 +398,8 @@ export function Timeline({
               </div>
               <Activity turn={t} />
               {t.reply && <Answer text={t.reply} />}
-              {t.status === "生成中" ? (
-                (!t.activity?.length || t.reply) && (
-                  <div className="chat-generating" role="status">
-                    <SquareTerminal size={15} />
-                    {t.reply ? "正在生成回复…" : "正在等待模型回复…"}
-                  </div>
-                )
-              ) : (
+              {t.generatedImages?.map((src,i) => <ReplyImage key={i} src={src} alt={`生成图片 ${i+1}`}/>)}
+              {t.status !== "生成中" && (
                 <>
                   {t.status !== "已完成" && (
                     <p role="status" className={t.error ? "danger" : ""}>
