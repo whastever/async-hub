@@ -148,7 +148,7 @@ export async function toolSource(
 }
 
 /** 仅屏蔽非目标服务，覆盖项限本轮子进程。不能可靠表达的配置名拒绝拼成命令。 */
-export function isolationArgs(source: Source) {
+export function isolationArgs(source: Pick<Source, "connector" | "disabled">) {
   const args = source.connector ? [] : ["-c", "features.apps=false"];
   for (const name of source.disabled) {
     if (!/^[a-zA-Z0-9_-]+$/.test(name))
