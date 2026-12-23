@@ -1,4 +1,4 @@
-/* 只限制默认模型设置行，服务管理中的 Telegram 对话弹窗沿用全宽表单。 */
+/* 只限制默认模型设置行，认证管理中的 Telegram 对话弹窗沿用全宽表单。 */
 .settings-row .model-select {
   width: min(52%, 330px);
 }
@@ -97,12 +97,15 @@
 }
 /* 对话框仅滚动表单，名称、校验反馈与保存按钮始终可见。 */
 dialog.wide:has(.provider-editor) {
-  width: min(840px, calc(100vw - 48px));
+  width: min(960px, calc(100vw - 48px));
 }
 dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
+  padding: 0;
 }
 .provider-editor {
   container-type: inline-size;
@@ -118,27 +121,82 @@ dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
   gap: 7px;
   max-width: 100%;
 }
+/* 两栏共用弹窗滚动区，保存、取消和删除始终留在固定页脚。 */
+.provider-form {
+  display: grid;
+  grid-template-columns: minmax(320px, 37%) minmax(0, 1fr);
+}
+.provider-config,
+.provider-models {
+  min-width: 0;
+  padding: 22px 24px;
+}
+.provider-config {
+  background: var(--fill);
+  border-right: 1px solid var(--line);
+}
+.provider-models {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
 .provider-brand,
+.provider-permissions label,
 .provider-actions,
 .provider-input,
-.project-access,
 .model-rates {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
-.provider-brand,
 .provider-actions {
   flex-wrap: wrap;
 }
-.provider-brand {
+.provider-header {
   margin-bottom: 16px;
-  font-weight: 530;
+}
+.provider-permissions {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.provider-permissions label {
+  cursor: pointer;
+  height: 34px;
+  justify-content: space-between;
+}
+.provider-config > .link {
+  margin-top: 6px;
+}
+.provider-brand .link,
+.provider-config > .link,
+.provider-delete {
+  font-size: 12px;
+}
+.provider-brand .link:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.provider-brand .link:last-child {
+  color: var(--sub);
+  margin-left: auto;
+}
+.provider-preview {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.model-tools .btn {
+  height: 34px;
 }
 .provider-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 13px 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 .provider-grid .field {
   margin: 0;
@@ -150,6 +208,7 @@ dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
   font-size: 12px;
 }
 .provider-editor input,
+.provider-grid .field .select select,
 .provider-editor .select select {
   height: 34px;
   padding-inline-start: 10px;
@@ -165,56 +224,46 @@ dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
   height: 34px;
   padding-inline: 8px;
 }
-.project-access {
-  height: 34px;
-  align-self: end;
-  cursor: pointer;
-  font-weight: 500;
-}
-.project-access input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--accent);
-}
 .model-catalog {
-  margin-top: 17px;
-  padding-top: 15px;
-  border-top: 1px solid var(--line);
+  min-width: 0;
 }
-.model-scope {
-  margin-top: 10px;
+.model-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+.model-heading .btn {
+  margin-left: auto;
+  color: var(--accent);
+}
+.model-scope .select {
+  width: 100%;
+}
+.model-tools {
+  display: grid;
+  grid-template-columns: minmax(160px, 28%) minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 10px 0;
+}
+.model-manual {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  gap: 8px;
+}
+.model-search,
+.model-manual > div {
   position: relative;
+  color: var(--sub);
 }
-.model-scope > :first-child,
-.model-tools > div > :first-child {
+.model-search > svg,
+.model-manual > div > :first-child {
   pointer-events: none;
   position: absolute;
   left: 10px;
   top: 50%;
   transform: translateY(-50%);
-  z-index: 1;
-}
-.model-scope .select {
-  width: 100%;
-}
-.model-scope .select select {
-  padding-left: 37px;
-  font-weight: 550;
-}
-.model-tools {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) auto;
-  gap: 8px;
-  margin: 12px 0 10px;
-  align-items: center;
-}
-.model-tools > div {
-  position: relative;
-  color: var(--sub);
-}
-.model-tools > div:only-child {
-  grid-column: 1 / -1;
 }
 .model-tools input {
   padding-left: 32px;
@@ -310,10 +359,7 @@ dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
   font-weight: 550;
 }
 .provider-note {
-  background: var(--fill);
-  padding: 10px 12px;
-  border-radius: 8px;
-  color: var(--text);
+  color: var(--sub);
   overflow-wrap: anywhere;
   font-size: 12px;
 }
@@ -321,7 +367,9 @@ dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
   margin: 12px 0 0;
 }
 .provider-editor .probe-hint {
-  margin: 13px 0 9px;
+  margin: auto 0 10px;
+  padding-top: 16px;
+  color: var(--sub);
 }
 .provider-feedback {
   flex: 1;
@@ -338,22 +386,89 @@ dialog.wide:has(.provider-editor) > .sheet > .sheethead h2 {
 .provider-settings .btn.danger {
   border-color: color-mix(in srgb, var(--orange) 30%, var(--line));
 }
-@container (max-width: 520px) {
-  .provider-grid {
+@container (max-width: 775px) {
+  .provider-form {
     grid-template-columns: minmax(0, 1fr);
   }
-  .provider-brand .flex {
-    display: none;
+  .provider-config {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
-  .provider-brand,
-  .provider-actions {
-    gap: 6px;
+  .provider-config,
+  .provider-models {
+    padding: 18px 20px;
   }
-  .provider-brand .btn,
-  .provider-actions .btn {
-    padding-inline: 7px;
+}
+@container (min-width: 560px) and (max-width: 775px) {
+  .provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .project-access {
-    height: 25px;
+  .provider-pricing {
+    grid-column: 1 / -1;
   }
+}
+@container (max-width: 430px) {
+  .model-tools {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .model-search {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .model-heading {
+    flex-wrap: wrap;
+  }
+}
+
+/* 图标库限制在表单内，列表滚动时保留搜索和本地上传入口。 */
+.provider-icon-picker {
+  margin: -4px 0 16px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.provider-icon-picker > div:first-child {
+  display: flex;
+  gap: 8px;
+}
+.provider-icon-picker input {
+  min-width: 0;
+  flex: 1;
+}
+.provider-icon-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(94px, 1fr));
+  gap: 4px;
+  margin-top: 8px;
+  max-height: min(224px, 32vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+.provider-icon-options button {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 7px 3px;
+  font: 500 12px/17px var(--font);
+  color: var(--text);
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+.provider-icon-options span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.provider-icon-options button:hover,
+.provider-icon-options button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.provider-icon-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.provider-icon-options:not(:empty) + p {
+  display: none;
 }

@@ -497,6 +497,7 @@ export function Composer({
       <div className="chat-hint">
         {target ? (
           <span title={modelDestination(target.host)}>
+            {target.codexAuthName && target.codexAuthName + " · "}
             {plan ? "计划模式 · " : ""}
             {waiting && !catalogError
               ? "正在读取本机 Codex 推理强度…"

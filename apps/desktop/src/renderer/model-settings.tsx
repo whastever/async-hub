@@ -22,6 +22,7 @@ export function defaultModel(
   if (p?.preferred)
     return {
       providerId: p.id,
+      ...(p.codexAuthId && { codexAuthId: p.codexAuthId }),
       model: p.preferred,
       mode: "chat",
       effort: "auto",
@@ -36,6 +37,7 @@ export function usable(providers: ModelProvider[], choice?: ChatChoice) {
     (p) =>
       p.enabled &&
       p.id === choice?.providerId &&
+      p.codexAuthId === choice.codexAuthId &&
       p.host === choice.host &&
       modelRoute(p, choice.model).protocol === choice.protocol &&
       enabledModels(p).includes(choice.model),
@@ -82,6 +84,7 @@ export function ModelSelect({
         const { protocol } = modelRoute(p, model);
         select({
           providerId: id,
+          ...(p.codexAuthId && { codexAuthId: p.codexAuthId }),
           host: p.host,
           protocol,
           model,
@@ -102,7 +105,7 @@ export function ModelSelect({
         </option>
       )}
       {available.map((p) => (
-        <optgroup key={p.id} label={p.name}>
+          <optgroup key={p.id} label={p.codexAuthName ? p.name+" · "+p.codexAuthName : p.name}>
           {enabledModels(p).map((model) => {
             // 分组已显示供应商名，辅助功能和悬停提示仍区分不同来源的同名模型。
             const name = modelRoute(p, model).name;
@@ -140,7 +143,7 @@ function Connection({
       const { id, host, protocol, catalogPath } = p;
       const ids = await call({
         op: "chatModels",
-        data: { id, host, protocol, catalogPath },
+        data: { id, host, protocol, catalogPath, codexAuthId: p.codexAuthId },
       });
       set("目录可访问 · " + ids.length + " 个模型");
     } catch (e) {
@@ -169,6 +172,7 @@ function Connection({
           {!p.enabled ? "已停用" : "已启用 " + count + " 个模型"} ·{" "}
           {p.protocol !== "codex" && (p.hasKey ? "密钥已保存 · " : "免认证 · ")}
           {modelDestination(p.host)}
+          {p.protocol === "codex" && " · " + (p.codexAuthName ?? "旧版本机登录，编辑时请选择认证")}
         </p>
         {status && (
           <p

@@ -91,7 +91,7 @@ export function ModelConsent({
               " · " +
               modelDestination(choice.host) +
               (choice.protocol === "codex"
-                ? "（当前登录的 ChatGPT 账号，发送至 OpenAI）"
+                ? "（" + (provider.codexAuthName ?? "本机登录") + "，发送至 OpenAI）"
                 : "") +
               " · " +
               choice.model +

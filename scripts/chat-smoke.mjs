@@ -272,6 +272,25 @@ try {
   assert.equal(await field("默认接口协议").inputValue(), "responses");
   await field("快捷模板").selectOption({ index: 0 });
   await field("供应商名称").fill("本地测试");
+  await button("更换图标").click();
+  const logos = page.locator(".provider-icon-options img");
+  assert.ok((await logos.count()) > 0);
+  assert.ok(await logos.evaluateAll(async (items) => {
+    await Promise.all(items.map((img) => img.decode()));
+    return items.every((img) => img.naturalWidth === 64 && img.naturalHeight === 64 &&
+      img.src.startsWith("data:image/png;base64,") && img.src.length <= 32768);
+  }));
+  await field("搜索供应商图标").fill("月之暗面");
+  await button("Kimi").click();
+  await page.locator(".provider-brand img").waitFor();
+  await button("更换图标").click();
+  assert.equal(await button("Kimi").getAttribute("aria-pressed"), "true");
+  await field("搜索供应商图标").fill("qWeN");
+  await button("通义千问").waitFor();
+  await field("搜索供应商图标").press("Escape");
+  await button("更换图标").waitFor();
+  assert.equal(await field("供应商名称").inputValue(), "本地测试");
+  await button("恢复默认").click();
   await field("上传供应商图标").setInputFiles(resolve("resources/icon.png"));
   await page.locator(".provider-brand img").waitFor();
   await button("恢复默认").click();

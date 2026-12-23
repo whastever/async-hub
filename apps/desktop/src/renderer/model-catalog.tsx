@@ -33,6 +33,8 @@ type CatalogProps = {
   results: Map<string, Probe>;
   patch: (data: Partial<ProviderInput>) => void;
   verify: (model: string) => void;
+  fetching: boolean;
+  fetchModels: () => void;
 };
 const authTypes = {
   bearer: "Authorization: Bearer",
@@ -49,6 +51,8 @@ export function ModelCatalog({
   results,
   patch,
   verify,
+  fetching,
+  fetchModels,
 }: CatalogProps) {
   const [search, filter] = useState("");
   const [error, report] = useState("");
@@ -108,32 +112,38 @@ export function ModelCatalog({
   }
   return (
     <section className="model-catalog">
-      <div className="between">
-        <strong>已启用模型 {enabled.length}</strong>
-        <button
-          className="btn"
-          disabled={!visible.length}
-          onClick={() => expand(new Set(allOpen ? [] : visible))}
-        >
-          {allOpen ? "全部收起" : "全部展开"}
+      <div className="model-heading">
+        <strong>模型管理</strong>
+        <small>
+          已启用 {enabled.length} / {models.length}
+        </small>
+        <button className="btn" onClick={fetchModels}>
+          {local
+            ? fetching
+              ? "连接中…"
+              : found.length
+                ? "刷新模型"
+                : "连接并获取模型"
+            : fetching
+              ? "获取中…"
+              : "获取模型"}
         </button>
       </div>
-      <div className="model-scope">
-        <ProviderIcon icon={form.icon} />
-        <NativeSelect
-          aria-label="筛选模型状态"
-          value={scope}
-          onChange={(e) => show(e.target.value)}
-        >
-          <option value="all">全部 {models.length} 个模型</option>
-          <option value="enabled">已启用 {enabled.length} 个模型</option>
-          <option value="disabled">
-            未启用 {models.length - enabled.length} 个模型
-          </option>
-        </NativeSelect>
-      </div>
       <div className="model-tools">
-        <div>
+        <div className="model-scope">
+          <NativeSelect
+            aria-label="筛选模型状态"
+            value={scope}
+            onChange={(e) => show(e.target.value)}
+          >
+            <option value="all">全部 {models.length} 个模型</option>
+            <option value="enabled">已启用 {enabled.length} 个模型</option>
+            <option value="disabled">
+              未启用 {models.length - enabled.length} 个模型
+            </option>
+          </NativeSelect>
+        </div>
+        <div className="model-search">
           <Search size={15} />
           <input
             type="search"
@@ -143,8 +153,15 @@ export function ModelCatalog({
             onChange={(e) => filter(e.target.value)}
           />
         </div>
+        <button
+          className="btn"
+          disabled={!visible.length}
+          onClick={() => expand(new Set(allOpen ? [] : visible))}
+        >
+          {allOpen ? "全部收起" : "全部展开"}
+        </button>
         {!local && (
-          <>
+          <div className="model-manual">
             <div>
               <ProviderIcon size={17} icon={form.icon} />
               <input
@@ -168,7 +185,7 @@ export function ModelCatalog({
             >
               添加
             </button>
-          </>
+          </div>
         )}
       </div>
       {error && (
