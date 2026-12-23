@@ -70,6 +70,8 @@ export const historyQuery = z.strictObject({
   kind: z.enum(["logs", "changes"]),
   source: z.number().int().min(0).max(2).optional(),
   unread: z.boolean().optional(),
+  // 全局搜索只需返回可展示的记录数，避免对整段历史计数。
+  topOnly: z.boolean().optional(),
   needle: z.string().max(500).optional(),
   status: z.number().int().min(0).max(3).optional(),
   since: at.optional(),

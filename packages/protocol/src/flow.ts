@@ -537,6 +537,7 @@ export const flowRequests = [
   }),
   z.strictObject({
     op: z.literal("flowSearch"),
+    limit: z.number().int().min(1).max(10).optional(),
     query: z.string().trim().min(1).max(200),
     kind: z.enum(lookupKinds).optional(),
   }),
