@@ -223,6 +223,28 @@ try {
   await box.press("Tab");
   await box.press("Enter");
   await live.waitFor();
+  // 分两次送入同一行。第一格到达就应可读，不依赖下一次换行或回复定稿。
+  const table = page.locator(".chat-turn").last().locator(".chat-table");
+  emit({ type: "response.output_text.delta", delta: "|主题|说明|\n|---|---|\n|流式预览" });
+  await table.getByText("流式预览", { exact: true }).waitFor();
+  emit({
+    type: "response.output_text.delta",
+    delta: "|首行|\n" + "|工程实践|连续输出|\n".repeat(32),
+  });
+  await table.locator("tbody tr").nth(32).waitFor();
+  const transcript = page.locator(".chat-transcript");
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".chat-transcript");
+    return el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+  });
+  // 主动上翻后不抢回位置。点击回到底部后恢复跟随。
+  await transcript.evaluate((el) => (el.scrollTop = 100));
+  await button("滚动到底部").waitFor();
+  emit({ type: "response.output_text.delta", delta: "|补充|继续生成|" });
+  await table.getByText("继续生成", { exact: true }).waitFor();
+  assert.equal(await transcript.evaluate((el) => el.scrollTop), 100);
+  await button("滚动到底部").click();
+  await button("滚动到底部").waitFor({ state: "hidden" });
   await button("停止生成").click();
   await button("重试").waitFor();
   assert.equal(await preview.count(), 0);
