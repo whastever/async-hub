@@ -240,7 +240,7 @@ export function AutomationPage(props: DevProps) {
                     {r.name}　{r.enabled ? "已启用" : "已暂停"}
                   </b>
                   <small>
-                    {r.kind} · {r.notify ? "本机提醒" : "记录"}{" "}
+                    {r.kind} · {r.draft?(r.draft.canvas?"画布建议":"待开始任务")+" · v"+r.draft.version:r.notify ? "本机提醒" : "记录"}{" "}
                     {r.relay
                       ? " · 机器人 " + r.relay.botId + " → " + r.relay.owner
                       : " · 不外发"}{" "}

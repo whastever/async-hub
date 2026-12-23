@@ -1,3 +1,5 @@
+import {fingerprint} from "./agent-access";
+import {triggerTarget,publishSuggestion,verifyTrigger} from "./demand-trigger";
 import { randomUUID } from "node:crypto";
 import {
   mappingKey,
@@ -55,6 +57,8 @@ type Relay = (
 /** 规则只消费已有成功快照、构建跟踪和本机时间，异步外发在持久化去重之后进行。 */
 export class Rules {
   private stop = false;
+  // 只有外发需要本次预览票据；重启、编辑和超时均使其失效。
+  private approvals=new Map<string,{hash:string,expires:number}>();
   private active = new Map<
     string,
     { rule: string; controller: AbortController }
@@ -70,6 +74,7 @@ export class Rules {
   /** 所有在途扩展查询都有独立撤销信号。 */
   close() {
     this.stop = true;
+    this.approvals.clear();
     for (const x of this.active.values()) x.controller.abort();
     this.active.clear();
   }
@@ -138,6 +143,17 @@ export class Rules {
         this.log(rule, "已失效", "授权或启用状态变化，未发送", p.event, p.id);
       }
   }
+  /** 停用画布时撤销后台许可和队列，不能由再次开启画布隐式恢复。 */
+  disableDrafts(){
+    this.approvals.clear();
+    this.db.tx(()=>{
+      for(const rule of this.enabled().filter(r=>r.draft)){
+        this.invalidate(rule);
+        this.db.dropRecord("demandGrant",rule.id);
+        this.db.putRecord("rule",rule.id,{...rule,enabled:false,revision:randomUUID()});
+      }
+    });
+  }
   /** 全局暂停期间不积累事件，恢复后使用新的开始时间。 */
   pause() {
     for (const rule of this.enabled()) {
@@ -188,6 +204,10 @@ export class Rules {
       x?.authId,
       ...(r.relay || r.logs ? [x?.members, x?.presets, x?.runs] : []),
     ]);
+  }
+  /** 绑定许可到精确模板内容及来源，不以同名规则替换已确认的接收方。 */
+  private grant(rule:RuleInput){
+    return fingerprint([rule,triggerTarget(this.db,rule).stamp,this.binding(rule)]);
   }
   /** 仅允许明确启用后的新事件，任务重新绑定前的授权不可自动扩展。 */
   private take(rule: Rule, event: RuleEvent) {
@@ -417,6 +437,23 @@ export class Rules {
         e.status = "确认未审核";
         this.db.putRecord("sample", e.id, e);
       }
+      if(rule.draft){
+        this.db.tx(()=>{
+          const grant=this.db.record<{hash:string,count:number}>("demandGrant",rule.id);
+          if(!grant||grant.hash!==this.grant(asInput(rule))||grant.count>=rule.draft!.limit)throw new Problem("许可失效或额度已用完");
+          verifyTrigger(rule,e,this.now());
+          this.db.putRecord("demandGrant",rule.id,{...grant,count:grant.count+1});
+          publishSuggestion(this.db,rule,e,p.key,p.id,this.now());
+          this.log(rule,"已触发",triggerTarget(this.db,rule).label,e,p.id);
+        });
+        if(rule.relay){
+          verify();
+          await this.relay(rule.relay,relayText(rule.relay,e),signal);
+          signal.throwIfAborted();
+          this.log(rule,"已触发","已投递建议并发送指定字段，待本人复核",e,p.id);
+        }
+        return;
+      }
       let stage = "";
       if (e.kind === "日报草稿") {
         const draft = await dailyDraft(this.db, e.time, rule.id, rule.space);
@@ -527,6 +564,12 @@ export class Rules {
         stage,
       );
     } catch (err) {
+      if(rule.draft&&!this.stop){
+        const why=err instanceof Problem?err.message:"送达未确认，不自动重发";
+        this.db.putRecord("demandPending",p.key,{rule:rule.id,revision:rule.revision,id:p.id,time:this.now(),why:redact(why)});
+        this.log(rule,"未确认","待处理 · "+why,e,p.id);
+        return;
+      }
       if (!this.stop)
         this.log(
           rule,
@@ -608,6 +651,13 @@ export class Rules {
           services: this.db.records<ServiceSpec>("service"),
         };
       case "rulePreview":
+        if(m.data.draft){
+          const target=triggerTarget(this.db,m.data);
+          for(const [id,ticket] of this.approvals)if(ticket.expires<=this.now())this.approvals.delete(id);
+          const approval=m.data.relay?randomUUID():undefined;
+          if(approval)this.approvals.set(approval,{hash:this.grant(m.data),expires:this.now()+300000});
+          return simulate(this.db,m.data,m.from,m.to).map(x=>({...x,approval,why:target.label+" · 模拟，不创建或派发"+(x.hit?"":" · "+x.why)}));
+        }
         return simulate(this.db, m.data, m.from, m.to);
       case "ruleSave":
       case "ruleDisable":
@@ -620,11 +670,19 @@ export class Rules {
           if (next.space) this.workspace.space(next.space);
           if (next.task) this.db.task(next.task);
         }
+        const grant=m.op==="ruleSave"&&m.enabled&&next.draft?this.grant(next):undefined;
+        if(grant&&m.op==="ruleSave"&&next.relay){
+          const card=this.approvals.get(m.approval??"");
+          if(!card||card.expires<=this.now()||card.hash!==grant||!next.draft?.until||next.draft.until<=this.now())throw new Problem("请重新预览接收方、字段、期限和额度");
+          this.approvals.delete(m.approval!);
+        }
         const scope =
           m.op === "ruleSave" && m.enabled
             ? this.binding(next, true)
             : undefined;
         this.db.tx(() => {
+          this.db.dropRecord("demandGrant",id);
+          if(grant)this.db.putRecord("demandGrant",id,{hash:grant,count:0});
           if (scope) this.db.putRecord("ruleScope", next.id, scope);
           if (current) this.invalidate(current);
           if (m.op === "ruleRemove") {
