@@ -11,7 +11,10 @@ export function selectText(raw: ChatTurn, part?: DemandExcerpt) {
   const files = part?.files ?? [],
     side = part?.side ?? "问答";
   if (
-    files.some((i) => raw.input.files[i]?.type !== "text") ||
+    files.some((i) => {
+      const file=raw.input.files[i];
+      return file?.type !== "text" || !!file.mention || !!file.slot;
+    }) ||
     new Set(files).size !== files.length
   )
     throw new Problem("附件不存在或并非文本");

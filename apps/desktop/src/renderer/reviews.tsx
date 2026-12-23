@@ -129,7 +129,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
       ?.flatMap((t) => [
         t.input.text,
         t.reply,
-        ...t.input.files.filter((f) => f.type === "text").map((f) => f.data),
+        ...t.input.files.filter((f) => f.type === "text" && !f.mention && !f.slot).map((f) => f.data),
       ])
       .filter(Boolean) ?? [];
   /** 仅本地回读，不生成新预览。 */

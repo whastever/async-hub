@@ -11,6 +11,7 @@ import {
 } from "../../../../packages/protocol/src";
 import { NativeSelect, Sheet } from "./components";
 import { reason } from "./auth";
+import { fileSummary } from "./chat-attachments";
 const { call } = window.hub;
 
 /** 旧资料只按标题分页。内容作为纯文本或允许的嵌入位图展示，不渲染其中的外部链接。 */
@@ -134,6 +135,8 @@ export function ArchiveBrowser({ close }: { close: () => void }) {
             {file &&
               (file.type === "text" ? (
                 <pre>{file.data}</pre>
+              ) : file.type === "file" ? (
+                <p>{fileSummary(file)} · 已保留文件副本，暂不支持预览</p>
               ) : (
                 <img
                   alt={file.name}

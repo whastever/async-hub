@@ -19,7 +19,7 @@ export const draftSource = z.strictObject({
   side: z.enum(["提问", "回复", "问答"]),
   start: rev.optional(),
   end: rev.optional(),
-  files: z.array(rev).max(8),
+  files: z.array(rev),
   version: z.string().min(1),
   ordinal: z.int().positive(),
 });

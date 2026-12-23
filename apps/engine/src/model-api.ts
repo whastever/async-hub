@@ -33,6 +33,8 @@ function content(input: PromptInput, protocol: Protocol) {
   const type = protocol === "responses" ? "input_text" : "text";
   const parts: object[] = input.text ? [{ type, text: input.text }] : [];
   for (const file of input.files) {
+    if (file.type === "file")
+      throw new Problem("通用文件只能交给本地 Codex，未向当前接口发送");
     if (file.type === "text")
       parts.push({ type, text: "附件「" + file.name + "」\n" + file.data });
     else {
@@ -63,7 +65,7 @@ function body(
     .filter((t) => t.status === "已完成")
     .flatMap((t) => [
       { role: "user", content: content(t.input, protocol) },
-      { role: "assistant", content: t.reply },
+      { role: "assistant", content: t.reply || (t.generatedImages?.length ? "[已生成图片]" : "") },
     ]);
   messages.push({ role: "user", content: content(input, protocol) });
   const reasoning = effort === "auto" ? undefined : effort;
