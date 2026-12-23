@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { relativeFile } from "./file-ref";
 import { skillRef, type SkillRef } from "./skill-types";
 import { codexToolRef, type CodexTool } from "./chat";
 const id = z.uuid(),
@@ -6,16 +7,7 @@ const id = z.uuid(),
 const word = z.string().trim().min(1).max(100);
 export const extraKinds = ["file", "local", "external"] as const;
 export const supplemental = z.enum(extraKinds);
-export const relativeFile = z
-  .string()
-  .min(1)
-  .max(512)
-  .refine(
-    (x) =>
-      !/[\\:%?#\x00-\x1f]/.test(x) &&
-      x.split("/").every((p) => !!p && !p.startsWith(".") && !/[. ]$/.test(p)),
-    "只允许根目录内的普通相对路径",
-  );
+export { relativeFile };
 const lines = {
   path: relativeFile,
   line: z.int().positive().max(1000000),
