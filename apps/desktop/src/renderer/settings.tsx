@@ -1,3 +1,4 @@
+import { PluginSettings } from "./plugin-settings";
 import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
@@ -23,6 +24,7 @@ import {
   Palette,
   Plus,
   Power,
+  Puzzle,
   ShieldCheck,
   SlidersHorizontal,
   Upload,
@@ -274,6 +276,7 @@ const sections = {
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "服务管理", icon: Blocks, Page: ServiceSettings },
+  plugins: { title: "插件", icon: Puzzle, Page: PluginSettings },
   about: { title: "关于", icon: Info, Page: About },
 };
 export type SettingsSection = keyof typeof sections;
