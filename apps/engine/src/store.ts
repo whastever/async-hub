@@ -391,6 +391,23 @@ export class Store {
       ORDER BY json_extract(data,'$.updated') DESC,rowid DESC LIMIT ${limit ?? -1}`);
     return stmt.all(...args).map((row) => String(row.id));
   }
+  /** 只返回当前分组已完成的问答索引，不把附件或工具材料带入候选。 */
+  mentionTurns(project: string | undefined, query: string) {
+    const {stmt,args}=this.compile(sql`
+      SELECT t.thread,t.id,json_extract(h.data,'$.title') title,
+        substr(json_extract(t.data,'$.input.text'),1,100) question,json_extract(t.data,'$.time') time
+      FROM chat_turns t JOIN chat_threads h ON h.id=t.thread
+      WHERE json_extract(h.data,'$.projectId') IS ${project??null}
+        AND json_extract(h.data,'$.archived')=0 AND json_extract(t.data,'$.status')='已完成'
+        AND length(trim(json_extract(t.data,'$.input.text')))>0
+        AND (instr(lower(json_extract(h.data,'$.title')),lower(${query}))
+          OR instr(lower(json_extract(t.data,'$.input.text')),lower(${query}))
+          OR (json_array_length(t.data,'$.input.files')=0 AND json_extract(t.data,'$.input.tool') IS NULL
+            AND coalesce(json_array_length(t.data,'$.input.skills'),0)=0
+            AND instr(lower(json_extract(t.data,'$.reply')),lower(${query}))))
+      ORDER BY t.rowid DESC LIMIT 40`);
+    return stmt.all(...args);
+  }
   /** 打开、续聊和分支操作前确认会话仍存在。 */
   chatThread(id: string) {
     const thread = this.rows<ChatThread>(

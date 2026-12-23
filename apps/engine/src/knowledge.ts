@@ -53,7 +53,7 @@ export class Knowledge {
     } else this.files.project(scope);
   }
   /** 来源、期限和清理状态独立于确认标记。 */
-  private reason(item: MemoryItem) {
+  reason(item: MemoryItem) {
     if (this.db.record("kbBlocked", item.id)) return "待清理";
     if (item.expires !== null && item.expires <= this.now()) return "已过期";
     try {
