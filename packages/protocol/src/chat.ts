@@ -559,10 +559,16 @@ export const chatRequests = [
     choice: chatChoice,
     input: promptInput,
     retry: id.optional(),
+    queueAfter: id.optional(),
     confirmHistory: z.boolean().optional(),
   }).refine(
     (m) => m.choice.protocol === "codex" || !attachmentIssue(m.input.files, false),
   ),
+  z.strictObject({
+    op: z.literal("chatQueue"), id, item: id,
+    action: z.enum(["remove", "up", "down", "edit", "pause", "resume", "steer"]),
+    text: z.string().max(100000).optional(), turnId: id.optional(),
+  }),
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
@@ -587,6 +593,11 @@ export type ChatReplies = {
   chatRead: {
     thread: ChatThread;
     turns: ChatTurn[];
+    queue?: {
+      paused?: string;
+      pending?: string;
+      items: { id: string; text: string; files: string[]; model: string; steerable: boolean }[];
+    };
     review?: ToolReview;
     revision?: number;
   };

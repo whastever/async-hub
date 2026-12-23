@@ -39,7 +39,11 @@ import {
   reviewAccount,
 } from "./codex";
 
+type QueueItem = { id: string; send: Send };
+type Queue = { items: QueueItem[]; paused?: string; pending?: string };
 type Job = {
+  updates?: ChatUpdates;
+  steerReady?: boolean;
   review?: ToolReview;
   decide?: (ok: boolean) => void;
   turn: ChatTurn;
@@ -75,6 +79,8 @@ function failure(e: unknown, signal: AbortSignal) {
 export class Chat {
   // 只在当前引擎内保留授权，按来源、会话和工具签名区分。
   private grants = new Map<string, Set<string>>();
+  // 待发消息只保留在当前引擎，切换会话不丢失，重启不自动外发。
+  private queues = new Map<string, Queue>();
   private jobs = new Map<string, Job>();
   // 建议不占用会话生成锁，用户随时可以继续发送或删除会话。
   private suggestions = new Map<string, { controller: AbortController; provider: string }>();
@@ -438,6 +444,96 @@ export class Chat {
     });
   }
 
+  /** 只把当前普通对话能原样接收的文本送给该轮，避免静默丢弃技能、附件或模型设置。 */
+  private steerable(job: Job | undefined, item: QueueItem) {
+    const { input, choice } = item.send;
+    return !!job?.updates?.steer && choice.mode === "chat" &&
+      sameDestination(job.turn.choice, choice) && job.turn.choice.model === choice.model &&
+      job.turn.choice.effort === choice.effort && !input.files.length &&
+      !input.skills?.length && !input.codexMode && !input.tool &&
+      job.turn.input.text.length + input.text.length + 2 <= 100000;
+  }
+
+  /** 列表只传展示信息，文件副本留在引擎，避免每次刷新重复传输。 */
+  private queueView(id: string, job?: Job) {
+    const queue = this.queues.get(id);
+    if (!queue) return;
+    return {
+      paused: queue.paused, pending: queue.pending,
+      items: queue.items.map(item => ({
+        id: item.id, text: item.send.input.text, model: item.send.choice.model,
+        files: item.send.input.files.map(file => file.name),
+        steerable: this.steerable(job, item),
+      })),
+    };
+  }
+
+  /** 只在上一轮成功保存后串行推进。出队时重新执行供应商、资料授权及历史校验。 */
+  private advance(id: string, queue: Queue) {
+    if (queue.paused || queue.pending || this.jobs.has(id) || this.stopped.signal.aborted) return;
+    try {
+      this.send(queue.items[0].send);
+      queue.items.shift();
+      if (!queue.items.length) this.queues.delete(id);
+    } catch (error) {
+      queue.paused = error instanceof Problem ? error.message : "发送失败，请检查消息";
+    }
+  }
+
+  /** 按条目标识修改，过期按钮不能操作下一条。引导必须收到当前轮次的肯定回执才移除。 */
+  private changeQueue(m: Extract<ChatRequest, { op: "chatQueue" }>) {
+    const queue = this.queues.get(m.id);
+    const index = queue?.items.findIndex(item => item.id === m.item) ?? -1;
+    if (!queue || index < 0 || queue.pending) throw new Problem("队列状态已变化，请稍后重试");
+    const item = queue.items[index];
+    const job = this.jobs.get(m.id);
+    switch (m.action) {
+      case "remove":
+        queue.items.splice(index, 1);
+        if (!queue.items.length) this.queues.delete(m.id);
+        break;
+      case "up":
+      case "down": {
+        const to = index + (m.action === "up" ? -1 : 1);
+        if (queue.items[to]) [queue.items[to], queue.items[index]] = [item, queue.items[to]];
+        break;
+      }
+      case "pause":
+        queue.paused ??= "队列已暂停";
+        break;
+      case "edit": {
+        const parsed = promptInput.safeParse({ ...item.send.input, text: m.text });
+        if (!parsed.success) throw new Problem("请检查消息内容及引用标记");
+        item.send.input = parsed.data;
+        break;
+      }
+      case "resume":
+        queue.paused = undefined;
+        this.advance(m.id, queue);
+        break;
+      case "steer": {
+        if (!job || job.turn.id !== m.turnId || !this.steerable(job, item))
+          throw new Problem("当前轮次无法引导，请保留排队消息");
+        this.checkChoice(item.send.choice);
+        const text = item.send.input.text;
+        job.updates!.steer!(text, accepted => {
+          if (this.jobs.get(m.id) !== job || queue.pending !== item.id) return;
+          queue.pending = undefined;
+          if (accepted) {
+            job.turn.input = { ...job.turn.input, text: [job.turn.input.text, text].filter(Boolean).join("\n\n") };
+            job.revision++;
+            queue.items.splice(index, 1);
+            if (!queue.items.length) this.queues.delete(m.id);
+          } else queue.paused = "引导未确认，请核对后继续";
+          this.host.chatChanged?.("chat", m.id);
+        });
+        queue.pending = item.id;
+        break;
+      }
+    }
+    this.host.chatChanged?.("chat", m.id);
+  }
+
   /** 桌面和私聊共用发送、上下文校验与生成流程，只有新建的私聊对话会绑定机器人。 */
   private send(
     m: Send,
@@ -463,6 +559,18 @@ export class Chat {
     if ((input.skills?.length || input.codexMode) && p.protocol !== "codex")
       throw new Problem("本机技能和协作模式只能发送给本地 Codex");
     const id = m.id ?? randomUUID();
+    if (m.queueAfter) {
+      const job = this.jobs.get(id);
+      if (!job || job.turn.id !== m.queueAfter || job.onFinish || m.retry || telegram)
+        throw new Problem("当前轮次已变化，请重新发送");
+      if (!sameDestination(job.turn.choice, choice))
+        throw new Problem("排队时请使用当前供应商，切换供应商需等待本轮结束");
+      const queue = this.queues.get(id) ?? { items: [] };
+      queue.items.push({ id: randomUUID(), send: { op: "chatSend", id, choice, input, suggest: m.suggest } });
+      this.queues.set(id, queue);
+      this.host.chatChanged?.("chat", id);
+      return id;
+    }
     this.idle(id);
     const now = this.now();
     const thread: ChatThread = m.id
@@ -553,6 +661,11 @@ export class Chat {
     const changed = () => {
       if (signal.aborted) return;
       job.revision++;
+      // 首次打开引导通道后刷新已排队条目的按钮，不随正文增量传输队列。
+      if (job.updates?.steer && !job.steerReady) {
+        job.steerReady = true;
+        if (this.queues.has(id)) this.host.chatChanged?.("chat", id);
+      }
       job.timer ??= setTimeout(() => {
         job.timer = undefined;
         this.host.chatChanged?.("chatProgress", id);
@@ -602,6 +715,7 @@ export class Chat {
       }
       return binding;
     }, this.now);
+    job.updates = updates;
     let route: Parameters<typeof generate>[0] | undefined;
     try {
       // 用已保存的供应商绑定解密，逐模型覆盖仅改变该地址下的请求编码与认证头。
@@ -650,7 +764,7 @@ export class Chat {
     // 主动停止已同步保存结果，晚到的旧请求不得覆盖重试或已关闭的库。
     if (this.jobs.get(id) !== job) return;
     this.finish(id, job);
-    if (suggest && route && turn.status === "已完成" && !this.unsaved.has(id) && !followUp(turn))
+    if (!this.jobs.has(id) && !this.queues.has(id) && suggest && route && turn.status === "已完成" && !this.unsaved.has(id) && !followUp(turn))
       void this.suggest(id, turn, route, updates?.account);
   }
 
@@ -699,6 +813,13 @@ export class Chat {
       });
     }
     this.jobs.delete(id);
+    const queue = this.queues.get(id);
+    if (queue) {
+      if (queue.pending) queue.paused = "引导未确认，请核对后继续";
+      else if (job.turn.status !== "已完成" || this.unsaved.has(id)) queue.paused = "上一轮未完成，队列已暂停";
+      queue.pending = undefined;
+      this.advance(id, queue);
+    }
     job.onFinish?.(this.unsaved.get(id) ?? job.turn);
     this.host.chatChanged?.("chat", id);
   }
@@ -859,7 +980,7 @@ export class Chat {
         const turns = this.db
           .chatTurns(m.id)
           .map((t) => (t.id === pending?.id ? pending : t));
-        return { thread, turns, review: job?.review, revision: job?.revision };
+        return { thread, turns, queue: this.queueView(m.id, job), review: job?.review, revision: job?.revision };
       }
       case "chatProject": {
         if (m.id) this.project(m.id);
@@ -895,12 +1016,15 @@ export class Chat {
         this.idle(m.id);
         this.suggestions.get(m.id)?.controller.abort();
         this.db.removeChatThread(m.id);
+        this.queues.delete(m.id);
         this.unsaved.delete(m.id);
         return;
       case "chatFork":
         return this.fork(m);
       case "chatSend":
         return this.send(m);
+      case "chatQueue":
+        return this.changeQueue(m);
       case "chatStop":
         return this.stop(m.id, m.turnId);
     }

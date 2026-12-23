@@ -29,6 +29,8 @@ export class ChatUpdates {
     private now: () => number = Date.now,
   ) {}
 
+  // 只在本轮原生输入通道就绪期间接受补充消息。
+  steer?: (text: string, done: (accepted: boolean) => void) => void;
   binding?: NativeBinding;
 
   /** 按事件划分阶段，未收到推理开始事件时不猜测推理耗时。 */

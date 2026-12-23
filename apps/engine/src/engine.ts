@@ -1136,6 +1136,7 @@ export class Engine {
       case "chatDelete":
       case "chatFork":
       case "chatSend":
+      case "chatQueue":
       case "chatStop":
         return this.chat.handle(m);
       case "ciCatalog":
