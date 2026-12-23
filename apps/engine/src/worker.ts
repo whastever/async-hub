@@ -19,6 +19,9 @@ const pending = new Map<
   { resolve: (s: string) => void; reject: (e: Error) => void }
 >();
 let engine: Engine;
+// 只在已完成停止握手后接收主进程的退出确认。
+let stopping = false,
+  stopped = false;
 /** 引擎不接触系统密钥库，按请求编号向主进程申请短时凭据。 */
 function secret(
   action: "seal" | "unlock",
@@ -39,6 +42,10 @@ function secret(
 /** 只接收主进程通过专属端口转发的消息。 */
 port.on("message", async ({ data: m }) => {
   try {
+    if (stopping) {
+      if (stopped && m.kind === "exit") process.exit(0);
+      return;
+    }
     if (m.kind === "init") {
       engine = new Engine(
         new Store(m.file),
@@ -79,8 +86,14 @@ port.on("message", async ({ data: m }) => {
       return;
     }
     if (m.kind === "stop") {
-      engine.close();
-      process.exit(0);
+      stopping = true;
+      for (const job of pending.values())
+        job.reject(new Problem("引擎正在退出"));
+      pending.clear();
+      if (engine) await engine.shutdown(3000);
+      stopped = true;
+      port.postMessage({ kind: "stopped" });
+      return;
     }
     if (m.kind === "resume") {
       engine.resume();
@@ -94,6 +107,7 @@ port.on("message", async ({ data: m }) => {
     const data = await engine.handle(m.command, m.selectedPath);
     port.postMessage({ kind: "reply", id: m.id, data });
   } catch (e) {
+    if (m.kind === "stop") process.exit(1);
     if (m.kind === "init") {
       if (e instanceof DatabaseUpgradeError)
         process.exit(e.protectedCopy ? migrationFailedExit : backupFailedExit);
