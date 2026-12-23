@@ -1,14 +1,12 @@
-import { useEffect, useState, useRef, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Copy,
   Check,
   ExternalLink,
   FolderSearch,
-  Download,
-  ZoomIn,
-  ZoomOut,
   type LucideIcon,
 } from "lucide-react";
+import { ImagePreview } from "./image-preview";
 import { Icon, Sheet } from "./components";
 import type { Repository } from "../../../../packages/protocol/src";
 /** 只在用户点击时写入剪贴板。失败时提示手动复制，不在错误消息中拼接原文。 */
@@ -52,8 +50,6 @@ export const embeddedImage =
 export function ReplyImage({ src, alt }: { src?: string; alt: string }) {
   const [broken, fail] = useState(false);
   const [preview, open] = useState(false);
-  const [zoom, scale] = useState(1);
-  const image = useRef<HTMLImageElement>(null);
   if (!src || !embeddedImage.test(src) || broken) {
     return (
       <span className="chat-image-note">
@@ -70,10 +66,7 @@ export function ReplyImage({ src, alt }: { src?: string; alt: string }) {
         type="button"
         className="chat-reply-image"
         aria-label={"放大查看 " + alt}
-        onClick={() => {
-          scale(1);
-          open(true);
-        }}
+        onClick={() => open(true)}
       >
         <img
           src={src}
@@ -82,62 +75,9 @@ export function ReplyImage({ src, alt }: { src?: string; alt: string }) {
           onError={() => fail(true)}
         />
       </button>
-      {preview && (
-        <Sheet title={alt} center wide close={() => open(false)}>
-          <div className="reply-bar">
-            <Icon
-              i={ZoomOut}
-              label="缩小图片"
-              disabled={zoom <= 0.5}
-              onClick={() => scale(zoom - 0.25)}
-            />
-            <button type="button" onClick={() => scale(1)}>
-              {zoom * 100}%
-            </button>
-            <Icon
-              i={ZoomIn}
-              label="放大图片"
-              disabled={zoom >= 4}
-              onClick={() => scale(zoom + 0.25)}
-            />
-            <Action
-              icon={Download}
-              label="下载 PNG"
-              run={() => savePicture(image.current!)}
-            />
-          </div>
-          <div className="reply-zoom">
-            <img
-              ref={image}
-              className="chat-image-large"
-              style={{ width: zoom * 100 + "%", maxHeight: zoom * 65 + "vh" }}
-              alt={alt}
-              src={src}
-            />
-          </div>
-        </Sheet>
-      )}
+      {preview && <ImagePreview src={src} name={alt} close={() => open(false)} />}
     </>
   );
-}
-
-/** 以画布快照导出，限制最大像素边长，避免超大内嵌图耗尽内存。 */
-async function savePicture(image: HTMLImageElement) {
-  const canvas = document.createElement("canvas");
-  const { naturalWidth: w, naturalHeight: h } = image;
-  if (!w || !h) throw Error("图片尚未就绪");
-  const ratio = Math.min(
-    4096 / Math.max(w, h),
-    image.src.startsWith("data:image/svg") ? 2 : 1,
-  );
-  canvas.width = Math.max(1, Math.round(w * ratio));
-  canvas.height = Math.max(1, Math.round(h * ratio));
-  canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return window.hub.call({
-    op: "replySave",
-    format: "png",
-    content: canvas.toDataURL("image/png").split(",")[1],
-  });
 }
 
 /** 统一反馈另存、复制与打开操作，错误提示不拼接模型提供的正文或地址。 */

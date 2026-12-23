@@ -217,17 +217,6 @@
   color: var(--sub);
   font-size: 13px;
 }
-.reply-zoom {
-  height: 65vh;
-  overflow: auto;
-  background: #fff;
-  display: grid;
-  grid-template-columns: 100%;
-  align-items: center;
-}
-.reply-zoom .chat-image-large {
-  max-width: none;
-}
 .chat-answer .chat-reply-image:has(img:not([data-loaded])) {
   min-height: 150px;
   min-width: min(100%, 240px);

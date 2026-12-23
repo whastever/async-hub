@@ -611,8 +611,9 @@ export const request = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("replySave"),
     format: z.enum(["txt", "csv", "png"]),
+    open: z.literal(true).optional(),
     content: z.string().min(1).max(16 * 1024 * 1024),
-  }),
+  }).refine(cmd => !cmd.open || cmd.format === "png"),
   z.object({ op: z.literal("state") }),
   z.object({ op: z.literal("save"), id: id.optional(), data: draft }),
   z.object({ op: z.literal("archive"), id, value: z.boolean() }),
