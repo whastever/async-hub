@@ -123,6 +123,7 @@ try {
   await page.locator(".chat-activity:not([open])").waitFor();
   const answerOffset = await answer.evaluate((el) => el.offsetTop);
   finish("输入框的交互。\n\n**下一步建议**：" + suggestion, {
+    context_window: 128000,
     input_tokens: 97000,
     output_tokens: 338,
   });
@@ -131,6 +132,14 @@ try {
   assert.equal(await answer.evaluate((el) => el.offsetTop), answerOffset);
   const stats = button("本轮统计");
   const panel = page.getByRole("tooltip");
+  const meter = button("上下文窗口");
+  await meter.hover();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /已用 76%/);
+  assert.match(await panel.innerText(), /剩余约 30,662/);
+  await page.screenshot({ path: "test-results/chat-context.png", scale: "css" });
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
   await stats.hover();
   await panel.waitFor();
   assert.match(await stats.innerText(), /97.3K/);
@@ -171,6 +180,11 @@ try {
   assert.equal(await box.inputValue(), "保留我的草稿");
   assert.ok(await box.evaluate((el) => el !== document.activeElement));
   await button("新建对话").click();
+  await meter.focus();
+  await panel.waitFor();
+  assert.doesNotMatch(await panel.innerText(), /128,000/);
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
   assert.equal(await preview.count(), 0);
   assert.equal(await box.inputValue(), "");
   await page.locator(".chat-link").filter({ hasText: question }).click();
@@ -194,6 +208,12 @@ try {
       .locator(".chat-composer")
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
   );
+  await meter.hover();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /已用 76%/);
+  await page.screenshot({ path: "test-results/chat-context-compact.png", scale: "css" });
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
   await page.screenshot({
     path: "test-results/chat-followup-compact.png",
     scale: "css",
@@ -225,6 +245,12 @@ try {
   assert.equal(supplements, 0);
   finish("下一步：请检查会话切换。");
   await button("停止生成").waitFor({ state: "hidden" });
+  await meter.focus();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /未取得上下文用量/);
+  assert.doesNotMatch(await panel.innerText(), /128,000|76%/);
+  await box.focus();
+  await panel.waitFor({ state: "hidden" });
   const unknown = page.locator(".chat-stats-trigger").last();
   await unknown.hover();
   await panel.waitFor();

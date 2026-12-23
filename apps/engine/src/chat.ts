@@ -353,7 +353,7 @@ export class Chat {
       for (const t of turns.slice(0, index + (m.before ? 0 : 1))) {
         this.db.putChatTurn(id, t);
         const binding = this.db.nativeBinding(source.id, t.id);
-        if (binding) this.db.putNativeBinding(id, t.id, binding);
+        if (binding && !binding.pending) this.db.putNativeBinding(id, t.id, binding);
       }
     });
     return id;
@@ -624,8 +624,11 @@ export class Chat {
       this.db.putChatThread({ ...thread, choice, updated: now });
       if (telegram && !m.id) this.db.setTelegramThread(telegram.bot, id);
       if (!telegram && m.id) this.db.detachTelegramThread(id);
+      // 重试替换失败轮次时保留已分配的线程，避免外键级联删除唯一的定位。
+      const retryBinding = m.retry ? this.db.nativeBinding(id, m.retry) : undefined;
       if (m.retry) this.db.removeChatTurn(id, m.retry);
       this.db.putChatTurn(id, turn);
+      if (retryBinding?.pending) this.db.putNativeBinding(id, turn.id, retryBinding);
     });
     this.unsaved.delete(id);
     const job: Job = { controller: new AbortController(), turn, revision: 0 };
@@ -673,7 +676,6 @@ export class Chat {
       }, 60);
     };
     // 默认排除所有历史引用。只允许当前账号、相同接收方的原生对话恢复已授权的副本。
-    const prior = history.findLast(t => t.status === "已完成");
     const originals = new Map(history.map(t => [t.id, t.input]));
     for (const t of history) {
       const files = t.input.files.filter(f => !f.mention && !f.slot);
@@ -682,40 +684,41 @@ export class Chat {
     }
     const retained: ChatTurn["input"]["files"] = [];
     const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, this.runtime, id, account => {
-      if (!prior || !sameDestination(prior.choice, turn.choice)) return;
-      const binding = this.db.nativeBinding(id, prior.id);
-      if (!binding || binding.account !== account) return;
+      const latest = this.db.latestNativeBinding(id);
+      if (!latest) return;
+      const { binding } = latest;
+      if (binding.account !== account || !sameDestination(binding.pending?.choice ?? latest.choice, turn.choice))
+        throw new Problem("原 Codex 账号或供应商已变化，请切回原配置或新建对话");
+      const through = binding.pending?.through ?? latest.turn;
+      const end = through ? history.findIndex(t => t.id === through && t.status === "已完成") : -1;
+      if (through && end < 0) throw new Problem("原线程与对话历史不一致，请新建对话");
       const references = new Set(binding.references);
-      const completed = history.filter(t => t.status === "已完成");
+      const completed = history.slice(0, end + 1).filter(t => t.status === "已完成");
       for (const t of completed) {
         if (!references.has(t.id)) continue;
         const original = originals.get(t.id)!;
         const refs = original.files.filter(f => f.mention || f.slot);
-        if (!refs.length) {
-          retained.length = 0;
-          return;
-        }
+        if (!refs.length) throw new Problem("原线程的引用已清理，请新建对话");
         retained.push(...refs);
       }
       // 资料撤权、内容改变或清理附件后，不再打开含旧副本的原生线程。
       try {
         this.mentions.check(this.db.chatThread(id).projectId, retained, provider.allowProjects);
       } catch {
-        retained.length = 0;
-        return;
+        throw new Problem("原线程的引用已变化或失效，请新建对话");
       }
       const files = completed.reduce((n, t) => n + t.input.files.length, retained.length);
-      if (binding.files !== files) {
-        retained.length = 0;
-        return;
-      }
+      if (binding.files !== files) throw new Problem("原线程的附件已变化，请新建对话");
       for (const t of completed) {
         if (!references.has(t.id)) continue;
         const original = originals.get(t.id)!;
         t.input = { ...original, files: outboundFiles(original.files) };
       }
-      return binding;
-    }, this.now);
+      return { ...binding, through };
+    }, this.now, binding => {
+      signal.throwIfAborted();
+      this.db.putNativeBinding(id, turn.id, binding);
+    });
     job.updates = updates;
     let route: Parameters<typeof generate>[0] | undefined;
     try {

@@ -134,3 +134,44 @@
 .stats-bar i {
   min-width: 3px;
 }
+
+.chat-context {
+  flex: none;
+}
+.chat-context-trigger {
+  width: 26px;
+  height: 28px;
+  padding: 0;
+  color: var(--sub);
+  border-radius: 8px;
+}
+.chat-context-trigger:is(:hover, :focus-visible),
+.chat-context:has(:popover-open) .chat-context-trigger {
+  background: var(--fill);
+  color: var(--ink);
+}
+.chat-context svg {
+  width: 17px;
+  height: 17px;
+}
+.chat-context .chat-stats-panel {
+  width: min(248px, calc(100vw - 16px));
+}
+.context-detail {
+  display: grid;
+  padding: 12px 14px;
+  gap: 3px;
+}
+.context-detail strong {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink);
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+.context-detail small {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+  padding-top: 7px;
+  font-size: 11px;
+}

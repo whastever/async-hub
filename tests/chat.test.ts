@@ -155,6 +155,9 @@ function mockCodex(t: TestContext) {
     canSearch: false,
     // 模拟跨进程保留的原生线程末轮，重启时可校验恢复边界。
     tips: new Map<string, string>(),
+    // 模拟另一个客户端持有写入权，错误原文不得进入用户消息。
+    busyWriter: false,
+    rejectStart: false,
     keepMcp: false,
     reviewReply: false,
     reviewAccount: "test-A",
@@ -418,6 +421,8 @@ function mockCodex(t: TestContext) {
             },
           });
         if (method === "thread/resume" || method === "thread/fork") {
+          if (state.busyWriter)
+            return write({ id, error: { code: -1, message: "thread-store conflict: private already has an active writer" } });
           if (!state.tips.has(params.threadId)) return write({ id, error: {code: -1} });
           threadId = method === "thread/fork" ? randomUUID() : params.threadId;
           if (method === "thread/fork") state.tips.set(threadId, params.lastTurnId);
@@ -428,14 +433,16 @@ function mockCodex(t: TestContext) {
           }});
         }
         if (method === "thread/turns/list")
-          return write({id,result:{data:[{id:state.tips.get(threadId),status:"completed"}]}});
+          return write({id,result:{data:state.tips.get(threadId) ? [{id:state.tips.get(threadId),status:"completed"}] : []}});
         if (method === "turn/start") {
           assert.equal(params.threadId,threadId);
+          if (state.rejectStart) return write({ id, error: { code: -1 } });
           turnId = randomUUID();
           state.tips.set(threadId,turnId);
         }
         if (method === "thread/start") {
           threadId = randomUUID();
+          state.tips.set(threadId, "");
           turnId = randomUUID();
           itemId = randomUUID();
           dynamic = params.dynamicTools?.[0]?.name === "orbit_tool";
@@ -1218,7 +1225,9 @@ test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图�
   assert.equal((await end(id)).status, "失败");
   state.events = [];
   await call({ op: "chatSend", id, choice, input });
-  assert.equal((await end(id)).reply, "本机回复");
+  // 服务端已完成但本地图片解析失败，不能静默把未核对的轮次当作有效上下文。
+  assert.match((await end(id)).error!, /不一致/);
+  assert.equal(messages.filter(m => m.method === "thread/start").length, 1);
   for (const reason of ["mcp", "unsupported", "plan"]) {
     state.keepMcp = reason === "mcp";
     state.canDraw = reason !== "unsupported";
@@ -1281,11 +1290,122 @@ test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建�
   assert.equal(read.turns[1].prediction,undefined);
   assert(!JSON.stringify(read).includes(binding.threadId));
   assert(!JSON.stringify(capturePortable(second.db,["chat"],"1.0.0",1)).includes(binding.threadId));
-  state.tips.delete(binding.threadId);
+  const count = messages.length;
+  state.busyWriter = true;
   await second.call({...send,id});
-  assert.equal((await second.end(id)).status,"已完成");
-  assert.equal(messages.filter(m=>m.method==="thread/inject_items").length,1);
+  const failed = await second.end(id);
+  assert.equal(failed.status, "失败");
+  assert.match(failed.error!, /占用/);
+  assert.doesNotMatch(failed.error!, /private/);
+  state.busyWriter = false;
+  state.tips.set(binding.threadId, randomUUID());
+  await second.call({...send,id,retry:failed.id});
+  const changed = await second.end(id);
+  assert.match(changed.error!, /不一致/);
+  state.tips.delete(binding.threadId);
+  await second.call({...send,id,retry:changed.id});
+  const missing = await second.end(id);
+  assert.match(missing.error!, /恢复/);
+  assert(!messages.slice(count).some(m => ["thread/start", "thread/fork", "thread/inject_items", "turn/start"].includes(m.method)));
+  state.tips.set(binding.threadId, second.db.nativeBinding(id,three.id).turnId);
+  await second.call({...send,id,retry:missing.id});
+  const retry = await second.end(id);
+  assert.equal(retry.status,"已完成");
+  assert.equal(second.db.nativeBinding(id,retry.id).threadId,binding.threadId);
+  assert.equal(messages.filter(m=>m.method==="thread/start").length,1);
   second.engine.close();
+});
+
+test("对话本地 Codex 首次提交失败后仍复用已分配的线程", async t => {
+  const { call, provider, end, db } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const send = { op: "chatSend" as const, choice: await provider(local), input };
+  state.rejectStart = true;
+  const id = await call(send);
+  const failed = await end(id);
+  assert.equal(failed.status, "失败");
+  state.rejectStart = false;
+  await call({ ...send, id, retry: failed.id });
+  const retry = await end(id);
+  assert.equal(retry.status, "已完成", retry.error);
+  assert.equal(messages.filter(m => m.method === "thread/start").length, 1);
+  assert.equal(db.nativeBinding(id, retry.id).threadId, messages.find(m => m.method === "turn/start")!.params.threadId);
+});
+
+test("对话本地 Codex 切换接口后只补入中间问答，账号变化不会开新线程", async t => {
+  const { call, provider, end, queue, db } = fixture(t);
+  const { messages, state } = mockCodex(t);
+  const choice = await provider(local);
+  const api = await provider({ name: "HTTP" });
+  const send = { op: "chatSend" as const, choice, input, confirmHistory: true };
+  const id = await call(send);
+  const first = await end(id);
+  queue.push(answer("中间回答"));
+  await call({ ...send, id, choice: api, input: { text: "中间问题", files: [] } });
+  assert.equal((await end(id)).status, "已完成");
+  state.rejectStart = true;
+  const back = { ...send, id, choice: { ...choice, model: "model-B" } };
+  await call(back);
+  const rejected = await end(id);
+  assert.equal(rejected.status, "失败");
+  state.rejectStart = false;
+  await call({ ...back, retry: rejected.id });
+  const next = await end(id);
+  assert.equal(next.status, "已完成", next.error);
+  assert.equal(db.nativeBinding(id, next.id).threadId, db.nativeBinding(id, first.id).threadId);
+  const injection = JSON.stringify(messages.filter(m => m.method === "thread/inject_items"));
+  assert.equal(messages.filter(m => m.method === "thread/inject_items").length, 1);
+  assert.match(injection, /中间回答/);
+  assert.doesNotMatch(injection, /本机回复/);
+  state.reviewAccount = "test-B";
+  await call({ ...send, id });
+  assert.match((await end(id)).error!, /账号/);
+  assert.equal(messages.filter(m => m.method === "thread/start").length, 1);
+});
+
+test("对话本地 Codex 线程后续添加通用附件保持原编号，旧线程缺少工具时不拆分", async t => {
+  const { call, provider, end, db } = fixture(t);
+  const { messages, state } = mockCodex(t);
+  const choice = await provider(local);
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  const first = await end(id);
+  const file = { name: "example.bin", type: "file" as const, data: "AAEC" };
+  state.readFiles = [1];
+  await call({ ...send, id, input: { text: "读附件", files: [file] } });
+  const second = await end(id);
+  assert.equal(second.status, "已完成", second.error);
+  assert.match(state.fileResults[0].contentItems[0].text, /000102$/);
+  assert.equal(db.nativeBinding(id, first.id).threadId, db.nativeBinding(id, second.id).threadId);
+  assert.equal(messages.filter(m => m.method === "thread/start").length, 1);
+  state.readFiles = [];
+  const old = await call(send);
+  const prior = await end(old);
+  db.putNativeBinding(old, prior.id, { ...db.nativeBinding(old, prior.id), attachments: false });
+  await call({ ...send, id: old, input: { text: "读附件", files: [file] } });
+  assert.match((await end(old)).error!, /原 Codex 线程不支持/);
+  assert.equal(messages.filter(m => m.method === "thread/start").length, 2);
+});
+
+test("对话接口冲突只在原会话手动重试，三种协议都不重发", async t => {
+  const { call, provider, queue, end, seen, db } = fixture(t);
+  for (const protocol of ["chat", "responses", "messages"] as const) {
+    const choice = await provider({ name: protocol, protocol });
+    const send = { op: "chatSend" as const, choice, input };
+    const before = seen.length;
+    queue.push(new Response("private", { status: 409 }), protocol === "chat" ? answer() :
+      protocol === "responses" ? stream({ type:"response.output_text.delta", delta:"答复" }, { type:"response.completed" }) :
+      stream({ type:"content_block_delta", delta:{ type:"text_delta", text:"答复" } }, { type:"message_stop" }));
+    const id = await call(send);
+    const failed = await end(id);
+    assert.match(failed.error!, /冲突/);
+    assert.doesNotMatch(failed.error!, /private/);
+    assert.equal(seen.length, before + 1);
+    assert.equal(await call({ ...send, id, retry: failed.id }), id);
+    assert.equal((await end(id)).status, "已完成");
+    assert.equal(db.chatTurns(id).length, 1);
+    assert.equal(seen.length, before + 2);
+  }
 });
 
 test("对话本地 Codex 生图进度通过增量同步，停止后清除", async (t) => {
@@ -3070,10 +3190,9 @@ test("对话 @ 本地 Codex 按标记发送，多轮保留普通附件，来源�
   state.login = true;
   db.putRecord("kbMemory", id, { ...record, state: "已撤销" });
   await call({op:"chatSend",id:thread,choice,input});
-  assert.equal((await end(thread)).status,"已完成");
-  const rebuilt=JSON.stringify(messages.findLast(m=>m.method==="thread/inject_items"));
-  assert.match(rebuilt,/普通附件内容/);
-  assert.doesNotMatch(rebuilt,/只在这一轮展示/);
+  assert.match((await end(thread)).error!, /引用已变化或失效/);
+  assert.equal(messages.filter(m => m.method === "thread/start").length, 1);
+  assert(!messages.some(m => m.method === "thread/inject_items"));
   await assert.rejects(
     call({ ...command, id: retryId, retry: failed.id }),
     /失效/,
@@ -3098,6 +3217,7 @@ test("对话统计分协议读取尾帧与累计用量，缺失不填零，统�
       choices: [],
       usage: {
         prompt_tokens: 97000,
+        context_window: 128000,
         completion_tokens: 338,
         private: "隐藏字段",
       },
@@ -3151,6 +3271,8 @@ test("对话统计分协议读取尾帧与累计用量，缺失不填零，统�
   const first = await end(id);
   assert.equal(first.stats?.inputTokens, 97000);
   assert.equal(first.stats.outputTokens, 338);
+  assert.equal(first.stats.contextWindow, 128000);
+  assert.equal(first.stats.contextTokens, 97338);
   assert.equal(first.stats.requests, 1);
   assert.equal(typeof first.stats.firstTextMs, "number");
   assert.deepEqual(db.chatTurns(id)[0].stats, first.stats);
@@ -3172,12 +3294,15 @@ test("对话统计分协议读取尾帧与累计用量，缺失不填零，统�
   );
   assert.equal(response.stats?.inputTokens, 27);
   assert.equal(response.stats.outputTokens, 4);
+  assert.equal(response.stats.contextTokens, 31);
+  assert.equal(response.stats.contextWindow, undefined);
   assert.equal(response.stats.toolCalls, 1);
   const message = await end(
     await call({ op: "chatSend", choice: messages, input }),
   );
   assert.equal(message.stats?.inputTokens, 21);
   assert.equal(message.stats.outputTokens, 8);
+  assert.equal(message.stats.contextTokens, 29);
   const json = await end(
     await call({ op: "chatSend", choice: gateway, input }),
   );
@@ -3199,6 +3324,7 @@ test("对话统计只累加本轮 Codex 用量，重复回执和其他线程不�
       method: "thread/tokenUsage/updated",
       params: {
         tokenUsage: {
+          modelContextWindow: 1000,
           last: { inputTokens, outputTokens },
           total: { totalTokens },
         },
@@ -3218,11 +3344,14 @@ test("对话统计只累加本轮 Codex 用量，重复回执和其他线程不�
   assert.equal(first.stats?.requests, 2);
   assert.equal(first.stats.inputTokens, 226);
   assert.equal(first.stats.outputTokens, 25);
+  assert.equal(first.stats.contextWindow, 1000);
+  assert.equal(first.stats.contextTokens, 150);
   state.events = [usage(10300, 45, 4)];
   await call({ op: "chatSend", choice, input, id });
   const next = await end(id);
   assert.equal(next.stats?.requests, 1);
   assert.equal(next.stats.inputTokens, 45);
+  assert.equal(next.stats.contextTokens, 49);
 });
 
 test("对话统计按实际起止合并重叠工具，停止后晚到事件不改快照", async (t) => {

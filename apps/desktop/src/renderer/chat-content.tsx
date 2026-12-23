@@ -307,6 +307,7 @@ export function Attachments({
 
 type Props = {
   thread?: string;
+  history?: Map<string, ChatStats>;
   turns: ChatTurn[];
   archived: boolean;
   fork: (t: ChatTurn, edit: boolean) => void;
@@ -317,32 +318,13 @@ type Props = {
 /** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
 export function Timeline({
   thread,
+  history,
   turns,
   archived,
   fork,
   retry,
   adopt,
 }: Props) {
-  // 时间线按会话挂载，异步补读不阻塞首屏，也不将历史统计带入后续模型请求。
-  const [history, setHistory] = useState<Map<string, ChatStats>>();
-  const missing = turns.some(
-    (t) => !t.stats && t.status === "已完成" && t.choice.protocol === "codex",
-  );
-  useEffect(() => {
-    if (!thread || !missing) return;
-    let current = true;
-    void window.hub
-      .call({ op: "chatHistoryStats", id: thread })
-      .then((rows) => {
-        if (current) setHistory(new Map(rows.map((row) => [row.id, row.stats])));
-      })
-      .catch(() => {
-        // 本机文件不可用时保留原有计时。
-      });
-    return () => {
-      current = false;
-    };
-  }, [thread, missing]);
   const edit = useContext(BriefContext);
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);

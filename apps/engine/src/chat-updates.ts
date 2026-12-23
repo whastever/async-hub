@@ -1,7 +1,7 @@
 import type { CodexRuntime } from "./codex";
-import { chatSuggestion, type ChatStats, type ChatTurn } from "../../../packages/protocol/src";
+import { chatSuggestion, type ChatStats, type ChatTurn, type ChatChoice } from "../../../packages/protocol/src";
 
-/** 只供引擎使用，保存已成功提交的原生节点和授权的本地资料轮次。 */
+/** 只供引擎使用，保存原生线程、最近确认的节点和授权的本地资料轮次。 */
 export type NativeBinding = {
   owner: string;
   account: string;
@@ -10,6 +10,8 @@ export type NativeBinding = {
   attachments: boolean;
   references: string[];
   files: number;
+  // 新线程在首轮完成前也须保留身份。空字符串表示尚未写入任何历史。
+  pending?: { through: string; choice: ChatChoice; attempt?: string };
 };
 
 /** 仅桌面对话接收公开进度。条目标识留在生成进程，界面和历史只保留有限的纯文本。 */
@@ -25,8 +27,9 @@ export class ChatUpdates {
     private changed: () => void,
     readonly runtime?: CodexRuntime,
     readonly owner?: string,
-    readonly restore?: (account: string) => NativeBinding | undefined,
+    readonly restore?: (account: string) => (NativeBinding & { through: string }) | undefined,
     private now: () => number = Date.now,
+    readonly checkpoint?: (binding: NativeBinding) => void,
   ) {}
 
   // 只在本轮原生输入通道就绪期间接受补充消息。
@@ -46,7 +49,7 @@ export class ChatUpdates {
   }
 
   /** HTTP 的多次用量报告是同一请求的累计快照，缺失字段不能覆盖已知数据。 */
-  usageSnapshot(input: unknown, output: unknown) {
+  usageSnapshot(input: unknown, output: unknown, limit?: unknown) {
     if (typeof input === "number" && Number.isSafeInteger(input) && input >= 0)
       this.stats.inputTokens = input;
     if (
@@ -55,13 +58,22 @@ export class ChatUpdates {
       output >= 0
     )
       this.stats.outputTokens = output;
+    this.context(this.stats.inputTokens, this.stats.outputTokens, limit);
+  }
+
+  /** 只使用同一次请求的输入与输出，缺少窗口大小时不推算百分比。 */
+  private context(input?: number, output?: number, limit?: unknown) {
+    if (typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0)
+      this.stats.contextWindow = limit;
+    if (input !== undefined && output !== undefined && Number.isSafeInteger(input + output))
+      this.stats.contextTokens = input + output;
   }
 
   /** 线程累计值仅用于去重。逐次累加本轮 last，不能把历史轮次算进来。 */
-  codexUsage(input: number, output: number, total?: number) {
+  codexUsage(input: number, output: number, total?: number, limit?: number) {
     if (total === undefined) {
       // 旧版没有累计游标，无法区分重复通知，只保留最近一次用量。
-      if (this.lastTotal < 0) this.usageSnapshot(input, output);
+      if (this.lastTotal < 0) this.usageSnapshot(input, output, limit);
       return;
     }
     if (total <= this.lastTotal) return;
@@ -70,6 +82,7 @@ export class ChatUpdates {
     const nextOutput =
       (this.lastTotal < 0 ? 0 : (this.stats.outputTokens ?? 0)) + output;
     if (!Number.isSafeInteger(nextInput + nextOutput)) return;
+    this.context(input, output, limit);
     this.lastTotal = total;
     this.stats.inputTokens = nextInput;
     this.stats.outputTokens = nextOutput;

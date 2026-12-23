@@ -422,6 +422,9 @@ export type ChatThread = {
 export type ChatStats = {
   inputTokens?: number;
   outputTokens?: number;
+  // 最后一次请求的上下文快照，与本轮所有请求的累计用量分开。
+  contextTokens?: number;
+  contextWindow?: number;
   requests?: number;
   firstTextMs?: number;
   toolCalls: number;
