@@ -1952,3 +1952,255 @@ test("阶段2 A20 A22 Codex 受控回放校验登录、唯一结束、首段中�
       .every((m) => JSON.stringify(m.params.dynamicTools) === "[]"),
   );
 });
+
+test("阶段2 A04 A22 同一 Codex 协议回放三个入口与按需讨论，不继承对话工具", async (t) => {
+  const { engine, provider, host } = fixture(t);
+  t.mock.method(host, "refresh", () => {});
+  const { state, messages } = mockCodex(t);
+  state.reviewReply = true;
+  await engine.handle({ op: "pref", data: { alerts: false } });
+  const choice = await provider({
+    protocol: "codex",
+    host: codexHost,
+    models: ["gpt-6.3-astra"],
+  });
+  /** 测试只传入已知合成样本，业务入口沿用实际严格校验。 */
+  async function issue<
+    T extends import("../packages/protocol/src").ReviewRequest,
+  >(m: T) {
+    return (await engine.handle(m)) as Result<T>;
+  }
+  const { name, instruction, fields } = (await issue({ op: "reviewList" }))
+    .roles[0];
+  const role = await issue({
+    op: "reviewRole",
+    base: 0,
+    profile: { name, instruction, fields, choice },
+  });
+  for (const source of ["direct", "chat", "mr"] as const)
+    for (const sample of ["分页缺陷", "折叠"] as const) {
+      const id = randomUUID();
+      await issue({
+        op: "reviewDraft",
+        id,
+        data: {
+          source,
+          mode: "受控执行",
+          target: { sample },
+          offline: false,
+          fields,
+          goal: "核对分页",
+          input: "",
+          role: role.id,
+          version: role.version,
+        },
+      });
+      await issue({
+        op: "reviewControl",
+        action: "start",
+        id,
+        revision: 1,
+        text: "",
+      });
+      let d = await issue({ op: "reviewRead", id });
+      for (let i = 0; i < 9 && d.session.status === "待授权"; i++) {
+        const revision = d.session.revision;
+        const { preview } = await issue({
+          op: "reviewPreview",
+          id,
+          revision,
+          exclude: [],
+        });
+        await issue({
+          op: "reviewDecision",
+          id,
+          revision,
+          approve: true,
+          preview,
+        });
+        d = await issue({ op: "reviewRead", id });
+      }
+      assert.equal(d.session.status, "待复核");
+      assert.equal(d.session.trace.includes("discussion"), sample === "折叠");
+      assert.equal(
+        d.session.answer?.issues.length,
+        sample === "分页缺陷" ? 1 : 0,
+      );
+    }
+  assert(
+    !messages.some(
+      (x) =>
+        x.method === "thread/inject_items" || x.method === "item/tool/call",
+    ),
+  );
+});
+
+test("阶段3 A07 A09 A23 Codex 技能快照、独立核验、参数和账号漂移，MCP 与应用结果不直回", async (t) => {
+  const { engine, host, provider, call } = fixture(t);
+  t.mock.method(host, "refresh", () => {});
+  const { state, messages } = mockCodex(t);
+  state.reviewReply = true;
+  const folder = fs.realpathSync(
+    mkdtempSync(join(tmpdir(), "orbit-codex-cap-")),
+  );
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  state.skillPath = join(folder, "SKILL.md");
+  fs.writeFileSync(
+    state.skillPath,
+    "---\nname: example-42\ndescription: 示例\n---\n检查分页",
+  );
+  const choice = await provider({
+    protocol: "codex",
+    host: codexHost,
+    models: ["gpt-6.3-astra"],
+  });
+  const { entries } = await call({ op: "chatCodexDirectory" });
+  const [plugin, skill] = entries;
+  const sources = ["MCP", "应用"].map(
+    (k) => entries.find((e) => e.kind === k)!.key,
+  );
+  await engine.handle({
+    op: "pref",
+    data: {
+      alerts: false,
+      codexItems: Object.fromEntries(sources.map((k) => [k, "on" as const])),
+    },
+  });
+  /** 主进程附加字段不能经协议直接提交。 */
+  async function issue<
+    T extends
+      | import("../packages/protocol/src").ReviewRequest
+      | import("../packages/protocol/src").CapabilityRequest,
+  >(m: T, path?: string) {
+    return (await engine.handle(m, path)) as Result<T>;
+  }
+  const scan = await issue({
+    op: "capPreview",
+    from: { kind: "codex", key: skill.key },
+  });
+  const c = await issue({ op: "capInstall", ticket: scan!.ticket });
+  assert.equal(c.source, "Codex");
+  assert(!JSON.stringify(c).includes(folder));
+  await engine.handle({
+    op: "pref",
+    data: {
+      codexItems: {
+        [plugin.key]: "off",
+        ...Object.fromEntries(sources.map((k) => [k, "on" as const])),
+      },
+    },
+  });
+  assert(
+    (await issue({ op: "capIndex" })).skills.find((x) => x.id === c.id)
+      ?.disabled,
+  );
+  const { name, instruction, fields } = (await issue({ op: "reviewList" }))
+    .roles[0];
+  const r = await issue({
+    op: "reviewRole",
+    base: 0,
+    profile: { name, instruction, fields, choice, readers: ["external"] },
+  });
+  /** 启动独立任务，即便来自对话也没有会话许可。 */
+  async function start(key: string, args: Record<string, string | number>) {
+    const id = randomUUID();
+    await issue({
+      op: "reviewDraft",
+      id,
+      data: {
+        source: "chat",
+        role: r.id,
+        version: r.version,
+        fields,
+        target: { sample: "正常" },
+        mode: "受控执行",
+        goal: "检查",
+        input: "",
+        offline: false,
+        extra: { kind: "external", key, args },
+      },
+    });
+    await issue({
+      op: "reviewControl",
+      action: "start",
+      id,
+      revision: 1,
+      text: "",
+    });
+    /** 每个动作都通过新的预览票据。 */
+    async function step(block = false, approve = true) {
+      const {
+        session: { revision },
+      } = await issue({ op: "reviewRead", id });
+      const view = await issue({
+        op: "reviewPreview",
+        id,
+        revision,
+        exclude: block ? ["external"] : [],
+      });
+      await issue({
+        op: "reviewDecision",
+        id,
+        revision,
+        preview: view.preview,
+        approve,
+      });
+      return (await issue({ op: "reviewRead", id })).session;
+    }
+    return { id, step };
+  }
+  for (const source of sources) {
+    const probe = { op: "capProbe" as const, source };
+    state.strictRead = false;
+    assert.match((await issue(probe))[0].reason, /参数/);
+    state.strictRead = true;
+    const [read, write] = await issue(probe);
+    assert(write.reason);
+    assert.equal(read.reason, "");
+    const { key, label, name } = read,
+      tool = { key, source, label, name },
+      proof = "合成只读账号审查记录";
+    await assert.rejects(start(key, { word: "x" }), /独立核验/);
+    const grant = { op: "capTrust" as const, tool, proof };
+    await assert.rejects(issue(grant), /本机/);
+    await issue(grant, "confirmed:" + key);
+    await assert.rejects(start(key, { word: 1 }), /参数/);
+    await assert.rejects(start(key, { word: "x", extra: "bad" }), /参数/);
+    const q = await start(key, { word: "target" });
+    for (let i = 0; i < 4; i++) await q.step();
+    state.reviewAccount = "changed";
+    await assert.rejects(q.step(), /变化/);
+    state.reviewAccount = "test-A";
+    state.strictRead = false;
+    await assert.rejects(q.step(), /变化/);
+    state.strictRead = true;
+    const before = messages.filter((m) => m.method === "turn/start").length;
+    const local = await q.step();
+    assert.match(local.proofs.at(-1)?.items[0].text ?? "", /^OK /);
+    assert.equal(
+      messages.filter((m) => m.method === "turn/start").length,
+      before,
+    );
+    await q.step(true);
+    assert.equal((await q.step()).status, "待复核");
+    const again = await start(key, { word: "target" });
+    for (let i = 0; i < 4; i++) await again.step();
+    assert.equal((await again.step(false, false)).status, "已暂停");
+    await issue({ op: "capRevoke", key });
+    await assert.rejects(start(key, { word: "x" }), /撤销/);
+  }
+  const calls = messages.filter((m) => m.method === "mcpServer/tool/call");
+  assert.equal(calls.length, 2);
+  assert(
+    calls.every(
+      (x) =>
+        x.params.tool === "read" &&
+        JSON.stringify(x.params.arguments) === '{"word":"target"}',
+    ),
+  );
+  assert(
+    !JSON.stringify(messages.filter((m) => m.method === "turn/start")).match(
+      /OK demo|OK codex_apps/,
+    ),
+  );
+});

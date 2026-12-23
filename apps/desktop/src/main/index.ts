@@ -352,6 +352,7 @@ async function notify(id: string, text: string) {
   // 钉钉和构建提醒都没有查询任务执行记录，不写入任务回执。
   const dws = id.startsWith("dws:");
   const build = id.startsWith("ci:");
+  const review = id.startsWith("review:");
   const source = worker;
   const permission = await authorization();
   if (source !== worker || quitting) return;
@@ -367,7 +368,8 @@ async function notify(id: string, text: string) {
     if (settled || source !== worker || quitting) return;
     settled = true;
     clearTimeout(timer);
-    if (!dws && !build) source?.postMessage({ kind: "receipt", id, ok });
+    if (!dws && !build && !review)
+      source?.postMessage({ kind: "receipt", id, ok });
   }
   if (permission === "已拒绝" || permission === "不支持") {
     receipt(false);
@@ -553,6 +555,51 @@ async function perform(cmd: Request) {
 }
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (
+    cmd.op === "knowledgeBind" ||
+    cmd.op === "capTrust" ||
+    (cmd.op === "capPreview" && ["directory", "single"].includes(cmd.from.kind))
+  ) {
+    if (!win) throw new Problem("请打开主窗口");
+    const target = win,
+      source = worker;
+    let selected: string;
+    if (cmd.op === "capTrust") {
+      const result = await dialog.showMessageBox(target, {
+        type: "warning",
+        message: "已独立核对工具实现或只读账号权限？",
+        detail: [
+          cmd.tool.label,
+          cmd.tool.name,
+          cmd.tool.key,
+          cmd.proof,
+          "服务自报只读不能作为依据。此记录不替代逐次调用审批。",
+        ].join("\n"),
+        buttons: ["取消", "登记核验"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (result.response !== 1) throw new Problem("已取消核验");
+      selected = "confirmed:" + cmd.tool.key;
+    } else {
+      const result = await dialog.showOpenDialog(target, {
+        title:
+          cmd.op === "knowledgeBind"
+            ? "授权当前项目本次使用 Markdown 与文本目录"
+            : "预览技能来源",
+        properties: [
+          cmd.op === "capPreview" && cmd.from.kind === "single"
+            ? "openFile"
+            : "openDirectory",
+        ],
+      });
+      if (result.canceled || !result.filePaths[0]) return { data: null };
+      selected = result.filePaths[0];
+    }
+    if (win !== target || target.isDestroyed() || worker !== source)
+      throw new Problem("窗口或引擎已变化");
+    return { data: await call(cmd, selected) };
+  }
   // 所有构建都经过原生确认，禁止仅靠渲染层传入的标志提交。取消为默认选项。
   // 目录授权只可由原生选择器产生，不接受网页传入的路径。
   if (cmd.op === "portableWrite" || cmd.op === "portableInspect") {

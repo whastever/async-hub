@@ -4,6 +4,9 @@ import { Flows } from "./flows";
 import { Rules } from "./rules";
 import { handleBrief } from "./brief";
 import { actionHome, dailyActions } from "../../../packages/protocol/src";
+import { Knowledge } from "./knowledge";
+import { Capabilities } from "./capabilities";
+import { Reviews } from "./reviews";
 import { extraTodos, WorkspaceService } from "./workspace";
 import type { JobView } from "../../../packages/protocol/src";
 import {
@@ -68,6 +71,8 @@ import {
 } from "../../../packages/protocol/src";
 
 export interface Host {
+  // 仅由主进程指定应用内置的写入模块，页面不得提供路径。
+  patchAddon?: string;
   // 应用版本由桌面读取，周期备份使用独立的系统凭据用途。
   version?: string;
   backupVault?: (
@@ -194,6 +199,9 @@ export class Engine {
   private chat: Chat;
   private portable: PortableService;
   private flows: Flows;
+  private knowledge: Knowledge;
+  private capabilities: Capabilities;
+  private reviews: Reviews;
   private workspace: WorkspaceService;
   private rules: Rules;
   /** 时钟可替换以验证休眠与错过的计划。 */
@@ -232,6 +240,18 @@ export class Engine {
       maxChildren: 3,
     });
     this.flows = new Flows(db, host, this.workspace, this.chat, now);
+    this.capabilities = new Capabilities(db, this.flows.skills);
+    this.knowledge = new Knowledge(db, now);
+    this.reviews = new Reviews(
+      db,
+      host,
+      this.workspace,
+      this.chat,
+      this.agents,
+      now,
+      this.capabilities,
+      this.knowledge,
+    );
     this.telegram = new Telegram(
       db,
       host,
@@ -267,6 +287,7 @@ export class Engine {
   start() {
     if (this.timer || this.stopped) return;
     this.db.agentHistory.ledger.recover(this.now());
+    this.reviews.recover();
     void this.telegram.start();
     for (const auth of this.db.dwsAuths()) this.inbox.configure(auth);
     recoverNotices(this.db, this.now());
@@ -277,6 +298,7 @@ export class Engine {
   /** 每次唤醒根据持久化计划至多补查一次。 */
   tick() {
     if (this.stopped) return;
+    this.reviews.expire();
     this.flows.tick();
     this.builds.tick();
     if (this.db.settings().pause) return;
@@ -375,6 +397,19 @@ export class Engine {
       if (old.pause && !value.pause)
         for (const t of this.db.tasks())
           this.db.putTask({ ...t, due: next(t, this.now()) });
+      for (const source of new Set([
+        ...Object.keys(change.codexItems ?? {}),
+        ...Object.keys(change.codexReadOnly ?? {}),
+        ...Object.keys(change.codexToolRules ?? {}),
+      ])) {
+        if (
+          old.codexItems?.[source] !== value.codexItems?.[source] ||
+          old.codexReadOnly?.[source] !== value.codexReadOnly?.[source] ||
+          JSON.stringify(old.codexToolRules?.[source]) !==
+            JSON.stringify(value.codexToolRules?.[source])
+        )
+          this.capabilities.invalidate(source);
+      }
       this.db.setPrefs(value);
       if (old.pause !== value.pause) this.rules.pause();
     });
@@ -967,6 +1002,43 @@ export class Engine {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
     switch (m.op) {
+      case "knowledgeIndex":
+      case "knowledgeBind":
+      case "knowledgeRevoke":
+      case "knowledgeSearch":
+      case "knowledgeClean":
+      case "memoryList":
+      case "memoryPropose":
+      case "memoryCorrect":
+      case "memoryChange":
+        try {
+          return await this.knowledge.handle(m, selectedPath);
+        } finally {
+          if (
+            !["knowledgeIndex", "knowledgeSearch", "memoryList"].includes(m.op)
+          )
+            this.reviews.invalidateReading();
+        }
+      case "capIndex":
+      case "capPreview":
+      case "capInstall":
+      case "capCopy":
+      case "capUpgrade":
+      case "capToggle":
+      case "capInspect":
+      case "capProbe":
+      case "capTrust":
+      case "capRevoke":
+        return this.capabilities.handle(m, selectedPath);
+      case "reviewList":
+      case "reviewRole":
+      case "reviewImport":
+      case "reviewRead":
+      case "reviewDraft":
+      case "reviewPreview":
+      case "reviewDecision":
+      case "reviewControl":
+        return this.reviews.handle(m);
       case "chatProviders":
       case "chatModels":
       case "chatCodexShortcuts":
@@ -1333,6 +1405,7 @@ export class Engine {
   private stopServices() {
     if (this.stopped) return;
     this.stopped = true;
+    this.reviews.close();
     this.portable.close();
     this.rules.close();
     this.workspace.close();
