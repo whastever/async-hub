@@ -2,7 +2,7 @@ import { openReviews } from "./reviews";
 import { PlanStarter } from "./plan-starter";
 import { TemplatePage } from "./template-page";
 import { useState, useEffect } from "react";
-import { Plus, Network, Bot, Blocks, Workflow } from "lucide-react";
+import { Plus, Network, Bot, Blocks, FileSearch, Workflow } from "lucide-react";
 import {
   builtinAgents,
   freePlan,
@@ -31,6 +31,7 @@ import {
 } from "../../../../packages/protocol/src";
 import type { DevProps } from "./work-data";
 import { NativeSelect, Sheet } from "./components";
+import { SearchInput } from "./search-input";
 import { reason } from "./auth";
 import { ModelSelect } from "./model-settings";
 import { PlanEditor, seedPlan } from "./flow-editor";
@@ -847,44 +848,48 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       )}
       {page === 13 && (
         <>
-          <div className="dev-row agent-toolbar">
-            <button
-              className="btn"
-              onClick={() => openReviews({ source: "direct" })}
-            >
-              只读评审
-            </button>
-            <span>
+          <div className="skill-head agent-toolbar">
+            <div>
               <h2>
                 智能体管理 <small>{index.agents.length} 个智能体</small>
               </h2>
               <small>按职责、工具和技能选择执行者，配置随计划版本保存。</small>
-            </span>
-            <input
-              aria-label="搜索智能体"
-              placeholder="搜索名称、职责或技能"
-              value={q}
-              onChange={(e) => filter(e.target.value)}
-            />
-            <button className="btn" onClick={() => go(16)}>
-              <Blocks size={14} />
-              管理技能
-            </button>
-            <button
-              className="btn primary"
-              onClick={() =>
-                edit({
-                  id: crypto.randomUUID(),
-                  name: "",
-                  duty: "",
-                  tools: ["人工举证"],
-                  format: "",
-                  verification: "",
-                })
-              }
-            >
-              新建智能体
-            </button>
+            </div>
+            <div className="desk-actions">
+              <SearchInput
+                aria-label="搜索智能体"
+                placeholder="搜索名称、职责或技能"
+                value={q}
+                onChange={(e) => filter(e.target.value)}
+              />
+              <button
+                className="btn"
+                onClick={() => openReviews({ source: "direct" })}
+              >
+                <FileSearch size={14} />
+                只读评审
+              </button>
+              <button className="btn" onClick={() => go(16)}>
+                <Blocks size={14} />
+                管理技能
+              </button>
+              <button
+                className="btn primary"
+                onClick={() =>
+                  edit({
+                    id: crypto.randomUUID(),
+                    name: "",
+                    duty: "",
+                    tools: ["人工举证"],
+                    format: "",
+                    verification: "",
+                  })
+                }
+              >
+                <Plus size={14} />
+                新建智能体
+              </button>
+            </div>
           </div>
           {!available.length && (
             <p className="note">
