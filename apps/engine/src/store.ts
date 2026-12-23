@@ -1,4 +1,5 @@
 import { Retention } from "./retention";
+import { AgentHistory, agentSchema, agentTables } from "./agent-history";
 import { AssetCatalog } from "./assets";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { SummaryIndex, summaryIndexes } from "./flow-index";
@@ -78,12 +79,14 @@ export class Store {
   readonly assets: AssetCatalog;
   readonly retention: Retention;
   readonly summaries: SummaryIndex;
+  readonly agentHistory: AgentHistory;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
   constructor(private path: string) {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
     this.summaries = new SummaryIndex(this.db);
+    this.agentHistory = new AgentHistory(this.db, (work) => this.tx(work));
     this.assets = new AssetCatalog(this.db, path);
     this.retention = new Retention(this.db);
     try {
@@ -105,6 +108,7 @@ export class Store {
     this.db.exec("PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;");
     // 独立增表沿用 v3，旧版仍可打开原任务和认证。
     const requiredTables = [
+      ...agentTables,
       "orbit_records",
       "ci_presets",
       "ci_runs",
@@ -145,6 +149,7 @@ export class Store {
       try {
         if (prior) protectedCopy = this.protect() !== undefined;
         this.tx(() => {
+          this.db.exec(agentSchema);
           this.db.exec(`
  CREATE TABLE IF NOT EXISTS orbit_records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
  CREATE TABLE IF NOT EXISTS dws_auths(id TEXT PRIMARY KEY,data TEXT NOT NULL);
