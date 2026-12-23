@@ -2852,3 +2852,326 @@ test("T6.6 A64 消息中心示例从对话、拆分、验证到冻结，独立�
  assert.equal(done.work!.attempts.length,4);assert.equal(done.work!.checks.length,4);
  assert.equal(f.db.records("flow").length+f.db.records("demandUsage").length,0);
 });
+
+/** 基于正式启动的人工任务建立委派边界，调用计数不依赖模型。 */
+async function collaborationFixture(t:TestContext,budget?:number){
+ const {f,root,act}=await deliveryJourney(t,[]);
+ if(budget)await act(root,{op:"验收设置",sign:false,automatic:false,budget});
+ const msg=await f.note("原始问题","同意只读");
+ await f.note("PRIVATE_OTHER");
+ await act(root,{op:"开始"});
+ const initial=await f.read();
+ const {id,version}=(await f.call({op:"reviewList"})).roles[0];
+ const role={id,version},parent=initial.work!.attempts[0].id;
+ const policy={op:"授权委派" as const,roles:[role],inputs:[],parallel:2,depth:1,calls:2};
+ const child={id:randomUUID(),parent,role,goal:"独立核对",inputs:[],acceptance:[root,...initial.nodes[0].requirements!],required:true,delivery:"结论"};
+ return {f,root,act,initial,policy,child,msg};
+}
+test("T7.1 A15 A56 委派保留主任务与讨论，拒绝角色替换、超深、循环、越权和缺验收",async t=>{
+ const {f,root,act,initial,policy,child}=await collaborationFixture(t);
+ await assert.rejects(act(root,{...policy,depth:2}),/一层/);
+ await assert.rejects(act(root,{...policy,parallel:4}),/并发/);
+ await assert.rejects(act(root,{...policy,inputs:[0]}),/输入范围/);
+ await act(root,policy);
+ const move={op:"委派清单" as const,children:[child]};
+ const revision=(await f.read()).revision;
+ for(const bad of [{parent:child.id},{parent:randomUUID()},{inputs:[0]},{role:{...child.role,version:2}},{id:root},{acceptance:[root]},{required:false}]){
+ await assert.rejects(act(root,{...move,children:[{...child,...bad}]}),/委派|父级|角色|验收/);
+ }
+ assert.equal((await f.read()).revision,revision);
+ const card=await f.preview({kind:"推进任务",node:root,move});
+ assert.doesNotMatch(card.data.summary.join(),/PRIVATE_OTHER/);
+ assert.equal((await f.read()).work!.teams![0].children.length,0);
+ await act(root,move);f.restart();
+ const v=await f.read();
+ assert.deepEqual(v.nodes,initial.nodes);assert.deepEqual(v.rooms,initial.rooms);
+ assert.equal(v.work!.attempts.length,1);assert.equal(v.work!.teams![0].children[0].parent,child.parent);
+ assert.equal(f.db.records("demandUsage").length,0);
+ await assert.rejects(act(root,move),/重复/);
+});
+
+/** 回环接收器既记录实发正文，也能让一个子项停在取消窗口。 */
+async function dispatchFixture(t:TestContext,slow=false,budget?:number){
+ const v=await collaborationFixture(t,budget),{f,act,root,child,policy}=v;
+ const e=await endpoint(t,f);
+ const {id,version}=await f.call({op:"reviewRole",base:0,profile:{name:"协作",choice:e.ask(root,"x").choice,instruction:"只读验收",fields:[]}});
+ const role={id,version};
+ await act(root,{...policy,roles:[role]});
+ const children=[{...child,goal:slow?"SLOW_ROUND":"第一项",role},{...child,id:randomUUID(),role},{...child,id:randomUUID(),role}];
+ await act(root,{op:"委派清单",children});
+ return {...v,...e,children,ids:children.map(x=>x.id)}
+}
+test("T7.2 A15 A24 A25 A62 批量共享额度与重启去重，回环仅收到授权内容",async t=>{
+ const {f,act,root,ids,received}=await dispatchFixture(t);
+ await assert.rejects(act(root,{op:"派发协作",ids}),/额度/);
+ const move={op:"派发协作" as const,ids:ids.slice(0,2)};
+ const {msg,data}=await f.preview({kind:"推进任务",node:root,move});
+ assert.equal(received.length,0);assert.doesNotMatch(data.summary.join(),/PRIVATE_OTHER/);
+ const result=await f.call(msg);
+ const v=await f.read();
+ assert.deepEqual(v.deliveries?.map(x=>x.state),["待复核","待复核"]);
+ assert.equal(received.length,2);assert.doesNotMatch(received.join(),/PRIVATE_OTHER/);
+ const parent=f.db.record<{id:string}>("demandTeamRoot",v.work!.attempts[0].id)!;
+ assert.equal(f.db.agentHistory.ledger.spent(parent.id).models,2);
+ f.restart();assert.deepEqual(await f.call(msg),result);
+ assert.deepEqual((await f.read()).deliveries,v.deliveries);
+ assert.equal(received.length,2);assert.equal(v.work!.attempts.length,1);
+});
+test("T7.2 A03 A24 父任务取消后同账号排队项不再进入适配器", {timeout:10000},async t=>{
+ const {f,root,ids,received,receivedFirst,release}=await dispatchFixture(t,true);
+ const {msg}=await f.preview({kind:"推进任务",node:root,move:{op:"派发协作",ids:ids.slice(0,2)}});
+ const running=f.call(msg);
+ await Promise.race([receivedFirst,running.then(()=>assert.fail("未派发"))]);
+ const request={canvas:root,revision:(await f.read()).revision,requestId:randomUUID(),action:{kind:"推进任务",node:root,move:{op:"取消任务"}}} as const;
+ const {ticket}=await f.call({...request,op:"demandPreview"});
+ await f.call({...request,op:"demandDecide",ticket,accept:true});
+ release();await running;
+ assert.equal(received.length,1);assert.ok((await f.read()).deliveries!.every(x=>!x.answer));
+});
+
+test("T7.3 A16 A38 A61 单项退回补证、冲突、本人接管、父级独立核实与版本隔离",async t=>{
+ const {f,act,root,ids,received}=await dispatchFixture(t);
+ await act(root,{op:"派发协作",ids:ids.slice(0,2)});
+ await act(root,{op:"保存成果",name:"父交付",body:"初版",fields:[]});
+ await act(root,{op:"采纳版本",version:1});
+ const pass={op:"复核子项" as const,child:ids[0],result:"通过" as const,version:1,reason:"核实"};
+ const verify={op:"验收" as const,result:"通过" as const,version:1,reason:"核实"};
+ await assert.rejects(act(root,pass),/证据/);
+ const proof=(await f.note("已核对第一项")).turn!;
+ await act(root,{...pass,proof});
+ await act(root,{...pass,child:ids[1],result:"不通过"});
+ await assert.rejects(act(root,verify),/冲突/);
+ await act(root,{...pass,child:ids[1],result:"缺证"});
+ await assert.rejects(act(root,verify),/必需子项/);
+ await assert.rejects(act(root,{...pass,child:ids[1],proof}),/单独/);
+ await act(root,{...pass,child:ids[1],proof:(await f.note("第二项补验")).turn!});
+ await act(root,{op:"改派子项",child:ids[2],role:null,reason:"额度用尽"});
+ const team=(await f.read()).work!.teams![0];
+ assert.equal(team.checks![0].proof,proof);
+ await assert.rejects(act(root,{...pass,child:ids[2],proof}),/旧子项/);
+ const third=(await f.note("接管后本人核对")).turn!;
+ await act(root,{...pass,child:team.children[2].id,proof:third});
+ await assert.rejects(act(root,{...verify,proof:{turn:third,part:"提问"}}),/独立/);
+ await act(root,{...verify,proof:{turn:(await f.note("整体验收")).turn!,part:"提问"}});
+ await act(root,{op:"保存成果",name:"父交付",body:"二版",fields:[]});
+ await act(root,{op:"采纳版本",version:2});
+ await assert.rejects(act(root,{...verify,version:2}),/必需子项/);
+ assert.equal(received.length,2);
+});
+test("T7.3 改派重建子尝试，旧回执独立保留，原额度继续扣减",async t=>{
+ const {f,root,act,ids,children,received}=await dispatchFixture(t);
+ await act(root,{op:"派发协作",ids:[ids[0]]});
+ const change={op:"改派子项" as const,child:ids[0],role:children[0].role,reason:"重新核对"};
+ await act(root,change);
+ const current=(await f.read()).work!.teams![0].children[0];
+ await act(root,{op:"派发协作",ids:[current.id]});
+ const v=await f.read();
+ assert.deepEqual(v.deliveries?.map(x=>x.state),["待复核","待复核"]);
+ assert.equal(received.length,2);
+ await assert.rejects(act(root,{op:"派发协作",ids:[ids[1]]}),/额度/);
+});
+
+test("T7.4 A15 A38 画布额度覆盖子调用，原动作记账一次且未知费用单列",async t=>{
+ const {f,root,act,ids,received}=await dispatchFixture(t,false,1);
+ await act(root,{op:"派发协作",ids:[ids[0]]});
+ await assert.rejects(act(root,{op:"派发协作",ids:[ids[1]]}),/派发额度/);
+ assert.equal(received.length,1);
+ const v=await f.read(),team=v.work!.teams![0];
+ const {teamBill}=await import("../apps/desktop/src/renderer/demand-team");
+ assert.match(teamBill(v,{...team,children:[...team.children,team.children[0]]}),/预占 1 .*未知 1 项/);
+ assert.ok(!JSON.stringify(v.messages).includes("合成回答"));
+});
+
+test("T7.4 A15 A66 已核实的固定工作流委派与原运行可双向定位",async t=>{
+ const {f,root,act,configure}=await deliveryJourney(t,[]);
+ const a=root;await configure(root,[],false,"规则");
+      const saved = await f.call({
+        op: "flowSave",
+        plan: { ...exampleWorkflow(), requireSignature: false },
+      });
+      const target = { id: saved.id, version: saved.version };
+      await act(a, { op: "开始", target });
+      await act(a, { op: "派发" });
+      const attempt = (await f.read()).work!.attempts[0],
+        id = attempt.run!;
+      const grants = await f.call({ op: "flowPreview", ...target, run: id });
+      let run = await f.call({
+        op: "flowStart",
+        token: grants.token,
+        grants: grants.permissions
+          .filter((x) => x.tool === "人工举证")
+          .map((x) => ({ id: x.node, logs: false })),
+      });
+      for (const n of saved.nodes.filter((x) => x.kind === "补充验证")) {
+        const proof = await f.call({
+          op: "flowProof",
+          id,
+          node: n.id,
+          epoch: run.steps.find((x) => x.id === n.id)!.epoch,
+          proof: {
+            citation: "合成检查记录",
+            facts: "材料完整",
+            manual: "通过",
+          },
+        });
+        run = await f.call({
+          op: "flowReview",
+          id,
+          node: n.id,
+          epoch: proof.steps.find((x) => x.id === n.id)!.epoch,
+          reviewer: "本人",
+          decision: "通过",
+          reason: "合成记录已核实",
+        });
+      }
+      assert.equal(run.report?.grade, "通过");
+      await act(a, { op: "核对回执", attempt: attempt.id });
+
+ const e=await endpoint(t,f);
+ const profile=await f.call({op:"reviewRole",base:0,profile:{name:"复查",choice:e.ask(root,"").choice,instruction:"只读",fields:[]}});
+ const role={id:profile.id,version:profile.version},child=randomUUID();
+ await act(a,{op:"授权委派",roles:[role],parallel:1,depth:1,calls:1,inputs:[]});
+ await act(a,{op:"委派清单",children:[{id:child,parent:attempt.id,role,goal:"复查",delivery:"报告",inputs:[],acceptance:[a,...(await f.read()).nodes[0].requirements!],required:true}]});
+ await act(a,{op:"派发协作",ids:[child]});
+ const view=await f.read();assert.equal(view.deliveries![0].state,"待复核");
+ assert.equal(view.work!.teams![0].attempt,attempt.id);
+ assert.equal(view.work!.attempts[0].run,id);
+ const trace=await f.call({op:"demandTrace",mode:"固定工作流",run:id});
+ assert.equal(trace?.card?.id,attempt.id);
+ assert.equal(trace?.card?.status,"已采纳");
+ assert.equal(trace?.card?.kind,"开始");
+});
+
+test("T7.5 A16 A35 A47 A63 真实子证据、独立副本、同路径冲突与父级重验不继承应用许可",async t=>{
+ const {f,root,act,policy,child}=await collaborationFixture(t);
+ const {patchFixture}=await import("./patch-fixture");
+ const repo=patchFixture(f.db,f.root);
+ await act(root,policy);
+ await act(root,{op:"委派清单",children:[child,{...child,id:randomUUID()}]});
+ for(const c of (await f.read()).work!.teams![0].children)await act(root,{op:"改派子项",child:c.id,role:null,reason:"本人复核"});
+ await act(root,{op:"保存成果",name:"父级产出",body:"第一版",fields:[]});
+ await act(root,{op:"采纳版本",version:1});
+ for(const c of (await f.read()).work!.teams![0].children)await act(root,{op:"复核子项",child:c.id,version:1,result:"通过",reason:"已核对",proof:(await f.note("复核"+c.id)).turn!});
+ const rows=await f.call({op:"patchBranches"});
+ assert.equal(rows.length,2);
+ /** 在临时样本读取独立文件副本。 */
+ async function copy(index:number,path:string){
+ const {canvas,child,revision}=rows[index];
+ const {base}=await f.call({op:"patchFreeze",repo,paths:[path,"lock.txt"]});
+ const draft=await f.call({op:"patchPreview",base,branch:{canvas,child,revision},requireTest:index===1,changes:[{path,text:"独立副本"+index}]});
+ assert.equal(draft.canWrite,false);
+ await assert.rejects(f.call({op:"patchDecide",ticket:draft.ticket,approve:true}),/组合/);
+ return f.call({op:"patchVerify",ticket:draft.ticket,note:"独立核对差异"});
+ }
+ const a=await copy(0,"main.txt"),b=await copy(1,"main.txt");
+ await assert.rejects(f.call({op:"patchCombine",tickets:[a.ticket,b.ticket]}),/重名|冲突/);
+ const c=await copy(1,"src/new.txt");
+ const merged=await f.call({op:"patchCombine",tickets:[a.ticket,c.ticket]});
+ assert.deepEqual(merged.link.parts?.map(x=>x.target),[a.target,c.target]);
+ assert.equal(merged.checked,undefined);assert.ok(merged.requireTest);
+ const verified=await f.call({op:"patchVerify",ticket:merged.ticket,note:"组合差异已重新核实"});
+ assert.equal(verified.canWrite,false);
+ await assert.rejects(f.call({op:"patchDecide",ticket:merged.ticket,approve:true}),/自动测试/);
+ await act(root,{op:"改派子项",child:rows[0].child,role:null,reason:"重新验证"});
+ await assert.rejects(f.call({op:"patchVerify",ticket:merged.ticket,note:"不能继承旧结果"}),/替代/);
+ const {readFileSync}=await import("node:fs");
+ assert.equal(readFileSync(join(f.root,"main.txt"),"utf8"),"staged\ncurrent\n");
+});
+
+test("T8.3 A18 A64 浏览不执行，探索与试跑单列，画布只按实际尝试与明确验收计",async t=>{
+ const {f,root,finish}=await deliveryJourney(t,[]);
+ const q=await f.note("PRIVATE_DISCUSSION");
+ await f.apply({kind:"探索",room:root,turn:q.turn!,name:"另一方案",before:false});
+ const read=()=>f.call({op:"demandMetrics"});
+ const before=await read();await f.read();assert.deepEqual(await read(),before);
+ assert.ok(before.some(x=>x.group==="探索"));assert.equal(before.filter(x=>x.group==="正式").length,0);
+ await finish(root);f.restart();
+ const after=await read();
+ assert.equal(after.filter(x=>x.passed).length,1);
+ assert.doesNotMatch(JSON.stringify(after),/PRIVATE_DISCUSSION/);
+ const {counts}=await import("../apps/desktop/src/renderer/demand-metrics");
+ assert.equal(counts(after).passed,"1 / 1");
+});
+
+test("T8.3 A18 动作重投不重复费用，阻塞证据可采纳、复用及历史单列",async t=>{
+ const f=fixture(t),id=randomUUID(),n=randomUUID();
+ f.db.putRecord("flow",id,{id,phase:"已结束",calls:0,report:{grade:"阻塞"},plan:{agents:[],nodes:[]},steps:[{id:n,epoch:randomUUID(),attempts:[],current:{id:randomUUID(),grade:"阻塞",adoption:"采纳",start:1,time:2}},{id:randomUUID(),epoch:randomUUID(),reused:"原证据",attempts:[],state:"已完成"}],started:1,updated:3});
+ const rows=await f.call({op:"demandMetrics"});
+ assert.equal(rows.filter(x=>x.group==="复用").length,1);
+ assert.ok(rows.some(x=>x.status==="阻塞"&&x.decision==="采纳"));
+ assert.equal(rows.find(x=>x.id===id)?.passed,false);
+ const {reviewNumbers}=await import("../apps/engine/src/demand-metrics");
+ const event={category:"model",actionId:id,phase:"settled",time:1,usage:{costMicros:27,input:2,output:3}} as import("../packages/protocol/src").AgentEvent;
+ const values=reviewNumbers([event,event,{...event,actionId:n,usage:undefined}]);
+ assert.deepEqual([values.actions,values.cost,values.unknown],[2,27,1]);
+});
+
+test("T8.5 A19 A41 A57 A64 A66 A75 可携带包分离历史、人工原话、旁支和成果，异库只读检索",async t=>{
+ const {f,root,finish}=await deliveryJourney(t,[]);
+ const {capturePortable}=await import("../apps/engine/src/portable-history");
+ const {RestoreDesk}=await import("../apps/engine/src/restore");
+ const {writePortable,readPortable,ensureCapacity}=await import("../apps/engine/src/portable-file");
+ assert.throws(()=>ensureCapacity(4n,5),/空间不足.*分批/);
+ const q=await f.note("人工问法","选项甲或乙"),answer=await f.note("选择甲");
+ await f.apply({kind:"决定",room:root,question:q.turn!,turn:answer.turn!,part:"提问",reason:"验证"});
+ await f.apply({kind:"探索",room:root,turn:answer.turn!,name:"探索乙",before:false});
+ await finish(root);
+ const v=await f.read(),saved=v.work!.outputs[0];
+ const hidden=await f.note("受限对话","禁止迁移");
+ const x=f.db.record<import("../packages/protocol/src").DemandTurn>("demandTurn",hidden.turn!)!;
+ f.db.putRecord("demandTurn",x.id,{...x,model:"替身",proof:{resources:["kbSource:不复制目录"]}});
+ const partial=capturePortable(f.db,["history"],"1.0.0",1);
+ assert.doesNotMatch(JSON.stringify(partial),/人工问法|选项甲或乙|禁止迁移/);
+ const pack=capturePortable(f.db,["history","chat","evidence"],"1.0.0",1);
+ assert.doesNotMatch(JSON.stringify(pack),/禁止迁移|不复制目录/);
+ const password="非真实测试口令，仅本地样本";
+ const file=await writePortable(f.root,password,pack);
+ const restored=await readPortable(join(f.root,file.name),password);
+ const dest=new Store(":memory:");t.after(()=>dest.close());
+ const desk=new RestoreDesk(dest);
+ desk.apply(desk.inspect(restored).ticket);
+ const rows=dest.records<import("../apps/engine/src/restore").StoredArchive>("archive");
+ const texts=rows.map(r=>r.item.title+" "+r.item.body).join("\n");
+ assert.match(texts,/人工问法/);assert.match(texts,/来源断开/);assert.match(texts,/旁支与主线/);
+ assert.match(texts,/原验收 通过/);assert.ok(texts.includes("成果 v"+saved.version));
+ assert.ok(dest.archivePage({op:"portableHistory",query:answer.turn!,offset:0}).count>0);
+ for(const kind of ["demand","demandGrant","demandReceipt","repo","ruleQueue","flow","demandTrialStats"])assert.equal(dest.records(kind).length,0);
+ assert.equal(dest.auths().length,0);
+});
+test("T8.5 A19 停用阻止预览、旧卡和后台启动，重启只读可查，独立工作流照常保存和启动",async t=>{
+ const f=fixture(t);await f.apply(start);
+ const {msg}=await f.preview({kind:"记录",room:f.canvas,question:"未发送",answer:""});
+ assert.equal(await f.call({op:"demandMode",enabled:false}),false);
+ await assert.rejects(f.call(msg),/已停用/);
+ f.restart();assert.equal(await f.call({op:"demandMode"}),false);
+ assert.equal((await f.read()).original,start.goal);
+ await assert.rejects(f.note("不开启"),/已停用/);
+ const plan=await f.call({op:"flowSave",plan:exampleWorkflow()});
+ const preview=await f.call({op:"flowPreview",id:plan.id,version:plan.version});
+ const flow=await f.call({op:"flowStart",token:preview.token,grants:preview.permissions.filter(x=>["人工举证","本机规则"].includes(x.tool)).map(x=>({id:x.node,logs:false}))});
+ assert.ok(flow.id&&flow.steps.length);
+ await f.call({op:"demandMode",enabled:true});
+ await assert.rejects(f.call(msg),/过期/);await f.note("新授权");
+});
+
+test("T8.6 A18 A65 预览无反馈，拒绝、采纳和重启重投按原卡片计一次",async t=>{
+ const f=fixture(t);
+ await f.apply(start);
+ const action={kind:"拆解" as const,parent:f.canvas,names:["PRIVATE_SECTION"],chain:false};
+ const {msg}=await f.preview(action);
+ const read=async()=>(await f.call({op:"demandMetrics"})).filter(x=>x.kind==="拆解");
+ assert.deepEqual(await read(),[]);
+ const reject={...msg,accept:false};
+ await f.call(reject);
+ assert.equal((await f.read()).revision,msg.revision);
+ const result=await f.apply(action);
+ f.restart();
+ await f.call(reject);
+ const rows=await read(),e=(await f.read()).events.at(-1);
+ assert.equal(e?.decision,result.status);
+ assert.equal(e?.requestId,result.card?.id);
+ assert.equal(rows.length,2);
+ assert.doesNotMatch(JSON.stringify(rows),/PRIVATE_SECTION/);
+ const {counts}=await import("../apps/desktop/src/renderer/demand-metrics");
+ assert.equal(counts(rows).adoption,"1 / 2");
+});
