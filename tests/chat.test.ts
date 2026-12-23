@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as tick } from "node:timers/promises";
+import { ChatUpdates } from "../apps/engine/src/chat-updates";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { capturePortable } from "../apps/engine/src/portable-history";
@@ -3081,4 +3082,218 @@ test("对话 @ 本地 Codex 按标记发送，多轮保留普通附件，来源�
     (await call({ op: "chatRead", id: retryId })).turns[0].id,
     failed.id,
   );
+});
+
+test("对话统计分协议读取尾帧与累计用量，缺失不填零，统计不重放", async (t) => {
+  const { call, provider, queue, seen, end, db } = fixture(t);
+  const chat = await provider({ host: "https://api.openai.com/v1" });
+  const gateway = await provider({ name: "兼容网关" });
+  const responses = await provider({ name: "回应", protocol: "responses" });
+  const messages = await provider({ name: "消息", protocol: "messages" });
+  const stop = {
+    choices: [{ delta: { content: "已收到" }, finish_reason: "stop" }],
+  };
+  queue.push(
+    stream(stop, {
+      choices: [],
+      usage: {
+        prompt_tokens: 97000,
+        completion_tokens: 338,
+        private: "隐藏字段",
+      },
+    }),
+    stream(stop),
+    stream(stop, {
+      choices: [],
+      usage: { prompt_tokens: -1, completion_tokens: "20" },
+    }),
+    stream(
+      {
+        type: "response.output_item.added",
+        item: { type: "web_search_call", id: "web" },
+      },
+      {
+        type: "response.output_item.done",
+        item: { type: "web_search_call", id: "web" },
+      },
+      { type: "response.output_text.delta", delta: "已收到" },
+      {
+        type: "response.completed",
+        response: { usage: { input_tokens: 27, output_tokens: 4 } },
+      },
+    ),
+    stream(
+      {
+        type: "message_start",
+        message: {
+          usage: {
+            input_tokens: 10,
+            cache_read_input_tokens: 9,
+            cache_creation_input_tokens: 2,
+            output_tokens: 1,
+          },
+        },
+      },
+      {
+        type: "content_block_delta",
+        delta: { type: "text_delta", text: "已收到" },
+      },
+      { type: "message_delta", usage: { output_tokens: 3 } },
+      { type: "message_delta", usage: { output_tokens: 8 } },
+      { type: "message_stop" },
+    ),
+    Response.json({
+      choices: [{ message: { content: "完成" } }],
+      usage: { prompt_tokens: 0, completion_tokens: 5 },
+    }),
+  );
+  const id = await call({ op: "chatSend", choice: chat, input });
+  const first = await end(id);
+  assert.equal(first.stats?.inputTokens, 97000);
+  assert.equal(first.stats.outputTokens, 338);
+  assert.equal(first.stats.requests, 1);
+  assert.equal(typeof first.stats.firstTextMs, "number");
+  assert.deepEqual(db.chatTurns(id)[0].stats, first.stats);
+  assert.doesNotMatch(JSON.stringify(first), /隐藏字段/);
+  assert.deepEqual(seen[0].body.stream_options, { include_usage: true });
+  await call({ op: "chatSend", choice: chat, id, input });
+  const second = await end(id);
+  assert.equal(second.stats?.inputTokens, undefined);
+  assert.doesNotMatch(JSON.stringify(seen[1].body), /97000|inputTokens|toolMs/);
+  const invalid = await end(
+    await call({ op: "chatSend", choice: gateway, input }),
+  );
+  assert.equal(invalid.status, "已完成");
+  assert.equal(invalid.stats?.inputTokens, undefined);
+  assert.equal(invalid.stats?.outputTokens, undefined);
+  assert.equal(seen[2].body.stream_options, undefined);
+  const response = await end(
+    await call({ op: "chatSend", choice: responses, input }),
+  );
+  assert.equal(response.stats?.inputTokens, 27);
+  assert.equal(response.stats.outputTokens, 4);
+  assert.equal(response.stats.toolCalls, 1);
+  const message = await end(
+    await call({ op: "chatSend", choice: messages, input }),
+  );
+  assert.equal(message.stats?.inputTokens, 21);
+  assert.equal(message.stats.outputTokens, 8);
+  const json = await end(
+    await call({ op: "chatSend", choice: gateway, input }),
+  );
+  assert.equal(json.stats?.inputTokens, 0);
+  assert.equal(json.stats.outputTokens, 5);
+});
+
+test("对话统计只累加本轮 Codex 用量，重复回执和其他线程不计", async (t) => {
+  const { state } = mockCodex(t);
+  const { provider, call, end } = fixture(t);
+  const choice = await provider(local);
+  /** 模拟同一原生线程上的多次请求，total 中带有历史用量。 */
+  function usage(
+    totalTokens: number,
+    inputTokens: number,
+    outputTokens: number,
+  ) {
+    return {
+      method: "thread/tokenUsage/updated",
+      params: {
+        tokenUsage: {
+          last: { inputTokens, outputTokens },
+          total: { totalTokens },
+        },
+      },
+    };
+  }
+  const other = usage(12000, 1000, 100);
+  state.events = [
+    { ...other, params: { ...other.params, threadId: "其他线程" } },
+    { ...other, params: { ...other.params, turnId: "其他轮次" } },
+    usage(10101, 91, 10),
+    usage(10101, 91, 10),
+    usage(10251, 135, 15),
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const first = await end(id);
+  assert.equal(first.stats?.requests, 2);
+  assert.equal(first.stats.inputTokens, 226);
+  assert.equal(first.stats.outputTokens, 25);
+  state.events = [usage(10300, 45, 4)];
+  await call({ op: "chatSend", choice, input, id });
+  const next = await end(id);
+  assert.equal(next.stats?.requests, 1);
+  assert.equal(next.stats.inputTokens, 45);
+});
+
+test("对话统计按实际起止合并重叠工具，停止后晚到事件不改快照", async (t) => {
+  const { provider } = fixture(t);
+  let now = 1000;
+  const updates = new ChatUpdates(
+    {
+      id: "turn",
+      time: 1000,
+      choice: await provider(),
+      providerName: "模拟",
+      reply: "",
+      input,
+      status: "生成中",
+    },
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    () => now,
+  );
+  now += 250;
+  updates.firstText();
+  updates.tool("a", true);
+  now += 300;
+  updates.tool("b", true);
+  updates.tool("a", false);
+  now += 200;
+  updates.firstText();
+  const stats = updates.finishStats(750);
+  now += 100;
+  updates.tool("b", false);
+  assert.deepEqual(stats, { firstTextMs: 250, toolMs: 500, toolCalls: 2 });
+  updates.tool("no-start", false);
+  assert.equal(updates.finishStats(900).toolMs, undefined);
+});
+
+test("对话统计等待可选尾帧有上限，兼容网关保持连接不拖住已完成正文", async (t) => {
+  const { provider, call, queue, db } = fixture(t);
+  const choice = await provider();
+  let notifyClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    notifyClosed = resolve;
+  });
+  queue.push(
+    new Response(
+      new ReadableStream({
+        /** 只发送正文与结束标志，不再返回用量，也不关闭连接。 */
+        start(controller) {
+          const stop = {
+            choices: [{ delta: { content: "完成" }, finish_reason: "stop" }],
+          };
+          controller.enqueue(
+            new TextEncoder().encode("data: " + JSON.stringify(stop) + "\n\n"),
+          );
+        },
+        /** 记录引擎主动关闭空闲流的时机。 */
+        cancel() {
+          notifyClosed();
+        },
+      }),
+    ),
+  );
+  const id = await call({ op: "chatSend", choice, input });
+  await Promise.race([
+    closed,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(Error("仍在等待统计")), 1800).unref(),
+    ),
+  ]);
+  await tick();
+  assert.equal(db.chatTurns(id)[0].status, "已完成");
+  assert.equal(db.chatTurns(id)[0].stats?.outputTokens, undefined);
 });

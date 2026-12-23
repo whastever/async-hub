@@ -1093,6 +1093,7 @@ export async function generateWithCodex(
           calls.add(p.callId);
           if (attachments.enabled && p.tool === attachmentTool.name) {
             access?.recheck?.();
+            updates?.tool("attachment:" + p.callId, true);
             updates?.step("attachment", "正在读取附件");
             let result: AttachmentPart;
             try {
@@ -1103,6 +1104,8 @@ export async function generateWithCodex(
               client.reply(id, { type: "inputText", text: e.message }, false);
               updates?.step("attachment", "本次附件读取失败");
               continue;
+            } finally {
+              updates?.tool("attachment:" + p.callId, false);
             }
             // 解析期间可能撤权。此类错误必须终止本轮，不能作为工具结果交付。
             access?.recheck?.();
@@ -1117,7 +1120,9 @@ export async function generateWithCodex(
           if (!(await access.approve(tool, text, signal)))
             throw new Problem("已拒绝本次工具调用");
           updates?.step("tool", "正在调用工具 · " + tool.name);
-          const result = await executeCodexTool(tool, args, access, signal);
+          updates?.tool("tool:" + p.callId, true);
+          const result = await executeCodexTool(tool, args, access, signal)
+            .finally(() => updates?.tool("tool:" + p.callId, false));
           updates?.step("tool", "已收到工具返回 · " + tool.name);
           client.reply(id, { type: "inputText", text: result });
           continue;
@@ -1208,7 +1213,7 @@ export async function generateWithCodex(
           if (index >= 0) updates.step("plan:" + index, p.plan[index].step);
           continue;
         }
-        if (review && method === "thread/tokenUsage/updated") {
+        if ((review || updates) && method === "thread/tokenUsage/updated") {
           const usage = z
             .object({
               last: z.object({
@@ -1218,12 +1223,21 @@ export async function generateWithCodex(
               modelContextWindow: z.int().positive().nullish(),
             })
             .safeParse(p.tokenUsage);
-          if (usage.success)
-            review.usage(
+          if (usage.success) {
+            const cursor = z.object({
+              total: z.object({ totalTokens: z.int().nonnegative() }),
+            }).safeParse(p.tokenUsage);
+            updates?.codexUsage(
+              usage.data.last.inputTokens,
+              usage.data.last.outputTokens,
+              cursor.data?.total.totalTokens,
+            );
+            review?.usage(
               usage.data.last.inputTokens,
               usage.data.last.outputTokens,
               usage.data.modelContextWindow ?? undefined,
             );
+          }
         }
         if (method === "error" && (review || !p.willRetry))
           throw new Problem(failed);
@@ -1262,6 +1276,7 @@ export async function generateWithCodex(
           const { type, id, text, phase, summary } = item.data;
           if (type === "webSearch" && search && updates) {
             const started = method === "item/started";
+            updates.tool("web:" + id, started);
             updates.stage(started ? "联网搜索" : "等待响应");
             updates.step("web:" + id, started ? "正在搜索网页" : "已完成网页搜索");
             continue;

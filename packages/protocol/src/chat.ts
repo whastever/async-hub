@@ -418,6 +418,16 @@ export type ChatThread = {
   parentId?: string;
   choice: ChatChoice;
 };
+/** 仅保留本轮观测值。缺失用量、请求次数或工具起止时间时不推算。 */
+export type ChatStats = {
+  inputTokens?: number;
+  outputTokens?: number;
+  requests?: number;
+  firstTextMs?: number;
+  toolCalls: number;
+  toolMs?: number;
+};
+
 export type ChatTurn = {
   id: string;
   time: number;
@@ -443,6 +453,7 @@ export type ChatTurn = {
   toolActivity?: number;
   // 终态记录整轮耗时，旧对话没有计时时不推算。
   elapsedMs?: number;
+  stats?: ChatStats;
   prediction?: string;
   status: "生成中" | "已完成" | "已停止" | "失败";
   error?: string;
