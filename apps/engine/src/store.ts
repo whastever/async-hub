@@ -1,3 +1,4 @@
+import type { NativeBinding } from "./chat-updates";
 import type { StoredCodexAccount } from "./codex-accounts";
 import { dirname, join } from "node:path";
 import {DiscussionStore,discussionSchema,discussionTables,discussionTriggers} from "./discussion-store";
@@ -136,6 +137,7 @@ export class Store {
       "chat_projects",
       "chat_threads",
       "chat_turns",
+      "codex_bindings",
       "codex_accounts",
     ];
     const existingTables = new Set(
@@ -193,6 +195,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS chat_threads(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS telegram_chats(bot TEXT PRIMARY KEY NOT NULL REFERENCES telegram_bots(id) ON DELETE CASCADE, choice TEXT NOT NULL, thread TEXT UNIQUE REFERENCES chat_threads(id) ON DELETE SET NULL, stamp INTEGER NOT NULL, last_update INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_turns(thread TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(thread,id));
+ CREATE TABLE IF NOT EXISTS codex_bindings(thread TEXT NOT NULL,turn TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(thread,turn),FOREIGN KEY(thread,turn) REFERENCES chat_turns(thread,id) ON DELETE CASCADE);
  CREATE INDEX IF NOT EXISTS chat_in_progress ON chat_turns(thread) WHERE json_extract(data,'$.status')='生成中';
  CREATE TABLE IF NOT EXISTS prefs (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -466,6 +469,16 @@ export class Store {
       sql`INSERT INTO chat_turns VALUES(${thread},${turn.id},${JSON.stringify(turn)}) ON CONFLICT(thread,id) DO UPDATE SET data=excluded.data`,
     );
   }
+  /** 原生定位只保存在本机，不能由窗口、导入文件或供应商指定。 */
+  nativeBinding(thread: string, turn: string) {
+    return this.rows<NativeBinding>(sql`SELECT data FROM codex_bindings WHERE thread=${thread} AND turn=${turn}`)[0];
+  }
+
+  /** 与对应轮次在同一事务内保存，分支保留原所有者以便首次续聊时原生分叉。 */
+  putNativeBinding(thread: string, turn: string, binding: NativeBinding) {
+    this.write(sql`INSERT INTO codex_bindings VALUES(${thread},${turn},${JSON.stringify(binding)})`);
+  }
+
   /** 迟到的建议只能补写原会话最后一轮，禁止重建已删除的记录或覆盖已有预测。 */
   saveChatSuggestion(thread: string, turn: string, text: string) {
     const { stmt, args } = this.compile(sql`UPDATE chat_turns SET data=json_set(data,'$.prediction',${text})

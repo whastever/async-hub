@@ -427,6 +427,15 @@ export type ChatTurn = {
   reply: string;
   // 仅在收到本轮真实生图开始事件后标记绘制中。
   imageGeneration?: boolean;
+  // 仅对实际收到的公开事件计时，阶段和正文使用同一个时间起点。
+  progress?: {
+    stage: "准备上下文" | "等待响应" | "推理中" | "联网搜索" | "生成回复";
+    since: number;
+    reasoningMs: number;
+    firstTextMs?: number;
+  };
+  // 仅已确认由原生线程持有的引用会在本对话中复用。
+  retainedReferences?: boolean;
   generatedImages?: string[];
   // 用户可见的过程摘要和续问预测独立于回答，不随历史重放给模型。
   activity?: string[];
@@ -452,7 +461,7 @@ export function chatSuggestion(value: unknown) {
 }
 
 // 同轮内摘要可以替换为更短的定稿，不能用文本长度判断快照先后。
-export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity" | "toolActivity" | "imageGeneration"> & {
+export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity" | "toolActivity" | "imageGeneration" | "progress"> & {
   revision: number;
 };
 export const chatRequests = [

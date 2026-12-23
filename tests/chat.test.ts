@@ -151,6 +151,9 @@ function mockCodex(t: TestContext) {
     imageOnly: false,
     imageData: "",
     canDraw: true,
+    canSearch: false,
+    // 模拟跨进程保留的原生线程末轮，重启时可校验恢复边界。
+    tips: new Map<string, string>(),
     keepMcp: false,
     reviewReply: false,
     reviewAccount: "test-A",
@@ -412,6 +415,23 @@ function mockCodex(t: TestContext) {
               ],
             },
           });
+        if (method === "thread/resume" || method === "thread/fork") {
+          if (!state.tips.has(params.threadId)) return write({ id, error: {code: -1} });
+          threadId = method === "thread/fork" ? randomUUID() : params.threadId;
+          if (method === "thread/fork") state.tips.set(threadId, params.lastTurnId);
+          return write({id, result: {
+            thread: {id:threadId, ephemeral:false, environments:[{environmentId:"local"}]},
+            model:params.model, modelProvider:params.modelProvider, approvalPolicy:params.approvalPolicy,
+            sandbox:{type:"readOnly"}, instructionSources:[],
+          }});
+        }
+        if (method === "thread/turns/list")
+          return write({id,result:{data:[{id:state.tips.get(threadId),status:"completed"}]}});
+        if (method === "turn/start") {
+          assert.equal(params.threadId,threadId);
+          turnId = randomUUID();
+          state.tips.set(threadId,turnId);
+        }
         if (method === "thread/start") {
           threadId = randomUUID();
           turnId = randomUUID();
@@ -437,7 +457,7 @@ function mockCodex(t: TestContext) {
             },
           });
         if (method === "modelProvider/capabilities/read")
-          return write({ id, result: { imageGeneration: state.canDraw } });
+          return write({ id, result: { imageGeneration: state.canDraw, webSearch: state.canSearch } });
         if (method === "thread/images/read")
           return write({ id, result: { result: state.imageData } });
         if (method && method !== "turn/start") return write({ id, result: {} });
@@ -767,7 +787,7 @@ test("对话本地 Codex 已启用时启动预热，配置变化重新握手，�
   engine.close();
 });
 
-test("对话本地 Codex 常驻聊天逐轮退订，并发停止互不影响，已发送请求不重放", async (t) => {
+test("对话本地 Codex 常驻聊天切换时退订，并发停止互不影响，已发送请求不重放", async (t) => {
   const { call, provider, end } = fixture(t);
   const { state, messages } = mockCodex(t);
   const choice = await provider(local);
@@ -779,7 +799,7 @@ test("对话本地 Codex 常驻聊天逐轮退订，并发停止互不影响，�
   const threads = messages
     .filter((m) => m.method === "thread/unsubscribe")
     .map((m) => m.params.threadId);
-  assert.equal(new Set(threads).size, 2);
+  assert.equal(new Set(threads).size, 1);
   state.hold = true;
   const id = await call(send);
   for (
@@ -793,7 +813,7 @@ test("对话本地 Codex 常驻聊天逐轮退订，并发停止互不影响，�
   const active = (await call({ op: "chatRead", id })).turns.at(-1)!;
   await call({ op: "chatStop", id, turnId: active.id });
   assert.equal((await end(id)).status, "已停止");
-  assert.equal(state.killed, 1);
+  assert.equal(messages.find(m => m.method === "turn/interrupt")?.params.threadId, messages.filter(m=>m.method==="turn/start")[2].params.threadId);
   state.interruptTurn = true;
   assert.equal((await end(await call(send))).status, "失败");
   assert.equal(messages.filter((m) => m.method === "turn/start").length, 5);
@@ -1162,14 +1182,14 @@ test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图�
   assert.equal(answer.reply, "本机回复");
   assert.equal(answer.generatedImages, undefined);
   assert.equal(answer.imageGeneration, undefined);
-  const injected = JSON.stringify(messages.find((m) => m.method === "thread/inject_items"));
-  assert.match(injected, /iVBOR/);
-  assert.doesNotMatch(injected, /private\/image/);
+  assert.equal(messages.some(m=>m.method==="thread/inject_items"), false);
+  assert.equal(messages.findLast(m=>m.method==="turn/start")!.params.threadId,
+    messages.find(m=>m.method==="turn/start")!.params.threadId);
   await call({ op: "chatSend", id, choice, input: { text: "看新图", files: [
     { type: "image/png", name: "new.png", data: "YWJj" },
   ] } });
   assert.equal((await end(id)).status, "已完成");
-  assert.doesNotMatch(JSON.stringify(messages.findLast(m=>m.method==="thread/inject_items")), /iVBOR/);
+  assert.doesNotMatch(JSON.stringify(messages.filter(m=>m.method==="thread/inject_items")), /iVBOR/);
   state.imageData = png;
   state.events = [
     { method, params: { item: { ...item, result: "", fileId: "ref" } } },
@@ -1194,6 +1214,65 @@ test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图�
     assert.equal(messages.findLast(m => m.method === "thread/start")?.params.isolatedDynamicTools, true);
     assert.doesNotMatch(JSON.stringify(messages.findLast(m=>m.method==="thread/inject_items")), /iVBOR/);
   }
+});
+
+test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建议和按需搜索", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orbit-native-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "orbit.db");
+  const { state, messages } = mockCodex(t);
+  const first = fixture(t, file);
+  const choice = await first.provider(local);
+  state.canDraw = false;
+  state.canSearch = true;
+  state.events = [
+    {method:"item/started",params:{item:{type:"reasoning",id:"r"}}},
+    {method:"item/completed",params:{item:{type:"reasoning",id:"r",summary:["核实公开信息"]}}},
+    {method:"item/started",params:{item:{type:"webSearch",id:"w",query:"private"}}},
+    {method:"item/completed",params:{item:{type:"webSearch",id:"w",query:"private"}}},
+    {method:"thread/prediction/updated",params:{result:{type:"completed",text:"请查看第一项。"}}},
+  ];
+  const send = {op:"chatSend" as const,choice,input};
+  const id = await first.call(send);
+  const one = await first.end(id);
+  assert.deepEqual(one.activity,["核实公开信息","已完成网页搜索"]);
+  assert.equal(one.progress?.stage,"生成回复");
+  assert.equal(typeof one.progress.firstTextMs,"number");
+  const start = messages.find(m=>m.method==="thread/start")!.params;
+  assert.equal(start.ephemeral,false);
+  assert.equal(start.useSearchMcp,false);
+  assert.match(String(start.developerInstructions),/网页搜索/);
+  const binding = first.db.nativeBinding(id,one.id);
+  assert(binding);
+  state.events = [];
+  await first.call({...send,id});
+  const two = await first.end(id);
+  assert.equal(first.db.nativeBinding(id,two.id).threadId,binding.threadId);
+  assert.equal(messages.filter(m=>m.method==="thread/start").length,1);
+  const branch = await first.call({op:"chatFork",id,turnId:one.id,before:false});
+  first.engine.close();
+  const second = fixture(t,file);
+  await second.call({...send,id});
+  const three = await second.end(id);
+  assert.equal(three.status,"已完成");
+  assert.equal(messages.find(m=>m.method==="thread/resume")?.params.threadId,binding.threadId);
+  assert.deepEqual(messages.findLast(m=>m.method==="turn/start")?.params.environments,[]);
+  await second.call({...send,id:branch});
+  const forked = await second.end(branch);
+  assert.equal(forked.status,"已完成");
+  assert.equal(messages.find(m=>m.method==="thread/fork")?.params.lastTurnId,binding.turnId);
+  assert.notEqual(second.db.nativeBinding(branch,forked.id).threadId,binding.threadId);
+  assert(!messages.some(m=>m.method==="thread/inject_items"));
+  const read = await second.call({op:"chatRead",id});
+  assert.equal(read.turns[0].prediction,"请查看第一项。");
+  assert.equal(read.turns[1].prediction,undefined);
+  assert(!JSON.stringify(read).includes(binding.threadId));
+  assert(!JSON.stringify(capturePortable(second.db,["chat"],"1.0.0",1)).includes(binding.threadId));
+  state.tips.delete(binding.threadId);
+  await second.call({...send,id});
+  assert.equal((await second.end(id)).status,"已完成");
+  assert.equal(messages.filter(m=>m.method==="thread/inject_items").length,1);
+  second.engine.close();
 });
 
 test("对话本地 Codex 生图进度通过增量同步，停止后清除", async (t) => {
@@ -1318,7 +1397,7 @@ test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本�
   assert.equal(followUp(first), result.text);
   assert.equal(
     messages.find((m) => m.method === "turn/start")?.params.summary,
-    "auto",
+    "detailed",
   );
   assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
   assert(!messages.some((m) => m.method === "thread/prediction/request"));
@@ -1327,12 +1406,9 @@ test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本�
   const second = await end(id);
   assert.equal(second.activity, undefined);
   assert.equal(followUp(second), undefined);
-  const history = messages.find((m) => m.method === "thread/inject_items")!;
-  assert.match(JSON.stringify(history), /本机回复/);
-  assert.doesNotMatch(
-    JSON.stringify(history),
-    /测试清单|检查焦点|正在|补充|原始字段/,
-  );
+  assert(!messages.some(m=>m.method==="thread/inject_items"));
+  assert.doesNotMatch(JSON.stringify(messages.findLast(m=>m.method==="turn/start")), /测试清单|检查焦点|正在|补充|原始字段/);
+  assert.equal(followUp((await call({op:"chatRead", id})).turns[0]),result.text);
 });
 
 test("对话补充建议使用同一模型和本轮文字，已有建议、失败、非法输出均不重试", async (t) => {
@@ -1999,7 +2075,7 @@ test("对话跨 v3 增表迁移只备份一次，重启标记中断不自动发�
   initial.close();
   const prior = new DatabaseSync(file);
   prior.exec(
-    "DROP TABLE chat_turns; DROP TABLE chat_threads; DROP TABLE chat_projects; DROP TABLE chat_providers;",
+    "DROP TABLE codex_bindings; DROP TABLE chat_turns; DROP TABLE chat_threads; DROP TABLE chat_projects; DROP TABLE chat_providers;",
   );
   prior.close();
   const migrated = new Store(file);
@@ -2912,17 +2988,20 @@ test("对话 @ 本地 Codex 按标记发送，多轮保留普通附件，来源�
   assert.doesNotMatch(sent, /kbMemory|revision/);
   await call({ op: "chatSend", id: thread, choice, input });
   await end(thread);
-  const previous = JSON.stringify(
-    messages.find((m) => m.method === "thread\/inject_items")?.params,
-  );
-  assert.match(previous, /普通附件内容/);
-  assert.doesNotMatch(previous, /只在这一轮展示/);
+  assert(!messages.some(m=>m.method==="thread/inject_items"));
+  assert.equal(messages.filter(m=>m.method==="thread/start").length,1);
+  assert.equal((await call({op:"chatRead",id:thread})).turns[0].retainedReferences,true);
   state.login = false;
   const retryId = await call(command);
   const failed = await end(retryId);
   assert.equal(failed.status, "失败");
   state.login = true;
   db.putRecord("kbMemory", id, { ...record, state: "已撤销" });
+  await call({op:"chatSend",id:thread,choice,input});
+  assert.equal((await end(thread)).status,"已完成");
+  const rebuilt=JSON.stringify(messages.findLast(m=>m.method==="thread/inject_items"));
+  assert.match(rebuilt,/普通附件内容/);
+  assert.doesNotMatch(rebuilt,/只在这一轮展示/);
   await assert.rejects(
     call({ ...command, id: retryId, retry: failed.id }),
     /失效/,

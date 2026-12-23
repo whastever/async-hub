@@ -1,6 +1,17 @@
 import type { CodexRuntime } from "./codex";
 import { chatSuggestion, type ChatTurn } from "../../../packages/protocol/src";
 
+/** 只供引擎使用，保存已成功提交的原生节点和授权的本地资料轮次。 */
+export type NativeBinding = {
+  owner: string;
+  account: string;
+  threadId: string;
+  turnId: string;
+  attachments: boolean;
+  references: string[];
+  files: number;
+};
+
 /** 仅桌面对话接收公开进度。条目标识留在生成进程，界面和历史只保留有限的纯文本。 */
 export class ChatUpdates {
   // 仅在本轮内存中绑定补充请求的本机账号，不写入对话或渲染进程。
@@ -13,7 +24,34 @@ export class ChatUpdates {
     private turn: ChatTurn,
     private changed: () => void,
     readonly runtime?: CodexRuntime,
+    readonly owner?: string,
+    readonly restore?: (account: string) => NativeBinding | undefined,
+    private now: () => number = Date.now,
   ) {}
+
+  binding?: NativeBinding;
+
+  /** 按事件划分阶段，未收到推理开始事件时不猜测推理耗时。 */
+  stage(stage: NonNullable<ChatTurn["progress"]>["stage"]) {
+    const previous = this.turn.progress;
+    if (previous?.stage === stage) return;
+    const now = this.now();
+    const reasoningMs = (previous?.reasoningMs ?? 0) +
+      (previous?.stage === "推理中" ? Math.max(0, now - previous.since) : 0);
+    const firstTextMs = previous?.firstTextMs ??
+      (stage === "生成回复" ? Math.max(0, now - this.turn.time) : undefined);
+    this.turn.progress = { stage, since: now, reasoningMs, firstTextMs };
+    this.changed();
+  }
+
+  /** 保存原生定位，只有事务完成的轮次才可被复用。 */
+  remember(binding: NativeBinding) {
+    this.binding = binding;
+    if (this.turn.input.files.some(f => f.slot || f.mention)) {
+      binding.references.push(this.turn.id);
+      this.turn.retainedReferences = true;
+    }
+  }
 
   // 同一轮可能生成多张图片，全部完成才退出绘制状态。
   private drawing = new Set<string>();
