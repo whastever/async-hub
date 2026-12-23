@@ -315,6 +315,53 @@ main.chat-page {
   flex: none;
   padding: 6px 0 14px;
 }
+.chat-queue {
+  margin: 0 9px -13px;
+  padding: 4px 9px 17px;
+  border: 1px solid var(--line);
+  border-radius: 17px 17px 0 0;
+  background: color-mix(in srgb, var(--fill) 55%, var(--paper));
+  color: var(--sub);
+  max-height: min(26vh, 220px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  font-size: 13px;
+}
+.queue-row, .queue-note, .queue-edit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  min-height: 34px;
+}
+.queue-row + .queue-row { border-top: 1px solid var(--line); }
+.queue-row > span, .queue-note > span, .queue-edit textarea {
+  flex: 1;
+  min-width: 0;
+  margin-inline: 5px;
+  color: var(--ink);
+}
+.queue-row > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.queue-edit textarea { padding: 6px; resize: vertical; max-height: 14vh; }
+.chat-queue button, .chat-enqueue {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 5px 7px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.chat-queue button:hover, .chat-enqueue:hover { color: var(--ink); background: var(--line); }
+.queue-note button, .chat-enqueue { color: var(--accent); }
 .chat-composer {
   border: 1px solid color-mix(in srgb, var(--ink) 16%, var(--paper));
   background: var(--paper);

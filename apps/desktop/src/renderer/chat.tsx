@@ -29,6 +29,7 @@ import {
 import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
+import { MessageQueue } from "./chat-queue";
 import { Composer, type ChatDraft } from "./chat-composer";
 import { questionText } from "./chat-mentions";
 import { Timeline } from "./chat-content";
@@ -366,6 +367,7 @@ export default function ChatPage({ session, settings }: Props) {
       const sent = await call({
         op: "chatSend",
         suggest: true,
+        queueAfter: running ? last?.id : undefined,
         id,
         projectId: !id ? project : undefined,
         choice,
@@ -377,6 +379,11 @@ export default function ChatPage({ session, settings }: Props) {
         // 发送回填内容后仍保留浏览前暂存的草稿，失败时继续显示待发内容。
         if (draft.recall) session.drafts.set(key, draft.recall.original);
         else session.drafts.delete(key);
+      }
+      if (running) {
+        // 入队后保留用户当前会话，不因上一条提交返回而跳转。
+        renderDraft(n => n + 1);
+        return;
       }
       select(sent);
       if (sent === active) await refresh();
@@ -423,8 +430,8 @@ export default function ChatPage({ session, settings }: Props) {
 
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
   function send(retry?: ChatTurn) {
-    if (busy || running) return;
-    if(!retry&&thread&&!archive&&!draft.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
+    if (busy || (running && retry)) return;
+    if(!running&&!retry&&thread&&!archive&&!draft.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
       if (sourceTurns.length && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
         void buildCanvas(true);
       else organize();
@@ -455,9 +462,11 @@ export default function ChatPage({ session, settings }: Props) {
       },
       retry,
     };
-    const prior = turns.findLast(
+    const prior = running ? last : turns.findLast(
       (t) => t.status === "已完成" && t.id !== retry?.id,
     );
+    if (running && prior && !sameDestination(prior.choice, choice))
+      return report("排队时请使用当前供应商，切换供应商需等待本轮结束");
     if (
       (prior && !sameDestination(prior.choice, choice)) ||
       (retry && !sameDestination(retry.choice, choice))
@@ -631,7 +640,10 @@ export default function ChatPage({ session, settings }: Props) {
                 turns={turns}
                 projectId={inProject ?? undefined}
                 draft={{ ...draft, choice }}
-                suggestion={suggestion}
+                queue={thread && read?.queue && (
+                  <MessageQueue id={thread.id} queue={read.queue} turnId={running ? last?.id : undefined} />
+                )}
+                suggestion={read?.queue ? undefined : suggestion}
                 turnId={last?.id}
                 codexModel={codexModel}
                 models={catalog?.models}
