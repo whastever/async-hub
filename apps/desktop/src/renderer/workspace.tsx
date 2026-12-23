@@ -1,3 +1,4 @@
+import { openDemands } from "./demands";
 import { DeliveryCard } from "./delivery";
 import { ActionRow } from "./daily";
 import { usePagination } from "./pagination";
@@ -359,6 +360,12 @@ export function WorkspacePage({
             </option>
           ))}
         </NativeSelect>
+        <button
+          className="btn"
+          onClick={() => openDemands({ goal: x?.name, space: x?.id })}
+        >
+          需求画布
+        </button>
         <button className="btn primary" onClick={() => edit(newSpace())}>
           <Plus size={14} />
           新建需求

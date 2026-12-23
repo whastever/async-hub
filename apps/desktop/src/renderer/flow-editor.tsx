@@ -1,3 +1,4 @@
+import { openDemands } from "./demands";
 import { PlanSuggestions } from "./plan-suggestions";
 import { ParitySetup, RecipePicker, RequirementFields } from "./flow-compose";
 import {
@@ -367,6 +368,14 @@ export function PlanEditor({
               ))}
           </NativeSelect>
           <span className="flow-grow" />
+          <button
+            className="btn"
+            onClick={() =>
+              openDemands({ plan, goal: plan.goal, space: plan.space })
+            }
+          >
+            另存为需求画布
+          </button>
           <button className="btn" onClick={() => save(false)} disabled={saving}>
             保存草稿
           </button>

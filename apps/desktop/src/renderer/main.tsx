@@ -1,3 +1,4 @@
+import { DemandCenter, openDemands } from "./demands";
 import { TraceButton } from "./notice-trail";
 import { DailyPanel } from "./daily";
 import { FlowPage } from "./flow-pages";
@@ -253,6 +254,8 @@ function App() {
     prefs: pref,
   } = state;
   const { mode, pause, alerts } = pref;
+  // 画布独立占用正文，来源页留在原位以保留未发消息与编辑现场。
+  const [canvasOpen, showCanvas] = useState(false);
   const [page, setPage] = useState(0),
     [stack, setStack] = useState<Panel[]>([]),
     [toast, setToast] = useState("");
@@ -359,6 +362,13 @@ function App() {
     }
   }
   useEffect(() => {
+    /** 需求详情只负责定位原运行，所有审批仍由原页面处理。 */
+    function openBoundRun(e:Event){
+      const {mode,id}=(e as CustomEvent<{mode:string;id:string}>).detail;
+      if(mode==="固定工作流")go(14,undefined,id);
+      if(mode==="智能体")openReviews({source:"direct",id});
+    }
+    window.addEventListener("orbit-demand-run",openBoundRun);
     const off = window.hub.listen((e) => {
       if (e.kind === "chat" || e.kind === "chatProgress") return;
       if (e.kind === "offline") {
@@ -390,6 +400,7 @@ function App() {
     const tick = setInterval(() => setNow(Date.now()), 15000);
     return () => {
       clearInterval(tick);
+      window.removeEventListener("orbit-demand-run",openBoundRun);
       off();
     };
   }, []);
@@ -428,6 +439,11 @@ function App() {
       confirmModelExit.current(() => go(index, view, target));
       return;
     }
+    if (index === 17) {
+      if (!canvasOpen) openDemands({});
+      return;
+    }
+    window.dispatchEvent(new Event("orbit-demand-leave"));
     if (index === 7 && target)
       setWorkFilterState({ id: target, q: "", docs: "" });
     if (index === 3 && target) {
@@ -816,13 +832,19 @@ function App() {
       <ReviewCenter />
       <div className="app">
         <Sidebar
-          page={page}
+          page={canvasOpen ? 17 : page}
           unread={allUnread}
           pins={active.filter((t) => t.star)}
           go={go}
           openTask={(id) => show("task", id)}
         />
-        <main ref={main} className={page === 3 ? "chat-page" : page === 0 ? "workbench" : undefined}>
+        <DemandCenter visible={showCanvas} />
+        <main hidden={canvasOpen}
+          ref={main}
+          className={
+            page === 3 ? "chat-page" : page === 0 ? "workbench" : undefined
+          }
+        >
           <header>
             {pages[page].parent && (
               <span className="page-parent">

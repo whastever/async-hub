@@ -31,7 +31,7 @@ import "./sidebar.css";
 const devGroup = {
   label: "研发工作区",
   icon: FolderKanban,
-  children: [7, 8, 9],
+  children: [7, 17, 8, 9],
 };
 const flowGroup = {
   label: "智能体编排",
@@ -58,6 +58,7 @@ export const pages: Page[] = [
   { label: "运行与验收", icon: ClipboardCheck, parent: flowGroup },
   { label: "子流程库", icon: Layers3, parent: flowGroup },
   { label: "技能管理", icon: Blocks, parent: flowGroup },
+  { label: "需求画布", icon: Network, parent: devGroup },
 ];
 const menuOrder = [0, 7, 10, 12, 3, 1, 5, 11, 2];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
@@ -249,6 +250,7 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
                 return (
                   <button
                     key={child}
+                    aria-label={child === 17 ? "打开需求画布" : undefined}
                     aria-current={page === child ? "page" : undefined}
                     onClick={() => navigate(child)}
                   >
