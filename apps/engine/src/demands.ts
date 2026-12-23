@@ -48,7 +48,6 @@ import type { Chat } from "./chat";
 import type { Flows } from "./flows";
 import type { Knowledge } from "./knowledge";
 import { fingerprint } from "./agent-access";
-import { reviewAccount } from "./codex";
 import { packReview, discussionLimits, reviewLimits, type MaterialRow } from "./review-turn";
 import {
   inspectDemand,
@@ -145,7 +144,7 @@ export class Demands {
   private readonly trials=new DemandTrials();
   private cards = new Map<
     string,
-    { hash: string; stamp: string; account?: string; expires: number }
+    { hash: string; stamp: string; account?: string; accounts?:Map<string,string>; expires: number }
   >();
   private dispatch:DemandDispatch;
   private delivery: DemandDelivery;
@@ -2034,10 +2033,14 @@ export class Demands {
     }
     if (m.op === "demandPreview") {
       const c = this.prepare(m);
-      const account =
-        a.kind === "咨询" && a.choice.protocol === "codex"||c.jobs?.some(x=>x.packet.choice.protocol==="codex")
-          ? await reviewAccount(AbortSignal.timeout(15000))
-          : undefined;
+      const account = a.kind === "咨询" && a.choice.protocol === "codex"
+          ? await this.chat.reviewAccount(a.choice) : undefined;
+      // 同批任务可以选择不同供应商，逐个核对，不能把首项的身份用于整批。
+      const accounts = new Map<string,string>();
+      for(const {packet:{choice}} of c.jobs??[]){
+        if(choice.protocol==="codex"&&!accounts.has(choice.providerId))
+          accounts.set(choice.providerId,await this.chat.reviewAccount(choice));
+      }
       const ticket = randomUUID();
       for (const [id, x] of this.cards)
         if (x.expires <= this.now()) this.cards.delete(id);
@@ -2047,9 +2050,11 @@ export class Demands {
         hash: fingerprint([m.requestId, hash]),
         stamp: c.stamp,
         account,
+        accounts,
         expires: this.now() + 300000,
       });
       if (account) c.summary.push("本机账号 " + account.slice(0, 10));
+      for(const key of accounts.values())c.summary.push("Codex 账号 "+key.slice(0,10));
       return {
         ticket,
         scopeKey: c.scopeKey?.(account ?? c.binding!),
@@ -2098,7 +2103,7 @@ export class Demands {
     const result = this.commit(c, m, ok);
     this.cards.delete(m.ticket);
     this.dispatch.cancelStopped(c.board);
-    if(c.jobs)await Promise.allSettled(c.jobs.map(job=>this.dispatch.send(c.board,job,card.account)));
+    if(c.jobs)await Promise.allSettled(c.jobs.map(job=>this.dispatch.send(c.board,job,card.accounts?.get(job.packet.choice.providerId))));
     if (a.kind === "推进任务" && a.move.op === "派发") {
       const attempt = c.board.work!.attempts.findLast(
         (x) => x.node === a.node,

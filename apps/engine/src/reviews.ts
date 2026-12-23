@@ -44,7 +44,6 @@ import type { AgentScheduler } from "./agent-scheduler";
 import type { Outcome } from "./agent-ledger";
 import type { WorkspaceService } from "./workspace";
 import type { Chat } from "./chat";
-import { reviewAccount } from "./codex";
 import { reviewEvidence } from "./details";
 import {
   reviewInstruction,
@@ -226,6 +225,7 @@ export class Reviews {
         const c: ChatChoice = {
           model,
           providerId: p.id,
+          ...(p.codexAuthId && { codexAuthId: p.codexAuthId }),
           host: p.host,
           protocol: modelRoute(p, model).protocol,
           mode: "chat",
@@ -463,7 +463,7 @@ export class Reviews {
     }
     const account =
       c?.protocol === "codex"
-        ? await reviewAccount(AbortSignal.timeout(15000))
+        ? await this.chat.reviewAccount(c)
         : (s.binding ?? "offline");
     this.get(s.id, s.revision);
     if (this.demandAllowed?.(s.id) === false)
