@@ -269,7 +269,32 @@ export class Store {
     let time = Date.now();
     while (existsSync(this.path + ".backup-" + time)) time++;
     try {
-      this.db.prepare("VACUUM INTO ?").run(this.path + ".backup-" + time);
+      const backup = this.path + ".backup-" + time;
+      this.db.prepare("VACUUM INTO ?").run(backup);
+      // 整库保护保留候选与历史，但恢复后必须由本人重新确认。早期迁移尚无记录表。
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='orbit_records'",
+          )
+          .get() &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM orbit_records WHERE kind IN ('kbMemory','kbFile') LIMIT 1",
+          )
+          .get()
+      ) {
+        const copy = new DatabaseSync(backup);
+        try {
+          copy.exec(`BEGIN;
+ DELETE FROM orbit_records WHERE kind='kbFile';
+ UPDATE orbit_records SET data=json_remove(json_set(data,'$.state','候选','$.revision',json_extract(data,'$.revision')+1),'$.owner','$.confirmed')
+ WHERE kind='kbMemory' AND json_extract(data,'$.state')='已确认' AND id NOT IN (SELECT id FROM orbit_records WHERE kind='kbBlocked');
+ COMMIT;`);
+        } finally {
+          copy.close();
+        }
+      }
       return time;
     } catch {
       throw new Problem(
