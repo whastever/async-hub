@@ -13,6 +13,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { describeAction } from "../apps/desktop/src/main/recent";
+import { followUp } from "../apps/desktop/src/renderer/chat-followup";
 import {
   codexHost,
   modelHost,
@@ -101,7 +102,7 @@ function fixture(t: TestContext, file = ":memory:") {
       effort: "auto",
     };
   }
-  return { db, engine, call, seen, queue, end, provider };
+  return { db, engine, call, seen, queue, end, provider, host };
 }
 
 /** 模拟忽略流参数的兼容网关。 */
@@ -136,10 +137,20 @@ function mockCodex(t: TestContext) {
   const messages: { method: string; params: Record<string, unknown> }[] = [];
   const state = {
     login: true,
+    duplicateEnd: false,
+    reviewReply: false,
+    reviewAccount: "test-A",
     isolated: true,
     hold: false,
+    // 在正式回答前插入同一进程的模拟通知，允许显式覆盖线程或轮次来验证隔离。
+    events: [] as { method: string; params: Record<string, unknown> }[],
     killed: 0,
     malformed: false,
+    toolResult: "",
+    skillEnabled: true,
+    strictRead: false,
+    skillPath: join(tmpdir(), "example", "SKILL.md"),
+    mode: "plan",
     // 混入新标识和重复项，确保不同模型的档位不依赖客户端已有的翻译表。
     efforts: ["high", "persistent", "max", "ultra", "future-1", "high"],
   };
@@ -177,15 +188,106 @@ function mockCodex(t: TestContext) {
         if (cut) stdout.write(bytes.subarray(0, cut));
         stdout.write(bytes.subarray(cut));
       }
+      let dynamic = false;
       stdin.on("data", (buf) => {
         const { id, method, params } = JSON.parse(String(buf));
-        messages.push({ method, params });
+        if (!method && id === "rpc") {
+          state.toolResult = JSON.parse(
+            String(buf),
+          ).result.contentItems[0].text;
+        } else messages.push({ method, params });
         if (method === "initialized") return;
         if (method === "account/read")
           return write({
             id,
-            result: { account: state.login ? { type: "chatgpt" } : null },
+            result: {
+              account: state.login
+                ? { type: "chatgpt", email: state.reviewAccount }
+                : null,
+            },
           });
+        if (method === "plugin/installed")
+          return write({
+            id,
+            result: {
+              marketplaces: [
+                {
+                  name: "Local",
+                  plugins: [
+                    {
+                      id: "plugin-1",
+                      name: "Plugin",
+                      installed: true,
+                      enabled: true,
+                    },
+                  ],
+                },
+              ],
+              marketplaceLoadErrors: [],
+            },
+          });
+        if (method === "app/installed")
+          return write({
+            id,
+            result: {
+              apps: [
+                {
+                  id: "one",
+                  runtimeName: "App",
+                  enabled: true,
+                  callable: true,
+                },
+              ],
+            },
+          });
+        if (method === "config/read")
+          return write({
+            id,
+            result: {
+              config: {
+                mcp_servers: {
+                  demo: {
+                    command: "private-command",
+                    env: { KEY: "private-env" },
+                  },
+                },
+              },
+            },
+          });
+        if (method === "collaborationMode/list")
+          return write({
+            id,
+            result: { data: [{ name: "Some Mode", mode: state.mode }] },
+          });
+        if (method === "skills/list") {
+          const skill = {
+            name: "example-42",
+            description: "示例",
+            scope: "user",
+            pluginId: "plugin-1",
+            path: state.skillPath,
+            enabled: state.skillEnabled,
+          };
+          return write({
+            id,
+            result: {
+              data: [
+                {
+                  skills: [
+                    skill,
+                    { ...skill, name: "off", enabled: false },
+                    {
+                      ...skill,
+                      name: "external",
+                      dependencies: { tools: [{}] },
+                    },
+                  ],
+                  errors: [],
+                },
+              ],
+            },
+          });
+        }
         if (method === "model/list")
           return write({
             id,
@@ -221,6 +323,55 @@ function mockCodex(t: TestContext) {
                   nextCursor: "next",
                 },
           });
+        if (method === "mcpServerStatus/list") {
+          const app = params.serverName === "codex_apps";
+          const read = {
+            name: "read",
+            inputSchema: state.strictRead
+              ? {
+                  type: "object",
+                  properties: { word: { type: "string" } },
+                  required: ["word"],
+                  additionalProperties: false,
+                }
+              : { type: "object" },
+            annotations: { readOnlyHint: true, openWorldHint: false },
+            _meta: app ? { connector_id: "one" } : {},
+          };
+          return write({
+            id,
+            result: {
+              data: [
+                {
+                  name: params.serverName,
+                  tools: {
+                    read,
+                    write: { ...read, name: "write", annotations: null },
+                    foreign: {
+                      ...read,
+                      name: "foreign",
+                      _meta: { connector_id: "two" },
+                    },
+                  },
+                },
+              ],
+            },
+          });
+        }
+        if (method === "mcpServer/tool/call")
+          return write({
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: "OK " + params.server + " " + params.tool,
+                },
+              ],
+            },
+          });
+        if (method === "thread/start")
+          dynamic = params.dynamicTools?.[0]?.name === "orbit_tool";
         if (method === "thread/start")
           return write({
             id,
@@ -238,12 +389,67 @@ function mockCodex(t: TestContext) {
               },
             },
           });
-        if (method !== "turn/start") return write({ id, result: {} });
-        write({ id, result: { turn: { id: turnId } } });
+        if (method && method !== "turn/start") return write({ id, result: {} });
+        if (method) write({ id, result: { turn: { id: turnId } } });
+        if (dynamic && method)
+          return write({
+            id: "rpc",
+            method: "item/tool/call",
+            params: {
+              threadId,
+              turnId,
+              callId: "c",
+              tool: "orbit_tool",
+              arguments: { word: "demo" },
+            },
+          });
+        for (const event of state.events) {
+          const target =
+            event.method === "thread/prediction/updated"
+              ? { sourceTurnId: turnId }
+              : { turnId };
+          write({
+            method: event.method,
+            params: { threadId, ...target, ...event.params },
+          });
+        }
         if (state.hold) return;
         if (state.malformed)
           return stdout.end('{"private":"不应回显" broken\n');
-        const delta = { threadId, turnId, itemId, delta: "本机" };
+        let reply = "本机回复";
+        if (state.reviewReply) {
+          const input = params.input[0].text;
+          const { round, allowed } = JSON.parse(input.split("\n")[0].slice(5));
+          const action = allowed.includes("version")
+            ? "version"
+            : allowed.includes("diff")
+              ? "diff"
+              : input.includes("差异折叠") && allowed.includes("discussion")
+                ? "discussion"
+                : "report";
+          reply = JSON.stringify(
+            action === "report"
+              ? {
+                  round,
+                  action,
+                  summary: "静态评审",
+                  issues: input.includes("+onFilter = () => { load(page)")
+                    ? [
+                        {
+                          refs: ["D1"],
+                          reason: "没有重置分页",
+                          impact: "沿用旧页",
+                          fix: "重置到第一页",
+                          kind: "推断",
+                        },
+                      ]
+                    : [],
+                  gaps: [],
+                }
+              : { round, action },
+          );
+        }
+        const delta = { threadId, turnId, itemId, delta: reply.slice(0, 2) };
         write({
           method: "item/agentMessage/delta",
           params: { ...delta, threadId: "other" },
@@ -255,9 +461,14 @@ function mockCodex(t: TestContext) {
           params: {
             threadId,
             turnId,
-            item: { type: "agentMessage", id: itemId, text: "本机回复" },
+            item: { type: "agentMessage", id: itemId, text: reply },
           },
         });
+        if (state.duplicateEnd)
+          write({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
         write({
           method: "turn/completed",
           params: { threadId, turn: { id: turnId, status: "completed" } },
@@ -427,6 +638,162 @@ test("对话本地 Codex 原样发送新增档位，拒绝串用、过期档位�
   assert(!JSON.stringify(messages).includes(input.text));
 });
 
+test("对话本地 Codex 插件开关独立保存，移除插件时阻止子技能和旧草稿，应用与 MCP 仅按需显示", async (t) => {
+  const { engine, provider, call, end, db, host } = fixture(t);
+  // 偏好写入应通知工作台，目录读取和拒绝发送不能触发额外刷新。
+  const refresh = t.mock.method(host, "refresh", () => {});
+  const { messages } = mockCodex(t);
+  const choice = await provider(local);
+  const id = choice.providerId;
+  const { entries, warnings } = await call({ op: "chatCodexDirectory" });
+  assert.deepEqual(warnings, []);
+  assert(!/private-command|private-env|SKILL.md/.test(JSON.stringify(entries)));
+  const [plugin, skill] = entries;
+  assert.equal(skill.parent, plugin.key);
+  const shortcuts = { op: "chatCodexShortcuts" as const, id };
+  assert.deepEqual(
+    (await call(shortcuts)).map((s) => s.kind),
+    ["插件", "技能"],
+  );
+  const mcp = entries.find((x) => x.kind === "MCP")!;
+  const app = entries.find((x) => x.kind === "应用")!;
+  await engine.handle({
+    op: "pref",
+    data: { codexItems: { [app.key]: "on", [mcp.key]: "on" } },
+  });
+  await engine.handle({
+    op: "pref",
+    data: { codexItems: { [plugin.key]: "removed" } },
+  });
+  assert.deepEqual(
+    (await call(shortcuts)).map((s) => s.kind),
+    ["应用", "MCP"],
+  );
+  assert.equal(db.settings().codexItems?.[mcp.key], "on");
+  const list = { op: "chatCodexSkills" as const, id };
+  assert.deepEqual((await call(list)).skills, []);
+  const stale = await call({
+    op: "chatSend",
+    choice,
+    input: {
+      text: "$" + skill.name,
+      files: [],
+      skills: [{ name: skill.name, key: skill.key }],
+    },
+  });
+  assert.match((await end(stale)).error!, /已停用/);
+  await engine.handle({
+    op: "pref",
+    data: { codexItems: { [plugin.key]: "on", [skill.key]: "off" } },
+  });
+  assert.deepEqual((await call(list)).skills, []);
+  await engine.handle({
+    op: "pref",
+    data: { codexItems: { [skill.key]: "on" } },
+  });
+  assert.equal((await call(list)).skills.length, 1);
+  assert.equal(refresh.mock.callCount(), 4);
+  assert(
+    !messages.some((m) =>
+      /write|turn\/start|command\/exec|plugin\/install$/.test(m.method),
+    ),
+  );
+});
+
+test("对话本地 Codex 动态技能与模式仅在显式选择时提交，失效或跨供应商时拒绝", async (t) => {
+  const { call, provider, end, seen } = fixture(t);
+  const { messages, state } = mockCodex(t);
+  const choice = await provider({ ...local, models: ["first"] });
+  const id = choice.providerId;
+  const folder = mkdtempSync(join(tmpdir(), "orbit-skill-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  state.skillPath = join(folder, "SKILL.md");
+  fs.writeFileSync(state.skillPath, "测试技能指令");
+  const list = await call({ op: "chatCodexSkills", id });
+  assert.deepEqual(
+    list.skills.map((s) => s.name),
+    ["example-42"],
+  );
+  assert(!JSON.stringify(list).includes("SKILL.md"));
+  const { key, name } = list.skills[0];
+  const modes = await call({ op: "chatCodexModes", id });
+  assert.deepEqual(modes, [{ name: "Some Mode", mode: "plan" }]);
+  assert(!messages.some((m) => m.method === "turn/start"));
+  const data = {
+    op: "chatSend" as const,
+    choice: { ...choice, mode: "plan" as const },
+    input: {
+      text: "$example-42 帮我规划",
+      files: [],
+      skills: [{ key, name }],
+      codexMode: modes[0].mode,
+    },
+  };
+  for (const patch of [
+    { skills: [{ key, name, path: "/evil" }] },
+    { text: "$example-420" },
+    {
+      skills: [
+        { key, name },
+        { key, name },
+      ],
+    },
+  ])
+    assert(
+      !request.safeParse({ ...data, input: { ...data.input, ...patch } })
+        .success,
+    );
+  const thread = await call(data);
+  const turn = await end(thread);
+  assert.equal(turn.status, "已完成");
+  assert(!JSON.stringify(turn).includes("SKILL.md"));
+  const sent = messages.findLast((m) => m.method === "turn/start")!.params;
+  assert.deepEqual(sent.input, [
+    { type: "text", text: data.input.text, text_elements: [] },
+    { type: "skill", name, path: state.skillPath },
+    {
+      type: "text",
+      text: "本轮显式选择的技能 $example-42，请按以下说明处理用户请求。仅可使用对话和附件，缺少工具时明确说明。\n测试技能指令",
+      text_elements: [],
+    },
+  ]);
+  assert.equal((sent.collaborationMode as { mode: string }).mode, "plan");
+  assert.equal(
+    messages.filter((m) => m.method === "skills/list" && m.params.forceReload)
+      .length,
+    2,
+  );
+  messages.length = 0;
+  state.skillEnabled = false;
+  assert.match((await end(await call(data))).error!, /技能/);
+  state.skillEnabled = true;
+  state.mode = "next";
+  assert.match((await end(await call(data))).error!, /协作模式/);
+  assert(
+    !messages.some(
+      (m) => m.method === "thread/start" || m.method === "turn/start",
+    ),
+  );
+  const other = await provider({ name: "other" });
+  await assert.rejects(call({ ...data, choice: other }), /本地 Codex/);
+  await assert.rejects(
+    call({ op: "chatCodexSkills", id: other.providerId }),
+    /本地 Codex/,
+  );
+  assert.equal(seen.length, 0);
+  await call({ op: "chatSend", id: thread, choice, input });
+  assert.equal((await end(thread)).status, "已完成");
+  assert(
+    !JSON.stringify(
+      messages.find((m) => m.method === "thread/inject_items"),
+    ).includes("SKILL.md"),
+  );
+  assert.deepEqual(
+    messages.find((m) => m.method === "turn/start")!.params.input,
+    [{ type: "text", text: input.text, text_elements: [] }],
+  );
+});
+
 test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完成历史和显式附件", async (t) => {
   const { call, provider, end, seen } = fixture(t);
   const { messages } = mockCodex(t);
@@ -490,6 +857,167 @@ test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完�
     },
   ]);
   assert.equal(seen.length, 0);
+});
+
+test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本轮推送的预测，不混入历史", async (t) => {
+  const { provider, call, end } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const choice = await provider(local);
+  const method = "item/reasoning/summaryTextDelta";
+  const item = { itemId: "r", summaryIndex: 0 };
+  const prediction = "thread/prediction/updated";
+  const result = { type: "completed", text: "请给出键盘测试清单" };
+  state.events.push(
+    { method, params: { ...item, turnId: "other", delta: "旁路摘要" } },
+    { method, params: { ...item, delta: "正在排查" } },
+    { method, params: { ...item, delta: "对话框" } },
+    {
+      method: "item/reasoning/textDelta",
+      params: { ...item, delta: "原始字段" },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          type: "reasoning",
+          id: "r",
+          summary: ["正在排查对话框", "核对按键"],
+          content: ["原始字段"],
+        },
+      },
+    },
+    {
+      method: "turn/plan/updated",
+      params: {
+        plan: [
+          { status: "inProgress", step: "检查焦点" },
+          { status: "pending", step: "尚未开始" },
+        ],
+      },
+    },
+    {
+      method: "item/started",
+      params: {
+        item: { type: "agentMessage", id: "c", phase: "commentary", text: "" },
+      },
+    },
+    {
+      method: "item/agentMessage/delta",
+      params: { itemId: "c", delta: "正在" },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          type: "agentMessage",
+          id: "c",
+          phase: "commentary",
+          text: "正在复核",
+        },
+      },
+    },
+    {
+      method: "item/agentMessage/delta",
+      params: { itemId: "late", delta: "补充" },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          type: "agentMessage",
+          id: "late",
+          phase: "commentary",
+          text: "补充检查",
+        },
+      },
+    },
+    { method: prediction, params: { result } },
+    {
+      method: prediction,
+      params: { threadId: "other", result: { ...result, text: "其他线程" } },
+    },
+    {
+      method: prediction,
+      params: {
+        sourceTurnId: "other",
+        result: { ...result, text: "过期建议" },
+      },
+    },
+  );
+  const id = await call({ op: "chatSend", choice, input });
+  const first = await end(id);
+  assert.equal(first.reply, "本机回复");
+  assert.deepEqual(first.activity, [
+    "正在排查对话框",
+    "核对按键",
+    "检查焦点",
+    "正在复核",
+    "补充检查",
+  ]);
+  assert.equal(followUp(first), result.text);
+  assert.equal(
+    messages.find((m) => m.method === "turn/start")?.params.summary,
+    "auto",
+  );
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+  assert(!messages.some((m) => m.method === "thread/prediction/request"));
+  state.events = [];
+  await call({ op: "chatSend", id, choice, input });
+  const second = await end(id);
+  assert.equal(second.activity, undefined);
+  assert.equal(followUp(second), undefined);
+  const history = messages.find((m) => m.method === "thread/inject_items")!;
+  assert.match(JSON.stringify(history), /本机回复/);
+  assert.doesNotMatch(
+    JSON.stringify(history),
+    /测试清单|检查焦点|正在|补充|原始字段/,
+  );
+});
+
+test("对话下一步建议只接受已完成轮次的单行预测或明确提议，排除命令、引用和代码", () => {
+  const turn = {
+    status: "已完成" as const,
+    reply: "**下一步建议**：核对焦点。",
+  };
+  assert.equal(followUp({ ...turn, prediction: "优先预测" }), "优先预测");
+  assert.equal(followUp(turn), "核对焦点。");
+  for (const status of ["生成中", "已停止", "失败"] as const)
+    assert.equal(
+      followUp({ ...turn, status, prediction: "不要填入" }),
+      undefined,
+    );
+  for (const prediction of [
+    "/new",
+    "$demo",
+    "两行\n文本",
+    "a\u202eb",
+    "长".repeat(201),
+  ])
+    assert.equal(followUp({ ...turn, prediction }), "核对焦点。");
+  for (const reply of [
+    "没有建议。",
+    "我可以看到这张图片。",
+    "> 下一步：来自引用",
+    "~~~md\n下一步：来自代码块\n~~~",
+    "下一步：/plan",
+    "    下一步：缩进代码",
+  ])
+    assert.equal(followUp({ ...turn, reply }), undefined);
+  assert.equal(
+    followUp({ ...turn, reply: "## 下一步\n\n1. 补上测试。\n2. 复核。" }),
+    "补上测试。",
+  );
+  assert.equal(
+    followUp({ ...turn, reply: "可以继续补充验证步骤。" }),
+    "补充验证步骤。",
+  );
+  assert.equal(
+    followUp({
+      ...turn,
+      reply: "如果你愿意，我下一步可以直接帮你复测切换操作。",
+    }),
+    "复测切换操作。",
+  );
 });
 
 test("对话本地 Codex 未登录或未隔离时禁止交付内容，停止和解析异常不回显原文", async (t) => {
@@ -756,6 +1284,120 @@ test("对话计划、多轮上下文、分支、跨项目搜索、分组归档�
   assert.equal(db.chatTurns(fork).length, 2);
 });
 
+test("对话 Responses 正文为空时也推送公开进度，定稿覆盖片段，摘要不进入下轮", async (t) => {
+  const { provider, call, queue, seen, end, host } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  let pending!: ReadableStreamDefaultController<Uint8Array>;
+  queue.push(
+    new Response(
+      new ReadableStream({
+        /** 分开送达摘要和回答，断言收到进度时尚无正文。 */
+        start(controller) {
+          pending = controller;
+        },
+      }),
+    ),
+  );
+  /** 通过真实的节流通知等待快照，无需猜测模型延迟。 */
+  function nextProgress() {
+    return new Promise<string>((resolve) => {
+      host.chatChanged = (kind, id) => {
+        if (kind === "chatProgress") resolve(id);
+      };
+    });
+  }
+  /** 一次写入一帧模拟的 SSE 数据。 */
+  function emit(event: object) {
+    pending.enqueue(Buffer.from("data: " + JSON.stringify(event) + "\n\n"));
+  }
+  const item = { item_id: "s", summary_index: 0 };
+  const ready = nextProgress();
+  const id = await call({ op: "chatSend", choice, input });
+  emit({ type: "response.reasoning_text.delta", ...item, delta: "原始字段" });
+  emit({
+    type: "response.reasoning_summary_text.delta",
+    ...item,
+    delta: "正在",
+  });
+  emit({
+    type: "response.reasoning_summary_text.delta",
+    ...item,
+    delta: "核对消息",
+  });
+  assert.equal(await ready, id);
+  const progress = (await call({ op: "chatProgress", id }))!;
+  assert.equal(progress.reply, "");
+  assert.deepEqual(progress.activity, ["正在核对消息"]);
+  const updated = nextProgress();
+  emit({
+    type: "response.reasoning_summary_text.done",
+    ...item,
+    text: "核对消息",
+  });
+  assert.equal(await updated, id);
+  const current = await call({ op: "chatRead", id });
+  assert.ok(current.revision! > progress.revision);
+  assert.deepEqual(current.turns.at(-1)!.activity, ["核对消息"]);
+  const response = {
+    output: [
+      {
+        id: "s",
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "核对消息" }],
+        content: [{ type: "text", text: "原始字段" }],
+      },
+      {
+        type: "message",
+        content: [{ type: "output_text", text: "下一步：验证键盘。" }],
+      },
+    ],
+  };
+  emit({ type: "response.completed", response });
+  pending.close();
+  const first = await end(id);
+  assert.equal(first.reply, "下一步：验证键盘。");
+  assert.deepEqual(first.activity, ["核对消息"]);
+  assert.equal(followUp(first), "验证键盘。");
+  assert.equal(await call({ op: "chatProgress", id }), null);
+  assert.equal(seen.length, 1);
+  queue.push(Response.json(response));
+  await call({ op: "chatSend", id, choice, input });
+  assert.deepEqual((await end(id)).activity, ["核对消息"]);
+  assert.doesNotMatch(JSON.stringify(seen[1].body), /核对消息|原始字段/);
+});
+
+test("对话 Responses 仅在直连且指定推理强度时随原请求开启摘要，不向兼容网关追加参数", async (t) => {
+  const { provider, call, queue, seen, end } = fixture(t);
+  const direct = await provider({
+    protocol: "responses",
+    host: "https://api.openai.com/v1",
+  });
+  const gateway = await provider({ name: "模拟网关", protocol: "responses" });
+  for (const choice of [
+    direct,
+    { ...direct, effort: "high" },
+    { ...gateway, effort: "high" },
+  ]) {
+    queue.push(
+      stream(
+        {
+          type: "response.reasoning_summary_part.done",
+          item_id: "r",
+          summary_index: 0,
+          part: { type: "summary_text", text: "检查参数" },
+        },
+        { type: "response.completed", response: { output_text: "正常" } },
+      ),
+    );
+    const result = await end(await call({ op: "chatSend", choice, input }));
+    assert.deepEqual(result.activity, ["检查参数"]);
+  }
+  assert.deepEqual(
+    seen.map((r) => r.body.reasoning),
+    [undefined, { effort: "high", summary: "auto" }, { effort: "high" }],
+  );
+});
+
 test("对话三种协议解析增量、UTF-8 分包、附件和完成事件，忽略推理与工具元数据", async (t) => {
   const { provider, call, seen, queue, end } = fixture(t);
   const token = randomUUID();
@@ -796,6 +1438,7 @@ test("对话三种协议解析增量、UTF-8 分包、附件和完成事件，�
       await call({ op: "chatSend", choice, input: prompt }),
     );
     assert.equal(last.reply, "答复");
+    assert.equal(last.activity, undefined);
     assert.equal(last.status, "已完成");
   }
   assert.ok(seen[1].url.endsWith("/responses") && seen[1].body.store === false);
@@ -1147,4 +1790,165 @@ test("对话逐模型协议与认证用于实际发送和探测，禁用与项�
     },
   });
   assert.equal((await call({ op: "chatProviders" }))[0].preferred, undefined);
+});
+
+test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限制及撤销", async (t) => {
+  const { engine, provider, call, end, host } = fixture(t);
+  t.mock.method(host, "refresh", () => {});
+  const { messages, state } = mockCodex(t);
+  const choice = await provider(local);
+  const { entries } = await call({ op: "chatCodexDirectory" });
+  const app = entries.find((x) => x.kind === "应用")!.key,
+    mcp = entries.find((x) => x.kind === "MCP")!.key;
+  await assert.rejects(call({ op: "chatCodexTools", source: app }), /启用/);
+  await engine.handle({
+    op: "pref",
+    data: { codexItems: { [app]: "on", [mcp]: "on" } },
+  });
+  /** 仅携带渲染层可提交的引用。 */
+  async function select(source: string, index = 0) {
+    const tools = await call({ op: "chatCodexTools", source });
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ["read", "write"],
+    );
+    const { name, label, key } = tools[index];
+    return { source, name, label, key };
+  }
+  const manual = {
+    op: "chatToolManual" as const,
+    tool: await select(mcp, 1),
+    arguments: '{"word":"demo"}',
+    confirmed: true as const,
+  };
+  assert.equal(await call(manual), "OK demo write");
+  const catalog = { op: "chatCodexTools" as const, source: mcp };
+  const [, writeTool] = await call(catalog);
+  await engine.handle({
+    op: "pref",
+    data: { codexToolRules: { [mcp]: { [writeTool.ruleKey]: "deny" } } },
+  });
+  assert.equal((await call(catalog)).length, 1);
+  assert.equal((await call({ ...catalog, manage: true })).length, 2);
+  await assert.rejects(call(manual), /重新选择/);
+  await engine.handle({
+    op: "pref",
+    data: { codexToolRules: { [mcp]: { [writeTool.ruleKey]: "default" } } },
+  });
+  assert.equal((await call(catalog)).length, 2);
+  await assert.rejects(
+    call({ ...manual, arguments: '{"password":"private"}' }),
+    /敏感/,
+  );
+  await engine.handle({ op: "pref", data: { codexReadOnly: { [mcp]: true } } });
+  assert.deepEqual(
+    (await call({ op: "chatCodexTools", source: mcp })).map((t) => t.name),
+    ["read"],
+  );
+  await assert.rejects(call(manual), /重新选择/);
+  const send = {
+    op: "chatSend" as const,
+    choice,
+    input: { ...input, tool: await select(app) },
+  };
+  const id = await call(send);
+  /** 等待异步模型请求进入审批阶段。 */
+  async function pending() {
+    for (let i = 0; i < 80; i++) {
+      const { review } = await call({ op: "chatRead", id });
+      if (review)
+        return {
+          op: "chatToolDecision" as const,
+          id,
+          nonce: review.nonce,
+          turnId: review.turnId,
+        };
+      await tick();
+    }
+    throw Error("未收到工具审批");
+  }
+  const first = await pending();
+  assert.equal((await call({ op: "chatProgress", id }))?.activity, undefined);
+  assert.equal(
+    messages.filter((m) => m.method === "mcpServer/tool/call").length,
+    1,
+  );
+  await assert.rejects(
+    call({ ...first, nonce: randomUUID(), decision: "once" }),
+    /失效/,
+  );
+  await call({ ...first, decision: "session" });
+  const completed = await end(id);
+  assert.equal(completed.status, "已完成");
+  assert.deepEqual(completed.activity, ["已收到工具返回 · read"]);
+  assert.equal(state.toolResult, "OK codex_apps read");
+  await assert.rejects(call({ ...first, decision: "once" }), /失效/);
+  await call({ ...send, id });
+  assert.equal((await end(id)).status, "已完成");
+  await call({ op: "chatToolRevoke", source: app });
+  await call({ ...send, id });
+  await call({ ...(await pending()), decision: "deny" });
+  assert.match((await end(id)).error!, /拒绝/);
+  const [readTool] = await call({ op: "chatCodexTools", source: app });
+  await engine.handle({
+    op: "pref",
+    data: { codexToolRules: { [app]: { [readTool.ruleKey]: "ask" } } },
+  });
+  await call({ ...send, id });
+  const ask = await pending();
+  await assert.rejects(call({ ...ask, decision: "session" }), /逐次/);
+  await call({ ...ask, decision: "once" });
+  assert.equal((await end(id)).status, "已完成");
+  await call({ ...send, id, input: { ...input, tool: await select(app, 1) } });
+  const write = await pending();
+  await assert.rejects(call({ ...write, decision: "session" }), /逐次/);
+  await engine.handle({ op: "pref", data: { codexItems: { [app]: "off" } } });
+  await assert.rejects(call({ ...write, decision: "once" }), /失效/);
+  assert.equal(
+    messages.filter((m) => m.method === "mcpServer/tool/call").length,
+    4,
+  );
+});
+
+test("阶段2 A20 A22 Codex 受控回放校验登录、唯一结束、首段中止和无用量", async (t) => {
+  const { reviewAccount } = await import("../apps/engine/src/codex");
+  const { reviewModel } = await import("../apps/engine/src/model-api");
+  const { state, messages } = mockCodex(t);
+  const access = { host: codexHost, protocol: "codex" as const };
+  const choice: ChatChoice = {
+    ...access,
+    model: "gpt-6.3-astra",
+    mode: "chat",
+    providerId: randomUUID(),
+    effort: "auto",
+  };
+  const account = await reviewAccount(AbortSignal.timeout(5000));
+  /** 只用合成 stdio 帧，永不连接本机 CLI。 */
+  function turn(cancel = false) {
+    const controller = new AbortController();
+    return reviewModel(
+      access,
+      choice,
+      account,
+      "rules",
+      "sample",
+      controller.signal,
+      () => {
+        if (cancel) controller.abort();
+      },
+    );
+  }
+  state.reviewAccount = "test-B";
+  await assert.rejects(turn(), /登录/);
+  assert(!messages.some((m) => m.method === "turn/start"));
+  state.reviewAccount = "test-A";
+  assert.equal((await turn()).usage, null);
+  await assert.rejects(turn(true));
+  state.duplicateEnd = true;
+  await assert.rejects(turn());
+  assert(
+    messages
+      .filter((m) => m.method === "thread/start")
+      .every((m) => JSON.stringify(m.params.dynamicTools) === "[]"),
+  );
 });

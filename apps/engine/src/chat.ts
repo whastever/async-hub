@@ -1,7 +1,12 @@
+import { reviewModel } from "./model-api";
+import { fingerprint } from "./agent-access";
 import { randomUUID } from "node:crypto";
 import {
   Problem,
+  type ToolReview,
+  type CodexTool,
   enabledModels,
+  codexEnabled,
   modelRoute,
   promptInput,
   sameDestination,
@@ -16,10 +21,21 @@ import {
 import type { Store, StoredProvider } from "./store";
 import type { Host } from "./engine";
 import { discoverModels, fetchPrices, generate } from "./model-api";
-import { codexEfforts } from "./codex";
+import { ChatUpdates } from "./chat-updates";
+import {
+  executeCodexTool,
+  listCodexTools,
+  codexDirectory,
+  codexEfforts,
+  codexSkills,
+  codexModes,
+} from "./codex";
 
 type Job = {
+  review?: ToolReview;
+  decide?: (ok: boolean) => void;
   turn: ChatTurn;
+  revision: number;
   controller: AbortController;
   timer?: NodeJS.Timeout;
   // 只有 Telegram 发起的轮次才将终态交还给发起私聊。
@@ -37,6 +53,8 @@ function failure(e: unknown, signal: AbortSignal) {
 
 /** 对话独立于任务调度和工作台快照。每个会话串行生成，切换页面不打断其他会话。 */
 export class Chat {
+  // 只在当前引擎内保留授权，按来源、会话和工具签名区分。
+  private grants = new Map<string, Set<string>>();
   private jobs = new Map<string, Job>();
   // 终态写入失败时保留当前回复供复制，避免后台异常中断任务引擎或重复扣费。
   private unsaved = new Map<string, ChatTurn>();
@@ -161,7 +179,17 @@ export class Chat {
   private async probe(
     m: Extract<
       ChatRequest,
-      { op: "chatModels" | "chatCodexEfforts" | "chatTest" | "chatPrices" }
+      {
+        op:
+          | "chatModels"
+          | "chatCodexShortcuts"
+          | "chatCodexDirectory"
+          | "chatCodexSkills"
+          | "chatCodexModes"
+          | "chatCodexEfforts"
+          | "chatTest"
+          | "chatPrices";
+      }
     >,
   ) {
     const signal = AbortSignal.any([
@@ -169,11 +197,25 @@ export class Chat {
       this.stopped.signal,
     ]);
     try {
+      if (m.op === "chatCodexDirectory") return await codexDirectory(signal);
       if (m.op === "chatPrices") return await fetchPrices(m.url, signal);
-      if (m.op === "chatCodexEfforts") {
+      if (
+        m.op === "chatCodexEfforts" ||
+        m.op === "chatCodexShortcuts" ||
+        m.op === "chatCodexSkills" ||
+        m.op === "chatCodexModes"
+      ) {
         const provider = this.provider(m.id);
         if (provider.protocol !== "codex" || !provider.enabled)
           throw new Problem("请选择已启用的本地 Codex 供应商");
+        if (m.op === "chatCodexShortcuts") {
+          const { entries } = await codexDirectory(signal);
+          const policy = this.db.settings().codexItems;
+          return entries.filter((e) => codexEnabled(e, policy));
+        }
+        if (m.op === "chatCodexSkills")
+          return await codexSkills(signal, this.db.settings().codexItems);
+        if (m.op === "chatCodexModes") return await codexModes(signal);
         const enabled = new Set(enabledModels(provider));
         return (await codexEfforts(signal)).filter((m) => enabled.has(m.model));
       }
@@ -255,6 +297,49 @@ export class Chat {
     return p;
   }
 
+  /** 绑定到本机供应商配置、密钥版本及逐模型线路，禁止继承聊天线程授权。 */
+  reviewBinding(choice: ChatChoice) {
+    const p = this.checkChoice(choice);
+    if (p.allowProjects === false)
+      throw new Problem("当前供应商不允许携带项目资料");
+    return fingerprint([choice, p.cipher ?? null, modelRoute(p, choice.model)]);
+  }
+
+  /** 解密期间配置可能改变，发送前和接纳回执时分别复核。 */
+  async review(
+    choice: ChatChoice,
+    binding: string,
+    account: string,
+    instructions: string,
+    text: string,
+    signal: AbortSignal,
+    progress: (size: number) => void,
+    recheck: () => void,
+  ) {
+    const p = this.checkChoice(choice),
+      route = modelRoute(p, choice.model);
+    const access = await this.access(p, route.auth === "none");
+    if (this.reviewBinding(choice) !== binding)
+      throw new Problem("模型配置已变化");
+    const result = await reviewModel(
+      { ...access, ...route },
+      choice,
+      account,
+      instructions,
+      text,
+      signal,
+      progress,
+      () => {
+        if (this.reviewBinding(choice) !== binding)
+          throw new Problem("模型配置已变化");
+        recheck();
+      },
+    );
+    if (this.reviewBinding(choice) !== binding)
+      throw new Problem("模型配置已变化");
+    return result;
+  }
+
   /** Telegram 只能从本机授权中取得模型和专属会话，不能附加文件或读取指定对话。 */
   fromTelegram(bot: string, label: string, text: string, signal: AbortSignal) {
     const link = this.db.telegramChat(bot);
@@ -285,6 +370,18 @@ export class Chat {
   ) {
     const { choice, input } = m;
     const p = this.checkChoice(choice);
+    if (
+      input.tool &&
+      (telegram ||
+        p.protocol !== "codex" ||
+        choice.mode !== "chat" ||
+        this.db.settings().codexItems?.[input.tool.source] !== "on")
+    )
+      throw new Problem(
+        "工具仅允许在本地 Codex 普通对话中启用，请检查插件设置",
+      );
+    if ((input.skills?.length || input.codexMode) && p.protocol !== "codex")
+      throw new Problem("本机技能和协作模式只能发送给本地 Codex");
     const id = m.id ?? randomUUID();
     this.idle(id);
     const now = this.now();
@@ -337,7 +434,7 @@ export class Chat {
       this.db.putChatTurn(id, turn);
     });
     this.unsaved.delete(id);
-    const job: Job = { controller: new AbortController(), turn };
+    const job: Job = { controller: new AbortController(), turn, revision: 0 };
     if (telegram) {
       /** 解绑或关闭对话模式时，只停止该私聊当前发起的轮次。 */
       const cancel = () => this.stop(id, turn.id);
@@ -365,6 +462,15 @@ export class Chat {
       controller.signal,
       AbortSignal.timeout(300000),
     ]);
+    /** 摘要可能早于第一段回答到达，按同一序号合并通知，停止后不再唤醒窗口。 */
+    const changed = () => {
+      if (signal.aborted) return;
+      job.revision++;
+      job.timer ??= setTimeout(() => {
+        job.timer = undefined;
+        this.host.chatChanged?.("chatProgress", id);
+      }, 60);
+    };
     try {
       // 用已保存的供应商绑定解密，逐模型覆盖仅改变该地址下的请求编码与认证头。
       const { protocol, auth } = modelRoute(provider, turn.choice.model);
@@ -379,11 +485,15 @@ export class Chat {
         (text) => {
           if (signal.aborted) return;
           turn.reply += text;
-          job.timer ??= setTimeout(() => {
-            job.timer = undefined;
-            this.host.chatChanged?.("chatProgress", id);
-          }, 60);
+          changed();
         },
+        this.db.settings().codexItems,
+        {
+          prefs: () => this.db.settings(),
+          approve: (tool, args, signal) =>
+            this.approve(id, job, tool, args, signal),
+        },
+        job.onFinish ? undefined : new ChatUpdates(turn, changed),
       );
       turn.status = "已完成";
     } catch (e) {
@@ -397,6 +507,7 @@ export class Chat {
   /** 终态写入后再通知界面加载最后一次结果。 */
   private finish(id: string, job: Job) {
     clearTimeout(job.timer);
+    if (job.turn.status !== "已完成") delete job.turn.prediction;
     try {
       this.db.putChatTurn(id, job.turn);
     } catch {
@@ -427,12 +538,95 @@ export class Chat {
     for (const [id, job] of this.jobs) this.stop(id, job.turn.id);
   }
 
+  /** 撤销后取消待审批和准备中的调用，已提交到外部的操作无法撤回。 */
+  revokeTools(source: string) {
+    this.grants.delete(source);
+    for (const [id, job] of this.jobs)
+      if (job.turn.input.tool?.source === source) this.stop(id, job.turn.id);
+  }
+
+  /** 每次请求绑定独立随机标识，审批参数仅保存在内存中。 */
+  private approve(
+    id: string,
+    job: Job,
+    tool: CodexTool,
+    args: string,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    if (tool.reusable && this.grants.get(tool.source)?.has(id + ":" + tool.key))
+      return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const { key, name, label, source, readOnly, reusable } = tool;
+      job.review = {
+        nonce: randomUUID(),
+        turnId: job.turn.id,
+        tool: { key, name, label, source },
+        arguments: args,
+        readOnly,
+        reusable,
+      };
+      // 中止或超时必须同时释放等待中的异步生成。
+      const cancel = () => job.decide?.(false);
+      job.decide = (ok) => {
+        signal.removeEventListener("abort", cancel);
+        delete job.review;
+        delete job.decide;
+        resolve(ok);
+        this.host.chatChanged?.("chat", id);
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      this.host.chatChanged?.("chat", id);
+    });
+  }
+
   /** 所有操作均使用主进程和引擎双重校验后的业务字段。 */
   handle(m: ChatRequest) {
     switch (m.op) {
+      case "chatToolDecision": {
+        const job = this.jobs.get(m.id),
+          r = job?.review;
+        if (!job?.decide || !r || r.nonce !== m.nonce || r.turnId !== m.turnId)
+          throw new Problem("本次审批已失效");
+        if (m.decision === "session") {
+          if (!r.reusable) throw new Problem("此工具需要逐次确认");
+          const grants = this.grants.get(r.tool.source) ?? new Set<string>();
+          grants.add(m.id + ":" + r.tool.key);
+          this.grants.set(r.tool.source, grants);
+        }
+        job.decide(m.decision !== "deny");
+        return;
+      }
+      case "chatToolRevoke":
+        return this.revokeTools(m.source);
+      case "chatCodexTools":
+        return listCodexTools(
+          m.source,
+          { prefs: () => this.db.settings() },
+          AbortSignal.any([this.stopped.signal, AbortSignal.timeout(45000)]),
+          m.manage,
+        );
+      case "chatToolManual": {
+        let args: unknown;
+        try {
+          args = JSON.parse(m.arguments);
+        } catch {
+          throw new Problem("请输入有效的 JSON 参数");
+        }
+        return executeCodexTool(
+          m.tool,
+          args,
+          { prefs: () => this.db.settings() },
+          AbortSignal.any([this.stopped.signal, AbortSignal.timeout(120000)]),
+        );
+      }
       case "chatProviders":
         return this.providers();
       case "chatModels":
+      case "chatCodexShortcuts":
+      case "chatCodexDirectory":
+      case "chatCodexSkills":
+      case "chatCodexModes":
       case "chatCodexEfforts":
       case "chatPrices":
       case "chatTest":
@@ -467,16 +661,19 @@ export class Chat {
       case "chatSearch":
         return this.db.searchChats(m.query);
       case "chatProgress": {
-        const turn = this.jobs.get(m.id)?.turn;
-        return turn ? { id: turn.id, reply: turn.reply } : null;
+        const job = this.jobs.get(m.id);
+        if (!job) return null;
+        const { id, reply, activity } = job.turn;
+        return { id, reply, activity, revision: job.revision };
       }
       case "chatRead": {
         const thread = this.db.chatThread(m.id);
-        const pending = this.jobs.get(m.id)?.turn ?? this.unsaved.get(m.id);
+        const job = this.jobs.get(m.id);
+        const pending = job?.turn ?? this.unsaved.get(m.id);
         const turns = this.db
           .chatTurns(m.id)
           .map((t) => (t.id === pending?.id ? pending : t));
-        return { thread, turns };
+        return { thread, turns, review: job?.review, revision: job?.revision };
       }
       case "chatProject": {
         if (m.id) this.project(m.id);

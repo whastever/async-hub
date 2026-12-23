@@ -352,6 +352,25 @@ export class Engine {
   private preferences(change: Partial<Prefs>) {
     const old = this.db.settings(),
       value = { ...old, ...change };
+    // 逐项合并，快速连续切换时不让较早的窗口快照覆盖其他插件。
+    if (change.codexToolRules) {
+      value.codexToolRules = { ...old.codexToolRules };
+      for (const [source, rules] of Object.entries(change.codexToolRules))
+        value.codexToolRules[source] = {
+          ...old.codexToolRules?.[source],
+          ...rules,
+        };
+    }
+    if (change.codexReadOnly)
+      value.codexReadOnly = { ...old.codexReadOnly, ...change.codexReadOnly };
+    for (const source of [
+      ...Object.keys(change.codexItems ?? {}),
+      ...Object.keys(change.codexReadOnly ?? {}),
+      ...Object.keys(change.codexToolRules ?? {}),
+    ])
+      this.chat.revokeTools(source);
+    if (change.codexItems)
+      value.codexItems = { ...old.codexItems, ...change.codexItems };
     this.db.tx(() => {
       if (old.pause && !value.pause)
         for (const t of this.db.tasks())
@@ -950,6 +969,14 @@ export class Engine {
     switch (m.op) {
       case "chatProviders":
       case "chatModels":
+      case "chatCodexShortcuts":
+      case "chatCodexTools":
+      case "chatToolDecision":
+      case "chatToolRevoke":
+      case "chatToolManual":
+      case "chatCodexDirectory":
+      case "chatCodexSkills":
+      case "chatCodexModes":
       case "chatCodexEfforts":
       case "chatPrices":
       case "chatTest":
