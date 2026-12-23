@@ -185,6 +185,7 @@ const action = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("拆解"),
     parent: id,
+    question: text.optional(),
     names: z.array(title).min(1).max(60),
     chain: z.boolean(),
   }),

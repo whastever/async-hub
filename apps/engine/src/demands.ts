@@ -2,6 +2,7 @@ import {demandCursor,demandDelta} from "./demand-delta";
 import {isDeepStrictEqual} from "node:util";
 import {discussionAction,type DiscussionDraft} from "../../../packages/protocol/src";
 import {selectText} from "./discussion-source";
+import {canvasChildren} from "../../../packages/protocol/src/canvas-intent";
 import {metrics} from "./demand-metrics";
 import {DemandDispatch} from "./demand-dispatch";
 import type {AgentScheduler} from "./agent-scheduler";
@@ -1127,6 +1128,15 @@ export class Demands {
       get(b.nodes, a.parent);
       const start = b.nodes.length;
       if (a.kind === "拆解") {
+        // 原话和节点共用一次修订，避免撤销后残留孤立指令。
+        if (a.question) {
+          const r = get(b.rooms, a.parent);
+          if (r.fork || a.chain || !isDeepStrictEqual(canvasChildren(a.question), a.names))
+            throw new Problem("请核对拆解指令和任务名称");
+          if (b.nodes.some(n => n.parent === a.parent && a.names.includes(n.name)))
+            throw new Problem("已存在同名子项，请换个名称或直接进入该项");
+          push(r, a.question, "");
+        }
         for (const name of a.names) {
           const n = addNode(b, name, a.parent);
           if (a.chain && b.nodes.length > start + 1)
