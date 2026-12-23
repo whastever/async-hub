@@ -12,6 +12,8 @@ mac:
   extraResources:
     - from: resources/notifications.node
       to: notifications.node
+    - from: resources/patch.node
+      to: patch.node
   category: public.app-category.productivity
   target:
     - dmg
