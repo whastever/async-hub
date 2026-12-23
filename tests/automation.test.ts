@@ -507,3 +507,67 @@ test("1.0 规则队列缺标识、来源或事件时启动与停用均不触发�
   assert.equal(sent.length + messages.length, 0);
   assert.equal(db.records("ruleQueue").length, 3);
 });
+
+/** 事件只携带中性模板引用，不带真实账号、资料或脚本。 */
+function rulePattern(db:Store){
+ const id=randomUUID(),step={slot:1,kind:"人工",required:true,deps:[],inputs:[],sign:true,automatic:false,skills:[]};
+ db.putRecord("demandPattern",id,{id,version:1,steps:[step]});
+ return {pattern:id,version:1,limit:1};
+}
+test("T8.1 A17 A62 模拟事件不建任务，实投一次，定时投递只读建议且不生成日报",async t=>{
+ const {db,rules,sent,messages,now}=fixture(t);
+ const draft=rulePattern(db);
+ const data={...initialRule("新增审核",randomUUID()),task:task.id,draft,notify:false};
+ await rules.handle({op:"ruleSave",data,enabled:true});
+ for(let i=0;i<2;i++)rules.observe(task,conn,run,[],[item]);
+ const preview=await rules.handle({op:"rulePreview",data,from:time-1,to:time+1});
+ assert.match(JSON.stringify(preview),/模拟，不创建/);
+ assert.equal(db.records("demand").length,0);
+ rules.tick();await turn();rules.tick();
+ const rows=db.records<import("../packages/protocol/src").DemandBoard>("demand");
+ assert.equal(rows.length,1);assert.equal(rows[0].work?.phase,"草稿");
+ assert.equal(rows[0].work?.attempts.length,0);assert.equal(rows[0].rooms[0].turns.length,0);
+ const daily={...initialRule("日报草稿",randomUUID()),notify:false,at:"10:01",draft:{...draft,canvas:rows[0].id}};
+ await rules.handle({op:"ruleSave",data:daily,enabled:true});
+ now(time+61000);rules.tick();rules.tick();await turn();
+ assert.equal(db.records("demandSuggestion").length,2);
+ assert.deepEqual(db.records("demand"),rows);
+ for(const type of ["brief","flow","demandUsage","reviewTask"])assert.equal(db.records(type).length,0);
+ assert.equal(sent.length+messages.length,0);
+});
+
+test("T8.2 A17 A39 A47 A65 票据绑定接收方与模板，真实字段超界、限额及重放转待处理",async t=>{
+ const {db,rules,sent,create}=fixture(t);
+ const draft={...rulePattern(db),until:time+90000};
+ const data={...initialRule("新增审核",randomUUID()),task:task.id,relay,draft,notify:false};
+ const enable={op:"ruleSave" as const,data,enabled:true};
+ assert.equal(request.safeParse({...enable,data:{...data,draft:{...draft,script:"node"}}}).success,false);
+ await assert.rejects(rules.handle(enable),/预览/);
+ const cards=await rules.handle({op:"rulePreview",data,from:time-1,to:time+1}) as import("../packages/protocol/src").RuleReview[];
+ const approval=cards[0].approval;assert.ok(approval);
+ await assert.rejects(rules.handle({...enable,approval,data:{...data,relay:{...relay,owner:21}}}),/预览/);
+ await rules.handle({...enable,approval});
+ await assert.rejects(rules.handle({...enable,approval}),/预览/);
+ rules.observe(task,conn,run,[],[{...item,repo:"extra\n正文",sha:"a"}]);rules.tick();await turn();
+ assert.equal(db.records("demandPending").length,1);assert.equal(sent.length,0);
+ rules.observe(task,conn,run,[],[item]);rules.tick();await turn();
+ assert.deepEqual(sent,["Orbit\n项目 demo\n编号 !5"]);
+ rules.close();const next=create();t.after(()=>next.close());
+ next.observe(task,conn,run,[],[item]);next.tick();
+ next.observe(task,conn,run,[],[{...item,sha:"second"}]);next.tick();await turn();
+ assert.equal(db.records("demandPending").length,2);assert.equal(sent.length,1);
+ assert.equal(db.records("demandSuggestion").length,1);
+ assert.equal(db.records("patchLog").length,0);
+});
+test("T8.2 A17 A62 暂停不积压，跨日恢复不补旧动作，模板改变即停",async t=>{
+ const {db,rules,now}=fixture(t);
+ const draft=rulePattern(db);
+ const data={...initialRule("日报草稿",randomUUID()),at:"10:01",notify:false,draft};
+ await rules.handle({op:"ruleSave",data,enabled:true});
+ db.setPrefs({...db.settings(),pause:true});rules.pause();now(time+61000);rules.tick();
+ db.setPrefs({...db.settings(),pause:false});rules.pause();rules.tick();
+ assert.equal(db.records("demand").length,0);
+ db.dropRecord("demandPattern",draft.pattern);
+ now(time+86400000+61000);rules.tick();rules.tick();await turn();
+ assert.equal(db.records("demandPending").length,1);assert.equal(db.records("demand").length,0);
+});

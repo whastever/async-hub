@@ -1,5 +1,5 @@
 import { TraceButton } from "./notice-trail";
-import { useState } from "react";
+import { useState,useEffect } from "react";
 import {
   label,
   localDay,
@@ -8,7 +8,7 @@ import {
   ruleKinds,
   initialRule,
   mappingKey,
-  type RuleInput,
+  type RuleInput,type FormalPattern,type DemandReplies,
   type RuleReview,
   type RuleRelay,
 } from "../../../../packages/protocol/src";
@@ -39,6 +39,8 @@ export function RuleEditor({
   close: () => void;
 }) {
   const { state, data } = props;
+  const [patterns,list]=useState<FormalPattern[]>([]),[boards,index]=useState<DemandReplies["demandIndex"]>([]);
+  useEffect(()=>{void Promise.all([call({op:"demandPatterns"}),call({op:"demandIndex"})]).then(([p,b])=>{list(p);index(b)},()=>fail("无法加载任务模板"))},[]);
   const [r, set] = useState(initial),
     [error, fail] = useState(""),
     [results, review] = useState<RuleReview[]>(),
@@ -110,6 +112,7 @@ export function RuleEditor({
           op: "ruleSave",
           data: result.data,
           enabled: action === "启用",
+          approval:r.draft&&r.relay?results?.[0]?.approval:undefined,
         });
         close();
       }
@@ -136,7 +139,7 @@ export function RuleEditor({
           </button>
           <button
             className="btn primary"
-            disabled={busy || !checked}
+            disabled={busy || !checked || !!(r.draft&&r.relay&&!results?.[0]?.approval)}
             onClick={() => submit("启用")}
           >
             确认启用
@@ -152,6 +155,7 @@ export function RuleEditor({
               value={r.kind}
               onChange={(e) =>
                 patch({
+                  draft:undefined,
                   ...initialRule(e.target.value as RuleInput["kind"], r.id),
                   space: undefined,
                   task: undefined,
@@ -247,6 +251,7 @@ export function RuleEditor({
             <label>
               <input
                 type="checkbox"
+                disabled={!!r.draft}
                 checked={r.logs}
                 onChange={(e) => patch({ logs: e.target.checked })}
               />
@@ -308,9 +313,22 @@ export function RuleEditor({
             </p>
           </>
         )}
-        <label>
+        <label>触发动作
+        <NativeSelect value={r.draft?.pattern??""} onChange={e=>{
+          const p=patterns.find(x=>x.id===e.target.value);
+          patch({draft:p?{pattern:p.id,version:p.version,limit:1}:undefined,notify:!p,relay:undefined,logs:false})
+        }}><option value="">{daily?"生成日报草稿":"提醒与记录"}</option>
+        {patterns.map(p=><option key={p.id} value={p.id}>创建任务 · 路径 {p.id.slice(0,8)} v{p.version} · {p.steps.length} 步</option>)}</NativeSelect></label>
+        {!patterns.length&&<small>从需求画布提取已验收路径后，可按模板创建任务。</small>}
+        {r.draft&&<>
+        <label>接收位置<NativeSelect value={r.draft.canvas??""} onChange={e=>patch({draft:{...r.draft!,canvas:e.target.value||undefined}})}><option value="">新建本机草稿</option>{boards.map(b=><option key={b.id} value={b.id}>{b.goal}</option>)}</NativeSelect></label>
+        <label>本次启用最多投递<input type="number" min={1} value={r.draft.limit} onChange={e=>patch({draft:{...r.draft!,limit:+e.target.value}})}/></label>
+        {r.relay&&<label>私聊许可截止<input type="datetime-local" onChange={e=>patch({draft:{...r.draft!,until:new Date(e.target.value).getTime()||undefined}})}/></label>}
+        <p>仅创建建议，不执行步骤。私聊须另选字段、期限并预览。{daily?"本次定时不生成日报。":"请选择具体监控任务或 Job。"}</p></>}
+        <label hidden={!!r.draft}>
           <input
             type="checkbox"
+            disabled={!!r.draft}
             checked={r.notify}
             onChange={(e) => patch({ notify: e.target.checked })}
           />
