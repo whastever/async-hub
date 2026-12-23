@@ -9,17 +9,19 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  readdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
   writeFileSync,
   statSync,
 } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import {
   request,
-  demandIntent,mergeDemandDelta,
+  demandIntent,projectedFields,mergeDemandDelta,
   exampleWorkflow,
   freePlan,inspectPlan,builtinAgents,flowPlan,
   type DemandAction,
@@ -3174,4 +3176,619 @@ test("T8.6 A18 A65 预览无反馈，拒绝、采纳和重启重投按原卡片�
  assert.doesNotMatch(JSON.stringify(rows),/PRIVATE_SECTION/);
  const {counts}=await import("../apps/desktop/src/renderer/demand-metrics");
  assert.equal(counts(rows).adoption,"1 / 2");
+});
+test("9B-01 A84 只发送上游选定字段并追踪实际消费",async t=>{
+ const {f,ids:[,a,b],configure,act,pass}=await deliveryJourney(t,["字段来源","接收"]);
+ await configure(b,[a],true);
+ await act(a,{op:"开始"});
+ await act(a,{op:"保存成果",name:"数字",body:"PRIVATE_BODY",fields:[{key:"facts",value:"87123"},{key:"grade",value:"PRIVATE_FIELD"}]});
+ await act(a,{op:"采纳版本",version:1});await pass(a,1);
+ const net=await endpoint(t,f),ask=net.ask(b,"交接");
+ const {data}=await f.preview(ask);
+ assert.match(data.input!.text,/87123/);
+ assert.doesNotMatch(data.input!.text,/PRIVATE_BODY|PRIVATE_FIELD/);
+ await f.apply(ask);assert.equal(net.received.at(-1),data.input!.text);
+ const usage=f.db.records<{fields:{name:string}[]}>("demandUsage");
+ assert(usage[0].fields.some(x=>x.name.startsWith("交接")));
+ await act(a,{op:"保存成果",name:"数字",body:"PRIVATE_BODY",fields:[{key:"facts",value:"99321"}]});
+ await act(a,{op:"采纳版本",version:2});await pass(a,2);
+ const next=(await f.preview(ask)).data.input!.text;
+ assert.match(next,/99321/);assert.doesNotMatch(next,/87123|合成回答/)
+})
+test("9B-02 A86 非法数量和列表只保留草稿，合法零值可用",async t=>{
+ const {act,root,f}=await deliveryJourney(t,[]);
+ await act(root,{op:"开始"});
+ for(const [i,[key,value]] of ([["open","未知"],["blockers","不是数组"],["approved","或许"],["open","0"]] as const).entries()){
+   await act(root,{op:"保存成果",name:"报告",body:"合成",fields:[{key,value}]});
+   const adopt=act(root,{op:"采纳版本",version:i+1});
+   if(i<3)await assert.rejects(adopt,/交接字段/);else await adopt;
+ }
+ assert.equal((await f.read()).work?.outputs.filter(o=>o.adopted).length,1)
+})
+test("9B-05 A90 仅讨论接收方不能用于拆解与评审",async t=>{
+ const f=fixture(t);await f.apply(start);
+ const net=await endpoint(t,f,"gpt-4o-mini");
+ const action=net.ask(f.canvas,"仅讨论");
+ assert(!(await f.call({op:"reviewList"})).choices.some(x=>x.host===action.choice.host));
+ await f.apply(action);
+ await assert.rejects(f.preview({...action,purpose:"拆解建议"}),/容量验证/);
+ await assert.rejects(f.preview({...action,question:"很长".repeat(1900),files:[{name:"大文件.txt",text:"额外".repeat(12000),required:true}]}),/超出上下文/);
+ assert.equal(net.received.length,1);
+ assert.equal(f.db.records("flow").length,0)
+})
+test("9B-06 A87 待签收不计通过，本人签收后才计通过",async t=>{
+ const {f,root,act,finish}=await deliveryJourney(t,[]);
+ await act(root,{op:"验收设置",sign:true,automatic:false});
+ await finish(root);
+ const read=async()=>(await f.call({op:"demandMetrics"})).find(x=>x.canvas===root&&x.group==="正式");
+ assert.equal((await read())?.status,"待签收");
+ assert.equal((await read())?.passed,undefined);
+ await act(root,{op:"签收"});assert.equal((await read())?.passed,true)
+})
+test("9B-06 A108 五项候选逐项反馈，重复确认不重复计量",async t=>{
+ const f=fixture(t);await f.apply(start);
+ const changes=["接口","页面"].map(name=>({op:"新增" as const,id:randomUUID(),parent:f.canvas,name,goal:name,delivery:"报告",check:"核实",deps:[],required:true,why:"本人选中"}));
+ const {msg}=await f.preview({kind:"改计划",changes,feedback:["采纳","采纳","拒绝","待处理","待处理"]});
+ await f.call(msg);f.restart();await f.call(msg);
+ const {counts}=await import("../apps/desktop/src/renderer/demand-metrics");
+ const result=counts(await f.call({op:"demandMetrics"}));
+ assert.equal(result.items,"2 / 3");assert.equal(result.partial,1)
+})
+test("9C-02 A109 同名需求先限当前，显式扩展后按原始房间区分",async t=>{
+ const f=fixture(t);await f.apply(start);const q=await f.note("确认接口","本期只读");
+ const id=randomUUID();
+ const c={canvas:id,requestId:randomUUID(),revision:0,action:start};
+ const p=await f.call({op:"demandPreview",...c});
+ await f.call({op:"demandDecide",...c,ticket:p.ticket,accept:true});
+ const m={canvas:id,requestId:randomUUID(),revision:1,action:{kind:"记录" as const,room:id,question:"确认接口",answer:"另一侧"}};
+ const d=await f.call({op:"demandPreview",...m});
+ await f.call({op:"demandDecide",...m,ticket:d.ticket,accept:true});
+ const s={op:"demandSearch" as const,canvas:f.canvas,query:"第1轮回复"};
+ assert.equal((await f.call(s)).hits[0].turn,q.turn);
+ const found=await f.call({...s,projectWide:true});
+ assert.equal(found.total,2);
+ assert.deepEqual(new Set(found.hits.map(h=>h.canvas)),new Set([id,f.canvas]));
+ assert(found.hits.every(h=>h.room===h.canvas&&h.part==="回复"));
+ assert.equal((await f.read()).revision,2)
+})
+test("9C-04 A89 建议暂缓、拒绝、过期和采纳与正式启动分离",async t=>{
+ const f=fixture(t);await f.apply(start);
+ const pattern=randomUUID(),rule=randomUUID(),revision=randomUUID();
+ const p={id:pattern,version:1,steps:[{slot:1,kind:"人工",required:true,deps:[],inputs:[],sign:true,automatic:false,skills:[]}]};
+ f.db.putRecord("demandPattern",pattern,p);
+ const r={id:rule,enabled:true,revision,draft:{pattern,version:1,canvas:f.canvas,until:Date.now()+600000}};
+ f.db.putRecord("rule",rule,r);
+ const ids=[randomUUID(),randomUUID(),randomUUID()];
+ for(const id of ids)f.db.putRecord("demandSuggestion","event"+id,{id,canvas:f.canvas,pattern,rule,revision,version:1,name:"提醒",kind:"定时",time:Date.now(),stamp:fingerprint(p)});
+ const hold={op:"demandSuggestion" as const,id:ids[0],canvas:f.canvas,state:"暂缓" as const,serial:0};
+ await f.call(hold);await assert.rejects(f.call(hold));f.restart();
+ assert.equal((await f.read()).revision,1);
+ await f.call({...hold,state:"待处理",serial:1});
+ await f.call({...hold,state:"拒绝",serial:2});
+ const a={kind:"套用路径" as const,parent:f.canvas,pattern,version:1 as const,suggestion:ids[0],bindings:[{slot:1,name:"核实",goal:"核实",check:"逐项",delivery:"报告"}]};
+ await assert.rejects(f.preview(a));
+ await f.apply({...a,suggestion:ids[1]});f.advance();
+ const v=await f.read();assert.equal(v.work?.attempts.length??0,0);
+ assert.deepEqual(ids.map(id=>v.suggestions?.find(x=>x.id===id)?.state),["拒绝","已采纳","过期"]);
+ await assert.rejects(f.preview({...a,suggestion:ids[2]}));
+ f.db.putRecord("rule",rule,{...r,revision:randomUUID()});
+ assert.equal((await f.read()).suggestions?.find(x=>x.id===ids[2])?.state,"已替代")
+})
+
+test("需求画布首页 缩略图只取有限结构，包含父子关系与前置，隐藏撤权来源", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  await f.apply({
+    kind: "拆解",
+    parent: f.canvas,
+    names: Array.from({ length: 13 }, (_, i) => "独立任务正文" + i),
+    chain: true,
+  });
+  await f.note("未公开的聊天正文");
+  const [row] = await f.call({ op: "demandIndex" });
+  assert.equal(row.count, 13);
+  assert.equal(row.sketch.length, 12);
+  assert.deepEqual(row.sketch[2], { parent: 0, deps: [1] });
+  assert.doesNotMatch(JSON.stringify(row), /独立任务正文|未公开的聊天正文/);
+  t.mock.method(f.db.discussions, "blocked", () => true);
+  const [blocked] = await f.call({ op: "demandIndex" });
+  assert.deepEqual(blocked.sketch, []);
+  assert.equal(blocked.count, 0);
+  assert.match(blocked.goal, /来源失效/);
+});
+test("9C-03 A91 替换决定可取消，确认后只撤销实际依赖，旧原话仍能回查", async (t) => {
+  const {f,ids:[,a,b,c],configure,finish}=await deliveryJourney(t,["推送","断线补偿","独立文案"]);
+  await configure(b,[a]);
+  const question=await f.note("接口方案","A 轮询，B 推送",a);
+  for(const answer of ["方案 A","方案 B"]){
+    const note=await f.note(answer,"",a);
+    await f.apply({kind:"决定",room:a,turn:note.turn!,question:question.turn!,part:"提问",reason:"比较可用方案"});
+  }
+  const until=Date.now()+86400000;
+  for(const node of [a,b,c])await finish(node,until);
+  const before=await f.read(a);
+  const [previous,next]=before.marks;
+  const lookup={op:"demandSearch" as const,canvas:f.canvas,query:"D1"};
+  assert.equal((await f.call(lookup)).hits[0].turn,previous.turn);
+  const change={kind:"推进任务" as const,node:a,move:{op:"替代决定" as const,previous:previous.id,next:next.id}};
+  const card=await f.preview(change);
+  const summary=card.data.summary.join("\n");
+  assert.match(summary,/直接影响 · 推送/);
+  assert.match(summary,/传递影响 · 断线补偿/);
+  assert.match(summary,/保留 · 独立文案.*原有效期/);
+  await f.call({...card.msg,accept:false});
+  assert.equal((await f.read()).revision,before.revision);
+  await f.apply(change);
+  f.restart();
+  const after=await f.read(a);
+  assert.equal(after.revision,before.revision+1);
+  assert.deepEqual(after.progress.states.slice(1).map(x=>x.passed),[false,false,true]);
+  assert.equal(after.work!.checks.find(x=>x.node===c)?.until,until);
+  assert.equal((await f.call(lookup)).hits[0].excerpt,"方案 A");
+  assert.equal(after.messages.find(m=>m.id===previous.question)?.answer,"A 轮询，B 推送");
+  assert(after.work!.outputs.some(x=>x.node===a&&x.version===1));
+});
+test("联验 A82 普通回复和成果草稿两组恢复，跨接收方和重启均保留原签收",async t=>{
+ for(const mark of [false,true]){
+  const {f,ids:[,room,sibling],act,finish}=await deliveryJourney(t,["实时提醒","独立签收"]);
+  const [a,b]=[await endpoint(t,f),await endpoint(t,f)];
+  await act(sibling,{op:"验收设置",sign:true,automatic:false});
+  await finish(sibling);await act(sibling,{op:"签收"});
+  const q=await f.note("Web 限制","选 A 或 B",room),d=await f.note("D1 只做 Web","",room);
+  await f.apply({kind:"决定",room,turn:d.turn!,part:"提问",question:q.turn!,reason:"限制本期范围"});
+  const signed=(await f.read()).work!.checks;
+  const drift=await f.note("SKIP_REFACTOR","SKIP_REPLY",room);
+  if(mark)await f.apply({kind:"成果",room,turn:drift.turn!,part:"回复",name:"SKIP_MARK"});
+  await f.apply({kind:"恢复主线",room,turn:d.turn!,path:0});
+  for(const [i,net] of [a,a,b,b].entries()){
+    if(i===3)f.restart();
+    const ask=net.ask(room,"继续"+i);
+    const {data}=await f.preview(ask);
+    await f.apply(ask);
+    assert.equal(net.received.at(-1),data.input!.text);
+    assert.match(data.input!.text,/D1 只做 Web/);
+    assert.doesNotMatch(data.input!.text,/SKIP_/);
+    if(i)assert(data.input!.text.includes("继续"+(i-1)));
+  }
+  const after=await f.read(room);
+  assert.deepEqual(after.work!.checks,signed);
+  assert(after.progress.states.find(s=>s.id===sibling)?.passed);
+  assert.equal(after.messages.find(x=>x.id===drift.turn)?.answer,"SKIP_REPLY");
+  assert.equal(after.marks.some(m=>m.name==="SKIP_MARK"),mark);
+ }
+});
+
+test("联验 A83 恢复前的两层摘要与正式转交不得绕过排除路径",async t=>{
+ const {f,ids:[,a,b,c],act,configure}=await deliveryJourney(t,["方案","材料","独立"]);
+ const net=await endpoint(t,f);
+ const anchor=await f.note("KEEP_WEB","明确范围",a);
+ await f.apply({kind:"决定",room:a,turn:anchor.turn!,part:"提问",question:anchor.turn!,reason:"保留"});
+ await f.note("SKIP_PLAN","SKIP_DETAIL",a);
+ const summary=await f.apply(net.ask(a,"汇总偏题"));
+ await f.apply({kind:"成果",name:"一级",room:a,turn:summary.turn!,part:"回复"});
+ await f.apply({kind:"交接",artifact:(await f.read()).marks.at(-1)!.id,to:b});
+ const derived=await f.apply(net.ask(b,"SKIP_SECOND"));
+ assert.match(net.received.at(-1)!,/一级/);
+ await f.apply({kind:"成果",name:"二级",room:b,turn:derived.turn!,part:"回复"});
+ const origin=(await f.read()).marks.at(-1)!.id;
+ await act(b,{op:"开始"});
+ await act(b,{op:"保存成果",name:"摘要",body:"SKIP_MATERIAL",fields:[],origin});
+ await f.apply({kind:"改计划",changes:[{op:"拆分",node:b,names:["转交一","转交二"],why:"核验派生"}]});
+ const child=(await f.read()).nodes.find(n=>n.parent===b)!;
+ await configure(child.id);
+ await act(child.id,{op:"开始"});
+ await f.apply({kind:"恢复主线",room:a,turn:anchor.turn!,path:0});
+ const input=(await f.preview(net.ask(a,"继续"))).data.input!.text;
+ assert.match(input,/KEEP_WEB/);assert.doesNotMatch(input,/SKIP_|汇总偏题/);
+ assert.doesNotMatch((await f.preview(net.ask(b,"核查"))).data.input!.text,/SKIP_|一级|二级|合成回答/);
+ await assert.rejects(f.preview({kind:"交接",artifact:origin,to:c}),/来源|路径/);
+ await assert.rejects(act(child.id,{op:"转交成果",from:b,version:1}),/来源|路径/);
+ await assert.rejects(act(b,{op:"重试"}),/来源|路径|开始/);
+ const before=(await f.read()).work!.attempts.length;
+ await f.apply(net.ask(a,"继续"));
+ await f.apply(net.ask(b,"核查"));
+ assert.match(net.received.at(-2)!,/KEEP_WEB/);
+ for(const payload of net.received.slice(-2))assert.doesNotMatch(payload,/SKIP_|一级|二级|汇总偏题/);
+ assert.equal((await f.read()).work!.attempts.length,before);
+});
+
+test("联验 A106 当前节点保留祖先范围、隔离兄弟、暂缓改选重启后双击只开始一次",async t=>{
+ const {f,root,ids:[,a,b],configure,act,finish}=await deliveryJourney(t,["实时提醒","文案"]);
+ const n=(await f.read()).nodes[0];
+ await f.apply({kind:"编辑",node:root,details:{name:n.name,goal:n.goal,scope:"WEB_ONLY",kind:"人工",delivery:n.delivery,check:n.check,required:true,deps:[],inputs:[]}});
+ await configure(b,[a],true);await f.note("PRIVATE_SIBLING","",b);
+ const e=await endpoint(t,f);
+ await f.apply(e.ask(a,"实际延迟"));
+ assert.match(e.received[0],/WEB_ONLY/);assert.doesNotMatch(e.received[0],/PRIVATE_SIBLING/);
+ assert.equal((await f.read()).work?.attempts.length??0,0);
+ await finish(a);
+ assert.equal((await f.read()).progress.recommendation?.node,b);
+ await act(b,{op:"暂缓"});f.restart();
+ assert.equal((await f.read()).progress.recommendation,undefined);
+ await act(b,{op:"改选"});f.restart();
+ await f.apply(e.ask(b,"读取上游"));
+ assert.match(e.received.at(-1)!,/稳定字段/);
+ assert.equal((await f.read()).work?.attempts.length,1);
+ const {msg}=await f.preview({kind:"推进任务",node:b,move:{op:"开始"}});
+ const [r,s]=await Promise.all([f.call(msg),f.call(msg)]);
+ assert.deepEqual(r,s);
+ const view=await f.read();
+ assert.deepEqual(view.work!.attempts.filter(a=>a.node===b).map(a=>a.generation),[1]);
+ assert.equal(view.events.filter(x=>x.requestId===msg.requestId).length,1)
+});
+
+test("联验 A87 签收后过期要撤销统计和前置放行，原版本和证据可定位",async t=>{
+ const {f,ids:[,a,b],act,configure,finish}=await deliveryJourney(t,["验收","后续"]);
+ await configure(b,[a]);
+ await act(a,{op:"验收设置",sign:true,automatic:false});
+ await finish(a,Date.now()+86400000);
+ /** 比对画布、覆盖、定位和统计中的当前业务状态。 */
+ async function check(review:string,passed:boolean){
+ const v=await f.read(),s=v.progress.states.find(x=>x.id===a)!;
+ const metric=(await f.call({op:"demandMetrics"})).find(x=>x.node===a&&x.group==="正式")!;
+ assert.equal(s.review,review);assert.equal(s.passed,passed);
+ assert.equal(v.progress.states.find(x=>x.id===b)?.ready,passed);
+ assert.equal(v.coverage.rows[0].tasks.find(x=>x.id===a)?.review,review);
+ assert.equal(!!metric.passed,passed);assert.equal(metric.status,passed?"通过":review);
+ assert.equal(metric.turn,v.work!.checks[0].proof!.turn);
+ assert((await f.read(a,metric.turn)).messages.some(m=>m.id===metric.turn))
+ }
+ await check("待签收",false);await assert.rejects(act(b,{op:"开始"}));
+ await act(a,{op:"签收"});await check("已签收",true);
+ f.advance();f.restart();await check("需重验",false);await assert.rejects(act(b,{op:"开始"}))
+});
+test("联验 A84 待验字段在咨询、人工核验、委派实收一致，未选字段更新不误伤",async t=>{
+ const {f,act,pass}=await deliveryJourney(t,[],examplePlan(["web"]));
+ const graph=await f.read();
+ const a=graph.nodes.find(n=>n.operation==="审核")!.id;
+ const [b,c,d]=graph.nodes.filter(n=>n.parent&&n.id!==a).map(n=>n.id);
+ for(const [node,kind] of [[b,"人工"],[c,"规则"],[d,"智能体"]] as const){
+  const name=(await f.read()).nodes.find(n=>n.id===node)!.name;
+  await f.apply({kind:"编辑",node,parent:f.canvas,details:{name,goal:name,scope:"",kind,delivery:"报告",check:"核对",required:true,deps:[a],inputs:[{from:a,field:"open",type:"数量"}]}})
+ }
+ /** 更新上游版本，保留未选择的字段作为误传探针。 */
+ async function publish(version:number,value:string){
+  await act(a,{op:"保存成果",name:"统计",body:"PRIVATE_BODY",fields:[{key:"open",value},{key:"grade",value:"PRIVATE_FIELD"+version}]});
+  await act(a,{op:"采纳版本",version});await pass(a,version)
+ }
+ await act(a,{op:"开始"});await publish(1,"87123");
+ const net=await endpoint(t,f);
+ const ask=net.ask(b,"字段传递");
+ await f.apply(ask);
+ const view=await f.read();
+ const fields=projectedFields(view,view.nodes.find(n=>n.id===b)!,view.progress.states);
+ assert.deepEqual(fields.map(x=>[x.field,x.value,x.version]),[["open","87123",1]]);
+ assert.doesNotMatch(JSON.stringify(fields),/PRIVATE_/);
+ const {id,version}=await f.call({op:"reviewRole",base:0,profile:{name:"只看数量",choice:ask.choice,instruction:"只读核对",fields:["version","diff"]}});
+ const plan=await f.call({op:"flowSave",plan:examplePlan(["web"])});
+ const task=randomUUID();
+ await f.call({op:"reviewDraft",id:task,data:{source:"direct",role:id,version,mode:"计划",goal:"核对数量",target:{sample:"分页缺陷"},input:"",offline:false,fields:["version","diff"]}});
+ const review=await f.call({op:"reviewRead",id:task});
+ for(const [node,target] of [[c,{id:plan.id,version:plan.version}],[d,{id:task,version:review.session.revision}]] as const){
+  await assert.rejects(act(node,{op:"开始",target}),/尚不能映射/);
+ }
+ assert.deepEqual((await f.read()).work?.attempts,view.work?.attempts);
+ assert.equal(net.received.length,1);
+ await act(b,{op:"开始"});
+ const role={id,version},p=(await f.read()).work!.attempts.at(-1)!;
+ const inputs=[p.inputs!.findIndex(x=>x.field==="open")];
+ assert(inputs[0]>=0);
+ await act(b,{op:"授权委派",roles:[role],inputs,parallel:1,depth:1,calls:1});
+ const child={id:randomUUID(),parent:p.id,role,goal:"独立核对",inputs,acceptance:[b,...view.nodes.find(n=>n.id===b)!.requirements!],required:true,delivery:"结论"};
+ await act(b,{op:"委派清单",children:[child]});
+ await act(b,{op:"派发协作",ids:[child.id]});
+ assert.equal(net.received.length,2);
+ for(const input of net.received){assert.match(input,/87123/);assert.doesNotMatch(input,/PRIVATE_/)}
+ await publish(2,"87123");
+ assert(!(await f.read()).work!.attempts.find(x=>x.id===p.id)?.invalid);
+ assert.match((await f.preview(ask)).data.input!.text,/合成回答/);
+ await publish(3,"99231");
+ assert((await f.read()).work!.attempts.find(x=>x.id===p.id)?.invalid);
+ const fresh=(await f.preview(ask)).data.input!.text;
+ assert.match(fresh,/99231/);assert.doesNotMatch(fresh,/87123|PRIVATE_|合成回答/)
+});
+
+test("联验 A90 未启动节点可独立咨询，拒绝工具和提炼，换线路不复用原许可",async t=>{
+ const f=fixture(t);await f.apply(start);
+ const a=await endpoint(t,f,"gpt-4o-mini"),b=await endpoint(t,f,"gpt-4o-mini");
+ const ask=a.ask(f.canvas,"只需咨询");
+ const {msg}=await f.preview(ask);
+ await assert.rejects(f.call({...msg,action:b.ask(f.canvas,ask.question)}),/参数/);
+ await assert.rejects(f.preview({...ask,purpose:"拆解建议"}),/容量验证/);
+ await assert.rejects(f.call({op:"reviewRole",base:0,profile:{name:"尝试执行",choice:ask.choice,instruction:"核对",fields:[]}}),/行动模型/);
+ assert.equal(request.safeParse({op:"demandPreview",canvas:f.canvas,requestId:randomUUID(),revision:1,action:{...ask,tool:"shell"}}).success,false);
+ await f.apply(ask);
+ const v=await f.read();
+ assert.equal(v.work?.attempts.length??0,0);assert.equal(a.received.length,1);assert.equal(b.received.length,0);
+ assert.equal(f.db.records("demandUsage").length,1);
+ assert.equal((await f.call({op:"demandMetrics"})).filter(x=>x.group==="讨论").length,1)
+});
+for (const [key,type,bad,good] of [
+  ["open","数量","未知","0"], ["approved","是非","大概","否"], ["blockers","列表","非数组","[]"],
+] as const) test("联验 A86 试跑、正式交接、委派逐入口核实"+key,async t=>{
+  const {f,act,pass}=await deliveryJourney(t,[],examplePlan(["web"]));
+  const nodes=(await f.read()).nodes;
+  const a=nodes.find(n=>n.operation===(key==="blockers"?"缺陷":"审核"))!.id;
+  const b=nodes.at(-1)!.id;
+  await f.apply({kind:"编辑",node:b,parent:f.canvas,details:{name:"下游",goal:"核对交接",scope:"",kind:"人工",delivery:"报告",check:"核对",required:true,deps:[a],inputs:[{from:a,field:key,type}]}});
+  const net=await endpoint(t,f);
+  const ask=net.ask(b,"仅核对");
+  const base={op:"demandTrial",canvas:f.canvas,revision:(await f.read()).revision} as const;
+  let v=await f.call({...base,serial:0,move:{op:"建立"}});
+  /** 使用最后一次生效的试跑修订。 */
+  async function trial(move:import("../packages/protocol/src").DebugMove){
+    v=await f.call({...base,trial:v.id,serial:v.serial,move});
+  }
+  for(const value of ["   ",bad,undefined,good]){
+    const sample={op:"模拟",node:a,required:true,result:"通过",body:"验证",fields:value?[{key,value}]:[]} as const;
+    if(value==="   "){await assert.rejects(trial(sample));continue}
+    await trial(sample);
+    if(value!==good)await assert.rejects(trial({op:"继续"}),/模拟字段/);
+    else{
+      await trial({op:"继续"});
+      assert(v.trace.find(x=>x.node===b)?.handoff.some(x=>x.endsWith(" · "+good)));
+    }
+  }
+  assert.equal((await f.read()).work?.attempts.length??0,0);
+  await act(a,{op:"开始"});
+  for(const value of ["   ",bad,undefined,good]){
+    const move={op:"保存成果",name:"交接",body:"上游资料",fields:value?[{key,value}]:[]} as const;
+    if(value==="   "){await assert.rejects(act(a,move));continue}
+    const card=await f.preview({kind:"推进任务",node:a,move});
+    if(value===bad)assert.match(card.data.summary.join(" "),/类型不正确/);
+    await act(a,move);
+    const version=(await f.read()).work!.outputs.at(-1)!.version;
+    if(value===bad)await assert.rejects(act(a,{op:"采纳版本",version}),/类型不正确/);
+    else {await act(a,{op:"采纳版本",version});await pass(a,version)}
+    if(value!==good){
+      await assert.rejects(act(b,{op:"开始"}),/交接字段/);
+      await assert.rejects(act(b,{op:"派发"}));
+      await assert.rejects(act(b,{op:"派发协作",ids:[randomUUID()]}));
+      assert.equal(net.received.length,0)
+    }
+  }
+  await act(b,{op:"开始"});
+  const {id,version}=await f.call({op:"reviewRole",base:0,profile:{name:"核验",choice:ask.choice,instruction:"只读",fields:[]}});
+  const role={id,version},p=(await f.read()).work!.attempts.at(-1)!;
+  const inputs=[p.inputs!.findIndex(x=>x.field===key)];
+  assert(inputs[0]>=0);
+  await act(b,{op:"授权委派",roles:[role],inputs,parallel:1,depth:1,calls:1});
+  const child={id:randomUUID(),parent:p.id,role,goal:"核验",inputs,acceptance:[b,...(await f.read()).nodes.find(x=>x.id===b)!.requirements!],required:true,delivery:"结论"};
+  await act(b,{op:"委派清单",children:[child]});
+  await act(b,{op:"派发协作",ids:[child.id]});
+  assert.equal(net.received.length,1);
+  assert(net.received[0].includes(key)&&net.received[0].includes(good));
+  assert(!net.received[0].includes(bad));
+});
+test("联验 A95 无整理表的旧画布升级与保护副本恢复，停用后仍可查阅",async t=>{
+ const {f,root,act}=await deliveryJourney(t,["旧项目"]);
+ await act(root,{op:"验收设置",sign:true,automatic:false});
+ const original=await f.read();
+ assert.equal(original.work!.phase,"草稿");
+ const before=readdirSync(f.root);
+ const raw=new DatabaseSync(f.file);
+ raw.exec("DROP TRIGGER discussion_delete;DROP TRIGGER discussion_update;DROP TABLE discussion_refs;DROP TABLE discussion_drafts;DROP TABLE discussion_receipts");
+ raw.close();
+ f.restart();
+ const copy=readdirSync(f.root).find(n=>!before.includes(n)&&n.startsWith("hub.db.backup-"));
+ assert(copy);
+ const restored=new Store(join(f.root,copy));
+ try {
+   assert.deepEqual(restored.record("demand",root),f.db.record("demand",root));
+   assert.equal(restored.records("discussionBinding").length,0);
+ } finally {restored.close()}
+ const key=randomUUID();
+ f.db.putChatThread({id:key,title:"旧项目",choice,pinned:false,archived:false,updated:Date.now()});
+ const manual={op:"draftManual" as const,thread:key,goal:"旧项目",requestId:randomUUID()};
+ const d=await f.call(manual);
+ assert.notEqual(d.id,root);
+ assert.equal((await f.call({op:"demandIndex"})).length,1);
+ await f.call({op:"demandMode",enabled:false});
+ await assert.rejects(f.call({...manual,requestId:randomUUID()}),/停用/);
+ const saved=await f.read();
+ assert.deepEqual(saved.nodes,original.nodes);
+ assert.deepEqual(saved.work,original.work);
+ assert.equal(saved.revision,original.revision);
+ assert.equal(f.db.records("flow").length+f.db.records("demandUsage").length,0)
+});
+test("联验 A92 同库节点重排、单字段更新和多版本成果只回传变化项", async t=>{
+ const {f,ids:[,a,b,c],act,output}=await deliveryJourney(t,["同名","第二项","同名","独立"]);
+ const base={op:"demandRead" as const,canvas:f.canvas,room:f.canvas,windowed:true};
+ await act(a,{op:"开始"});
+ for(let i=0;i<5;i++)await output(a,"HISTORY_"+i+"x".repeat(2000));
+ const before=await f.call({...base,withCursor:true});
+ let view=before;
+ const sizes=(x:unknown)=>Buffer.byteLength(JSON.stringify(x));
+ /** 同一基准下与完整读取逐项对照。 */
+ async function compare(stage:string){
+   const since=view.revision;
+   const t0=performance.now();
+   const full=await f.call({...base,since});
+   const t1=performance.now();
+   const patch=await f.call({op:"demandSync",canvas:f.canvas,room:f.canvas,since,known:view.cursor!});
+   const t2=performance.now();
+   view=mergeDemandDelta(view,patch);
+   const {cursor,...actual}=view;
+   assert.deepEqual(JSON.parse(JSON.stringify(actual)),JSON.parse(JSON.stringify(full)));
+   assert(!JSON.stringify(patch).includes("HISTORY_"));
+   assert(sizes(patch)<sizes(full));
+   t.diagnostic(JSON.stringify({stage,bytes:[sizes(full),sizes(patch)],ms:[t1-t0,t2-t1],rss:process.resourceUsage().maxRSS,db:[f.file,f.file+"-wal"].map(p=>statSync(p,{throwIfNoEntry:false})?.size??0)}));
+   return patch
+ }
+ await f.apply({kind:"改计划",changes:[{op:"排序",node:c,before:b,why:"改变同名项位置"}]});
+ const sorted=await compare("排序");
+ assert(sorted.nodes && sorted.nodes.filter(x=>typeof x!=="number").length<2);
+ await f.apply({kind:"改计划",changes:[{op:"调整",node:b,name:"新标题",why:"单字段"}]});
+ const renamed=await compare("改名");
+ assert.equal(renamed.nodes?.filter(x=>typeof x!=="number").length,1);
+ await output(a,"新版仅此一项");
+ const changed=await compare("新版本");
+ assert.equal(changed.work?.outputs?.filter(x=>typeof x!=="number").length,1);
+ assert.equal(changed.changes.work,undefined);
+ f.restart();
+ await compare("重启");
+});
+test("联验 A80 A104 重排后旧候选失效，保留前置才可采用后项",async t=>{
+ const {f,root,ids:[,a,b,c]}=await deliveryJourney(t,["首项","第二项","其他项"]);
+ const first={op:"新增" as const,id:randomUUID(),parent:b,name:"接口",goal:"定义接口",delivery:"协议",check:"逐项",required:true,deps:[],why:"先做"};
+ const next={...first,id:randomUUID(),name:"联调",deps:[first.id]};
+ const changes=[first,next];
+ const preview=await f.preview({kind:"改计划",changes});
+ await f.apply({kind:"改计划",changes:[{op:"排序",node:c,before:b,why:"改序"}]});
+ await assert.rejects(f.call(preview.msg));
+ await assert.rejects(f.apply({kind:"改计划",changes:[next]}));
+ assert.deepEqual((await f.read()).nodes.map(n=>n.id),[root,a,c,b]);
+ await f.apply({kind:"改计划",changes:[first]});
+ const after=await f.read();
+ assert.equal(after.nodes.find(n=>n.id===first.id)?.parent,b);
+ assert(!after.nodes.some(n=>n.id===next.id));
+ assert.equal(after.work?.attempts.length??0,0)
+});
+test("联验 A109 近义、原侧、决定、日期、成果版与验收原因检索不新增修订",async t=>{
+ const {f,root,act,output}=await deliveryJourney(t,[]);
+ const q=await f.note("方案 A 或 B","不动共享组件");
+ await f.apply({kind:"决定",room:root,turn:q.turn!,question:q.turn!,part:"回复",reason:"确定范围"});
+ await act(root,{op:"开始"});
+ await output(root);
+ await act(root,{op:"验收",version:1,reason:"版本差异未说明",result:"不通过"});
+ await output(root,"修订");
+ const p=await f.note("对照","版次匹配");
+ await act(root,{op:"验收",version:2,reason:"对照版次匹配",result:"通过",proof:{turn:p.turn!,part:"回复"}});
+ const v=await f.read();
+ const lookup=(query:string)=>f.call({op:"demandSearch",canvas:root,query});
+ for(const query of ["不修改公共组件","D1","第 1 轮回复"]){
+ const {hits}=await lookup(query);
+ assert(hits.some(x=>x.turn===q.turn && x.part==="回复" && x.room===root));
+ }
+ const date=new Date(v.messages[0].time).toISOString().slice(0,10);
+ assert((await lookup(date)).hits.some(x=>x.turn===q.turn));
+ assert.equal((await lookup("V1")).hits[0].version,1);
+ const old=(await lookup("版本差异")).hits[0];
+ assert.equal(old.revision,v.work!.checks[0].revision);
+ const check=(await lookup("对照版次")).hits[0];
+ assert.equal(check.version,2);
+ assert.equal(check.part,"回复");
+ assert.equal((await lookup("没有此样本")).total,0);
+ assert.equal((await f.read()).revision,v.revision);
+ assert.equal(f.db.records("demandUsage").length,0)
+});
+test("联验 A88 同库和空库恢复旧资料不能绕过失效来源、附带文件和共享副本",async t=>{
+ const {capturePortable}=await import("../apps/engine/src/portable-history");
+ const {RestoreDesk}=await import("../apps/engine/src/restore");
+ const f=fixture(t);
+ const src=thread(f.db,[randomUUID(),randomUUID()],"受控");
+ await f.apply({...start,source:src});
+ const turn=(await f.read()).messages.find(x=>x.source?.turn===src.turns[0])!.id;
+ const own=await f.note("独立消息原件");
+ const pack=capturePortable(f.db,["history","chat","evidence","files"],"1.0.0",1);
+ const key="canvas/"+f.canvas;
+ const marker="PRIVATE_OLD_SNAPSHOT";
+ const entry={key,title:marker,body:marker,time:1};
+ pack.data.chat!.push({...entry,key:key+"/turn/"+turn},{...entry,key:"canvas/"+randomUUID()+"/turn/"+turn});
+ pack.data.history!.push({...entry,key:key+"/mark/"+randomUUID()},{...entry,key:key+"/room/"+randomUUID()});
+ pack.data.files!.push({...entry,key:key+"/turn/"+turn+"/0",file:{name:"旧附件.txt",type:"text",data:marker}});
+ pack.data.evidence!.push({...entry,key:key+"/output/"+f.canvas+"/2"});
+ const independent=pack.data.chat!.find(x=>x.key.endsWith("/"+own.turn));
+ assert.match(independent!.body,/独立消息原件/);
+ f.db.removeChatTurn(src.thread,src.turns[0]);
+ const dest=new Store(":memory:");t.after(()=>dest.close());
+ for(const db of [f.db,dest]){
+   const desk=new RestoreDesk(db);
+   const n=db.records("demand").length,plan=desk.inspect(pack);
+   assert(plan.lines.some(x=>x.action==="跳过"&&x.count>0));
+   desk.apply(plan.ticket);
+   assert.equal(db.archivePage({op:"portableHistory",query:marker,offset:0}).count,0);
+   const data=JSON.stringify(db.records("archive"));
+   assert.doesNotMatch(data,/PRIVATE_OLD_SNAPSHOT/);
+   assert.match(data,/独立消息原件/);
+   assert.equal(n,db.records("demand").length);
+   assert.equal(db.records("demandGrant").length+db.records("flow").length,0);
+ }
+ assert(JSON.stringify(pack).includes(marker))
+});
+test("联验 A105 归档、撤权、保护、中断重启、影响复查与删除不影响独立原件",async t=>{
+ const {f,root,act}=await deliveryJourney(t,[]);
+ const source=thread(f.db,[randomUUID(),randomUUID(),randomUUID()],"SOURCE_");
+ source.turns=source.turns.slice(1);
+ await f.apply({kind:"关联",source});
+ const original=(await f.read()).messages.find(x=>x.source?.turn===source.turns[0])!;
+ const raw=f.db.chatThread(source.thread);
+ const find=(query:string)=>f.call({op:"demandSearch",canvas:root,query});
+ f.db.putChatThread({...raw,archived:true});
+ assert.equal((await find("SOURCE_")).total,0);
+ f.db.putChatThread(raw);
+ assert((await find("SOURCE_")).total>0);
+ await f.apply({kind:"成果",name:"REVOKED_NAME",room:root,turn:original.id,part:"提问"});
+ const mark=(await f.read()).marks[0].id;
+ await act(root,{op:"开始"});
+ await act(root,{op:"保存成果",name:"REVOKED_TITLE",body:"REVOKED_BODY",origin:mark,fields:[{key:"facts",value:"REVOKED_FIELD"}]});
+ const inspect=async()=>f.call({op:"demandRemoval",canvas:root,revision:(await f.read()).revision});
+ const erase=(ticket:string,revision:number)=>f.call({op:"demandRemove",ticket,canvas:root,revision,confirm:true});
+ assert.match((await inspect()).holds.join(),/在途/);
+ await act(root,{op:"采纳版本",version:1});
+ const evidence=await f.note("INDEPENDENT_PROOF");
+ await act(root,{op:"验收",version:1,result:"通过",reason:"REVOKED_REASON",proof:{turn:evidence.turn!,part:"提问"}});
+ const revision=(await f.read()).revision;
+ const stale=await inspect();
+ assert.match(stale.summary.join(),/引用 1 轮/);
+ f.db.demandSources.protect(original.id,"签收报告",true);
+ assert.match((await inspect()).holds.join(),/受保护/);
+ await assert.rejects(erase(stale.ticket,revision));
+ await assert.rejects(f.apply({kind:"解除关联",room:root,turn:original.id}),/受保护/);
+ const db=new DatabaseSync(f.file);
+ db.exec("CREATE TRIGGER break_clean BEFORE UPDATE ON orbit_records WHEN old.kind='demandTurn' BEGIN SELECT RAISE(ABORT,'模拟中断'); END");
+ f.db.removeChatTurn(source.thread,source.turns[0]);
+ assert.equal(f.db.demandSources.resumeCleanup(),false);
+ const denied=await f.read();
+ assert.doesNotMatch(JSON.stringify(denied),/REVOKED_/);
+ assert.match(JSON.stringify(denied),/INDEPENDENT_PROOF/);
+ assert.equal(denied.progress.states[0].passed,false);
+ assert.equal((await find("REVOKED")).total,0);
+ db.exec("DROP TRIGGER break_clean");db.close();
+ f.restart();
+ assert.equal(f.db.demandSources.denied(original.id),true);
+ assert.doesNotMatch(JSON.stringify(f.db.records("demandVersion")),/REVOKED_/);
+ f.db.demandSources.protect(original.id,"签收报告",false);
+ const plan=await inspect();
+ assert.equal(plan.holds.length,0);
+ assert.match(plan.summary.join(),/保留独立原聊天/);
+ const broken=new DatabaseSync(f.file);
+ broken.exec("CREATE TRIGGER break_delete BEFORE DELETE ON orbit_records WHEN old.kind='demand' BEGIN SELECT RAISE(ABORT,'中断'); END");
+ await assert.rejects(erase(plan.ticket,revision));
+ assert.equal((await f.read()).revision,revision);
+ broken.exec("DROP TRIGGER break_delete");broken.close();
+ await erase((await inspect()).ticket,revision);
+ f.restart();
+ await assert.rejects(f.read(),/已删除/);
+ assert.equal(f.db.records("demandVersion").length,0);
+ assert.equal(f.db.records("demandTurn").length,0);
+ assert.equal(f.db.chatTurns(source.thread).length,2);
+ assert.equal((await f.call({op:"demandIndex"})).length,0);
+ await assert.rejects(f.call({op:"demandPreview",canvas:root,action:start,revision:0,requestId:randomUUID()}),/已删除/);
+});
+test("联验 A105 同一原话的两份独立引用只删选中项，原文改变后旧正文不可复活",async t=>{
+ const f=fixture(t),source=thread(f.db,[randomUUID(),randomUUID(),randomUUID()],"KEEP_");
+ source.turns=source.turns.slice(1);
+ const action={...start,source};
+ await f.apply(action);
+ const other=randomUUID();
+ const preview=()=>f.call({op:"demandRemoval",canvas:f.canvas,revision:1});
+ const remove=(ticket:string)=>f.call({op:"demandRemove",canvas:f.canvas,revision:1,confirm:true,ticket});
+ const old=await preview();
+ const req={canvas:other,revision:0,action,requestId:randomUUID()};
+ const p=await f.call({...req,op:"demandPreview"});
+ await f.call({...req,op:"demandDecide",ticket:p.ticket,accept:true});
+ await assert.rejects(remove(old.ticket),/影响已变化/);
+ const plan=await preview();
+ assert.match(plan.summary.join(),/其中 1 轮也被其他需求引用/);
+ await remove(plan.ticket);
+ const read=()=>f.call({op:"demandRead",canvas:other});
+ const original=f.db.chatTurns(source.thread).at(-1)!;
+ assert.equal((await read()).messages[0].question,original.input.text);
+ f.db.putChatTurn(source.thread,{...original,reply:"新回复"});
+ assert((await read()).messages[0].gap);
+ f.db.putChatTurn(source.thread,original);
+ f.restart();
+ assert.equal((await read()).messages[0].question,"");
+ assert.equal(f.db.chatTurns(source.thread).at(-1)?.input.text,original.input.text);
 });
