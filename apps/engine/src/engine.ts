@@ -7,6 +7,8 @@ import { actionHome, dailyActions } from "../../../packages/protocol/src";
 import { Patches } from "./patches";
 import { publisher } from "./patch-files";
 import { PlatformGate } from "./isolation";
+import {Discussions} from "./discussion";
+import {discussionSource} from "./discussion-source";
 import { Knowledge } from "./knowledge";
 import { Capabilities } from "./capabilities";
 import { Reviews } from "./reviews";
@@ -204,6 +206,7 @@ export class Engine {
   private flows: Flows;
   private patches: Patches;
   private lab = new PlatformGate();
+  private discussions:Discussions;
   private knowledge: Knowledge;
   private capabilities: Capabilities;
   private reviews: Reviews;
@@ -236,6 +239,7 @@ export class Engine {
       this.rules.tick();
     });
     this.chat = new Chat(db, host, now);
+    this.discussions=new Discussions(db,this.chat,now);
     this.agents.configure({
       parallel: 3,
       perAccount: 1,
@@ -1028,6 +1032,13 @@ export class Engine {
             ? this.capabilities.scriptCard(m.entry.ref)
             : undefined,
         );
+      case "draftChange":return this.discussions.change(m);
+      case "draftPreview":
+      case "draftGenerate":
+      case "draftManual":return this.discussions.handle(m);
+      case "draftMaterials":return discussionSource(this.db,m).rows;
+      case "draftIndex":return this.db.discussions.index(m.thread,m.offset);
+      case "draftRead":return this.db.discussions.read(m.thread,m.id);
       case "knowledgeIndex":
       case "knowledgeBind":
       case "knowledgeRevoke":
