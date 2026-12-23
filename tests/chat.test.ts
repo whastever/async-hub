@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setImmediate as tick } from "node:timers/promises";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
+import { capturePortable } from "../apps/engine/src/portable-history";
 import { describeAction } from "../apps/desktop/src/main/recent";
 import {
   followUp,
@@ -137,7 +138,16 @@ function mockCodex(t: TestContext) {
   const messages: { method: string; params: Record<string, unknown> }[] = [];
   const state = {
     login: true,
+    // 只统计模拟进程，不启动用户的 Codex。
+    starts: 0,
+    ends: 0,
+    disconnect: false,
+    interruptTurn: false,
     duplicateEnd: false,
+    imageOnly: false,
+    imageData: "",
+    canDraw: true,
+    keepMcp: false,
     reviewReply: false,
     reviewAccount: "test-A",
     isolated: true,
@@ -147,14 +157,22 @@ function mockCodex(t: TestContext) {
     killed: 0,
     malformed: false,
     toolResult: "",
+    // 控制本轮请求的附件编号，记录回传，避免只验证输入里的文件名。
+    readFiles: [] as number[],
+    fileResults: [] as { success: boolean; contentItems: { text: string }[] }[],
     skillEnabled: true,
     strictRead: false,
     skillPath: join(tmpdir(), "example", "SKILL.md"),
     mode: "plan",
+    // 模拟本机 config.toml 的可选值，测试不读取真实用户配置。
+    configuredEffort: undefined as string | undefined,
     // 混入新标识和重复项，确保不同模型的档位不依赖客户端已有的翻译表。
     efforts: ["high", "persistent", "max", "ultra", "future-1", "high"],
   };
-  t.mock.method(fs, "existsSync", () => true);
+  // 只伪装 Codex 程序存在，动态加载附件解析器时仍需按真实模块路径解析。
+  const exists = fs.existsSync;
+  t.mock.method(fs, "existsSync", (path: fs.PathLike) =>
+    /[/\\]codex(\.exe)?$/i.test(String(path)) || exists(path));
   t.mock.method(
     childProcess,
     "spawn",
@@ -177,8 +195,14 @@ function mockCodex(t: TestContext) {
           stdout.end();
         },
       });
+      state.starts++;
+      stdin.once("finish", () => {
+        state.ends++;
+        stdout.end();
+        child.emit("close");
+      });
       queueMicrotask(() => child.emit("spawn"));
-      const threadId = randomUUID(),
+      let threadId = randomUUID(),
         turnId = randomUUID(),
         itemId = randomUUID();
       /** 故意在中文字符中间分包，并混入另一个线程的输出。 */
@@ -191,12 +215,21 @@ function mockCodex(t: TestContext) {
       let dynamic = false;
       stdin.on("data", (buf) => {
         const { id, method, params } = JSON.parse(String(buf));
-        if (!method && id === "rpc") {
+        if (!method && String(id).startsWith("read-")) {
+          state.fileResults.push(JSON.parse(String(buf)).result);
+          if (id !== "read-" + state.readFiles.length) return;
+        } else if (!method && id === "rpc") {
           state.toolResult = JSON.parse(
             String(buf),
           ).result.contentItems[0].text;
         } else messages.push({ method, params });
         if (method === "initialized") return;
+        if (method === "account/read" && state.disconnect) {
+          state.disconnect = false;
+          return stdout.end();
+        }
+        if (method === "thread/unsubscribe")
+          return write({ id, result: { status: "unsubscribed" } });
         if (method === "account/read")
           return write({
             id,
@@ -245,8 +278,10 @@ function mockCodex(t: TestContext) {
             id,
             result: {
               config: {
+                model_reasoning_effort: state.configuredEffort,
                 mcp_servers: {
                   demo: {
+                    enabled: state.keepMcp || !args.includes("mcp_servers.demo.enabled=false"),
                     command: "private-command",
                     env: { KEY: "private-env" },
                   },
@@ -370,13 +405,18 @@ function mockCodex(t: TestContext) {
               ],
             },
           });
-        if (method === "thread/start")
+        if (method === "thread/start") {
+          threadId = randomUUID();
+          turnId = randomUUID();
+          itemId = randomUUID();
           dynamic = params.dynamicTools?.[0]?.name === "orbit_tool";
+        }
+        if (method === "turn/start" && state.interruptTurn) return stdout.end();
         if (method === "thread/start")
           return write({
             id,
             result: {
-              isolatedDynamicTools: state.isolated,
+              isolatedDynamicTools: params.isolatedDynamicTools ? state.isolated : undefined,
               model: params.model,
               modelProvider: params.modelProvider,
               approvalPolicy: params.approvalPolicy,
@@ -389,8 +429,22 @@ function mockCodex(t: TestContext) {
               },
             },
           });
+        if (method === "modelProvider/capabilities/read")
+          return write({ id, result: { imageGeneration: state.canDraw } });
+        if (method === "thread/images/read")
+          return write({ id, result: { result: state.imageData } });
         if (method && method !== "turn/start") return write({ id, result: {} });
         if (method) write({ id, result: { turn: { id: turnId } } });
+        if (method && state.readFiles.length) {
+          state.readFiles.forEach((index, i) =>
+            write({
+              id: "read-" + (i + 1),
+              method: "item/tool/call",
+              params: { threadId, turnId, callId: "call-" + i, tool: "orbit_read_attachment", arguments: { index } },
+            }),
+          );
+          return;
+        }
         if (dynamic && method)
           return write({
             id: "rpc",
@@ -414,6 +468,9 @@ function mockCodex(t: TestContext) {
           });
         }
         if (state.hold) return;
+        if (state.imageOnly) return write({
+          method: "turn/completed", params: {threadId, turn: {id: turnId, status: "completed"}},
+        });
         if (state.malformed)
           return stdout.end('{"private":"不应回显" broken\n');
         let reply = "本机回复";
@@ -554,14 +611,38 @@ test("对话本地 Codex 按模型获取档位和默认值，过滤隐藏项，�
       defaultEffort: "high",
     },
   ]);
+  state.configuredEffort = "persistent";
+  /** 按目录顺序检查每个模型实际可用的默认档位。 */
+  const defaults = async () =>
+    (await call(command)).map((m) => m.defaultEffort);
+  assert.deepEqual(await defaults(), ["low", "persistent"]);
+  const data = {
+    ...base,
+    ...local,
+    id: choice.providerId,
+    name: "Codex",
+    models: ["first", "second"],
+  };
+  await call({ op: "chatSaveProvider", data: { ...data, codexEffort: "max" } });
+  assert.deepEqual(await defaults(), ["low", "max"]);
+  await call({ op: "chatSaveProvider", data: { ...data, codexEffort: "low" } });
+  assert.deepEqual(await defaults(), ["low", "persistent"]);
+  await call({ op: "chatSaveProvider", data });
+  state.configuredEffort = "future-1";
+  assert.deepEqual(await defaults(), ["low", "future-1"]);
+  state.configuredEffort = "unsupported";
+  assert.deepEqual(await defaults(), ["low", "high"]);
+  assert.equal(
+    request.safeParse({
+      op: "chatSaveProvider",
+      data: { ...base, codexEffort: "high" },
+    }).success,
+    false,
+  );
   await call({
     op: "chatSaveProvider",
     data: {
-      ...base,
-      ...local,
-      id: choice.providerId,
-      name: "Codex",
-      models: ["first", "second"],
+      ...data,
       modelOptions: [{ id: "second", disabled: true }],
     },
   });
@@ -577,6 +658,94 @@ test("对话本地 Codex 按模型获取档位和默认值，过滤隐藏项，�
     ),
   );
   assert.equal(seen.length, 0);
+});
+
+test("对话本地 Codex 常驻目录合并并发查询，断线重连，退出释放进程", async (t) => {
+  const { call, provider, engine } = fixture(t);
+  const { messages, state } = mockCodex(t);
+  const choice = await provider(local);
+  const query = { op: "chatCodexEfforts" as const, id: choice.providerId };
+  await Promise.all([call(query), call(query)]);
+  assert.deepEqual(
+    messages
+      .filter((m) => m.method === "model/list")
+      .map((m) => m.params.cursor),
+    [undefined, "next"],
+  );
+  await call(query);
+  assert.equal(state.starts, 1);
+  assert.equal(messages.filter((m) => m.method === "initialize").length, 1);
+  assert.equal(messages.filter((m) => m.method === "account/read").length, 2);
+  state.disconnect = true;
+  await call(query);
+  assert.equal(state.starts, 2);
+  engine.close();
+  await tick();
+  assert.equal(state.ends, 2);
+});
+
+test("对话本地 Codex 已启用时启动预热，配置变化重新握手，停用释放", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orbit-codex-runtime-"));
+  const home = process.env.CODEX_HOME;
+  t.after(() => {
+    if (home === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = home;
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.env.CODEX_HOME = root;
+  const file = join(root, "test.db");
+  const { state, messages } = mockCodex(t);
+  const first = fixture(t, file);
+  const choice = await first.provider(local);
+  first.engine.close();
+  const { call, engine } = fixture(t, file);
+  assert.equal(state.starts, 1);
+  const query = { op: "chatCodexEfforts" as const, id: choice.providerId };
+  await call(query);
+  assert.equal(state.starts, 1);
+  assert(!messages.some((m) => m.method === "turn/start"));
+  fs.writeFileSync(join(root, "config.toml"), "# test");
+  await call(query);
+  assert.equal(state.starts, 2);
+  fs.writeFileSync(join(root, "auth.json"), "{}");
+  await call(query);
+  assert.equal(state.starts, 3);
+  await call({ op: "chatRemoveProvider", id: choice.providerId });
+  await tick();
+  assert.equal(state.ends, 3);
+  engine.close();
+});
+
+test("对话本地 Codex 常驻聊天逐轮退订，并发停止互不影响，已发送请求不重放", async (t) => {
+  const { call, provider, end } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const choice = await provider(local);
+  const send = { op: "chatSend" as const, choice, input };
+  for (let i = 0; i < 2; i++)
+    assert.equal((await end(await call(send))).status, "已完成");
+  // mock 环境有一个 MCP，目录与禁用该 MCP 的普通对话使用不同启动参数。
+  assert.equal(state.starts, 2);
+  const threads = messages
+    .filter((m) => m.method === "thread/unsubscribe")
+    .map((m) => m.params.threadId);
+  assert.equal(new Set(threads).size, 2);
+  state.hold = true;
+  const id = await call(send);
+  for (
+    let i = 0;
+    i < 80 && messages.filter((m) => m.method === "turn/start").length < 3;
+    i++
+  )
+    await tick();
+  state.hold = false;
+  assert.equal((await end(await call(send))).status, "已完成");
+  const active = (await call({ op: "chatRead", id })).turns.at(-1)!;
+  await call({ op: "chatStop", id, turnId: active.id });
+  assert.equal((await end(id)).status, "已停止");
+  assert.equal(state.killed, 1);
+  state.interruptTurn = true;
+  assert.equal((await end(await call(send))).status, "失败");
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 5);
 });
 
 test("对话本地 Codex 原样发送新增档位，拒绝串用、过期档位和非本地请求越界", async (t) => {
@@ -859,6 +1028,147 @@ test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完�
   assert.equal(seen.length, 0);
 });
 
+test("对话本地 Codex 通用附件按轮取用，历史排除引用，换机只保留副本，禁止转发给网关", async (t) => {
+  const { provider, call, end, seen, db } = fixture(t);
+  const { messages, state } = mockCodex(t);
+  const choice = await provider(local);
+  const other = await provider({ name: "外部" });
+  const file = { type: "file" as const, name: "材料.bin", data: "AAECAw==" };
+  const reference = { ...file, data: "AAQF", slot: 9, chip: true as const };
+  const prompt = { text: "比较文件", files: [file, reference] };
+  state.readFiles = [2, 1, 3];
+  const id = await call({ op: "chatSend", choice, input: prompt });
+  const result = await end(id);
+  assert.equal(result.status, "已完成", result.error);
+  assert.deepEqual(result.input.files, prompt.files);
+  const thread = messages.findLast((m) => m.method === "thread/start")!.params;
+  assert.equal(thread.sandbox, "read-only");
+  assert.deepEqual(thread.environments, []);
+  assert.match(JSON.stringify(thread.dynamicTools), /orbit_read_attachment/);
+  const sent = JSON.stringify(messages.findLast((m) => m.method === "turn/start")!.params);
+  assert.match(sent, /@【文件9】/);
+  assert.doesNotMatch(sent, /AAECAw==|AAQF|input_image|data:file/);
+  assert.deepEqual(state.fileResults.map((r) => r.success), [true, true, false], state.fileResults[0]?.contentItems[0].text);
+  assert.match(state.fileResults[0].contentItems[0].text, /000405$/);
+  assert.match(state.fileResults[1].contentItems[0].text, /00010203$/);
+  const exported = capturePortable(db, ["files"], "1.0.0", 1).data.files!;
+  assert.deepEqual(exported.map((r) => r.file), prompt.files);
+  assert.doesNotMatch(JSON.stringify(capturePortable(db, ["chat"], "1.0.0", 1)), /AAECAw==/);
+
+  state.readFiles = [1, 2];
+  await call({ op: "chatSend", id, choice: { ...choice, mode: "plan" }, input });
+  assert.equal((await end(id)).status, "已完成");
+  assert.deepEqual(state.fileResults.slice(-2).map((r) => r.success), [true, false]);
+  assert.doesNotMatch(JSON.stringify(messages.findLast((m) => m.method === "thread/inject_items")), /文件9|AAQF/);
+  await assert.rejects(call({ op: "chatSend", id, choice: other, input, confirmHistory: true }), /历史附件/);
+  assert.equal(seen.length, 0);
+  assert.equal((await call({ op: "chatRead", id })).turns.length, 2);
+});
+
+test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图并按能力回退", async (t) => {
+  const { provider, call, end } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const choice = await provider(local);
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const item = {
+    type: "imageGeneration",
+    id: "pic",
+    status: "completed",
+    result: png,
+    savedPath: "/private/image",
+  };
+  const method = "item/completed";
+  state.imageOnly = true;
+  state.events = [
+    {
+      method: "item/started",
+      params: { item: { ...item, status: "in_progress", result: "" } },
+    },
+    { method, params: { turnId: "old", item: { ...item, id: "wrong" } } },
+    { method, params: { threadId: "other", item: { ...item, id: "wrong" } } },
+    { method, params: { item } },
+    { method, params: { item } },
+  ];
+  const id = await call({
+    op: "chatSend",
+    input,
+    choice,
+  });
+  const first = await end(id);
+  assert.equal(first.status, "已完成");
+  assert.deepEqual(first.generatedImages, ["data:image/png;base64," + png]);
+  assert.doesNotMatch(JSON.stringify(first), /private\/image/);
+  assert.equal(
+    messages.find((m) => m.method === "thread/start")?.params
+      .isolatedDynamicTools,
+    false,
+  );
+  state.imageOnly = false;
+  state.events = [];
+  await call({ op: "chatSend", id, choice, input: { text: "这张图里有什么？", files: [] } });
+  const answer = await end(id);
+  assert.equal(answer.reply, "本机回复");
+  assert.equal(answer.generatedImages, undefined);
+  assert.equal(answer.imageGeneration, undefined);
+  const injected = JSON.stringify(messages.find((m) => m.method === "thread/inject_items"));
+  assert.match(injected, /iVBOR/);
+  assert.doesNotMatch(injected, /private\/image/);
+  await call({ op: "chatSend", id, choice, input: { text: "看新图", files: [
+    { type: "image/png", name: "new.png", data: "YWJj" },
+  ] } });
+  assert.equal((await end(id)).status, "已完成");
+  assert.doesNotMatch(JSON.stringify(messages.findLast(m=>m.method==="thread/inject_items")), /iVBOR/);
+  state.imageData = png;
+  state.events = [
+    { method, params: { item: { ...item, result: "", fileId: "ref" } } },
+  ];
+  await call({ op: "chatSend", id, choice, input });
+  assert.deepEqual((await end(id)).generatedImages, first.generatedImages);
+  assert.equal(
+    messages.find((m) => m.method === "thread/images/read")?.params.itemId,
+    "pic",
+  );
+  state.imageData = "bad";
+  await call({ op: "chatSend", id, choice, input });
+  assert.equal((await end(id)).status, "失败");
+  state.events = [];
+  await call({ op: "chatSend", id, choice, input });
+  assert.equal((await end(id)).reply, "本机回复");
+  for (const reason of ["mcp", "unsupported", "plan"]) {
+    state.keepMcp = reason === "mcp";
+    state.canDraw = reason !== "unsupported";
+    await call({ op: "chatSend", id, choice: reason === "plan" ? {...choice, mode:"plan"} : choice, input });
+    assert.equal((await end(id)).reply, "本机回复");
+    assert.equal(messages.findLast(m => m.method === "thread/start")?.params.isolatedDynamicTools, true);
+    assert.doesNotMatch(JSON.stringify(messages.findLast(m=>m.method==="thread/inject_items")), /iVBOR/);
+  }
+});
+
+test("对话本地 Codex 生图进度通过增量同步，停止后清除", async (t) => {
+  const { provider, call, end } = fixture(t);
+  const { state } = mockCodex(t);
+  const choice = await provider(local);
+  state.hold = true;
+  state.events.push({
+    method: "item/started",
+    params: { item: { type: "imageGeneration", id: "img", status: "in_progress" } },
+  });
+  const id = await call({ op: "chatSend", choice, input });
+  /** 仅读取窗口订阅的增量，避免全量读取掩盖缺失字段。 */
+  const progress = () => call({ op: "chatProgress", id });
+  let delta = await progress();
+  for (let i = 0; i < 80 && !delta?.imageGeneration; i++) {
+    await tick();
+    delta = await progress();
+  }
+  assert.equal(delta?.imageGeneration, true);
+  await call({ op: "chatStop", id, turnId: delta.id });
+  const stopped = await end(id);
+  assert.equal(stopped.status, "已停止");
+  assert.equal(stopped.imageGeneration, undefined);
+});
+
 test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本轮推送的预测，不混入历史", async (t) => {
   const { provider, call, end } = fixture(t);
   const { state, messages } = mockCodex(t);
@@ -944,7 +1254,7 @@ test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本�
       },
     },
   );
-  const id = await call({ op: "chatSend", choice, input });
+  const id = await call({ op: "chatSend", choice, input, suggest: true });
   const first = await end(id);
   assert.equal(first.reply, "本机回复");
   assert.deepEqual(first.activity, [
@@ -1027,6 +1337,7 @@ test("对话本地 Codex 未登录或未隔离时禁止交付内容，停止和�
   state.login = false;
   await assert.rejects(call({ op: "chatModels", data: local }), /ChatGPT 登录/);
   state.login = true;
+  state.canDraw = false;
   state.isolated = false;
   const id = await call({ op: "chatSend", choice, input });
   assert.match((await end(id)).error!, /未确认无工具/);
@@ -1273,6 +1584,7 @@ test("对话计划、多轮上下文、分支、跨项目搜索、分组归档�
   });
   for (const query of ["新标题", "分支回答"])
     assert.deepEqual(await call({ op: "chatSearch", query }), [fork]);
+  assert.deepEqual(await call({ op: "chatSearch", query: "分支回答", limit: 1 }), [fork]);
   assert.deepEqual(await call({ op: "chatSearch", query: "%" }), []);
   await call({ op: "chatArchiveProject", id: projectId });
   assert.ok(db.chatThread(id).archived && db.chatThread(fork).pinned);
@@ -1357,6 +1669,8 @@ test("对话 Responses 正文为空时也推送公开进度，定稿覆盖片段
   const first = await end(id);
   assert.equal(first.reply, "下一步：验证键盘。");
   assert.deepEqual(first.activity, ["核对消息"]);
+  assert.ok(typeof first.elapsedMs==="number" && first.elapsedMs>=0);
+  assert.equal(first.toolActivity,undefined);
   assert.equal(followUp(first), "验证键盘。");
   assert.equal(await call({ op: "chatProgress", id }), null);
   assert.equal(seen.length, 1);
@@ -1881,6 +2195,7 @@ test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限�
   const completed = await end(id);
   assert.equal(completed.status, "已完成");
   assert.deepEqual(completed.activity, ["已收到工具返回 · read"]);
+  assert.equal(completed.toolActivity,0);
   assert.equal(state.toolResult, "OK codex_apps read");
   await assert.rejects(call({ ...first, decision: "once" }), /失效/);
   await call({ ...send, id });
