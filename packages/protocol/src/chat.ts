@@ -182,6 +182,69 @@ export type CodexModel = {
   efforts: string[];
   defaultEffort?: string;
 };
+// 本机技能按目录标识绑定，窗口不能提供文件路径。
+export const codexSkillRef = z.strictObject({
+  key: z.string().regex(/^[a-f0-9]{64}$/),
+  name: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[^\s$\/\\\x00-\x1f]+$/u),
+});
+export type CodexSkill = z.infer<typeof codexSkillRef> & {
+  description: string;
+  scope: string;
+};
+export type CodexEntry = {
+  key: string;
+  kind: "插件" | "技能" | "应用" | "MCP";
+  name: string;
+  description: string;
+  source: string;
+  available: boolean;
+  parent?: string;
+};
+export type CodexPolicy = Record<string, "on" | "off" | "removed">;
+
+/** 本机停用优先于 Orbit 偏好，应用与 MCP 的调用入口需要用户主动添加。 */
+export function codexEnabled(entry: CodexEntry, policy: CodexPolicy = {}) {
+  return (
+    entry.available &&
+    (!entry.parent || !["off", "removed"].includes(policy[entry.parent])) &&
+    (policy[entry.key]
+      ? policy[entry.key] === "on"
+      : entry.kind === "插件" || entry.kind === "技能")
+  );
+}
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const codexToolRef = z.strictObject({
+  source: digest,
+  key: digest,
+  name: z.string().min(1),
+  label: z.string().min(1),
+});
+export type CodexToolRef = z.infer<typeof codexToolRef>;
+export type CodexTool = CodexToolRef & {
+  ruleKey: string;
+  description: string;
+  schema: string;
+  readOnly: boolean;
+  reusable: boolean;
+};
+export type ToolReview = {
+  nonce: string;
+  turnId: string;
+  tool: CodexToolRef;
+  arguments: string;
+  readOnly: boolean;
+  reusable: boolean;
+};
+export type CodexMode = { name: string; mode: string };
+
+/** 只保留正文中独立出现的技能引用，编辑或删除标记后不再调用。 */
+export function mentionsSkill(text: string, name: string) {
+  return text.split(/\s+/u).includes("$" + name);
+}
 export const chatChoice = z
   .strictObject({
     providerId: id,
@@ -233,10 +296,16 @@ export const promptInput = z
     // 保留粘贴代码的首行缩进，空白判断不改动原始输入。
     text: z.string().max(100000),
     files: z.array(file).max(8),
+    skills: z.array(codexSkillRef).optional(),
+    codexMode: effortId.optional(),
+    tool: codexToolRef.optional(),
   })
   .refine(
     (v) =>
       !!(v.text.trim() || v.files.length) &&
+      (!v.skills ||
+        (new Set(v.skills.map((s) => s.name)).size === v.skills.length &&
+          v.skills.every((s) => mentionsSkill(v.text, s.name)))) &&
       v.files.reduce((n, f) => n + f.data.length, 0) <= attachmentLimit,
   );
 export type PromptInput = z.infer<typeof promptInput>;
@@ -258,13 +327,56 @@ export type ChatTurn = {
   choice: ChatChoice;
   providerName: string;
   reply: string;
+  // 用户可见的过程摘要和续问预测独立于回答，不随历史重放给模型。
+  activity?: string[];
+  prediction?: string;
   status: "生成中" | "已完成" | "已停止" | "失败";
   error?: string;
+};
+
+/** 占位和 Tab 填入必须逐字一致，拒绝多行、隐藏控制符和可触发本地命令的前缀。 */
+export function chatSuggestion(value: unknown) {
+  if (typeof value !== "string") return;
+  const text = value.trim();
+  if (
+    text &&
+    text.length <= 200 &&
+    !/^[/$]|[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(text)
+  )
+    return text;
+}
+
+// 同轮内摘要可以替换为更短的定稿，不能用文本长度判断快照先后。
+export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity"> & {
+  revision: number;
 };
 export const chatRequests = [
   z.strictObject({ op: z.literal("chatProviders") }),
   z.strictObject({ op: z.literal("chatModels"), data: access }),
   z.strictObject({ op: z.literal("chatCodexEfforts"), id }),
+  z.strictObject({ op: z.literal("chatCodexSkills"), id }),
+  z.strictObject({ op: z.literal("chatCodexDirectory") }),
+  z.strictObject({
+    op: z.literal("chatCodexTools"),
+    source: digest,
+    manage: z.boolean().optional(),
+  }),
+  z.strictObject({
+    op: z.literal("chatToolDecision"),
+    id,
+    turnId: id,
+    nonce: id,
+    decision: z.enum(["once", "session", "deny"]),
+  }),
+  z.strictObject({ op: z.literal("chatToolRevoke"), source: digest }),
+  z.strictObject({
+    op: z.literal("chatToolManual"),
+    tool: codexToolRef,
+    arguments: z.string().max(100000),
+    confirmed: z.literal(true),
+  }),
+  z.strictObject({ op: z.literal("chatCodexShortcuts"), id }),
+  z.strictObject({ op: z.literal("chatCodexModes"), id }),
   z
     .strictObject({
       op: z.literal("chatTest"),
@@ -328,6 +440,10 @@ export type ChatReplies = {
   chatProviders: ModelProvider[];
   chatModels: string[];
   chatCodexEfforts: CodexModel[];
+  chatCodexSkills: { skills: CodexSkill[]; incomplete: boolean };
+  chatCodexModes: CodexMode[];
+  chatCodexShortcuts: CodexEntry[];
+  chatCodexDirectory: { entries: CodexEntry[]; warnings: string[] };
   chatTest: { streaming: boolean };
   chatPrices: ModelPrice[];
   chatList: {
@@ -336,8 +452,15 @@ export type ChatReplies = {
     running: string[];
   };
   chatSearch: string[];
-  chatRead: { thread: ChatThread; turns: ChatTurn[] };
-  chatProgress: { id: string; reply: string } | null;
+  chatRead: {
+    thread: ChatThread;
+    turns: ChatTurn[];
+    review?: ToolReview;
+    revision?: number;
+  };
+  chatCodexTools: CodexTool[];
+  chatToolManual: string;
+  chatProgress: ChatProgress | null;
   chatSend: string;
   chatFork: string;
   chatProject: string;

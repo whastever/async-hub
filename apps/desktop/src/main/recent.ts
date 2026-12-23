@@ -240,6 +240,14 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "state":
     case "chatProviders":
     case "chatModels":
+    case "chatCodexShortcuts":
+    case "chatCodexTools":
+    case "chatToolDecision":
+    case "chatToolRevoke":
+    case "chatToolManual":
+    case "chatCodexDirectory":
+    case "chatCodexSkills":
+    case "chatCodexModes":
     case "chatCodexEfforts":
     case "chatPrices":
     case "chatTest":
