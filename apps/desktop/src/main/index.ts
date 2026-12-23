@@ -136,7 +136,7 @@ function call<T extends Request>(
   command: T,
   selectedPath?: string,
 ): Promise<Result<T>> {
-  if (!online || !worker)
+  if (quitting || !online || !worker)
     return Promise.reject(new Problem("引擎正在恢复，请稍后重试"));
   const id = randomUUID();
   return new Promise((resolve, reject) => {
@@ -409,7 +409,11 @@ function spawn() {
   });
   worker = child;
   child.on("message", (m) => {
-    if (child !== worker || quitting) return;
+    if (child !== worker) return;
+    if (quitting) {
+      if (m.kind === "stopped") child.postMessage({ kind: "exit" });
+      return;
+    }
     switch (m.kind) {
       case "ready": {
         online = true;
@@ -934,6 +938,7 @@ else {
     e.preventDefault();
     if (quitting) return;
     quitting = true;
+    online = false;
     worker.postMessage({ kind: "stop" });
     setTimeout(() => worker?.kill(), 4000).unref();
   });

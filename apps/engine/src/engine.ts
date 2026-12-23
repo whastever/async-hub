@@ -1,3 +1,4 @@
+import { AgentScheduler } from "./agent-scheduler";
 import { PortableService } from "./portable-service";
 import { Flows } from "./flows";
 import { Rules } from "./rules";
@@ -182,6 +183,8 @@ export class Engine {
     ["zentao", collect],
   ]);
   private stopped = false;
+  readonly agents: AgentScheduler;
+  private shutdownJob?: Promise<void>;
   private timer?: NodeJS.Timeout;
   private trials = new Set<AbortController>();
   // 消息预览只属于当前引擎会话，不随任务、快照或配置导出。
@@ -201,6 +204,7 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
+    this.agents = new AgentScheduler(db.agentHistory.ledger, now);
     this.portable = new PortableService(db, host, now);
     recoverReminders(db, now());
     this.workspace = new WorkspaceService(db, host, now, (id) =>
@@ -219,6 +223,14 @@ export class Engine {
       this.rules.tick();
     });
     this.chat = new Chat(db, host, now);
+    this.agents.configure({
+      parallel: 3,
+      perAccount: 1,
+      perProvider: 2,
+      perTool: 2,
+      maxDepth: 1,
+      maxChildren: 3,
+    });
     this.flows = new Flows(db, host, this.workspace, this.chat, now);
     this.telegram = new Telegram(
       db,
@@ -253,6 +265,8 @@ export class Engine {
   }
   /** 开始后台轮询并恢复此前尚未投递的摘要。 */
   start() {
+    if (this.timer || this.stopped) return;
+    this.db.agentHistory.ledger.recover(this.now());
     void this.telegram.start();
     for (const auth of this.db.dwsAuths()) this.inbox.configure(auth);
     recoverNotices(this.db, this.now());
@@ -1268,8 +1282,28 @@ export class Engine {
         throw new Problem("不支持的操作");
     }
   }
-  /** 退出中断未提交的执行并停止所有定时器。 */
+  /** 显式退出受主进程期限约束，确认账本落库后才关闭数据库。 */
+  shutdown(timeoutMs: number) {
+    if (this.shutdownJob) return this.shutdownJob;
+    if (this.stopped) return Promise.resolve();
+    this.stopServices();
+    this.shutdownJob = this.agents
+      .shutdown(timeoutMs)
+      .finally(() => this.db.close());
+    return this.shutdownJob;
+  }
+  /** 同步关闭供本机测试和直接销毁使用，在途结果不明时保留占额。 */
   close() {
+    if (this.stopped) return;
+    this.stopServices();
+    try {
+      this.agents.close();
+    } finally {
+      this.db.close();
+    }
+  }
+  /** 退出中断未提交的执行并停止所有定时器。 */
+  private stopServices() {
     if (this.stopped) return;
     this.stopped = true;
     this.portable.close();
@@ -1286,6 +1320,5 @@ export class Engine {
       w.controller.abort();
       this.interrupt(w.run);
     }
-    this.db.close();
   }
 }
