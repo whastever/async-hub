@@ -396,6 +396,8 @@ async function withCodex<T>(
   let reusable = false;
   let threadId: string | undefined;
   let running: { threadId: string; turnId: string } | undefined;
+  // 引导和输出共用一条流。只按请求编号分流回执，避免并发读取吞掉正文。
+  let steering: { id: number; turn: string; done: (ok: boolean) => void } | undefined;
   /** 任务持有独占连接，取消不会触及其余会话。 */
   function cancel() {
     if (running && !connection.closed && child.stdin.writable) {
@@ -406,7 +408,13 @@ async function withCodex<T>(
   signal.addEventListener("abort", cancel, { once: true });
   /** 只允许生成循环处理动态工具请求，其余反向请求一律拒绝。 */
   async function next() {
-    const event = await stream.next();
+    let event = await stream.next();
+    while (!event.done && steering && event.value.id === steering.id && !event.value.method) {
+      const { turn, done } = steering;
+      steering = undefined;
+      done(!event.value.error && z.object({ turnId: z.literal(turn) }).safeParse(event.value.result).success);
+      event = await stream.next();
+    }
     signal.throwIfAborted();
     if (event.done) throw new Problem(disconnected);
     if (
@@ -476,6 +484,15 @@ async function withCodex<T>(
       call,
       next,
       loaded: connection.loaded,
+      steer: (threadId, turn, text, done) => {
+        signal.throwIfAborted();
+        if (steering || !child.stdin.writable) throw new Problem("暂时无法引导");
+        const id = ++connection.sequence;
+        steering = { id, turn, done };
+        child.stdin.write(JSON.stringify({ method: "turn/steer", id, params: {
+          threadId, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }],
+        } }) + "\n");
+      },
       // 保持一个已验证的活跃线程，切换到其他会话时只卸载旧订阅。
       detach: async () => {
         const old = threadId ?? connection.loaded?.threadId;
@@ -526,7 +543,7 @@ async function withCodex<T>(
         clearTimeout(timeout);
       }
     }
-    reusable = true;
+    reusable = !steering;
     return value;
   } catch (error) {
     // 仅允许在业务回调开始前重连，绝不自动重发消息或工具调用。
@@ -552,6 +569,7 @@ async function withCodex<T>(
 }
 export type Client = {
   loaded?: NativeBinding;
+  steer: (threadId: string, turn: string, text: string, done: (ok: boolean) => void) => void;
   detach: () => Promise<void>;
   track: (running?: { threadId: string; turnId: string }) => void;
   keep: (binding: NativeBinding) => void;
@@ -1047,6 +1065,10 @@ export async function generateWithCodex(
           }),
         );
       if (persist) client.track({threadId, turnId: turn.id});
+      if (automatic && updates) updates.steer = (text, done) => {
+        access?.recheck?.();
+        client.steer(threadId, turn.id, text, done);
+      };
       updates?.stage("等待响应");
       let streaming = false,
         received = false;
@@ -1121,6 +1143,7 @@ export async function generateWithCodex(
             })
             .parse(p.turn);
           if (result.id !== turn.id) continue;
+          if (updates) updates.steer = undefined;
           client.track();
           if (result.status !== "completed" || result.error)
             throw new Problem(failed);

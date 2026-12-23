@@ -159,6 +159,7 @@ function mockCodex(t: TestContext) {
     reviewAccount: "test-A",
     isolated: true,
     hold: false,
+    rejectSteer: false,
     // 在正式回答前插入同一进程的模拟通知，允许显式覆盖线程或轮次来验证隔离。
     events: [] as { method: string; params: Record<string, unknown> }[],
     killed: 0,
@@ -460,6 +461,17 @@ function mockCodex(t: TestContext) {
           return write({ id, result: { imageGeneration: state.canDraw, webSearch: state.canSearch } });
         if (method === "thread/images/read")
           return write({ id, result: { result: state.imageData } });
+        if (method === "turn/steer") {
+          assert.equal(params.expectedTurnId, turnId);
+          assert.equal(params.threadId, threadId);
+          assert.equal(params.input[0].text, "补充");
+          if (state.rejectSteer) return write({ id, result: { turnId: "other" } });
+          write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId, delta: "接收" } });
+          write({ id, result: { turnId } });
+          write({ method: "item/completed", params: { threadId, turnId,
+            item: { type: "agentMessage", id: itemId, text: "接收完成" } } });
+          return write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+        }
         if (method && method !== "turn/start") return write({ id, result: {} });
         if (method) write({ id, result: { turn: { id: turnId } } });
         if (method && state.readFiles.length) {
@@ -1998,6 +2010,65 @@ test("对话异常和断流不冒充成功，错误脱敏，重试只替换未�
     call({ op: "chatSend", id, choice, input, retry: last.id }),
     /已变化/,
   );
+});
+
+test("对话消息队列按会话串行，停止暂停，恢复时保留编辑和顺序", async t => {
+  const { provider, call, queue, db, end, seen } = fixture(t);
+  const choice = await provider();
+  queue.push(new Response(new ReadableStream()), answer(), answer(), answer());
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  const queueAfter = db.chatTurns(id)[0].id;
+  for (const text of ["一", "二", "三"])
+    await call({ ...send, id, queueAfter, input: { text, files: [] } });
+  const read = await call({ op: "chatRead", id });
+  const [a, b, c] = read.queue!.items;
+  assert(!a.steerable);
+  const command = { op: "chatQueue" as const, id, item: c.id };
+  await assert.rejects(call({ ...command, action: "steer", turnId: queueAfter }));
+  await call({ ...command, action: "remove", item: b.id });
+  await call({ ...command, action: "up" });
+  await call({ ...command, action: "edit", text: "新版" });
+  const other = await call(send);
+  await end(other);
+  assert.equal((await call({ op: "chatRead", id: other })).queue, undefined);
+  await call({ op: "chatStop", id, turnId: queueAfter });
+  assert((await call({ op: "chatRead", id })).queue?.paused);
+  assert.equal(seen.length, 2);
+  await assert.rejects(call({ ...send, id, queueAfter }));
+  await call({ ...command, action: "resume" });
+  assert.equal((await end(id)).status, "已完成");
+  assert.deepEqual(db.chatTurns(id).map(v => v.input.text), [input.text, "新版", "一"]);
+  assert.equal(seen.length, 4);
+});
+
+test("对话本地 Codex 引导只追加到匹配轮次，回执异常暂停，成功不重复发送", async t => {
+  const { provider, call, db, end } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const choice = await provider(local);
+  state.hold = true;
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  const queueAfter = db.chatTurns(id)[0].id;
+  const read = () => call({ op: "chatRead", id });
+  await call({ ...send, id, queueAfter, input: { text: "补充", files: [] } });
+  for (let i = 0; i < 80 && !(await read()).queue?.items[0].steerable; i++) await tick();
+  const item = (await read()).queue!.items[0];
+  assert(item.steerable);
+  const steer = { op: "chatQueue" as const, id, turnId: queueAfter, item: item.id, action: "steer" as const };
+  await assert.rejects(call({ ...steer, turnId: randomUUID() }));
+  state.rejectSteer = true;
+  await call(steer);
+  for (let i = 0; i < 80 && (await read()).queue?.pending; i++) await tick();
+  assert((await read()).queue?.paused);
+  assert.equal((await read()).turns[0].input.text, input.text);
+  state.rejectSteer = false;
+  await call(steer);
+  const turn = await end(id);
+  assert.equal(turn.input.text, input.text + "\n\n补充");
+  assert.equal(turn.reply, "接收完成");
+  assert.equal((await read()).queue, undefined);
+  assert.equal(messages.filter(m => m.method === "turn/start").length, 1);
 });
 
 test("对话同会话互斥，停止后晚到回复无法覆盖重试，其他会话不受影响", async (t) => {
