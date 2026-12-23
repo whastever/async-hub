@@ -1,0 +1,529 @@
+/* 画布与对话共用 Orbit 主题。分栏由正文实际尺寸决定，独立于应用导航宽度。 */
+.dm-page .orbit-board,
+.demand.orbit-board {
+  padding: 0;
+  gap: 0;
+  position: relative;
+  background: var(--paper);
+  scroll-padding: 0;
+}
+.orbit-board .orbit-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  min-height: 56px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: nowrap;
+}
+.orbit-board .orbit-head button {
+  -webkit-app-region: no-drag;
+}
+.orbit-head .orbit-goal {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+  font-size: 16px;
+}
+.orbit-head .dm-quiet {
+  flex: none;
+  font-size: 12px;
+}
+.orbit-head .dm-quiet svg:first-child {
+  color: #9165f6;
+}
+.orbit-head .dm-quiet svg:last-child {
+  color: #df8415;
+  margin-left: 10px;
+}
+.orbit-board .dm-panes {
+  min-height: 340px;
+  flex: 1 1 0;
+  gap: 0;
+  width: 100%;
+  grid-template-rows: minmax(0, 1fr);
+}
+.orbit-board .dm-panes[data-view="分屏"] {
+  grid-template-columns: minmax(
+      0,
+      min(var(--orbit-split), 100% - 346px)
+    ) 1px minmax(0, 1fr);
+}
+.orbit-board .dm-panes:not([data-view="分屏"]) .orbit-divider {
+  display: none;
+}
+.orbit-board .dm-panes[data-view="对话"] {
+  max-width: 900px;
+}
+.orbit-board .dm-panes > section:not([hidden]) {
+  border: 0;
+  border-radius: 0;
+  min-height: 0;
+}
+.orbit-divider {
+  background: var(--line);
+  position: relative;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  order: -1;
+}
+.orbit-divider::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.orbit-divider:is(:hover, :active, :focus-visible) {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.orbit-board .dm-panes .dm-visual {
+  order: -2;
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--rail) 65%, var(--paper));
+}
+.orbit-board .dm-visual .dm-map:not(.dm-list) {
+  cursor: grab;
+  padding: 74px 30px;
+  min-height: 0;
+  background: radial-gradient(
+      color-mix(in srgb, var(--sub) 18%, transparent) 0.8px,
+      transparent 0.9px
+    )
+    0 0 / 22px 22px;
+}
+.orbit-board .dm-map:active {
+  cursor: grabbing;
+}
+.orbit-board .dm-map.dm-list {
+  padding: 70px 16px 12px;
+}
+.orbit-board .dm-visual > nav {
+  border: 0;
+  padding: 0;
+}
+.orbit-actions,
+.orbit-zoom {
+  position: absolute;
+  z-index: 1;
+  left: 16px;
+  right: 16px;
+}
+.orbit-board .orbit-actions {
+  top: 16px;
+  flex-wrap: nowrap;
+  pointer-events: none;
+}
+.orbit-actions > :not(.flex) {
+  pointer-events: auto;
+}
+.orbit-actions .select {
+  max-width: min(32%, 124px);
+}
+.orbit-actions .select select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.orbit-board .orbit-zoom {
+  bottom: 16px;
+  width: fit-content;
+  font-size: 13px;
+  gap: 4px;
+  padding: 4px 8px;
+}
+.orbit-board .orbit-zoom,
+.orbit-board .orbit-actions :is(.dm-segments, .icon, .select) {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 11px;
+  box-shadow: 0 3px 12px #20316a0a;
+}
+.orbit-board .orbit-actions .dm-segments {
+  padding: 4px;
+}
+.orbit-actions .dm-segments button {
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.orbit-actions .dm-segments button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.orbit-zoom button:last-child {
+  border-left: 1px solid var(--line);
+  padding: 0 8px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.orbit-zoom button[aria-pressed="true"],
+.orbit-zoom button:hover {
+  color: var(--accent);
+}
+.orbit-tree {
+  position: relative;
+  user-select: none;
+}
+.orbit-tree > svg {
+  overflow: visible;
+  pointer-events: none;
+}
+.orbit-board .orbit-tree .dm-tile {
+  padding: 0;
+  overflow: visible;
+  transform: translateY(-50%);
+  height: 50px;
+  box-shadow: 0 2px 6px #24345e0a;
+}
+.orbit-board .orbit-tree .dm-tile > button:first-child {
+  display: flex;
+  height: 100%;
+  padding: 0 14px;
+  gap: 9px;
+  align-items: center;
+  font-size: 14px;
+}
+.orbit-tree .dm-tile span {
+  text-align: left;
+  flex: 1;
+}
+.orbit-tree .dm-tile i {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  flex: none;
+}
+.orbit-tree .dm-tile i svg {
+  color: inherit !important;
+}
+.orbit-board .orbit-tree .dm-tile:is(.chosen, :hover, [data-zone="inside"]) {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 5px var(--tint);
+}
+.orbit-board .orbit-tree .dm-tile.chosen {
+  background: color-mix(in srgb, var(--tint) 60%, var(--paper));
+}
+.orbit-board .orbit-tree .dm-tile[data-root="true"] {
+  height: 60px;
+  border-color: transparent;
+  background: #475cf2;
+  box-shadow: 0 5px 14px #4058f32e;
+}
+.orbit-board .orbit-tree .dm-tile[data-root="true"] > button:first-child {
+  color: white;
+  font-size: 16px;
+  padding-inline: 9px;
+  gap: 6px;
+}
+.orbit-board .orbit-tree .dm-tile[data-root="true"].chosen {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 17%, transparent);
+}
+.orbit-tree .orbit-fold {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  right: -10px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  width: 19px;
+  height: 19px;
+}
+.orbit-tree .dm-tile:is([data-zone="before"], [data-zone="after"])::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0 auto;
+  height: 3px;
+  background: var(--accent);
+}
+.orbit-tree .dm-tile[data-zone="after"]::before {
+  top: auto;
+  bottom: -6px;
+}
+.orbit-access {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.orbit-board .orbit-head nav strong {
+  min-width: 0;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--sub);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.orbit-board .orbit-identity {
+  min-width: 0;
+}
+.orbit-board .orbit-tree .dm-tile > button:first-child span {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.orbit-chips [aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.orbit-tree form,
+.orbit-tree form input {
+  width: 100%;
+}
+.orbit-board .dm-rail-title {
+  padding: 12px 18px;
+  border: 0;
+  min-height: 54px;
+}
+.orbit-board .dm-rail-title nav {
+  min-width: 0;
+  flex: 1;
+  flex-wrap: nowrap;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.orbit-board .dm-rail-title nav span {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--sub);
+}
+.orbit-board .dm-rail-title nav button {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.orbit-board .dm-rail-title nav span:last-child {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 15px;
+}
+.orbit-board .orbit-context {
+  margin: 0 18px 4px;
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--rail) 64%, var(--paper));
+  font-size: 13px;
+  max-height: 32%;
+  overflow: auto;
+  flex: none;
+}
+.orbit-context summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.orbit-context svg {
+  color: var(--accent);
+  flex: none;
+}
+.orbit-context summary span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-left: 1px solid var(--line);
+  padding-left: 10px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.orbit-context summary::after {
+  content: "⌄";
+  color: var(--sub);
+}
+.orbit-context[open] summary::after {
+  transform: rotate(180deg);
+}
+.orbit-context :is(p, button) {
+  display: block;
+  margin: 7px 0 0;
+  text-align: left;
+}
+.orbit-board .dm-log {
+  padding: 10px 20px;
+  min-height: 88px;
+  flex: 1 1 auto;
+}
+.orbit-board .dm-log > article {
+  padding: 8px 0;
+  border: none;
+}
+.orbit-board .dm-log > article > small {
+  font-size: 11px;
+}
+.orbit-board .dm-log .dm-quote[data-part="提问"] {
+  border-radius: 15px 15px 4px 15px;
+  color: var(--ink);
+}
+.orbit-board .dm-log .dm-quote[data-part="回复"] {
+  padding-left: 0;
+}
+.orbit-board .dm-compose {
+  padding: 8px 16px 12px;
+  overflow: visible;
+}
+.orbit-board .orbit-chips {
+  flex-wrap: nowrap;
+  overflow: auto;
+  margin-bottom: 9px;
+  scrollbar-width: thin;
+  gap: 6px;
+}
+.orbit-chips button,
+.orbit-next {
+  color: var(--sub);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  flex: none;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 5px 10px;
+}
+.orbit-chips button:hover,
+.orbit-next {
+  color: var(--accent);
+  background: var(--tint);
+}
+.orbit-next {
+  white-space: normal;
+  text-align: left;
+  margin-bottom: 6px;
+}
+.orbit-next svg {
+  flex: none;
+}
+.orbit-board .dm-inspector,
+.orbit-board .dm-planning {
+  flex: 1 0 auto;
+  max-height: 70%;
+  overflow: auto;
+  padding: 8px 14px;
+}
+.orbit-board .orbit-shelf,
+.orbit-search,
+.orbit-board .orbit-history {
+  padding: 10px 18px;
+  max-height: 32vh;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+.orbit-shelf > .icon {
+  float: right;
+}
+.orbit-board .orbit-editor {
+  position: absolute;
+  z-index: 4;
+  top: 60px;
+  right: 12px;
+  width: min(460px, 95%);
+  max-height: calc(100% - 80px);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 14px;
+}
+.orbit-board .orbit-editor > nav:first-child {
+  width: 100%;
+}
+.orbit-editor nav:first-child b {
+  flex: 1;
+}
+.orbit-editor .dm-node-editor:not([open]) {
+  float: none;
+  display: block;
+}
+.orbit-board .orbit-undo,
+.orbit-board > .dm-feedback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  font-size: 13px;
+  background: var(--tint);
+  color: var(--accent);
+}
+.orbit-board .orbit-undo span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.orbit-undo .link {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.demand.orbit-board > .dm-card {
+  margin: 8px 16px;
+  max-height: 52vh;
+  overflow: auto;
+}
+.orbit-board .dm-card nav {
+  z-index: 2;
+}
+@container (max-width:740px) {
+  .orbit-board .orbit-head {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .orbit-head .dm-quiet {
+    gap: 4px;
+  }
+  .orbit-head .dm-quiet svg:last-child {
+    margin: 0;
+  }
+  .orbit-board .orbit-head small {
+    display: none;
+  }
+  .orbit-board .dm-visual .dm-map:not(.dm-list) {
+    padding-inline: 18px;
+  }
+}
+@container (max-width:510px) {
+  .orbit-board .orbit-head {
+    flex-wrap: wrap;
+    padding-block: 5px;
+  }
+  .orbit-head .orbit-identity {
+    max-width: 38%;
+  }
+  .orbit-head .dm-quiet {
+    order: 2;
+    width: 100%;
+    justify-content: center;
+  }
+  .orbit-board .orbit-actions {
+    gap: 3px;
+    left: 8px;
+    right: 8px;
+  }
+  .orbit-actions .dm-segments button {
+    padding: 5px;
+  }
+  .orbit-actions .dm-segments svg {
+    display: none;
+  }
+}
