@@ -32,7 +32,6 @@ import {
   Search,
   AlarmClock,
   AlarmClockOff,
-  ClockAlert,
   Sun,
   Moon,
   Plus,
@@ -41,7 +40,6 @@ import {
   ArrowUpRight,
   ArrowRight,
   Inbox,
-  ChevronDown,
   CircleAlert,
   CheckCheck,
   X,
@@ -53,7 +51,6 @@ import {
   Archive,
   PenLine,
   WifiOff,
-  CheckCircle2,
   Ellipsis,
   TriangleAlert,
   ExternalLink,
@@ -327,13 +324,11 @@ function App() {
   const enabled = active.filter((t) => t.on && bound(t));
   const unbound = active.filter((t) => !bound(t));
   const needsAttention = problems.length || unbound.length;
-  // 全局调度与单个任务的启停无关，引擎未就绪时优先提示连接状态。
-  const schedule = offline
-    ? { icon: ClockAlert, label: "引擎未就绪", tone: "attention" }
-    : pause
-      ? { icon: AlarmClockOff, label: "调度已暂停", tone: "idle" }
-      : { icon: AlarmClock, label: "调度运行中", tone: "running" };
-  // 异常优先展示，正常状态只占用全局标题栏的一行。
+  // 角标优先显示异常或待绑定数量，检查中显示运行数，其余显示未归档任务总数。
+  const taskCount = offline
+    ? 0
+    : needsAttention || (!pause && busy.size) || active.length;
+  /** 为读屏保留完整的任务状态，顶栏只显示图标和角标。 */
   function healthLabel() {
     if (offline) return "引擎离线";
     if (problems.length) return problems.length + " 个任务异常";
@@ -912,7 +907,7 @@ function App() {
               </button>
               <button
                 className={
-                  "health " +
+                  "icon task-status " +
                   (needsAttention || offline
                     ? "attention"
                     : pause || !enabled.length
@@ -920,29 +915,35 @@ function App() {
                       : "")
                 }
                 onClick={() => show("overview")}
-                title="查看任务概览"
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  void call({ op: "scheduleMenu" }).catch((e) =>
+                    say(reason(e)),
+                  );
+                }}
+                aria-label={"查看任务概览 · " + healthLabel()}
+                aria-description="右键可立即检查全部启用任务或切换全局调度"
                 aria-haspopup="dialog"
+                aria-expanded={kind === "overview"}
               >
-                {needsAttention || offline ? (
-                  <TriangleAlert size={15} />
+                {pause && !offline ? (
+                  <AlarmClockOff size={18} />
+                ) : needsAttention || offline ? (
+                  <TriangleAlert size={18} />
                 ) : busy.size ? (
-                  <RefreshCw size={14} className="spin" />
-                ) : !enabled.length || pause ? (
-                  <PauseCircle size={15} />
+                  <RefreshCw size={18} className="spin" />
+                ) : !enabled.length ? (
+                  <PauseCircle size={18} />
                 ) : (
-                  <CheckCircle2 size={15} />
+                  <AlarmClock size={18} />
                 )}
-                <span aria-live="polite">{healthLabel()}</span>
-                <ChevronDown size={14} />
+                {taskCount > 0 && (
+                  <span aria-hidden="true">
+                    {taskCount > 99 ? "99+" : taskCount}
+                  </span>
+                )}
               </button>
               <i aria-hidden="true" />
-              <Icon
-                i={schedule.icon}
-                cls={"schedule " + schedule.tone}
-                label={schedule.label + " · 打开托盘菜单"}
-                aria-haspopup="menu"
-                onClick={() => act(() => call({ op: "tray" }))}
-              />
               <Icon
                 i={mode === 2 ? Sun : Moon}
                 label="切换主题"

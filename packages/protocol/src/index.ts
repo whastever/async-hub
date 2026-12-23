@@ -665,6 +665,7 @@ export const request = z.discriminatedUnion("op", [
     key: z.string().max(200),
     change: z.boolean(),
   }),
+  z.strictObject({ op: z.literal("scheduleMenu") }),
   z.object({ op: z.literal("tray") }),
   z.object({ op: z.literal("permission") }),
 ]);

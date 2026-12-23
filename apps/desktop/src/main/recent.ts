@@ -281,6 +281,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "ciSubmit":
     case "list":
     case "permission":
+    case "scheduleMenu":
     case "tray":
     case "reminderIndex":
     case "reminderReview":

@@ -144,6 +144,24 @@ function call<T extends Request>(
     worker!.postMessage({ kind: "call", id, command, selectedPath });
   });
 }
+/** 托盘和顶栏右键共用两项调度操作，离线时都禁止提交。 */
+function scheduleItems(paused: boolean): Electron.MenuItemConstructorOptions[] {
+  return [
+    {
+      label: online ? "立即检查全部启用任务" : "引擎离线",
+      enabled: online,
+      click: () => void perform({ op: "all" }).catch(() => openWindow()),
+    },
+    {
+      label: paused ? "恢复全局调度" : "暂停全局调度",
+      enabled: online,
+      click: () =>
+        void perform({ op: "pref", data: { pause: !paused } }).catch(() =>
+          openWindow(),
+        ),
+    },
+  ];
+}
 /** 统一托盘入口；回调在引擎重启期间不可操作。 */
 function menu(snapshot?: { prefs: Snapshot["prefs"]; unread: number }) {
   const paused = snapshot?.prefs.pause || false;
@@ -159,19 +177,7 @@ function menu(snapshot?: { prefs: Snapshot["prefs"]; unread: number }) {
         label: "打开工作台" + (n ? " · " + n + " 条未读" : ""),
         click: () => openWindow(),
       },
-      {
-        label: online ? "立即检查全部启用任务" : "引擎离线",
-        enabled: online,
-        click: () => void perform({ op: "all" }).catch(() => openWindow()),
-      },
-      {
-        label: paused ? "恢复全局调度" : "暂停全局调度",
-        enabled: online,
-        click: () =>
-          void perform({ op: "pref", data: { pause: !paused } }).catch(() =>
-            openWindow(),
-          ),
-      },
+      ...scheduleItems(paused),
       { type: "separator" },
       { label: "退出 " + productName, click: () => app.quit() },
     ]),
@@ -959,6 +965,14 @@ async function dispatch(cmd: Request) {
           app.getLoginItemSettings(mac ? {} : { args: [bootArg] }).openAtLogin,
       },
     };
+  if (cmd.op === "scheduleMenu") {
+    const owner = win;
+    // 按右键时读取最新调度状态，避免沿用托盘延迟刷新前的开关值。
+    const paused = online && (await call({ op: "trayState" })).prefs.pause;
+    if (owner && owner === win && !owner.isDestroyed())
+      Menu.buildFromTemplate(scheduleItems(paused)).popup({ window: owner });
+    return { data: null };
+  }
   if (cmd.op === "tray") {
     tray.popUpContextMenu();
     return { data: null };
