@@ -12,6 +12,8 @@ import {
   copyFresh,
   planChanges,
   redact,
+  formalPattern,
+  type FormalPattern,
   type TemplatesRequest,
   type FlowRun,
   type Recipe,
@@ -164,6 +166,16 @@ export class Templates {
     private now = Date.now,
     private skillBook: () => FlowSkill[],
   ) {}
+  /** 画布路径有父级验收，独立于固定流程的扁平步骤。编号不可覆盖。 */
+  patterns(){
+    return this.db.records<FormalPattern>("demandPattern").map(x=>formalPattern.parse(x));
+  }
+  /** 与提取决定一同提交，绝不从渲染层接收已构造的模板。 */
+  savePattern(value: FormalPattern){
+    const item=formalPattern.parse(value);
+    if(this.db.record("demandPattern",item.id))throw new Problem("模板编号已使用");
+    this.db.putRecord("demandPattern",item.id,item);
+  }
   /** 内置版本始终保留，后续修改均为独立版本。 */
   list() {
     return [...builtins, ...this.db.records<Recipe>("recipe")].sort(

@@ -473,12 +473,41 @@ export class Flows {
     });
     return preview;
   }
+  /** 仅需求内运行额外校验当前代次。独立工作流仍走原有授权。 */
+  demandAllowed?: (id: string) => boolean;
+  /** 本机规则由当前派发卡确认。其余动作必须在原运行逐项授权。 */
+  startDemand(p: Preview, run: string) {
+    if (this.db.record("flow", run)) throw new Problem("已派发过的运行");
+    return this.start(
+      p.token,
+      p.permissions
+        .filter((x) => x.tool === "本机规则")
+        .map((x) => ({ id: x.node, logs: false })),
+      run,
+    );
+  }
+  /** 交付时复查运行仍适用相同对象与权限。 */
+  demandValid(r: FlowRun) {
+    this.checkScope(r.plan);
+    return (
+      !this.mrChanges(r.plan).length &&
+      !scopeChanges(r.delivery, scopeItems(this.db, r.plan)).length &&
+      r.steps.every(
+        (s) =>
+          !s.grant ||
+          s.grant.binding ===
+            permission(this.db, r.plan, nodeOf(r.plan, s.id)).binding,
+      )
+    );
+  }
   /** 授权只绑定本次运行与选中的节点。拒绝日志并不撤回构建状态读取。 */
-  private start(token: string, grants: Selection) {
+  private start(token: string, grants: Selection, demandRun?: string) {
     const lease = this.leases.get(token);
     this.leases.delete(token);
     if (!lease || lease.expires <= this.now())
       throw new Problem("预览已失效，请重新核对");
+    if (lease.request.run && this.demandAllowed?.(lease.request.run) === false)
+      throw new Problem("正式任务已冻结");
     const { preview, request } = lease,
       { plan } = preview,
       now = this.now();
@@ -528,7 +557,7 @@ export class Flows {
       request.run && prior
         ? prior
         : {
-            id: randomUUID(),
+            id: demandRun ?? randomUUID(),
             plan,
             phase: "运行中",
             started: now,
@@ -918,7 +947,8 @@ export class Flows {
       for (const key of this.wake) {
         this.wake.delete(key);
         const run = this.read(key);
-        if (run.phase !== "运行中") continue;
+        if (run.phase !== "运行中" || this.demandAllowed?.(key) === false)
+          continue;
         if (run.deadline <= this.now()) {
           this.freeze(run, "已超期", "执行时间已用完，请按新计划重新授权");
           continue;
@@ -1614,6 +1644,11 @@ export class Flows {
         return this.start(m.token, m.grants);
     }
     const run = this.read(m.id);
+    if (
+      this.demandAllowed?.(run.id) === false &&
+      !(m.op === "flowControl" && m.action === "取消")
+    )
+      throw new Problem("正式任务已冻结");
     if (run.phase === "已取消") throw new Problem("已取消的运行仅可查看");
     if (overdue(run, this.now()))
       this.freeze(run, "已超期", "授权或签收时间已到");
