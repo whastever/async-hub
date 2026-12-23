@@ -71,7 +71,7 @@ export function StreamingTurn({ job }: { job: Consultation }) {
       <div className="chat-question">
         <div className="chat-bubble">{job.question}</div>
       </div>
-      {text && <Answer text={text} />}
+      {text && <Answer text={text} streaming />}
       <div className="chat-generating" role="status">
         {text ? "正在生成回复…" : "正在等待模型回复…"}
       </div>
@@ -102,7 +102,7 @@ export function DiscussionReply({
       data-selected={selected}
       onClick={(e) => {
         if (
-          !(e.target as Element).closest("button") &&
+          !(e.target as Element).closest("button,summary,dialog") &&
           window.getSelection()?.isCollapsed
         )
           select();

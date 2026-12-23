@@ -1,0 +1,146 @@
+import { useBlockState } from "./reply-state";
+import { memo, useRef, type ReactNode } from "react";
+import { ClipboardList, Download, Maximize2 } from "lucide-react";
+import { Icon, Sheet } from "./components";
+import { Action, CopyButton } from "./reply-tools";
+import { spreadsheet } from "./reply-format.mjs";
+
+/** 从现有表格采集可见单元格，只在用户点击时构建导出数据。 */
+function cells(table: HTMLTableElement) {
+  return Array.from(table.rows, (row) =>
+    Array.from(row.cells, (cell) => cell.innerText),
+  );
+}
+
+/** 表头决定列宽，后续单元格不会挤压已经读过的列。窄面板允许横向滚动。 */
+export function ReplyTable({
+  source,
+  children,
+  position = 0,
+}: {
+  source: string;
+  children: ReactNode;
+  position?: number;
+}) {
+  const ref = useRef<HTMLTableElement>(null);
+  const [large, expand] = useBlockState<boolean>(position, "table", false);
+  const headers = source
+    .split("\n", 1)[0]
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split(/(?<!\\)\|/);
+  const widths = headers.map((h) =>
+    Math.min(24, Math.max(6, h.trim().length + 4)),
+  );
+  const total = widths.reduce((a, b) => a + b, 0);
+  const table = (
+    <table ref={ref} style={{ minWidth: Math.min(12000, widths.length * 108) }}>
+      <colgroup>
+        {widths.map((w, i) => (
+          <col key={i} style={{ width: (100 * w) / total + "%" }} />
+        ))}
+      </colgroup>
+      {children}
+    </table>
+  );
+  return (
+    <div className="reply-grid">
+      <div className="reply-bar">
+        <span>表格</span>
+        <CopyButton label="复制 Markdown 表格" text={source} />
+        <Action
+          icon={ClipboardList}
+          label="复制到 Excel"
+          run={() =>
+            navigator.clipboard.writeText(
+              spreadsheet(cells(ref.current!), "\t"),
+            )
+          }
+        />
+        <Action
+          icon={Download}
+          label="导出 CSV"
+          run={() =>
+            window.hub.call({
+              op: "replySave",
+              format: "csv",
+              content: "\ufeff" + spreadsheet(cells(ref.current!), ","),
+            })
+          }
+        />
+        <Icon
+          i={Maximize2}
+          size={15}
+          label="放大表格"
+          onClick={() => expand(true)}
+        />
+      </div>
+      <div className="chat-table">{table}</div>
+      {large && (
+        <Sheet center wide title="查看表格" close={() => expand(false)}>
+          <div className="chat-table reply-large-table">
+            <table>{children}</table>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+/** 流式纯文本行按原始行内容缓存，保留未完成的最后一格。 */
+const Row = memo(function Row({
+  line,
+  columns,
+  head = false,
+}: {
+  line: string;
+  columns: number;
+  head?: boolean;
+}) {
+  const values = line
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split("|");
+  const Cell = head ? "th" : "td";
+  return (
+    <tr>
+      {Array.from({ length: columns }, (_, i) => (
+        <Cell key={i}>{values[i]?.trim()}</Cell>
+      ))}
+    </tr>
+  );
+});
+
+/** 仅优化普通竖线表格；包含链接、对齐标记或转义的表格仍交给 GFM。 */
+export function plainTable(text: string) {
+  if (!text.startsWith("|") || /[\\:*_~<&\x60$[\]]|www\./i.test(text)) return;
+  const [heading, separator, ...rows] = text.trimEnd().split(/\r?\n/);
+  if (!separator || !rows.every((r) => r.startsWith("|"))) return;
+  const formats = separator
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split("|");
+  if (
+    !formats.every((f) => /^\s*-+\s*$/.test(f)) ||
+    formats.length !==
+      heading
+        .trim()
+        .replace(/^\||\|$/g, "")
+        .split("|").length
+  )
+    return;
+  const columns = formats.length;
+  if (columns > 128 || rows.length * columns > 20000) return;
+  return (
+    <ReplyTable source={text.trimEnd()}>
+      <thead>
+        <Row head line={heading} columns={columns} />
+      </thead>
+      <tbody>
+        {rows.map((line, i) => (
+          <Row key={i} line={line} columns={columns} />
+        ))}
+      </tbody>
+    </ReplyTable>
+  );
+}

@@ -30,6 +30,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    worker: { format: "es" },
     root: "apps/desktop/src/renderer",
     plugins: [tailwind()],
     build: {
