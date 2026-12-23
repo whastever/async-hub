@@ -1,3 +1,4 @@
+import { highlightMatch } from "./search-match";
 import { Diagnostic } from "./diagnostic";
 import { TraceButton } from "./notice-trail";
 import { useState } from "react";
@@ -126,7 +127,9 @@ export function WorkRow({
   act,
   edit,
   now,
+  query,
 }: {
+  query?: string;
   x: PendingItem;
   state: Snapshot;
   act: (f: () => Promise<unknown>) => void;
@@ -149,11 +152,12 @@ export function WorkRow({
         <span className="flex">
           <span className="rowtitle">
             {x.follow?.pinned && <Pin size={13} />}
-            <b>{x.title}</b> <em>{x.code}</em>
+            <b>{highlightMatch(x.title, query)}</b>{" "}
+            <em>{highlightMatch(x.code, query)}</em>
           </span>
           <span className="meta">
             <span>
-              {x.repo} · {x.status} ·{" "}
+              {highlightMatch(x.repo, query)} · {x.status} ·{" "}
               {x.s
                 ? x.priority
                 : x.reviewRequested
@@ -168,8 +172,18 @@ export function WorkRow({
           </span>
           <span className="work-meta">
             {x.s ? "指派给 " : "作者 "}
-            {x.who || "未知"}
-            {x.from ? " · " + x.from + " → " + x.to : ""} ·{" "}
+            {highlightMatch(x.who || "未知", query)}
+            {query &&
+              x.account?.toLowerCase().includes(query) &&
+              x.account !== x.who && <> · {highlightMatch(x.account, query)}</>}
+            {x.from && (
+              <>
+                {" "}
+                · {highlightMatch(x.from, query)} →{" "}
+                {highlightMatch(x.to ?? "", query)}
+              </>
+            )}{" "}
+            ·{" "}
             {hours === undefined
               ? "等待时间未知"
               : (x.reviewSince ? "等待审核 " : "首次发现 ") +

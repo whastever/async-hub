@@ -127,10 +127,10 @@ async function run(days = 1) {
           .count(),
         1,
       );
-      await btn("搜索任务、动态").click();
+      await label("搜索任务、动态").click();
       await page.getByPlaceholder("任务名称、动态标题、单号").fill("!42");
       await page
-        .locator("dialog .pending-row")
+        .locator(".search-results .dev-hit")
         .filter({ hasText: "!42" })
         .waitFor();
       await page.keyboard.press("Escape");
@@ -198,11 +198,11 @@ async function run(days = 1) {
         .locator(".dev-page .work-row")
         .filter({ hasText: "!42" })
         .waitFor();
-      await btn("搜索任务、动态").click();
+      await label("搜索任务、动态").click();
       await page.getByPlaceholder("任务名称、动态标题、单号").fill("5635");
       await label("搜索分类").selectOption({ label: "需求" });
       await page
-        .locator("dialog .dev-hit")
+        .locator(".search-results .dev-hit")
         .filter({ hasText: "供价反馈跟踪" })
         .click();
       await page
@@ -348,7 +348,7 @@ async function run(days = 1) {
       assert.equal(mockCalls.length, 2);
     }
     if (version === "0.5") {
-      await btn("搜索任务、动态").click();
+      await label("搜索任务、动态").click();
       await page
         .getByPlaceholder("任务名称、动态标题、单号")
         .fill("打开我的审核");

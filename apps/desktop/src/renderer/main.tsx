@@ -1,3 +1,4 @@
+import { highlightMatch } from "./search-match";
 import { DemandCenter, openDemands } from "./demands";
 import { TraceButton } from "./notice-trail";
 import { DailyPanel } from "./daily";
@@ -11,9 +12,11 @@ import { WorkspacePage, ReposPage, TodosPage } from "./workspace";
 import { MrInspect } from "./inspectors";
 import {
   categories,
+  searchLimit,
   useCatalog,
   useMoreSearch,
   type DevProps,
+  type SearchHit,
 } from "./work-data";
 import React, { useEffect, useRef, useState } from "react";
 import { useHistory, useInspect } from "./history";
@@ -234,6 +237,48 @@ function Results({
     </>
   );
 }
+/** 所有搜索来源共用图标、标题与类型列，跟进操作独立于打开原单。 */
+function SearchResult({
+  kind,
+  name,
+  hint,
+  open,
+  query,
+  source,
+  follow,
+}: SearchHit & {
+  query: string;
+  source?: number;
+  follow?: () => void;
+}) {
+  return (
+    <div className="dev-hit">
+      <button
+        className="search-open"
+        onClick={open}
+        aria-label={kind + " · " + name}
+        title={name + "\n" + hint}
+      >
+        {source === undefined ? (
+          <Search size={17} />
+        ) : (
+          <Mark s={source} size={17} />
+        )}
+        <span>
+          <strong>{highlightMatch(name, query)}</strong>
+          <small>{highlightMatch(hint, query)}</small>
+        </span>
+      </button>
+      {follow && (
+        <button className="link" onClick={follow}>
+          跟进
+        </button>
+      )}
+      <b>{kind}</b>
+      {follow ? <ExternalLink size={15} /> : <ChevronRight size={15} />}
+    </div>
+  );
+}
 /** 桌面状态仅来自引擎。导航和弹层在窗口内保留，关闭窗口不影响定时任务。 */
 function App() {
   const [editor, editing] = useState<Editor>();
@@ -291,6 +336,25 @@ function App() {
     docs: "",
   });
   const [category, scopeSearch] = useState("全部");
+  // 搜索仍保留详情返回路径，只有位于最上层时才展开候选列表。
+  const searching = kind === "search";
+  const searchRoot = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!searching) return;
+    searchInput.current?.focus();
+    /** 点击外部或用 Tab 离开时只移除搜索，保留新打开的详情。 */
+    function dismiss(event: Event) {
+      if (searchRoot.current?.contains(event.target as Node)) return;
+      setStack((s) => s.at(-1)?.kind === "search" ? s.slice(0, -1) : s);
+    }
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss, true);
+    };
+  }, [searching, canvasOpen]);
   const searchVisible = stack.some((p) => p.kind === "search");
   const data = useCatalog(
     state,
@@ -374,7 +438,7 @@ function App() {
         if (e.id?.startsWith("review:"))
           openReviews({ source: "direct", id: e.id.slice(7) });
         else if (e.id === "desk:palette") {
-          if (!document.querySelector("dialog[open]")) show("search");
+          if (!document.querySelector("dialog[open]")) openSearch();
         } else if (e.id?.startsWith("desk:digest:")) {
           setStack([{ kind: "log", id: e.id.slice("desk:digest:".length) }]);
         } else if (e.id?.startsWith("desk:rule:")) {
@@ -419,13 +483,12 @@ function App() {
     function hot(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!stack.length && !document.querySelector("dialog[open]"))
-          show("search");
+        if (!document.querySelector("dialog[open]")) openSearch();
       }
     }
     document.addEventListener("keydown", hot);
     return () => document.removeEventListener("keydown", hot);
-  }, [stack.length]);
+  }, []);
   /** 切换页面时重置局部筛选。存在未保存的模型配置时，连同通知定位目标一起等待确认。 */
   function go(index: number, view?: number | SettingsSection, target?: string) {
     // 重按侧栏「设置」保留当前模块，离开设置再回来默认进入通用。
@@ -487,6 +550,14 @@ function App() {
     go(0, unreadMessages.length && !unreadChanges[0] ? 2 : 1);
     setSource(0);
     setTab(1);
+  }
+  /** 快捷键重复唤起时保留已输入的关键词。 */
+  function openSearch() {
+    if (searchRoot.current?.dataset.expanded === "true") {
+      searchInput.current?.focus();
+    } else {
+      show("search");
+    }
   }
   /** 在详情之间保存返回路径。 */
   function show(kind: Panel["kind"], id?: string, extras: Partial<Panel> = {}) {
@@ -758,32 +829,44 @@ function App() {
     close();
     all();
   });
-  const hits = active.filter(
-    (t) =>
-      ["全部", "检查任务"].includes(category) &&
-      (t.name + providers[t.s]).toLowerCase().includes(q),
-  );
-  const live = (state.checklist ?? []).filter(
-    (x) =>
-      ["全部", "清单"].includes(category) &&
-      q &&
-      [x.repo, x.title, x.account, x.code, x.from, x.to]
-        .join(" ")
-        .toLowerCase()
-        .includes(q),
-  );
-  const searchPrefix = more.hits.length + live.length + hits.length;
+  const live = [];
+  let remaining = searchLimit - more.hits.length;
+  if (searchVisible && q && ["全部", "清单"].includes(category)) {
+    for (const x of state.checklist ?? []) {
+      if (!remaining) break;
+      if (
+        [x.repo, x.title, x.account, x.code, x.from, x.to]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+      ) {
+        live.push(x);
+        remaining--;
+      }
+    }
+  }
+  const searchTasks = [];
+  if (searchVisible && ["全部", "检查任务"].includes(category)) {
+    for (const task of active) {
+      if (!remaining) break;
+      if ((task.name + providers[task.s]).toLowerCase().includes(q)) {
+        searchTasks.push(task);
+        remaining--;
+      }
+    }
+  }
   const found = useHistory(
     state,
-    searchVisible && ["全部", "动态"].includes(category),
-    { kind: "changes", needle: query },
-    searchPrefix,
+    searchVisible &&
+      !more.pending &&
+      remaining > 0 &&
+      ["全部", "动态"].includes(category),
+    { kind: "changes", needle: q, topOnly: true },
+    remaining,
     "search" + category + q,
     say,
   );
-  const search = found.pager;
-  const searchTasks = search.slice(hits, more.hits.length + live.length);
-  const searchChanges = found.items;
+  const searchCount = searchLimit - remaining + found.items.length;
   const tasksPager = usePagination(
     taskList.length,
     JSON.stringify([navigation, page, filter, term]),
@@ -822,6 +905,144 @@ function App() {
       {toast}
     </div>
   );
+  const globalSearch = (
+    <div
+      className="global-search"
+      role="search"
+      ref={searchRoot}
+      data-expanded={searching}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || !searching)
+          return;
+        event.stopPropagation();
+        searchInput.current?.blur();
+        back();
+      }}
+    >
+      <label className="search">
+        <Search size={16} />
+        <input
+          ref={searchInput}
+          aria-label="搜索任务、动态"
+          maxLength={200}
+          placeholder={searching ? "任务名称、动态标题、单号" : "搜索任务、动态"}
+          value={searching ? query : ""}
+          onFocus={() => {
+            if (!stack.length) show("search");
+          }}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        {!searching && (
+          <kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+        )}
+      </label>
+      {searching && (
+        <div className="search-dropdown">
+          {(more.error || data.error) && (
+            <p className="warn">{more.error || data.error}</p>
+          )}
+          <div className="search-summary" role="status">
+            <NativeSelect
+              aria-label="搜索分类"
+              value={category}
+              onChange={(e) => scopeSearch(e.target.value)}
+            >
+              {categories.map((k) => (
+                <option key={k}>{k}</option>
+              ))}
+            </NativeSelect>
+            <span>{q ? "搜索结果" : "快捷入口"}</span>
+            <span>
+              {more.pending || found.pending
+                ? "搜索中…"
+                : searchCount === searchLimit
+                  ? "仅显示前 10 项"
+                  : `共 ${searchCount} 项`}
+            </span>
+          </div>
+          <div className="search-results" key={JSON.stringify([category, q])}>
+            {!searchCount &&
+              !more.pending &&
+              !found.pending &&
+              !more.error &&
+              !data.error && (
+                <div className="search-empty">
+                  <Search size={26} />
+                  {q
+                    ? "没有匹配结果，试试其他关键词或分类"
+                    : "输入关键词开始搜索"}
+                </div>
+              )}
+            {more.hits.map((hit, i) => (
+              <SearchResult key={hit.kind + i} {...hit} query={q} />
+            ))}
+            {live.map((x) => (
+              <SearchResult
+                key={x.identity}
+                kind="清单"
+                source={x.s}
+                query={q}
+                name={x.title + " " + x.code}
+                hint={[
+                  x.sources.some((id) => tasks.find((t) => t.id === id)?.error) &&
+                    "上次检查失败",
+                  x.follow?.pinned && "已置顶",
+                  x.follow?.status,
+                  x.follow?.until &&
+                    x.follow.until > now &&
+                    "暂缓至 " + label(x.follow.until),
+                  x.repo,
+                  x.status,
+                  x.s
+                    ? x.priority
+                    : x.reviewRequested
+                      ? "待我审核"
+                      : x.assigned
+                        ? "指派给我"
+                        : "项目关注",
+                  x.who,
+                  x.account !== x.who && x.account,
+                  x.from && x.from + " → " + (x.to ?? ""),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                open={() =>
+                  act(() =>
+                    call({ op: "open", change: false, id: x.task, key: x.key }),
+                  )
+                }
+                follow={() => show("follow", x.identity)}
+              />
+            ))}
+            {searchTasks.map((t) => (
+              <SearchResult
+                key={t.id}
+                kind="检查任务"
+                source={t.s}
+                query={q}
+                name={t.name}
+                hint={providers[t.s]}
+                open={() => show("task", t.id)}
+              />
+            ))}
+            {found.items.map((x) => (
+              <SearchResult
+                key={x.id}
+                kind="动态"
+                source={x.s}
+                query={q}
+                name={x.title + " " + x.code}
+                hint={[!x.read && "未读", x.type, x.repo, x.who, label(x.time)]
+                  .filter(Boolean)
+                  .join(" · ")}
+                open={() => open(x)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
   return (
     <BriefContext.Provider value={editing}>
       <ReviewCenter />
@@ -834,7 +1055,10 @@ function App() {
           openTask={(id) => show("task", id)}
         />
         <DemandCenter visible={showCanvas} />
-        <main hidden={canvasOpen}
+        {/* 需求画布隐藏了主标题栏，快捷键仍可在右上方直接输入。 */}
+        {canvasOpen && searching && globalSearch}
+        <main
+          hidden={canvasOpen}
           ref={main}
           className={
             page === 3 ? "chat-page" : page === 0 ? "workbench" : undefined
@@ -892,19 +1116,7 @@ function App() {
               </div>
             )}
             <div className="tools">
-              <button
-                className="search"
-                title="搜索任务、动态"
-                aria-label="搜索任务、动态"
-                aria-haspopup="dialog"
-                onClick={() => show("search")}
-              >
-                <Search size={16} />
-                <span>搜索任务、动态</span>
-                <kbd>
-                  {navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}
-                </kbd>
-              </button>
+              {!canvasOpen && globalSearch}
               <button
                 className={
                   "icon task-status " +
@@ -2021,73 +2233,6 @@ function App() {
               )
             }
           />
-        )}
-        {kind === "search" && (
-          <Sheet {...detail} center title="搜索">
-            <div className="dev-search">
-              <input
-                maxLength={200}
-                autoFocus
-                placeholder="任务名称、动态标题、单号"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              <NativeSelect
-                aria-label="搜索分类"
-                value={category}
-                onChange={(e) => scopeSearch(e.target.value)}
-              >
-                {categories.map((k) => (
-                  <option key={k}>{k}</option>
-                ))}
-              </NativeSelect>
-            </div>
-            {(more.error || data.error) && (
-              <p className="warn">{more.error || data.error}</p>
-            )}
-            <p>
-              研发与对话 · {more.hits.length}　当前清单 · {live.length}　任务 ·{" "}
-              {hits.length}　动态 · {found.total}
-            </p>
-            {search.bar}
-            {search.slice(more.hits).map((hit, i) => (
-              <button
-                className="widebtn dev-hit"
-                key={hit.kind + i}
-                onClick={hit.open}
-              >
-                <b>{hit.kind}</b>
-                <span>
-                  {hit.name}
-                  <small>{hit.hint}</small>
-                </span>
-              </button>
-            ))}
-            {search.slice(live, more.hits.length).map((x) => (
-              <WorkRow
-                key={x.identity}
-                x={x}
-                state={state}
-                now={now}
-                act={act}
-                edit={() => show("follow", x.identity)}
-              />
-            ))}
-            {searchTasks.map((t) => (
-              <button
-                className="widebtn"
-                key={t.id}
-                onClick={() => show("task", t.id)}
-              >
-                <Mark s={t.s} size={17} />
-                {t.name}
-                <ChevronRight size={15} />
-              </button>
-            ))}
-            {searchChanges.map((x) => (
-              <ChangeRow key={x.id} x={x} open={open} />
-            ))}
-          </Sheet>
         )}
         {kind === "delete" && connection && (
           <Sheet

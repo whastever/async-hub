@@ -8,30 +8,30 @@ import { usePagination } from "./pagination";
 import { reason } from "./auth";
 const { call } = window.hub;
 type Params = Omit<HistoryQuery, "op" | "offset" | "limit" | "before">;
-/** 搜索前段在本地。数据库仅返回当前页中实际需要的历史段，翻页沿用首次查询水位。 */
+/** 全局搜索只取剩余名额。普通列表翻页沿用首次查询水位。 */
 export function useHistory(
   state: Snapshot,
   active: boolean,
   params: Params,
-  prefix = 0,
+  topLimit = 0,
   scope = "",
   onError?: (msg: string) => void,
 ) {
-  const key = JSON.stringify([params, scope, prefix, active]);
+  const key = JSON.stringify([params, scope, topLimit, active]);
   const [data, set] = useState<{
     key: string;
     offset: number;
     reply: Replies["history"];
   }>();
   const total = data?.key === key ? data.reply.total : 0;
-  const pager = usePagination(prefix + total, key);
+  const pager = usePagination(total, key);
   const mark = useRef({ key: "", water: 0 });
   const max =
     (params.kind === "logs"
       ? state.summary?.logMax
       : state.summary?.changeMax) ?? 0;
-  const offset = Math.max(0, pager.start - prefix);
-  const limit = Math.max(1, pager.size - Math.max(0, prefix - pager.start));
+  const offset = topLimit ? 0 : pager.start;
+  const limit = topLimit || pager.size;
   useEffect(() => {
     if (!active) return;
     if (mark.current.key !== key || !pager.start)
@@ -48,7 +48,11 @@ export function useHistory(
         if (activeRequest) set({ key, offset, reply });
       },
       (e) => {
-        if (activeRequest) onError?.(reason(e));
+        if (activeRequest) {
+          if (params.topOnly)
+            set({ key, offset, reply: { items: [], logs: [], total: 0 } });
+          onError?.(reason(e));
+        }
       },
     );
     return () => {
@@ -59,9 +63,10 @@ export function useHistory(
     data?.key === key && data.offset === offset ? data.reply : undefined;
   return {
     pager,
+    pending: active && !reply,
     total,
     logs: reply?.logs ?? [],
-    items: prefix >= pager.start + pager.size ? [] : (reply?.items ?? []),
+    items: reply?.items ?? [],
     through: pager.start ? mark.current.water : max,
   };
 }
