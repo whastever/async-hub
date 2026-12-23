@@ -1,0 +1,130 @@
+.plugins {
+  padding-block: var(--settings-gutter);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.plugin-head,
+.plugin-tools,
+.plugin-row,
+.plugin-open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.plugin-head,
+.plugin-tools {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.plugin-head strong {
+  font-size: 16px;
+}
+.plugins p,
+.plugins small,
+.plugin-detail small {
+  color: var(--sub);
+  font-size: 13px;
+}
+.plugins p {
+  margin: 4px 0;
+}
+.plugins > p {
+  margin-bottom: 14px;
+}
+.plugin-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  padding-block: 12px;
+  margin-top: 8px;
+}
+.plugin-tools .seg {
+  flex-wrap: wrap;
+}
+.plugin-tools .seg button {
+  padding-inline: clamp(6px, 1vw, 14px);
+}
+.plugin-tools .find {
+  flex: 1 1 11rem;
+  max-width: 24rem;
+  min-width: 0;
+}
+.plugin-row {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--soft);
+  gap: 8px;
+}
+.plugin-row:last-child {
+  border-bottom: 0;
+}
+.plugin-open {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.plugin-open > svg {
+  color: var(--accent);
+  background: var(--tint);
+  padding: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.plugin-open:hover b {
+  color: var(--accent);
+}
+.plugin-open small,
+.plugin-open b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-detail {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.plugin-detail p {
+  margin: 10px 0;
+  line-height: 1.6;
+}
+
+.orbit-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+  margin-block: 1em;
+}
+.orbit-tools .line {
+  flex-wrap: wrap;
+}
+.orbit-tools select,
+.orbit-tools textarea,
+.orbit-tools pre {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.75em;
+  background: var(--paper);
+  border: 1px solid var(--soft);
+  border-radius: 10px;
+  color: inherit;
+}
+.orbit-tools pre {
+  white-space: pre-wrap;
+  max-height: 32dvh;
+  overflow: auto;
+  user-select: text;
+  margin: 0;
+}
+.orbit-tools textarea {
+  resize: vertical;
+  font-family: monospace;
+}
+.orbit-tools summary {
+  cursor: pointer;
+}
+.orbit-tools small {
+  color: var(--sub);
+}
