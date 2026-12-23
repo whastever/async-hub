@@ -1127,6 +1127,7 @@ export class Engine {
       case "chatMentions":
       case "chatMentionRead":
       case "chatSearch":
+      case "chatHistoryStats":
       case "chatRead":
       case "chatProgress":
       case "chatProject":

@@ -535,6 +535,7 @@ export const chatRequests = [
     query: z.string().trim().min(1).max(200),
   }),
   z.strictObject({ op: z.literal("chatRead"), id }),
+  z.strictObject({ op: z.literal("chatHistoryStats"), id }),
   z.strictObject({ op: z.literal("chatProgress"), id }),
   z.strictObject({
     op: z.literal("chatProject"),
@@ -614,6 +615,7 @@ export type ChatReplies = {
   };
   chatCodexTools: CodexTool[];
   chatToolManual: string;
+  chatHistoryStats: { id: string; stats: ChatStats }[];
   chatProgress: ChatProgress | null;
   chatSend: string;
   chatFork: string;

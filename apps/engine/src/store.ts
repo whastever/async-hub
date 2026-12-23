@@ -469,6 +469,23 @@ export class Store {
       sql`INSERT INTO chat_turns VALUES(${thread},${turn.id},${JSON.stringify(turn)}) ON CONFLICT(thread,id) DO UPDATE SET data=excluded.data`,
     );
   }
+  /** 只选取缺少统计且有本机绑定的已完成 Codex 轮次，不读取提问、正文或附件。 */
+  missingChatStats(thread: string) {
+    return this.rows<{
+      id: string;
+      auth: string | null;
+      thread: string;
+      turn: string;
+      elapsed: number;
+    }>(sql`
+      SELECT json_object('id', t.id, 'auth', json_extract(t.data,'$.choice.codexAuthId'),
+        'thread', json_extract(b.data,'$.threadId'), 'turn', json_extract(b.data,'$.turnId'),
+        'elapsed', json_extract(t.data,'$.elapsedMs')) AS data
+      FROM chat_turns t JOIN codex_bindings b ON b.thread=t.thread AND b.turn=t.id
+      WHERE t.thread=${thread} AND json_extract(t.data,'$.choice.protocol')='codex'
+        AND json_extract(t.data,'$.status')='已完成' AND json_extract(t.data,'$.stats') IS NULL
+        AND json_extract(t.data,'$.elapsedMs') IS NOT NULL`);
+  }
   /** 原生定位只保存在本机，不能由窗口、导入文件或供应商指定。 */
   nativeBinding(thread: string, turn: string) {
     return this.rows<NativeBinding>(sql`SELECT data FROM codex_bindings WHERE thread=${thread} AND turn=${turn}`)[0];
