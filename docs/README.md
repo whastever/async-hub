@@ -17,6 +17,10 @@
 
 | 任务 | 查阅内容 |
 | --- | --- |
+| [TASK_0011 从讨论生成并持续调整需求画布](TASK_0011.md) | 首版已接入 · [验证与缺口](TASK_0011/results.md) · [产品设计](TASK_0011/design.md) · [技术设计](TASK_0011/runtime.md) · [24 项任务](TASK_0011/tasks.md) · [32 个验收场景](TASK_0011/acceptance.md) |
+| [TASK_0010 对话驱动的需求画布与逐步验收](TASK_0010.md) | 接续 TASK_0009 阶段 5～8 · [对话与画布](TASK_0010/design.md) · [运行与恢复](TASK_0010/runtime.md) · [48 项接续任务](TASK_0010/tasks.md) · [验收场景](TASK_0010/acceptance.md) · [78 项结果与平台范围](TASK_0010/results.md) |
+| [TASK_0009 智能体、技能与工作流升级](TASK_0009.md) | 九阶段设计 · [评审对照](TASK_0009/review.md) · [阶段 0 结果](TASK_0009/experiment-results.md) · [命令隔离](TASK_0009/isolation.md) · [运行时协议](TASK_0009/runtime.md) · [开发任务](TASK_0009/tasks.md) · [验收](TASK_0009/acceptance.md) |
+| [TASK_0008 桌面页面自适应](TASK_0008.md) | 全部导航页、弹窗及画布的窗口适配与抽查范围 |
 | [TASK_0007 Orbit 0.7.1 至 1.0 实施](TASK_0007.md) | 各版需求、实施变更、验证结果和交付记录 |
 | [TASK_0006 Orbit 0.7.0 迭代后评审](TASK_0006.md) | [产品复评](TASK_0006/product.md)、[桌面实测](TASK_0006/walkthrough.md)、[工程评价](TASK_0006/engineering.md)、[下一轮版本建议](TASK_0006/roadmap.md) |
 | [TASK_0005 产品评审与版本实施](TASK_0005.md) | 0.2–0.7 逐版交付、智能体与画布、0.1.8 评审和 1.0 规划 |
@@ -29,6 +33,8 @@
 
 | 主题 | 相关记录 |
 | --- | --- |
+| 从讨论生成需求画布 · [消息中心草稿](TASK_0011/design.md) | [草稿更新](TASK_0011/design.md#change) · [正式确认](TASK_0011/runtime.md#commit) · [首批演练](TASK_0011/acceptance.md#first) · [正常推进与跑偏恢复](TASK_0011/acceptance.md#journey) |
+| 需求画布与任务对话 · [6A 验收](TASK_0010/acceptance.md#stage6a-results) · [6B 验收](TASK_0010/acceptance.md#stage6b-results) | [消息中心示例](TASK_0010/design.md#example) · [从原话继续](TASK_0010/runtime.md#restore) · [逐项验收](TASK_0010/runtime.md#gate) · [联合演练](TASK_0010/acceptance.md#journey) |
 | 0.7.1 至 1.0 交付 | [分版需求与过程](TASK_0007.md) · [节点与提交](TASK_0007/milestones.md) · [平台矩阵](TASK_0007/1.0/platforms.md) |
 | 0.7.0 改进建议 | [待办与提醒](TASK_0006/actions.md) · [任务拆解与验收范围](TASK_0006/coverage.md) · [智能体与技能反馈](TASK_0006/agents.md) · [复现证据](TASK_0006/evidence.md) |
 | 智能体与 Skill | [技能依赖与执行反馈](TASK_0005/orchestration/agents-skills.md) · [画布拆解与运行](TASK_0005/orchestration/canvas.md) · [授权和验收](TASK_0005/orchestration/acceptance.md) |
