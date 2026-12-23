@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { relativeFile } from "./capabilities";
+import { fileRef, relativeFile } from "./file-ref";
 
 const id = z.uuid(),
   version = z.int().positive(),
@@ -11,14 +11,6 @@ const scope = z.union([
   z.literal("user"),
   z.string().regex(/^role:[0-9a-f-]{36}$/),
 ]);
-const fileRef = z.strictObject({
-  source: id,
-  revision: version,
-  path: relativeFile,
-  hash: key,
-  line: version,
-  end: version,
-});
 export type FileRef = z.infer<typeof fileRef>;
 export type ProjectOption = {
   space?: string;
