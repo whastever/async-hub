@@ -11,6 +11,8 @@ const desktop = desktopTest();
 const token = randomUUID();
 const errors = [];
 const requests = [];
+// 单独统计补充请求，原对话的历史长度和模型断言仍只检查用户发送的轮次。
+const suggestions = [];
 let slow = true;
 const server = createServer(async (req, res) => {
   if (req.url === "/custom/v1/pricing") {
@@ -42,6 +44,11 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) data += chunk;
   const { model, messages } = JSON.parse(data);
   const text = messages.at(-1).content;
+  if (messages[0].content.includes("代用户")) {
+    suggestions.push({ model, messages });
+    res.setHeader("content-type", "application/json");
+    return res.end(JSON.stringify({ choices: [{ message: { content: "能列出验证步骤吗？" }, finish_reason: "stop" }] }));
+  }
   requests.push({
     model,
     count: messages.length,
@@ -339,6 +346,10 @@ try {
   await button("计划").click();
   await send("设计开发步骤");
   await button("按此计划继续").waitFor();
+  await button("填入下一步建议").waitFor();
+  assert.equal(suggestions.length, 1);
+  assert.equal(suggestions[0].model, "model-b");
+  assert.equal(suggestions[0].messages.length, 2);
   assert.ok(requests.at(-1).plan && requests.at(-1).model === "model-b");
   await button("按此计划继续").click();
   await field("选择附件").setInputFiles({

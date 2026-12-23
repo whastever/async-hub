@@ -165,7 +165,7 @@ main.chat-page {
 .chat-link span,
 .chat-toolbar strong,
 .chat-message-tools > span,
-.chat-files span {
+.chat-files .mention-label span {
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
@@ -458,19 +458,115 @@ main.chat-page {
   gap: 6px;
   flex-wrap: wrap;
   overflow: auto;
-  max-height: 110px;
+  /* 窄窗口批量添加时保留三行普通文件标签和底部间距。 */
+  max-height: 121px;
   padding: 0 4px 7px;
 }
 .chat-files > div {
-  max-width: min(230px, 100%);
-  background: var(--fill);
-  border-radius: 9px;
+  min-width: 0;
+  max-width: min(360px, 100%);
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  color: var(--text);
-  font-size: 12px;
+  gap: 4px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  border-radius: 10px;
+  padding: 4px 5px 4px 9px;
+  font-size: 13px;
+}
+.chat-files > div[data-reference="true"] {
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  border-color: color-mix(in srgb, var(--accent) 15%, var(--paper));
+}
+.chat-files .mention-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 4px 2px 0;
+  color: var(--ink);
+  font-weight: 500;
+  text-align: left;
+}
+.chat-files .mention-label svg,
+.chat-files .mention-label small {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.chat-files .mention-label:hover { color: var(--accent); }
+.chat-files .mention-label small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.chat-files .mention-label span {
+  min-width: 0;
+}
+.chat-files .icon {
+  flex: none;
+  color: var(--sub);
+}
+.mention-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.mention-picker input {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--ink);
+}
+.mention-picker [role="listbox"] {
+  max-height: 45vh;
+  overflow: auto;
+}
+.mention-picker [role="option"] {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  text-align: left;
+  width: 100%;
+  gap: 4px 10px;
+  padding: 10px;
+  border-radius: 9px;
+}
+.mention-picker [role="option"]:hover {
+  background: var(--fill);
+}
+.mention-picker [role="option"][aria-selected="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.mention-picker small, .mention-picker b {
+  grid-column: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mention-picker small {
+  color: var(--sub);
+}
+.mention-preview {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  color: var(--sub);
+}
+.mention-preview textarea {
+  width: 100%;
+  height: min(46vh, 460px);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--fill);
+  color: var(--ink);
+  line-height: 1.65;
+  resize: vertical;
+}
+.mention-preview img {
+  max-width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
 }
 .chat-files img {
   max-height: 54px;
@@ -753,6 +849,10 @@ main.chat-page {
   border-radius: 8px;
   gap: 10px;
   color: var(--sub);
+}
+/* 九个分类在常规窗口中整组显示，低矮窗口仍可滚动选择。 */
+.chat-suggestions[aria-label="引用资料"] button {
+  padding-block: 5px;
 }
 .chat-suggestions button:hover {
   background: var(--fill);

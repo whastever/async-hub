@@ -1,3 +1,4 @@
+import { useMentions } from "./chat-mentions";
 import { ToolPanel } from "./codex-tools";
 import {
   useEffect,
@@ -9,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  ChevronRight,
   Blocks,
   Command,
   Cpu,
@@ -16,6 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  type ChatFile,
   type CodexModel,
   type CodexEntry,
   type CodexSkill,
@@ -24,9 +27,22 @@ import {
 import { Sheet } from "./components";
 import type { ChatDraft } from "./chat-composer";
 
-type Item = { label: string; hint: string; icon: LucideIcon; run: () => void };
-type Trigger = { kind: "/" | "$"; start: number; end: number; query: string };
+type Item = {
+  nested?: boolean;
+  label: string;
+  hint: string;
+  icon: LucideIcon;
+  run: () => void;
+};
+type Trigger = {
+  kind: "/" | "$" | "@";
+  start: number;
+  end: number;
+  query: string;
+};
 type Options = {
+  projectId?: string;
+  read: (file: File) => Promise<ChatFile>;
   editor: RefObject<HTMLTextAreaElement | null>;
   draft: ChatDraft;
   models?: CodexModel[];
@@ -52,6 +68,12 @@ function trigger(
       end,
       query: left.trimStart().slice(1),
     };
+  // 允许紧跟中文和开标点，邮箱、包名和路径中的 @ 保持原样。
+  const mention = left.match(
+    /(?:^|[\s，。！？：（【、(]|\p{Script=Han})@([^\s@【]*)$/u,
+  );
+  if (mention)
+    return { kind: "@", start: left.lastIndexOf("@"), end, query: mention[1] };
   const match = local && left.match(/(?:^|\s)\$([^\s$/{]*)$/u);
   if (match && !/^\d/u.test(match[1]))
     return {
@@ -76,6 +98,8 @@ function rank(item: Item, query: string) {
 /** 键盘、鼠标和点击发送共用当前候选，异步结果只属于当前触发符和供应商。 */
 export function useSuggestions({
   editor,
+  projectId,
+  read,
   draft,
   models,
   update,
@@ -99,8 +123,17 @@ export function useSuggestions({
   const menuId = useId();
   const popup = useRef<HTMLDivElement>(null);
   const kind = token?.kind;
+  const mentions = useMentions({
+    editor,
+    draft,
+    update,
+    read,
+    projectId,
+    range: kind === "@" ? token : undefined,
+    reopen: changed,
+  });
   useEffect(() => {
-    if (!kind || !provider) return;
+    if (!kind || kind === "@" || !provider) return;
     let current = true;
     if (kind === "/") {
       receive(undefined);
@@ -197,7 +230,8 @@ export function useSuggestions({
   const items: Item[] = [];
   const clean = { ...draft, text: "" };
   if (token && choice) {
-    if (kind === "$") {
+    if (kind === "@") items.push(...mentions.options);
+    else if (kind === "$") {
       for (const skill of catalog?.skills ?? []) {
         items.push({
           label: "$" + skill.name,
@@ -297,10 +331,13 @@ export function useSuggestions({
     }
   }
   const query = token?.query.toLowerCase() ?? "";
-  const matches = items
-    .map((item) => ({ item, score: rank(item, query) }))
-    .filter((x) => x.score < 4)
-    .sort((a, b) => a.score - b.score);
+  const matches =
+    kind === "@"
+      ? items.map((item) => ({ item, score: 0 }))
+      : items
+          .map((item) => ({ item, score: rank(item, query) }))
+          .filter((x) => x.score < 4)
+          .sort((a, b) => a.score - b.score);
   const selected = matches[index]?.item;
   useLayoutEffect(() => {
     popup.current
@@ -316,6 +353,10 @@ export function useSuggestions({
   /** 在目录加载完成前只接受确定匹配的动作，避免把未匹配的命令静默发给模型。 */
   function accept() {
     if (!token) return false;
+    if (kind === "@") {
+      if (selected) pick(selected);
+      return true;
+    }
     if (
       selected &&
       (!provider ||
@@ -347,14 +388,16 @@ export function useSuggestions({
     return true;
   }
   const note =
-    provider && !catalog
-      ? "正在读取本机 Codex…"
-      : (catalog?.note ??
-        (kind === "/" && provider && !shortcuts
-          ? directoryError
-            ? "插件目录读取失败"
-            : "正在读取插件…"
-          : undefined));
+    kind === "@"
+      ? undefined
+      : provider && !catalog
+        ? "正在读取本机 Codex…"
+        : (catalog?.note ??
+          (kind === "/" && provider && !shortcuts
+            ? directoryError
+              ? "插件目录读取失败"
+              : "正在读取插件…"
+            : undefined));
   return {
     changed,
     accept,
@@ -362,6 +405,7 @@ export function useSuggestions({
     activeId: token && selected ? menuId + "-" + index : undefined,
     close,
     keydown,
+    mentions: mentions.detail,
     detail: detail && (
       <Sheet center title={detail.name} close={() => inspect(undefined)}>
         <div className="plugin-detail">
@@ -410,7 +454,9 @@ export function useSuggestions({
         ref={popup}
         id={menuId}
         role="listbox"
-        aria-label={kind === "$" ? "本机技能" : "快捷命令"}
+        aria-label={
+          kind === "@" ? "引用资料" : kind === "$" ? "本机技能" : "快捷命令"
+        }
         onMouseDown={(e) => e.preventDefault()}
       >
         {note && <div role="status">{note}</div>}
@@ -431,6 +477,9 @@ export function useSuggestions({
             <item.icon size={15} />
             <b>{item.label}</b>
             <span>{item.hint}</span>
+            {item.nested && (
+              <ChevronRight size={15} style={{ marginLeft: "auto" }} />
+            )}
           </button>
         ))}
       </div>

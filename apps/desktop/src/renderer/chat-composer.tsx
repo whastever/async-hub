@@ -1,31 +1,43 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
-  ArrowUp,
+  AtSign,
   ClipboardList,
   Paperclip,
   Settings2,
-  Square,
   X,
 } from "lucide-react";
 import {
   httpEfforts,
+  codexEffortLabels,
   mentionsSkill,
   enabledModels,
   modelDestination,
-  attachmentLimit,
+  attachmentIssue,
+  snapshotBytes,
+  snapshotExceeded,
+  snapshotSize,
   type ModelProvider,
   type CodexModel,
-  type ChatFile,
   type ChatChoice,
+  type ChatTurn,
   type PromptInput,
 } from "../../../../packages/protocol/src";
 import { Icon, NativeSelect } from "./components";
 import { useSuggestions } from "./chat-suggestions";
+import { MessageInput, SendControl } from "./chat-input";
+import { questionText } from "./chat-mentions";
 import { Attachments } from "./chat-content";
+import { readAttachment } from "./chat-attachments";
 import { ModelSelect, usable } from "./model-settings";
 
-export type ChatDraft = PromptInput & { choice?: ChatChoice };
+export type ChatDraft = PromptInput & {
+  choice?: ChatChoice;
+  // 跟随会话草稿保存浏览位置，切换对话后仍能找回原输入。发送时只取协议字段。
+  recall?: { index: number; original: ChatDraft };
+};
 type Props = {
+  turns: ChatTurn[];
+  projectId?: string;
   draft: ChatDraft;
   suggestion?: string;
   turnId?: string;
@@ -44,44 +56,10 @@ type Props = {
   start: () => void;
 };
 
-// 仅翻译显示名称，档位的存在、顺序和默认值都由本机目录决定，新增标识原样显示。
-const effortLabels = new Map(
-  Object.entries({
-    ...httpEfforts,
-    persistent: "持续",
-    max: "Max",
-    ultra: "Ultra",
-  }),
-);
-
-/** 只读取文件选择器、拖放或粘贴显式交付的内容，不保存本机文件路径。 */
-async function read(file: File): Promise<ChatFile> {
-  if (!file.size || file.size > attachmentLimit)
-    throw Error("附件为空或超过大小限制");
-  if (
-    ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.type)
-  ) {
-    const data = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",")[1]);
-      reader.onerror = () => reject(Error("读取图片失败"));
-      reader.readAsDataURL(file);
-    });
-    return { name: file.name, type: file.type as ChatFile["type"], data };
-  }
-  try {
-    const data = new TextDecoder("utf-8", { fatal: true }).decode(
-      await file.arrayBuffer(),
-    );
-    if (!data || data.includes("\0")) throw Error();
-    return { name: file.name, type: "text", data };
-  } catch {
-    throw Error("请选择 UTF-8 文本或 PNG、JPEG、GIF、WebP 图片");
-  }
-}
-
 /** 新对话居中显示，续聊固定在底部。计划开关和推理强度都随本次请求提交。 */
 export function Composer({
+  turns,
+  projectId,
   draft,
   suggestion,
   turnId,
@@ -100,6 +78,35 @@ export function Composer({
   start,
 }: Props) {
   const { text, files, choice } = draft;
+  /** 菜单优先处理方向键。浏览只取提问文字，避免意外重发旧附件、技能或工具。 */
+  function recallInput(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (busy || loading || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
+        (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return false;
+    const older = e.key === "ArrowUp";
+    const { selectionStart, selectionEnd } = e.currentTarget;
+    if (selectionStart !== selectionEnd || (!older && !draft.recall)) return false;
+    // 多行正文先允许在行间移动，抵达首行或末行才切换。
+    if (older ? text.slice(0, selectionStart).includes("\n") : text.slice(selectionEnd).includes("\n"))
+      return false;
+    const step = older ? -1 : 1;
+    let index = (draft.recall?.index ?? turns.length) + step;
+    for (; index >= 0 && index < turns.length; index += step) {
+      const value = questionText(turns[index].input);
+      if (!value.trim()) continue;
+      update({
+        text: value,
+        files: [],
+        choice,
+        recall: { index, original: draft.recall?.original ?? draft },
+      });
+      return true;
+    }
+    if (!older && draft.recall) {
+      update(draft.recall.original);
+      return true;
+    }
+    return false;
+  }
   const target = usable(providers, choice);
   const input = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -109,8 +116,12 @@ export function Composer({
   const plan = choice?.mode === "plan";
   const enabled = providers.some((p) => p.enabled && enabledModels(p).length);
   const local = target?.protocol === "codex";
+  /** 普通附件与引用都按当前接收方识别文件。 */
+  const read = (file: File) => readAttachment(file, local);
   const waiting = local && !codexModel;
   const suggestions = useSuggestions({
+    projectId,
+    read,
     editor,
     draft,
     models,
@@ -153,15 +164,15 @@ export function Composer({
     load(true);
     fail("");
     try {
-      if (batch.length + files.length > 8) throw Error("每轮最多添加 8 个附件");
       const next = [...files];
-      let size = files.reduce((n, f) => n + f.data.length, 0);
+      // 逐个扣减本轮剩余空间，批量加入时不重复编码前面的长文本。
+      let remaining = snapshotBytes - files.reduce((n, f) => n + snapshotSize(f), 0);
       for (const file of batch) {
         const item = await read(file);
-        size += item.data.length;
-        if (size > attachmentLimit)
-          throw Error("单轮附件编码后合计不能超过 5 MiB");
         next.push(item);
+        remaining -= snapshotSize(item);
+        const issue = local ? remaining < 0 && snapshotExceeded : attachmentIssue(next, false);
+        if (issue) throw Error(issue);
       }
       update({ ...draft, files: next });
       editor.current?.focus();
@@ -193,6 +204,12 @@ export function Composer({
     if (!waiting && (command || files.length)) send();
   }
 
+  /** 引用独立于正文，移除时保留问题及其他引用的顺序。 */
+  function removeFile(index: number) {
+    update({ ...draft, files: files.filter((_, i) => i !== index) });
+    editor.current?.focus();
+  }
+
   /** 切换模式保留尚未提交的输入和附件。 */
   function toggle() {
     if (choice)
@@ -205,6 +222,7 @@ export function Composer({
   }
   return (
     <div className="chat-width chat-compose-wrap">
+      {suggestions.mentions}
       {suggestions.detail}
       {draft.tool && (
         <div className="chat-warning">
@@ -249,13 +267,13 @@ export function Composer({
               disabled={loading || busy}
               i={X}
               size={13}
-              onClick={() =>
-                update({ ...draft, files: files.filter((_, k) => i !== k) })
-              }
+              onClick={() => removeFile(i)}
             />
           )}
         />
-        <textarea
+        <MessageInput
+          submit={submit}
+          stop={running ? stop : undefined}
           aria-label="输入消息"
           aria-autocomplete="list"
           aria-controls={suggestions.menuId}
@@ -265,18 +283,19 @@ export function Composer({
             preview ? "按 Tab 填入建议，按 Esc 忽略" : undefined
           }
           ref={editor}
-          rows={2}
           autoFocus
           readOnly={loading || busy}
           placeholder={
             preview ??
-            (plan
-              ? "描述目标，先一起制定计划…"
-              : running
-                ? "可以先写下下一条消息…"
-                : local
-                  ? "输入消息，/ 查看命令，$ 选择本机技能"
-                  : "输入消息，/ 查看命令")
+            (files.some((file) => file.slot) && !plan && !running
+              ? "想针对这些资料问什么？"
+              : plan
+                ? "描述目标，先一起制定计划…"
+                : running
+                  ? "可以先写下下一条消息…"
+                  : local
+                    ? "输入消息，@ 引用资料，/ 查看命令，$ 选择本机技能"
+                    : "输入消息，@ 引用资料，/ 查看命令")
           }
           value={text}
           maxLength={100000}
@@ -287,9 +306,16 @@ export function Composer({
             }
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat)
-              return;
-            if (suggestions.keydown(e)) {
+            // 空正文退格移除最后一个引用，普通附件仍由关闭按钮移除。
+            if (!busy && !loading && !text && e.key === "Backspace") {
+              const last = files.findLastIndex((file) => !!file.slot);
+              if (last >= 0) {
+                e.preventDefault();
+                removeFile(last);
+                return;
+              }
+            }
+            if (suggestions.keydown(e) || recallInput(e)) {
               e.preventDefault();
               return;
             }
@@ -310,14 +336,6 @@ export function Composer({
                 dismiss(turnId);
                 return;
               }
-            }
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-            if (e.key === "Escape" && running) {
-              e.preventDefault();
-              stop();
             }
           }}
           onBlur={suggestions.close}
@@ -361,9 +379,32 @@ export function Composer({
           <Icon
             i={Paperclip}
             label="添加附件"
-            title="添加文本或图片，也可拖入或粘贴"
+            title={local ? "添加文件，也可拖入或粘贴" : "添加文本或图片，也可拖入或粘贴"}
             disabled={loading || busy}
             onClick={() => input.current?.click()}
+          />
+          <Icon
+            i={AtSign}
+            label="引用资料"
+            title="引用文件、对话、知识、画布、任务或 Bug"
+            disabled={!target || busy || loading || text.length > 99996}
+            onClick={() => {
+              const area = editor.current;
+              if (!area) return;
+              const start = area.selectionStart;
+              const left = text.slice(0, start),
+                right = text.slice(start);
+              const before = left + (left && !/\s$/.test(left) ? " @" : "@");
+              update({
+                ...draft,
+                text: before + (right && !/^\s/.test(right) ? " " : "") + right,
+              });
+              requestAnimationFrame(() => {
+                area.focus();
+                area.setSelectionRange(before.length, before.length);
+                suggestions.changed(area);
+              });
+            }}
           />
           <button
             className="chat-plan"
@@ -383,6 +424,8 @@ export function Composer({
               providers={providers}
               disabled={busy || loading}
               select={(choice) => {
+                const issue = attachmentIssue(files, choice.protocol === "codex");
+                if (issue) return fail(issue);
                 if (
                   (draft.skills?.length || draft.tool) &&
                   choice.protocol !== "codex"
@@ -390,6 +433,7 @@ export function Composer({
                   fail("请先移除本机技能标记或工具，再切换到其他供应商");
                   return;
                 }
+                fail("");
                 update({
                   ...draft,
                   choice,
@@ -432,41 +476,22 @@ export function Composer({
                   )}
                 {options.map((v) => (
                   <option key={v} value={v} title={local ? v : undefined}>
-                    {effortLabels.get(v) ?? v}
+                    {codexEffortLabels.get(v) ?? v}
                     {v === codexModel?.defaultEffort ? "（默认）" : ""}
                   </option>
                 ))}
               </NativeSelect>
             )}
-          {running ? (
-            <Icon
-              cls="chat-send stop"
-              i={Square}
-              label="停止生成"
-              size={13}
-              onClick={stop}
-            />
-          ) : (
-            <Icon
-              cls="chat-send"
-              i={ArrowUp}
-              label="发送消息"
-              size={19}
-              disabled={
-                busy ||
-                loading ||
-                waiting ||
-                !target ||
-                (!text.trim() && !files.length)
-              }
-              onMouseDown={(e) => {
-                if (suggestions.menuId) e.preventDefault();
-              }}
-              onClick={() => {
-                if (!suggestions.accept()) submit();
-              }}
-            />
-          )}
+          <SendControl
+            stop={running ? stop : undefined}
+            disabled={busy || loading || waiting || !target || (!text.trim() && !files.length)}
+            onMouseDown={(e) => {
+              if (suggestions.menuId) e.preventDefault();
+            }}
+            send={() => {
+              if (!suggestions.accept()) submit();
+            }}
+          />
         </div>
       </div>
       <div className="chat-hint">
@@ -480,7 +505,9 @@ export function Composer({
                   ? "工具定义和调用结果会发送给 OpenAI"
                   : draft.skills?.length
                     ? "将发送所选 SKILL.md 正文给 OpenAI · 无终端、项目文件或 MCP 权限"
-                    : "通过本机 Codex 将对话和附件发送给 OpenAI"
+                     : plan || draft.codexMode
+                      ? "通过本机 Codex App Server 将对话和附件发送给 OpenAI"
+                      : "Codex App Server · 按需生图 · 对话、附件和最近生成图发送给 OpenAI"
                 : "仅发送本对话内容和附件给 " + target.name}
           </span>
         ) : (
