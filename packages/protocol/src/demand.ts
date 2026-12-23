@@ -201,6 +201,8 @@ const action = z.discriminatedUnion("kind", [
     room: id,
     question: text,
     answer: optional,
+    // 明确从方向比较卡提交。普通记录不产生决定。
+    decision: z.strictObject({ previous: id.optional() }).optional(),
   }),
   z.strictObject({
     kind: z.literal("决定"),
