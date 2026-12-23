@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { desktopTest } from "./desktop-test.mjs";
 import { Store } from "../apps/engine/src/store.ts";
@@ -60,6 +60,59 @@ try {
       requests: 1,
     },
   });
+  // 只在临时受管目录建立用量记录。第三轮有原生绑定，前两轮不能借用其数据。
+  const homeKey = randomUUID();
+  store.putCodexAccount({
+    id: choice.codexAuthId,
+    source: "managed",
+    homeKey,
+    identityKey: "fixture",
+    name: "临时认证",
+    status: "已登录",
+    createdAt: time,
+  });
+  const old = { ...turn, id: randomUUID(), time: time + 200000 };
+  const threadId = "01941f29-7c00-7000-8000-000000000001";
+  const turnId = randomUUID();
+  store.putChatTurn(id, old);
+  store.putNativeBinding(id, old.id, {
+    owner: id,
+    threadId,
+    turnId,
+    account: "fixture",
+    attachments: false,
+    references: [],
+    files: 0,
+  });
+  const dir = join(store.codexRoot(), homeKey, "sessions", "2025", "01", "01");
+  mkdirSync(dir, { recursive: true });
+  const lines = [
+    { type: "session_meta", payload: { id: threadId } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: turnId } },
+    {
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        thread_id: threadId,
+        turn_id: turnId,
+        item: { type: "AgentMessage" },
+      },
+    },
+    {
+      type: "token_usage_record",
+      payload: {
+        thread_id: threadId,
+        turn_id: turnId,
+        response_id: "one",
+        turn_token_usage: { input_tokens: 8800, output_tokens: 2600 },
+      },
+    },
+    { type: "event_msg", payload: { type: "task_complete", turn_id: turnId } },
+  ];
+  writeFileSync(
+    join(dir, "rollout-2025-01-01T00-00-00-" + threadId + ".jsonl"),
+    lines.map((line) => JSON.stringify(line)).join("\n"),
+  );
   store.close();
   app = await desktop.launch();
   const page = await app.firstWindow();
@@ -72,13 +125,18 @@ try {
     .click();
   const stats = page.locator(".chat-stats-trigger");
   const panel = page.getByRole("tooltip");
-  for (const n of [1, 0]) {
+  await stats.nth(2).filter({ hasText: "11.4K" }).waitFor();
+  for (const n of [2, 1, 0]) {
     await stats.nth(n).hover();
     await panel.waitFor();
     const title = await panel.innerText();
     assert.match(title, /13\.4s/);
     assert.match(title, /5\.9s/);
-    if (n === 1) {
+    if (n === 2) {
+      assert.match(title, /输入\s*8\.8K\s*输出\s*2\.6K/);
+      assert.match(title, /~27\.7 t\/s/);
+      assert.match(title, /请求\s*1/);
+    } else if (n === 1) {
       assert.match(title, /9\.2K/);
       assert.match(title, /~11\.5 t\/s/);
       assert.match(title, /请求\s*1/);
@@ -97,7 +155,12 @@ try {
     await page.keyboard.press("Escape");
     await panel.waitFor({ state: "hidden" });
   }
-  console.log("通过 · 新旧对话分开显示、未记录数据与零耗时区分");
+  const turns = await page.evaluate(
+    async (id) => (await window.hub.call({ op: "chatRead", id })).turns,
+    id,
+  );
+  assert.equal(turns[2].stats, undefined);
+  console.log("通过 · 已保存、缺失和本机补读的统计分开显示，补读未改写旧回复");
 } finally {
   await app?.close();
   rmSync(desktop.profile, { recursive: true, force: true });

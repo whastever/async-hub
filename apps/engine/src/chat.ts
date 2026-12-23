@@ -26,6 +26,7 @@ import type { Host } from "./engine";
 import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } from "./model-api";
 import { ChatMentions } from "./chat-mentions";
 import { Knowledge } from "./knowledge";
+import { historyStats } from "./codex-history-stats";
 import { ChatUpdates } from "./chat-updates";
 import { CodexAccounts } from "./codex-accounts";
 import {
@@ -975,6 +976,8 @@ export class Chat {
         const { id, reply, activity, toolActivity, imageGeneration, progress } = job.turn;
         return { id, reply, activity, toolActivity, imageGeneration, progress, revision: job.revision };
       }
+      case "chatHistoryStats":
+        return historyStats(this.db, this.accounts, m.id);
       case "chatRead": {
         const thread = this.db.chatThread(m.id);
         const job = this.jobs.get(m.id);
