@@ -316,6 +316,47 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "updateDownload":
     case "updateVerify":
     case "upgradeStatus":
+    case "patchExport":
+    case "patchBranches":
+    case "patchCombine":
+    case "patchVerify":
+    case "patchFreeze":
+    case "patchPreview":
+    case "patchInspect":
+    case "patchDecide":
+    case "patchHistory":
+    case "patchCheck":
+    case "patchEvidence":
+    case "labCheck":
+    case "labRequest":
+    case "labRevoke":
+    case "knowledgeIndex":
+    case "knowledgeBind":
+    case "knowledgeRevoke":
+    case "knowledgeSearch":
+    case "knowledgeClean":
+    case "memoryList":
+    case "memoryPropose":
+    case "memoryCorrect":
+    case "memoryChange":
+    case "capIndex":
+    case "capPreview":
+    case "capInstall":
+    case "capCopy":
+    case "capUpgrade":
+    case "capToggle":
+    case "capInspect":
+    case "capProbe":
+    case "capTrust":
+    case "capRevoke":
+    case "reviewList":
+    case "reviewRole":
+    case "reviewImport":
+    case "reviewRead":
+    case "reviewDraft":
+    case "reviewPreview":
+    case "reviewDecision":
+    case "reviewControl":
     case "dwsAccounts":
       return;
     default:
