@@ -357,6 +357,24 @@ async function checkPages({ menu, p }) {
   await p.getByText("退款历史 11", { exact: true }).waitFor();
   assert.equal(await p.getByLabel("摘要分页").count(), 0);
 }
+/** 宽栏支持同时展开多个分组，导航和手动收起均不影响其他分组。 */
+async function checkSidebarGroups({ p }) {
+  const nav = p.getByRole("navigation", { name: "主导航" });
+  const button = name => nav.getByRole("button", { name, exact: true });
+  const groups = nav.locator(".nav-children");
+  await button("展开研发工作区子菜单").click();
+  await button("智能体编排").click();
+  await button("构建管理").press("ArrowRight");
+  assert.equal(await groups.count(), 3);
+  await button("个人待办").click();
+  await button("工作台").click();
+  assert.equal(await groups.count(), 3);
+  await button("收起智能体编排子菜单").click();
+  assert.equal(await groups.count(), 2);
+  assert(await button("构建任务").isVisible());
+  assert(await button("个人待办").isVisible());
+}
+
 /** 从工作台分组进入个人待办，再和同一时刻的今日重点对读。 */
 async function checkDaily({ p, call }) {
   const home = p.getByLabel("今日行动", { exact: true });
@@ -1853,6 +1871,7 @@ const cases = {
   "08-search": [fixtures.seedDelivery, checkSearch],
   "08-delivery": [fixtures.seedDelivery, checkDelivery],
   "08-merge": [fixtures.seedMRs, checkMerge],
+  "sidebar-groups": [() => {}, checkSidebarGroups],
   "08-daily": [fixtures.seedMRs, checkDaily],
   "08-history": [seedPages, checkPages],
   "074-expire": [seedExpire, checkExpire],

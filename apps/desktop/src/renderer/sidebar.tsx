@@ -60,7 +60,12 @@ export const pages: Page[] = [
   { label: "技能管理", icon: Blocks, parent: flowGroup },
   { label: "需求画布", icon: Network, parent: devGroup },
 ];
-const menuOrder = [0, 7, 10, 12, 3, 1, 5, 11, 2];
+// 只调整导航陈列，不改页面编号；通知、命令面板与历史记录沿用原跳转。
+const navSections = [
+  { label: "日常工作", entries: [0, 3, 10] },
+  { label: "研发与交付", entries: [7, 12, 5] },
+  { label: "监控与自动化", entries: [1, 2, 11] },
+];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
 const narrowWindow = window.matchMedia("(max-width: 1090px)");
 const preference = "sidebar.compact";
@@ -94,12 +99,16 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
   const [compact, setCompact] = useState(initialCompact);
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const thin = narrow || compact;
-  const [expanded, setExpanded] = useState<number[]>([]);
+  // 宽栏按模块分别记录开合，图标栏仍只显示一个浮层。
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+
+  /** 从分组名称、键盘或外部入口进入时，只展开目标分组。 */
+  function expandGroup(id: number) {
+    setExpanded(current => current[id] ? current : { ...current, [id]: true });
+  }
   useEffect(() => {
-    // 通知、最近执行和构建提交也能直接进入子页面。
-    const id = pages[page].parent?.children[0];
-    if (id !== undefined)
-      setExpanded((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    const group = pages[page].parent?.children[0];
+    if (group !== undefined) expandGroup(group);
   }, [page]);
   const [popup, setPopup] = useState<{ id: number; top: number }>();
   // 鼠标斜向移动到较靠下的子项时，会短暂离开图标的命中区域。
@@ -154,12 +163,12 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
     }
     go(id);
   }
-  /** 有子项的模块可独立折叠，点击名称始终保留原来的一级跳转。 */
+  /** 分组名称进入默认页面，箭头单独切换该组的显示状态。 */
   function renderModule(id: number) {
     const { parent } = pages[id];
     const { label, icon: Glyph } = parent ?? pages[id];
     const children = parent?.children;
-    const open = thin ? popup?.id === id : expanded.includes(id);
+    const open = thin ? popup?.id === id : !!expanded[id];
     const active = children ? children.includes(page) : page === id;
     const submenu = "sidebar-children-" + id;
     return (
@@ -200,7 +209,7 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
               if (e.key !== "ArrowRight" || !children) return;
               e.preventDefault();
               if (thin) showMenu(id, e.currentTarget);
-              else if (!open) setExpanded([...expanded, id]);
+              else if (!open) expandGroup(id);
               requestAnimationFrame(() =>
                 document
                   .getElementById(submenu)
@@ -208,7 +217,10 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
                   ?.focus(),
               );
             }}
-            onClick={() => navigate(id)}
+            onClick={() => {
+              if (!thin && children) expandGroup(id);
+              navigate(id);
+            }}
           >
             <Glyph size={18} />
             {!thin && <span>{label}</span>}
@@ -221,9 +233,7 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
               aria-expanded={open}
               aria-controls={open ? submenu : undefined}
               onClick={() =>
-                setExpanded(
-                  open ? expanded.filter((i) => i !== id) : [...expanded, id],
-                )
+                setExpanded(current => ({ ...current, [id]: !current[id] }))
               }
             >
               <ChevronRight size={15} />
@@ -282,7 +292,23 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
         </button>
       </div>
       <div className="nav-scroll" onScroll={() => setPopup(undefined)}>
-        <nav aria-label="主导航">{menuOrder.map(renderModule)}</nav>
+        <nav aria-label="主导航">
+          {navSections.map(({ label, entries }) => (
+            <div
+              key={label}
+              className="nav-section"
+              role="group"
+              aria-label={label}
+            >
+              {!thin && (
+                <span className="nav-section-label" aria-hidden="true">
+                  {label}
+                </span>
+              )}
+              {entries.map(renderModule)}
+            </div>
+          ))}
+        </nav>
         {pins.length > 0 && (
           <div className="pins" role="group" aria-label="常用任务">
             {!thin && (
