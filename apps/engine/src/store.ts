@@ -1,3 +1,9 @@
+import {DiscussionStore,discussionSchema,discussionTables,discussionTriggers} from "./discussion-store";
+import {
+  DemandSources,
+  demandSourceTables,
+  sourceTriggers,
+} from "./demand-sources";
 import { Retention } from "./retention";
 import { AgentHistory, agentSchema, agentTables } from "./agent-history";
 import { AssetCatalog } from "./assets";
@@ -80,11 +86,15 @@ export class Store {
   readonly retention: Retention;
   readonly summaries: SummaryIndex;
   readonly agentHistory: AgentHistory;
+  readonly discussions:DiscussionStore;
+  readonly demandSources: DemandSources;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
   constructor(private path: string) {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
+    this.discussions=new DiscussionStore(this.db);
+    this.demandSources = new DemandSources(this.db, (work) => this.tx(work));
     this.summaries = new SummaryIndex(this.db);
     this.agentHistory = new AgentHistory(this.db, (work) => this.tx(work));
     this.assets = new AssetCatalog(this.db, path);
@@ -109,6 +119,8 @@ export class Store {
     // 独立增表沿用 v3，旧版仍可打开原任务和认证。
     const requiredTables = [
       ...agentTables,
+      ...demandSourceTables,
+      ...discussionTables,
       "orbit_records",
       "ci_presets",
       "ci_runs",
@@ -139,7 +151,17 @@ export class Store {
         .all()
         .map((r) => r.name),
     );
+    const registered = new Set(
+      this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='trigger'")
+        .all()
+        .map((r) => r.name),
+    );
+    const upgradeSources =
+      demandSourceTables.some((name) => !existingTables.has(name)) ||
+      sourceTriggers.some((name) => !registered.has(name));
     if (
+      upgradeSources || discussionTriggers.some(name=>!registered.has(name)) ||
       Object.keys(summaryIndexes).some((name) => !existingIndexes.has(name)) ||
       version < 3 ||
       legacyBot ||
@@ -217,6 +239,8 @@ export class Store {
                 " ON orbit_records" +
                 definition,
             );
+          this.db.exec(discussionSchema);
+          if (upgradeSources) this.demandSources.migrate();
           this.db.exec("PRAGMA user_version=3");
         });
       } catch (cause) {
@@ -224,6 +248,7 @@ export class Store {
         throw new DatabaseUpgradeError(protectedCopy, cause);
       }
     }
+    this.demandSources.resumeCleanup();
     this.tx(() => {
       // 非正常退出时不重发已提交的请求，允许用户在原会话手动重试。
       this.write(
@@ -384,6 +409,12 @@ export class Store {
   /** 仅删除指定会话及其消息，分支独立保留。 */
   removeChatThread(id: string) {
     this.write(sql`DELETE FROM chat_threads WHERE id=${id}`);
+  }
+  /** 需求引用仅核对指定会话的一轮，避免翻页时读取整段原对话和无关附件。 */
+  linkedChatTurn(thread: string, turn: string) {
+    return this.rows<ChatTurn>(
+      sql`SELECT data FROM chat_turns WHERE thread=${thread} AND id=${turn}`,
+    )[0];
   }
   /** 同一会话串行写入，以插入顺序保留同毫秒内的多条消息。 */
   chatTurns(thread: string) {
