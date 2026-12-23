@@ -1,3 +1,5 @@
+import { fingerprint } from "../apps/engine/src/agent-access";
+import { examplePlan, supply } from "./flow-fixture";
 import { demandSuggestions } from "../packages/protocol/src/demand-suggestions";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -17,8 +19,9 @@ import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import {
   request,
-  demandIntent,
+  demandIntent,mergeDemandDelta,
   exampleWorkflow,
+  freePlan,inspectPlan,builtinAgents,flowPlan,
   type DemandAction,
   type Request,
   type Result,
@@ -1207,4 +1210,1645 @@ test("T6.3 A73 第二连接在取写锁前抢先提交，旧快照不可覆盖�
   assert.deepEqual(competing.record("demandVersion", key), head);
   assert.deepEqual(competing.record("demand", head.id), head);
   assert.equal(f.db.record("demandReceipt", card.msg.requestId), undefined);
+});
+
+test("T6.3 A62 A70 A73 多入口只开始一个正式尝试，受阻任务能讨论但无执行", async (t) => {
+  const f = fixture(t),
+    net = await endpoint(t, f);
+  await f.apply(start);
+  await f.apply({
+    kind: "拆解",
+    parent: f.canvas,
+    names: ["甲", "乙"],
+    chain: true,
+  });
+  const [, a, b] = (await f.read()).nodes;
+  for (const n of [a, b]) {
+    await f.apply({
+      kind: "编辑",
+      parent: n.parent,
+      node: n.id,
+      details: {
+        name: n.name,
+        goal: "讨论推送",
+        scope: "",
+        delivery: "记录",
+        check: "可定位依据",
+        required: true,
+        kind: "人工",
+        inputs: [],
+        deps: n.deps,
+      },
+    });
+  }
+  const begin = {
+    kind: "推进任务" as const,
+    node: a.id,
+    move: { op: "开始" as const },
+  };
+  await f.apply(net.ask(b.id, "先讨论"));
+  await f.apply({ ...net.ask(b.id, "先建议"), purpose: "拆解建议" });
+  assert.equal(net.received.length, 2);
+  assert.equal(f.db.records("demandUsage").length, 2);
+  await assert.rejects(
+    f.preview({ ...begin, node: b.id }),
+    /前置|不可开始|未满足|阻塞/,
+  );
+  const [one, two] = await Promise.all([f.preview(begin), f.preview(begin)]);
+  assert.notEqual(one.msg.requestId, two.msg.requestId);
+  assert.equal((await f.read()).work?.attempts.length ?? 0, 0);
+  const results = await Promise.allSettled([f.call(one.msg), f.call(two.msg)]);
+  assert.equal(results.filter((x) => x.status === "fulfilled").length, 1);
+  await f.call(one.msg);
+  const run = await f.read();
+  assert.equal(run.work?.attempts.length, 1);
+  assert.equal(run.work?.attempts[0].node, a.id);
+  assert.equal(run.work?.attempts[0].generation, 1);
+  assert.equal(run.work?.attempts[0].mode, "人工");
+  assert.equal(f.db.records("run").length, 0);
+  f.restart();
+  const after = await f.read();
+  assert.deepEqual(after.work?.attempts, run.work?.attempts);
+  assert.equal(net.received.length, 2);
+  assert.equal(after.progress.states.find((x) => x.id === b.id)?.ready, false);
+  const op = {
+    op: "demandPreview" as const,
+    canvas: f.canvas,
+    revision: after.revision,
+    requestId: randomUUID(),
+    action: begin,
+  };
+  await assert.rejects(f.call(op));
+  assert(
+    !request.safeParse({
+      ...op,
+      action: { ...begin, move: { ...begin.move, generation: 2 } },
+    }).success,
+  );
+  assert(
+    !request.safeParse({
+      ...op,
+      action: { ...begin, move: { ...begin.move, script: "noop" } },
+    }).success,
+  );
+});
+
+test("T6.3 A06 人工暂停跨重启保留，恢复不换代，取消后重试独立记账", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  await f.apply({
+    kind: "编辑",
+    node: f.canvas,
+    details: {
+      name: "根",
+      goal: start.goal,
+      delivery: "推送设计",
+      scope: start.scope,
+      check: "用户核实",
+      required: true,
+      kind: "人工",
+      inputs: [],
+      deps: [],
+    },
+  });
+  /** 所有操作均经预览确认，不直接覆盖状态。 */
+  function move(op: "开始" | "暂停任务" | "恢复任务" | "取消任务" | "重试") {
+    return f.apply({ kind: "推进任务", node: f.canvas, move: { op } });
+  }
+  await move("开始");
+  const original = (await f.read()).work!.attempts[0];
+  await move("暂停任务");
+  f.restart();
+  assert.equal((await f.read()).work?.attempts[0].state, "暂停");
+  await move("恢复任务");
+  assert.equal((await f.read()).work?.attempts[0].id, original.id);
+  await move("取消任务");
+  await assert.rejects(move("开始"));
+  await move("重试");
+  const attempts = (await f.read()).work!.attempts;
+  assert.deepEqual(
+    attempts.map((a) => a.generation),
+    [1, 2],
+  );
+  assert.equal(attempts[0].state, "取消");
+  assert.notEqual(attempts[1].id, original.id);
+});
+
+test("T6.3 A02 A73 工作流排队不派发，升级后拒绝旧预览，重新确认只运行一次", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  await f.apply({
+    kind: "编辑",
+    node: f.canvas,
+    details: {
+      name: "根",
+      goal: start.goal,
+      delivery: "报告",
+      scope: start.scope,
+      check: "本人复核",
+      required: true,
+      kind: "规则",
+      inputs: [],
+      deps: [],
+    },
+  });
+  const plan = examplePlan(["web"]);
+  const saved = await f.call({ op: "flowSave", plan });
+  const kind = "推进任务" as const,
+    node = f.canvas;
+  const target = { id: plan.id, version: saved.version };
+  await f.apply({
+    kind,
+    node,
+    move: { op: "验收设置", sign: false, automatic: false, budget: 1 },
+  });
+  await f.apply({ kind, node, move: { op: "开始", target } });
+  const dispatch = { kind, node, move: { op: "派发" as const } };
+  const pending = await f.preview(dispatch);
+  assert.equal(f.db.records("flow").length, 0);
+  const next = await f.call({
+    op: "flowSave",
+    plan: { ...plan, version: saved.version, name: "新计划" },
+  });
+  await assert.rejects(f.call(pending.msg), /变化|过期|失效|版本/);
+  assert.match(
+    (await f.read()).progress.states[0].blocked.join(),
+    /已释放预留/,
+  );
+  assert.equal(f.db.records("flow").length, 0);
+  await f.apply({ kind, node, move: { op: "取消任务" } });
+  await f.apply({
+    kind,
+    node,
+    move: { op: "重试", target: { id: plan.id, version: next.version } },
+  });
+  const [one, two] = await Promise.all([
+    f.preview(dispatch),
+    f.preview(dispatch),
+  ]);
+  const results = await Promise.allSettled([f.call(one.msg), f.call(two.msg)]);
+  assert.equal(results.filter((x) => x.status === "fulfilled").length, 1);
+  assert.equal(f.db.records("flow").length, 1);
+  const current = (await f.read()).work!.attempts;
+  assert.deepEqual(
+    current.map((a) => a.sent),
+    [false, true],
+  );
+  assert.equal(f.db.records<{ id: string }>("flow")[0].id, current[1].run);
+  f.restart();
+  assert.equal(f.db.records("flow").length, 1);
+  assert.equal((await f.read()).work?.attempts.length, 2);
+});
+
+test("T6.3 A02 A08 智能体排队与派发分开，拒绝串用角色与尝试，不给离线样本正式通过", async (t) => {
+  const f = fixture(t),
+    role = (await f.call({ op: "reviewList" })).roles[0],
+    id = randomUUID();
+  await f.apply(start);
+  await f.call({
+    op: "reviewDraft",
+    id,
+    data: {
+      source: "direct",
+      role: role.id,
+      version: role.version,
+      mode: "计划",
+      goal: start.goal,
+      target: { sample: "分页缺陷" },
+      input: "",
+      offline: true,
+      fields: ["version", "diff", "discussion"],
+    },
+  });
+  /** 每个动作都从真实评审服务读取修订和执行记录。 */
+  async function review() {
+    return (await f.call({ op: "reviewRead", id })).session;
+  }
+  await f.call({
+    op: "reviewControl",
+    id,
+    revision: (await review()).revision,
+    action: "plan",
+    text: "",
+  });
+  const node = f.canvas;
+  const details = {
+    name: "评审",
+    goal: start.goal,
+    scope: start.scope,
+    check: "原证据可核验",
+    delivery: "报告",
+    required: true,
+    kind: "智能体" as const,
+    inputs: [],
+    deps: [],
+  };
+  await f.apply({
+    kind: "编辑",
+    node,
+    details: { ...details, agent: "不存在的角色" },
+  });
+  const kind = "推进任务" as const;
+  const begin = {
+    kind,
+    node,
+    move: {
+      op: "开始" as const,
+      target: { id, version: (await review()).revision },
+    },
+  };
+  await assert.rejects(f.preview(begin), /角色/);
+  await f.apply({
+    kind: "编辑",
+    node,
+    details: { ...details, agent: role.name },
+  });
+  const old = await f.preview(begin);
+  const session = f.db.record<import("../packages/protocol/src").ReviewSession>(
+    "reviewTask",
+    id,
+  )!;
+  f.db.putRecord("reviewTask", id, {
+    ...session,
+    draft: { ...session.draft, input: "同名材料已替换" },
+  });
+  await assert.rejects(f.call(old.msg), /来源|变化/);
+  assert.equal((await f.read()).work?.attempts.length ?? 0, 0);
+  await f.apply(begin);
+  assert.equal((await review()).attempt, undefined);
+  await assert.rejects(
+    f.call({
+      op: "reviewControl",
+      id,
+      revision: (await review()).revision,
+      action: "start",
+      text: "",
+    }),
+    /正式任务已冻结/,
+  );
+  await f.apply({ kind, node, move: { op: "派发" } });
+  assert((await review()).attempt);
+  const origin=await f.call({op:"demandTrace",mode:"智能体",run:id});
+  assert.equal(origin?.node,node);assert.match(origin?.gap??"",/未关联/);
+  assert.equal(await f.call({op:"demandTrace",mode:"固定工作流",run:id}),null);
+  const w = (await f.read()).work!;
+  assert.equal(w.attempts.length, 1);
+  assert.equal(w.attempts[0].mode, "智能体");
+  assert.equal(w.attempts[0].sent, true);
+  await assert.rejects(f.preview({ kind, node, move: { op: "派发" } }));
+  assert(!(await f.read()).coverage.releasable);
+  assert.equal(f.db.records("demandUsage").length, 0);
+});
+
+test("T6.3 A73 两张画布在写锁前后争用同一工作流，只允许一个预留", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  await f.apply({
+    kind: "编辑",
+    node: f.canvas,
+    details: {
+      name: "根",
+      goal: start.goal,
+      delivery: "回执",
+      scope: "",
+      check: "签字",
+      required: true,
+      kind: "规则",
+      inputs: [],
+      deps: [],
+    },
+  });
+  const plan = examplePlan(["web"]);
+  const { version, id } = await f.call({ op: "flowSave", plan });
+  const target = { id, version };
+  const card = await f.preview({
+    kind: "推进任务",
+    node: f.canvas,
+    move: { op: "开始", target },
+  });
+  const competing = new Store(f.file);
+  t.after(() => competing.close());
+  const original = f.db.tx.bind(f.db);
+  const canvas = randomUUID();
+  const other = competing.record<
+    import("../packages/protocol/src").DemandBoard
+  >("demand", f.canvas)!;
+  other.id =
+    other.nodes[0].id =
+    other.rooms[0].id =
+    other.rooms[0].node =
+      canvas;
+  other.work = {
+    phase: "推进中",
+    confirmed: true,
+    version: 1,
+    settings: [],
+    attempts: [
+      {
+        id: randomUUID(),
+        node: canvas,
+        revision: 2,
+        snapshot: 2,
+        generation: 1,
+        ancestors: [canvas],
+        mode: "固定工作流",
+        target,
+        resource: fingerprint(["flow", id]),
+        state: "排队",
+        sent: false,
+        settled: false,
+        inputs: [],
+      },
+    ],
+    outputs: [],
+    checks: [],
+    deferred: [],
+    replaced: [],
+    releases: [],
+  };
+  f.db.tx = (work) => {
+    f.db.tx = original;
+    competing.putRecord("demand", canvas, other);
+    return original(work);
+  };
+  await assert.rejects(f.call(card.msg), /相同资源|资源已被占用/);
+  assert.equal((await f.read()).work?.attempts.length ?? 0, 0);
+  assert.equal(f.db.records("flow").length, 0);
+});
+
+/** 全部经真实预览、采纳、读回路径组织正式验收，测试不直接补造状态。 */
+async function deliveryJourney(t: TestContext, names: string[],plan?:ReturnType<typeof examplePlan>) {
+  const f = fixture(t),
+    root = f.canvas;
+  await f.apply(plan?{...start,plan}:start);
+  if (names.length)
+    await f.apply({ kind: "拆解", parent: root, names, chain: false });
+  const ids = (await f.read()).nodes.map((x) => x.id);
+  /** 保存正式任务的目标、交付条件和字段选择。 */
+  async function configure(
+    node: string,
+    deps: string[] = [],
+    field = false,
+    kind: "人工" | "规则" = "人工",
+  ) {
+    const n = (await f.read()).nodes.find((x) => x.id === node)!;
+    await f.apply({
+      kind: "编辑",
+      node,
+      parent: n.parent,
+      details: {
+        name: n.name,
+        goal: n.name,
+        scope: "",
+        kind,
+        required: true,
+        check: "逐项实测",
+        delivery: "验收报告",
+        deps,
+        inputs: field ? [{ from: deps[0], field: "facts", type: "文字" }] : [],
+      },
+    });
+  }
+  /** 一条要求独立关联一组任务。 */
+  function requireItem(title: string, nodes: string[], requirement?: string) {
+    return f.apply({
+      kind: "调整要求",
+      title,
+      nodes,
+      requirement,
+      required: true,
+      reason: "核对原始目标",
+    });
+  }
+  for (const id of ids) await configure(id);
+  await requireItem("消息推送", ids);
+  /** 只使用开放给桌面端的动作。 */
+  function act(
+    node: string,
+    move: import("../packages/protocol/src").WorkMove,
+  ) {
+    return f.apply({ kind: "推进任务", node, move });
+  }
+  /** 生成草稿，显式采纳，返回本任务版本。 */
+  async function output(node: string, body = "版本正文") {
+    await act(node, {
+      op: "保存成果",
+      name: "方案",
+      body,
+      fields: [
+        { key: "facts", value: "稳定字段" },
+        { key: "grade", value: body },
+      ],
+    });
+    const version = (await f.read()).work!.outputs.at(-1)!.version;
+    await act(node, { op: "采纳版本", version });
+    return version;
+  }
+  /** 本人采纳后重新检查。 */
+  async function pass(node: string, version: number, until?: number) {
+    const evidence = await f.note("已按原条件实测", "", node);
+    await act(node, {
+      op: "验收",
+      version,
+      result: "通过",
+      reason: "逐项通过",
+      proof: { turn: evidence.turn!, part: "提问" },
+      until,
+    });
+  }
+  /** 开始到验收，二次执行显式重试。 */
+  async function finish(node: string, until?: number) {
+    await act(node, {
+      op: (await f.read()).work?.attempts.some((x) => x.node === node)
+        ? "重试"
+        : "开始",
+    });
+    await pass(node, await output(node), until);
+  }
+  return { f, root, ids, act, output, pass, finish, configure, requireItem };
+}
+
+test("6B A59 A61 A65 A72 退回补证、独立验证绑定版本，父级与验证任务不互等", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, v],
+    act,
+    output,
+    pass,
+    finish,
+  } = await deliveryJourney(t, ["独立验收"]);
+  await act(v, {
+    op: "验收设置",
+    sign: false,
+    automatic: false,
+    verifier: root,
+  });
+  await assert.rejects(act(v, { op: "开始" }), /待验成果/);
+  await act(root, { op: "开始" });
+  await output(root);
+  await assert.rejects(pass(root, 1), /子项/);
+  await finish(v);
+  await act(root, {
+    op: "验收",
+    result: "不通过",
+    version: 1,
+    reason: "缺断线样本",
+  });
+  await assert.rejects(pass(root, 1), /已退回/);
+  await output(root, "断线处理");
+  assert.equal((await f.read()).nodes[1].verify?.version, 2);
+  await assert.rejects(pass(root, 1), /版本/);
+  await assert.rejects(pass(root, 2), /子项/);
+  await finish(v);
+  await act(root, {
+    op: "验收",
+    result: "缺证",
+    version: 2,
+    reason: "缺复核记录",
+  });
+  assert.equal((await f.read()).coverage.releasable, false);
+  await pass(root, 2);
+  assert.ok((await f.read()).coverage.releasable);
+});
+
+test("6B A29 A62 A64 A66 A69 A74 A77 暂缓重启、漏项补验、V1 交付与独立后继", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b],
+    act,
+    finish,
+    requireItem,
+  } = await deliveryJourney(t, ["推送", "文案"]);
+  await act(root, { op: "验收设置", sign: true, automatic: false });
+  await finish(a);
+  const suggestion = (await f.read()).progress.recommendation;
+  assert.equal(suggestion?.node, b);
+  assert.deepEqual((await f.read()).progress.recommendation, suggestion);
+  assert.equal((await f.read()).work!.attempts.length, 1);
+  await act(b, { op: "暂缓" });
+  f.restart();
+  assert.equal((await f.read()).progress.recommendation, undefined);
+  assert.equal((await f.read()).work!.attempts.length, 1);
+  await act(b, { op: "改选" });
+  await finish(b);
+  assert.equal((await f.read()).progress.recommendation?.node, root);
+  await finish(root);
+  assert.equal((await f.read()).coverage.releasable, false);
+  await act(root, { op: "签收" });
+  const gap = await requireItem("控制资源消耗", []);
+  const before = await f.read();
+  assert.equal(before.coverage.completed, 2);
+  await assert.rejects(
+    act(root, { op: "需求状态", action: "准备交付" }),
+    /控制资源消耗/,
+  );
+  await requireItem(
+    "控制资源消耗",
+    [root],
+    before.scopeChanges!.find((x) => x.revision === gap.revision)!.id,
+  );
+  await finish(root);
+  await act(root, { op: "签收" });
+  await act(root, { op: "需求状态", action: "准备交付" });
+  await act(root, { op: "需求状态", action: "交付" });
+  const key = root + ":" + (await f.read()).revision,
+    snapshot = f.db.record("demandVersion", key);
+  await assert.rejects(f.note("不得覆盖交付"), /只读/);
+  await act(root, { op: "需求状态", action: "重新打开" });
+  await assert.rejects(act(root, { op: "签收" }), /范围/);
+  await act(root, { op: "确认范围" });
+  assert.equal((await f.read()).progress.states[0].review, "待签收");
+  for (const action of ["暂停", "恢复", "归档", "恢复"] as const)
+    await act(root, { op: "需求状态", action });
+  const head = await f.read();
+  assert.equal(head.work!.version, 2);
+  assert.equal(head.work!.attempts.length, 4);
+  assert.deepEqual(f.db.record("demandVersion", key), snapshot);
+  const link = await act(root, { op: "关联新需求", goal: "独立需求" });
+  const other = await f.call({ op: "demandRead", canvas: link.canvas });
+  assert.notEqual(other.id, root);
+  assert.equal(other.work!.linked, root);
+  assert.equal(
+    other.work!.attempts.length +
+      other.work!.checks.length +
+      other.marks.length,
+    0,
+  );
+});
+
+test("6B A14 A37 A63 A69 A76 全文与字段消费、传递失效、保留原到期日", async (t) => {
+  const {
+    f,
+    ids: [, a, b, c, d, e],
+    finish,
+    configure,
+    output,
+    pass,
+  } = await deliveryJourney(t, ["乙", "全文", "字段", "下游", "文案"]);
+  await configure(b, [a]);
+  await configure(c, [a], true);
+  await configure(d, [b]);
+  const until = Date.now() + 86400000;
+  for (const id of [a, b, c, d, e]) await finish(id, until);
+  await output(a, "新版");
+  await pass(a, 2);
+  const v = await f.read();
+  assert.deepEqual(
+    v.progress.states.slice(1).map((x) => x.passed),
+    [true, false, true, false, true],
+  );
+  assert.match(v.work!.attempts[3].invalid!, /传递/);
+  assert.equal(v.work!.checks.find((x) => x.node === e)?.until, until);
+  f.advance();
+  f.restart();
+  assert.equal((await f.read()).progress.states[5].passed, false);
+});
+
+test("6B A21 A47 A60 A71 A73 在途拆分、重启、同资源互斥与迟到回执只核账一次", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b, c],
+    configure,
+    act,
+    finish,
+  } = await deliveryJourney(t, ["推送", "冲突", "文案"]);
+  await configure(a, [], false, "规则");
+  await configure(b, [], false, "规则");
+  await act(root, { op: "验收设置", sign: false, automatic: false, budget: 1 });
+  const saved = await f.call({ op: "flowSave", plan: examplePlan(["web"]) }),
+    target = { id: saved.id, version: saved.version };
+  await act(a, { op: "开始", target });
+  await act(a, { op: "派发" });
+  const original = (await f.read()).work!.attempts[0];
+  await assert.rejects(
+    f.apply({ kind: "撤销" }),
+    /正式动作不可回滚|有执行或咨询/,
+  );
+  await f.note("可撤销的讨论备注");
+  await f.apply({ kind: "撤销" });
+  assert.deepEqual((await f.read()).work!.attempts, [original]);
+  assert.equal(f.db.records("flow").length, 1);
+  await f.apply({
+    kind: "改计划",
+    changes: [
+      { op: "拆分", node: a, names: ["连接", "补偿"], why: "在途拆分" },
+    ],
+  });
+  f.restart();
+  const after = await f.read();
+  assert.equal(after.work!.attempts[0].state, "待核实");
+  assert.equal(after.work!.attempts.length, 1);
+  await assert.rejects(act(b, { op: "开始", target }), /相同资源/);
+  await finish(c);
+  const run = await f.call({ op: "flowRead", id: original.run! });
+  if (["运行中", "已暂停"].includes(run.phase))
+    await f.call({ op: "flowControl", id: original.run!, action: "取消" });
+  await act(a, { op: "核对回执", attempt: original.id });
+  await assert.rejects(
+    act(a, { op: "核对回执", attempt: original.id }),
+    /核实/,
+  );
+  await assert.rejects(act(b, { op: "开始", target }), /额度/);
+  assert.equal(f.db.records("flow").length, 1);
+  await f.apply({
+    kind: "改计划",
+    changes: [{ op: "合并", nodes: [c, b], name: "汇总", why: "保留原项" }],
+  });
+  assert.equal((await f.read()).progress.states.at(-1)?.passed, false);
+});
+
+test("T6.12 人工接管后只采信本任务本版证据，重启仍定位具体答复", async (t) => {
+  const {
+    f,
+    ids: [root, a, b],
+    act,
+    output,
+  } = await deliveryJourney(t, ["接管", "旁项"]);
+  await act(a, { op: "开始" });
+  await act(a, { op: "接管" });
+  const early = await f.note("旧核对", "不可复用", a);
+  await output(a);
+  const other = await f.note("其他任务", "其他结论", b);
+  const check = {
+    op: "验收",
+    version: 1,
+    result: "通过",
+    reason: "完整",
+  } as const;
+  for (const turn of [early.turn!, other.turn!])
+    await assert.rejects(
+      act(a, { ...check, proof: { turn, part: "回复" } }),
+      /人工核实/,
+    );
+  await assert.rejects(act(a, check), /缺少本人/);
+  const turn = (await f.note("什么结果", "查到全部三页", a)).turn!;
+  await act(a, { ...check, proof: { turn, part: "回复" } });
+  f.restart();
+  const v = await f.read(a, turn);
+  assert.equal(v.messages.find((x) => x.id === turn)?.answer, "查到全部三页");
+  assert.equal(v.work!.checks.at(-1)?.proof?.part, "回复");
+  assert.deepEqual(
+    v.work!.attempts.map((x) => x.state),
+    ["取消", "结束"],
+  );
+  assert.ok(v.progress.states.find((x) => x.id === a)?.passed);
+  await assert.rejects(act(root, { op: "开始" }), /不能开始/);
+});
+
+test("T6.12 加严自动验证不能沿用人工通过和签收，预算调整不撤签", async (t) => {
+  const { f, root, act, finish } = await deliveryJourney(t, []);
+  const settings = { op: "验收设置", sign: true, automatic: false } as const;
+  await act(root, settings);
+  await finish(root);
+  await act(root, { op: "签收" });
+  await act(root, { ...settings, budget: 2 });
+  assert.ok((await f.read()).coverage.releasable);
+  await act(root, { ...settings, budget: 2, automatic: true });
+  const v = await f.read();
+  assert.equal(v.coverage.releasable, false);
+  assert.equal(v.progress.states[0].passed, false);
+  await assert.rejects(act(root, { op: "需求状态", action: "准备交付" }));
+});
+
+test("6B A58 A59 A63 A76 分支显式替代，已发送未引用的决定沿模型摘要失效，文案不重跑", async (t) => {
+  const {
+    f,
+    ids: [, a, b, c],
+    finish,
+  } = await deliveryJourney(t, ["推送", "评估", "文案"]);
+  const net = await endpoint(t, f);
+  const q = await f.note("选哪种", "两种可选", a),
+    d = await f.note("OLD_DECISION", "", a);
+  await f.apply({
+    kind: "决定",
+    room: a,
+    turn: d.turn!,
+    part: "提问",
+    question: q.turn!,
+    reason: "先试一种",
+  });
+  const previous = (await f.read()).marks.at(-1)!.id;
+  const answer = await f.apply(net.ask(a, "总结计划"));
+  assert.match(net.received[0], /OLD_DECISION/);
+  const next = await f.apply(net.ask(a, "基于摘要核对"));
+  await f.apply({
+    kind: "成果",
+    room: a,
+    turn: next.turn!,
+    part: "回复",
+    name: "摘要",
+  });
+  const artifact = (await f.read()).marks.at(-1)!.id;
+  await f.apply({ kind: "交接", artifact, to: b });
+  for (const node of [a, b, c]) await finish(node);
+  const branch = await f.apply({
+    kind: "探索",
+    room: a,
+    turn: answer.turn!,
+    before: false,
+    name: "比较替代",
+  });
+  const alt = await f.note("NEW_DECISION", "", branch.room);
+  const proposal = {
+    kind: "采纳",
+    room: branch.room,
+    part: "提问",
+    turn: alt.turn!,
+    previous,
+  } as const;
+  const v = await f.preview(proposal);
+  assert.match(v.data.summary.join(), /直接影响/);
+  assert.ok((await f.read()).progress.states.slice(1).every((x) => x.passed));
+  await f.apply(proposal);
+  assert.deepEqual(
+    (await f.read()).progress.states.slice(1).map((x) => x.passed),
+    [false, false, true],
+  );
+  const updated = await f.preview(net.ask(a, "采用新方案"));
+  assert.match(updated.data.input!.text, /NEW_DECISION/);
+  assert.doesNotMatch(
+    updated.data.input!.text,
+    /OLD_DECISION|基于摘要核对|合成回答/,
+  );
+  assert.equal(net.received.length, 2);
+});
+
+test("6B A05 A61 A74 A77 后继版只能查阅既有交付，取消和归档阻断新派发", async (t) => {
+  const { f, root, act, finish } = await deliveryJourney(t, []);
+  await act(root, { op: "验收设置", sign: true, automatic: false });
+  await finish(root);
+  await act(root, { op: "签收" });
+  for (const action of ["准备交付", "交付", "重新打开"] as const)
+    await act(root, { op: "需求状态", action });
+  const old = await f.call({ op: "demandRead", canvas: root, release: 1 });
+  assert.equal(old.work!.phase, "已交付");
+  assert.equal(old.work!.checks[0].signed, 1);
+  await assert.rejects(
+    f.call({ op: "demandRead", canvas: root, release: 2 }),
+    /版本不存在/,
+  );
+  await act(root, { op: "确认范围" });
+  await act(root, { op: "需求状态", action: "归档" });
+  await assert.rejects(act(root, { op: "重试" }));
+  await act(root, { op: "需求状态", action: "恢复" });
+  await act(root, { op: "需求状态", action: "取消" });
+  await assert.rejects(act(root, { op: "重试" }));
+  assert.equal((await f.read()).work!.attempts.length, 1);
+});
+
+test("T6.4 子成果换版仅影响依赖方及上级，继承相同范围的独立任务不撤签", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b, c],
+    act,
+    finish,
+    configure,
+  } = await deliveryJourney(t, ["推送", "推送集成", "文案"]);
+  const r = (await f.read()).nodes[0];
+  await f.apply({
+    kind: "编辑",
+    node: root,
+    details: {
+      kind: "人工",
+      name: r.name,
+      goal: r.goal,
+      scope: "继承范围",
+      delivery: r.delivery,
+      check: r.check,
+      required: true,
+      deps: [],
+      inputs: [],
+    },
+  });
+  await configure(b, [a]);
+  await act(c, { op: "验收设置", sign: true, automatic: false });
+  await finish(a);
+  await finish(b);
+  await finish(c);
+  await act(c, { op: "签收" });
+  await finish(root);
+  const before = await f.read();
+  assert.equal(before.coverage.releasable, true);
+  await act(a, { op: "保存成果", name: "推送", body: "第二版", fields: [] });
+  const change = {
+    kind: "推进任务",
+    node: a,
+    move: { op: "采纳版本", version: 2 },
+  } as const;
+  const p = await f.preview(change);
+  assert.match(p.data.summary.join(" "), /直接影响 · 推送集成/);
+  assert.doesNotMatch(p.data.summary.join(" "), /传递影响 · 文案/);
+  assert.equal((await f.read()).coverage.releasable, true);
+  await f.apply(change);
+  f.restart();
+  const after = await f.read();
+  assert.deepEqual(
+    after.progress.states.map((x) => x.passed),
+    [false, false, false, true],
+  );
+  assert.equal(after.progress.states[3].review, "已签收");
+  assert.deepEqual(after.work!.checks, before.work!.checks);
+  assert.equal(after.work!.attempts.length, 4);
+});
+
+test("T6.4 旧尝试遗失实际输入后只能复核，未污染独立工作", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b, c],
+    finish,
+    configure,
+  } = await deliveryJourney(t, ["未知来源", "交接", "独立"]);
+  await configure(b, [a]);
+  for (const n of [a, b, c]) await finish(n);
+  const board = f.db.record<import("../packages/protocol/src").DemandBoard>(
+    "demand",
+    root,
+  )!;
+  delete board.work!.attempts[0].inputs;
+  f.db.putRecord("demand", root, board);
+  f.restart();
+  const v = await f.read();
+  assert.equal(v.progress.states[1].review, "需重验");
+  assert.deepEqual(
+    v.progress.states.map((x) => x.passed),
+    [false, false, false, true],
+  );
+  assert.equal(v.work!.attempts.length, 3);
+});
+
+test("6B A60 A65 A71 在途拆分逐项转交，退回补验后才推荐下一步", async (t) => {
+  const {
+    f,
+    ids: [, parent],
+    act,
+    configure,
+    output,
+    pass,
+  } = await deliveryJourney(t, ["消息推送"]);
+  await act(parent, { op: "开始" });
+  await act(parent, {
+    op: "保存成果",
+    name: "对比",
+    body: "候选对比",
+    fields: [],
+  });
+  await f.apply({
+    kind: "改计划",
+    changes: [
+      {
+        op: "拆分",
+        node: parent,
+        names: ["协议比较", "落实方案"],
+        why: "先比较再实现",
+      },
+    ],
+  });
+  const v = await f.read(),
+    [, , a, b] = v.nodes;
+  assert.equal(v.progress.states[1].stage, "等待子任务");
+  assert.equal(v.work!.attempts.length, 1);
+  await configure(a.id);
+  await configure(b.id, [a.id]);
+  const handoff = { op: "转交成果", from: parent, version: 1 } as const;
+  await assert.rejects(act(a.id, handoff));
+  await act(a.id, { op: "开始" });
+  await act(a.id, handoff);
+  await assert.rejects(act(a.id, handoff));
+  assert.equal((await f.read()).work!.outputs.at(-1)?.adopted, undefined);
+  await act(a.id, { op: "采纳版本", version: 1 });
+  await act(a.id, {
+    op: "验收",
+    version: 1,
+    result: "不通过",
+    reason: "补充断线情形",
+  });
+  await assert.rejects(act(b.id, { op: "开始" }));
+  await pass(a.id, await output(a.id, "补齐断线处理"));
+  assert.equal((await f.read()).progress.recommendation?.node, b.id);
+  await act(b.id, { op: "暂缓" });
+  f.restart();
+  assert.equal((await f.read()).work!.attempts.length, 2);
+  assert.deepEqual((await f.read()).work!.deferred, [b.id]);
+});
+
+test("T6.23 取消待核实不推荐重试，重启后拆分预览列明原账和未转交成果", async (t) => {
+  const {
+    f,
+    ids: [, a, b],
+    act,
+    configure,
+  } = await deliveryJourney(t, ["推送", "文案"]);
+  await act(a, { op: "开始" });
+  await act(a, {
+    op: "保存成果",
+    name: "连接清单",
+    body: "不可隐式转交",
+    fields: [],
+  });
+  await act(a, { op: "取消任务" });
+  await configure(a, [], false, "规则");
+  const saved = await f.call({ op: "flowSave", plan: examplePlan(["web"]) }),
+    target = { id: saved.id, version: saved.version };
+  await act(a, { op: "重试", target });
+  await act(a, { op: "派发" });
+  await act(a, { op: "取消任务" });
+  f.restart();
+  const v = await f.read();
+  assert.equal(v.progress.states[1].ready, false);
+  assert.match(v.progress.states[1].blocked.join(), /待核实/);
+  assert.equal(v.progress.recommendation?.node, b);
+  await assert.rejects(act(a, { op: "重试", target }), /待核实/);
+  const p = await f.preview({
+    kind: "改计划",
+    changes: [{ op: "拆分", node: a, names: ["连接", "断线"], why: "分工" }],
+  });
+  const lines = p.data.summary.join(" ");
+  assert.match(lines, /连接清单 v1/);
+  assert.match(lines, /第 2 代 · 待核实/);
+  assert.match(lines, /消息推送/);
+  assert.doesNotMatch(lines, /不可隐式转交/);
+  assert.equal((await f.read()).work!.attempts.length, 2);
+});
+
+test("6B A21 A73 已占派发代次但流服务未落库，重启不重放，核实后释放额度", async (t) => {
+  const { f, root, act, configure } = await deliveryJourney(t, []);
+  await configure(root, [], false, "规则");
+  const plan = await f.call({ op: "flowSave", plan: examplePlan(["web"]) });
+  const target = { id: plan.id, version: plan.version };
+  await act(root, { op: "验收设置", automatic: false, sign: false, budget: 1 });
+  await act(root, { op: "开始", target });
+  const p = await f.preview({
+    kind: "推进任务",
+    node: root,
+    move: { op: "派发" },
+  });
+  const original = f.db.putRecord.bind(f.db);
+  f.db.putRecord = (kind, key, data) => {
+    if (kind === "flow") throw Error("中断内部运行落库");
+    return original(kind, key, data);
+  };
+  await assert.rejects(f.call(p.msg), /中断内部运行落库/);
+  f.db.putRecord = original;
+  f.restart();
+  const v = await f.read(),
+    attempt = v.work!.attempts[0];
+  assert.equal(v.work!.attempts.length, 1);
+  await f.call(p.msg);
+  assert.equal(f.db.records("flow").length, 0);
+  const common = {
+    canvas: f.canvas,
+    revision: v.revision,
+    requestId: randomUUID(),
+    action: {
+      kind: "推进任务",
+      node: root,
+      move: { op: "核对回执", attempt: attempt.id },
+    },
+  } as const;
+  const preview = await f.call({ op: "demandPreview", ...common });
+  assert.match(preview.summary.join(), /未建立内部运行/);
+  await f.call({
+    op: "demandDecide",
+    ...common,
+    ticket: preview.ticket,
+    accept: true,
+  });
+  const recovered = await f.read();
+  assert.equal(recovered.work!.attempts[0].calls, 0);
+  const retry = await f.call({
+    op: "demandPreview",
+    canvas: f.canvas,
+    revision: recovered.revision,
+    requestId: randomUUID(),
+    action: { kind: "推进任务", node: root, move: { op: "重试", target } },
+  });
+  assert.match(retry.summary.join(), /第 2 代/);
+  assert.equal(f.db.records("flow").length, 0);
+});
+
+test("6B A05 A73 排队期间前置证据到期，旧派发卡不能进入工作流", async (t) => {
+  const {
+    f,
+    ids: [root, first, second, other],
+    act,
+    configure,
+    finish,
+  } = await deliveryJourney(t, ["前置", "规则", "独立"]);
+  await configure(other, [], false, "规则");
+  await act(root, { op: "验收设置", sign: false, automatic: false, budget: 1 });
+  await configure(second, [first], false, "规则");
+  await finish(first, Date.now() + 86400000);
+  const plan = await f.call({ op: "flowSave", plan: examplePlan(["web"]) });
+  await act(second, {
+    op: "开始",
+    target: { id: plan.id, version: plan.version },
+  });
+  const cmd = { kind: "推进任务", node: second, move: { op: "派发" } } as const;
+  const old = await f.preview(cmd);
+  f.advance();
+  await assert.rejects(f.call(old.msg), /过期/);
+  await assert.rejects(f.preview(cmd), /前置/);
+  assert.match((await f.read()).progress.states[2].blocked.join(), /释放预留/);
+  await act(other, {
+    op: "开始",
+    target: { id: plan.id, version: plan.version },
+  });
+  assert.equal(f.db.records("flow").length, 0);
+});
+
+test("T6.13 旧推荐过期不派发，新卡重投仍只开始一次", async (t) => {
+  const {
+    f,
+    ids: [, a, b],
+    act,
+    configure,
+    finish,
+  } = await deliveryJourney(t, ["甲", "乙"]);
+  await configure(b, [a], true);
+  await finish(a);
+  const old = (await f.read()).progress.recommendation!;
+  assert.equal(old.node, b);
+  assert.match(old.reason, /甲 v1 · facts/);
+  const startB = { kind: "推进任务", node: b, move: { op: "开始" } } as const;
+  const card = await f.preview(startB);
+  await act(b, { op: "暂缓" });
+  await assert.rejects(f.call(card.msg));
+  f.restart();
+  assert.equal((await f.read()).progress.recommendation, undefined);
+  await act(b, { op: "改选" });
+  assert.match((await f.read()).progress.recommendation!.reason, /改选/);
+  const fresh = await f.preview(startB);
+  const first = await f.call(fresh.msg);
+  assert.deepEqual(await f.call(fresh.msg), first);
+  assert.equal((await f.read()).work!.attempts.length, 2);
+  assert.equal(f.db.records("demandUsage").length, 0);
+});
+
+test("6B A63 A64 A77 重开仅换推送，文案沿用原期限，两次签收互不覆盖", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b],
+    act,
+    finish,
+  } = await deliveryJourney(t, ["推送", "文案"]);
+  const until = Date.now() + 7 * 86400000;
+  await act(root, { op: "验收设置", sign: true, automatic: false });
+  await finish(a);
+  await finish(b, until);
+  await finish(root);
+  /** 按本人签收和交付顺序冻结。 */
+  async function deliver() {
+    await act(root, { op: "签收" });
+    await act(root, { op: "需求状态", action: "准备交付" });
+    await act(root, { op: "需求状态", action: "交付" });
+  }
+  await deliver();
+  await act(root, { op: "需求状态", action: "重新打开" });
+  await f.apply({
+    kind: "改计划",
+    changes: [
+      { op: "调整", node: a, goal: "降低连接消耗", why: "修订推送方案" },
+    ],
+  });
+  await act(root, { op: "确认范围" });
+  const next = await f.read();
+  assert.deepEqual(
+    next.progress.states.map((x) => x.passed),
+    [false, false, true],
+  );
+  assert.equal(next.work!.checks.find((x) => x.node === b)?.until, until);
+  await finish(a);
+  await finish(root);
+  await deliver();
+  f.restart();
+  const versions = await Promise.all(
+    [1, 2].map((release) =>
+      f.call({ op: "demandRead", canvas: root, release }),
+    ),
+  );
+  assert.deepEqual(
+    versions.map((x) => x.work!.checks.at(-1)!.signed),
+    [1, 2],
+  );
+  assert.deepEqual(
+    versions.map((x) => x.nodes[1].goal),
+    ["推送", "降低连接消耗"],
+  );
+  assert.equal(
+    versions[1].work!.attempts.filter((x) => x.node === b).length,
+    1,
+  );
+});
+
+for (const automatic of [false, true])
+  test(
+    automatic
+      ? "6B A13 A61 纯人工举证的通过报告不能抵扣必需自动验证"
+      : "6B A13 A62.2 两个正式节点之间不沿用固定流程的内部授权",
+    async (t) => {
+      const {
+        f,
+        ids: [, a, b],
+        configure,
+        act,
+        output,
+        pass,
+      } = await deliveryJourney(t, ["第一项", "第二项"]);
+      await configure(a, [], false, "规则");
+      await configure(b, [a], false, "规则");
+      if (automatic)
+        await act(a, { op: "验收设置", sign: false, automatic: true });
+      const saved = await f.call({
+        op: "flowSave",
+        plan: { ...exampleWorkflow(), requireSignature: false },
+      });
+      const target = { id: saved.id, version: saved.version };
+      await act(a, { op: "开始", target });
+      await act(a, { op: "派发" });
+      const attempt = (await f.read()).work!.attempts[0],
+        id = attempt.run!;
+      const grants = await f.call({ op: "flowPreview", ...target, run: id });
+      let run = await f.call({
+        op: "flowStart",
+        token: grants.token,
+        grants: grants.permissions
+          .filter((x) => x.tool === "人工举证")
+          .map((x) => ({ id: x.node, logs: false })),
+      });
+      for (const n of saved.nodes.filter((x) => x.kind === "补充验证")) {
+        const proof = await f.call({
+          op: "flowProof",
+          id,
+          node: n.id,
+          epoch: run.steps.find((x) => x.id === n.id)!.epoch,
+          proof: {
+            citation: "合成检查记录",
+            facts: "材料完整",
+            manual: "通过",
+          },
+        });
+        run = await f.call({
+          op: "flowReview",
+          id,
+          node: n.id,
+          epoch: proof.steps.find((x) => x.id === n.id)!.epoch,
+          reviewer: "本人",
+          decision: "通过",
+          reason: "合成记录已核实",
+        });
+      }
+      assert.equal(run.report?.grade, "通过");
+      await act(a, { op: "核对回执", attempt: attempt.id });
+      const version = await output(a);
+      if (automatic) {
+        await assert.rejects(pass(a, version), /自动验证/);
+        return;
+      }
+      await pass(a, version);
+      f.restart();
+      assert.equal((await f.read()).progress.recommendation?.node, b);
+      assert.equal((await f.read()).work!.attempts.length, 1);
+      await act(b, { op: "开始", target });
+      assert.equal(f.db.records("flow").length, 1);
+      await act(b, { op: "派发" });
+      assert.equal(f.db.records("flow").length, 2);
+      const next = (await f.read()).work!.attempts.at(-1)!;
+      const second = await f.call({ op: "flowRead", id: next.run! });
+      const original=await f.call({op:"demandTrace",mode:"固定工作流",run:id});
+      assert.equal(original?.attempt,attempt.id);
+      assert.equal(original?.revision,attempt.snapshot);
+      assert.equal(original?.turn,(await f.read()).work!.checks[0].proof!.turn);
+      assert.equal(original?.room,a);
+      const freshTrace=await f.call({op:"demandTrace",mode:"固定工作流",run:next.run!});
+      assert.equal(freshTrace?.node,b);
+      assert.equal(freshTrace?.turn,undefined);
+      assert.equal(
+        second.steps.filter((s) => s.grant?.tool === "人工举证").length,
+        0,
+      );
+    },
+  );
+
+test("T6.24 归档只读，后继确认对照冻结版列出新增、沿用与重验", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b],
+    finish,
+    act,
+  } = await deliveryJourney(t, ["推送", "文案"]);
+  for (const id of [a, b, root]) await finish(id);
+  for (const action of ["准备交付", "交付", "归档"] as const)
+    await act(root, { op: "需求状态", action });
+  const archived = await f.read();
+  await assert.rejects(act(root, { op: "关联新需求", goal: "新需求" }), /只读/);
+  await assert.rejects(f.note("插入归档"), /只读/);
+  assert.equal((await f.read()).revision, archived.revision);
+  for (const action of ["恢复", "重新打开"] as const)
+    await act(root, { op: "需求状态", action });
+  await f.apply({
+    kind: "改计划",
+    changes: [{ op: "调整", node: a, goal: "断线补发", why: "补场景" }],
+  });
+  await f.apply({
+    kind: "拆解",
+    parent: root,
+    names: ["补发验证", "超时验证"],
+    chain: false,
+  });
+  const card = await f.preview({
+    kind: "推进任务",
+    node: root,
+    move: { op: "确认范围" },
+  });
+  const text = card.data.summary.join(" ");
+  assert.match(text, /需重验 · 推送/);
+  assert.match(text, /沿用原期限 · 文案/);
+  assert.match(text, /新增 · 补发验证/);
+  const frozen = await f.call({ op: "demandRead", canvas: root, release: 1 });
+  assert.equal(frozen.nodes.length, 3);
+  assert.equal(frozen.nodes[1].goal, "推送");
+  assert.equal((await f.read()).work!.confirmed, false);
+});
+
+test("T6.5 A36 A62 试跑断点、缺字段、修改输入重跑，模拟证据不进入正式业务", async (t) => {
+  const {
+    f,
+    root,
+    ids: [, a, b],
+    configure,
+    act,
+    output,
+  } = await deliveryJourney(t, ["模拟推送", "模拟检查"]);
+  await configure(b, [a], true);
+  const before = await f.read();
+  const base = {
+    op: "demandTrial",
+    canvas: root,
+    revision: before.revision,
+  } as const;
+  let v = await f.call({ ...base, serial: 0, move: { op: "建立" } });
+  /** 以当前试跑序号推进，过期副本不允许重入。 */
+  async function run(move: import("../packages/protocol/src").DebugMove) {
+    v = await f.call({ ...base, trial: v.id, serial: v.serial, move });
+  }
+  const sample = {
+    op: "模拟",
+    node: a,
+    required: false,
+    result: "通过",
+    body: "SAMPLE_PRIVATE",
+    fields: [],
+  } as const;
+  await run({ ...sample, fields: [] });
+  await run({ op: "断点", node: b, enabled: true });
+  await run({ op: "继续" });
+  assert.match(v.status, /断点/);
+  assert.deepEqual(
+    v.trace.map((x) => x.node),
+    [a],
+  );
+  await assert.rejects(run({ op: "单步" }), /模拟字段/);
+  await run({ ...sample, result: "不通过", fields: [] });
+  await run({ op: "继续" });
+  assert.match(v.status, /模拟未通过/);
+  await run({ ...sample, fields: [{ key: "facts", value: "交接字段" }] });
+  assert.equal(v.trace.length, 0);
+  await run({ op: "继续" });
+  await run({ op: "单步" });
+  assert.deepEqual(v.trace[1].handoff, ["模拟推送 · facts · 交接字段"]);
+  await run({ op: "继续" });
+  assert.equal(v.status, "模拟完成");
+  await assert.rejects(
+    f.call({ ...base, trial: v.id, serial: 1, move: { op: "重置" } }),
+    /过期/,
+  );
+  assert.throws(() =>
+    request.parse({
+      ...base,
+      trial: v.id,
+      serial: v.serial,
+      move: { op: "单步", real: true },
+    }),
+  );
+  assert.deepEqual(await f.read(), before);
+  assert.doesNotMatch(
+    JSON.stringify(f.db.records("demandTrialStats")),
+    /SAMPLE_PRIVATE|交接字段/,
+  );
+  assert.equal(
+    f.db.records("flow").length + f.db.records("demandUsage").length,
+    0,
+  );
+  await act(a, { op: "开始" });
+  await output(a);
+  await assert.rejects(
+    act(a, {
+      op: "验收",
+      version: 1,
+      result: "通过",
+      reason: "来自试跑",
+      proof: { turn: v.id, part: "回复" },
+    }),
+    /人工核实/,
+  );
+  await assert.rejects(run({ op: "继续" }), /已变化/);
+  await run({ op: "关闭" });
+  await assert.rejects(run({ op: "单步" }), /已关闭/);
+});
+
+for (const nested of [false,true]) test(nested ? "联验 A85 A107 新回执绑定指定成果，改名沿用期限，环境变化撤销放行" : "6B A13 A61 本次必需构建已自动读取并通过，允许本人复核", async (t) => {
+  const { f, ids, configure, act, pass, output } = await deliveryJourney(t, nested ? ["构建", "下游"] : []);
+  const root = nested ? ids[1] : f.canvas;
+  if (nested) await configure(ids[2], [root]);
+  await configure(root, [], false, "规则");
+  await act(root, { op: "验收设置", sign: nested, automatic: true });
+  const plan = examplePlan(["web"]),
+    authId = randomUUID(),
+    build = randomUUID();
+  plan.requireSignature = false;
+  f.db.putAuth({
+    id: authId,
+    s: 3,
+    host: "https://ci.test",
+    user: "alice",
+    uid: "alice",
+    tested: 5,
+    cipher: "synthetic",
+    name: "临时构建",
+  });
+  f.db.putBuild({
+    authId,
+    id: build,
+    user: "alice",
+    job: ["web", "test"],
+    environment: "TEST",
+    number: 42,
+    queue: 5,
+    time: 5,
+    status: "成功",
+  });
+  Object.assign(plan.nodes[2], { tool: "Jenkins", build });
+  const saved = await f.call({ op: "flowSave", plan });
+  const target = { id: saved.id, version: saved.version };
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, opt: RequestInit) => {
+    assert.equal(opt.method, "GET");
+    const path = new URL(url).pathname;
+    if (path.endsWith("/whoAmI/api/json"))
+      return Response.json({
+        authenticated: true,
+        anonymous: false,
+        name: "alice",
+      });
+    assert.ok(path.endsWith("/42/api/json"));
+    reads++;
+    return Response.json({
+      number: 42,
+      queueId: 5,
+      building: false,
+      result: "SUCCESS",
+      actions: [{ lastBuiltRevision: { SHA1: "web-v1" } }],
+    });
+  });
+  /** 每次都新建正式运行并检查实际读取次数。 */
+  async function verify(version?: number) {
+  await act(root, version ? { op: "重新验证", target, version } : {op:"开始",target});
+  await act(root, { op: "派发" });
+  const a = (await f.read()).work!.attempts.at(-1)!, id = a.run!;
+  const p = await f.call({ op: "flowPreview", ...target, run: id });
+  let run = await f.call({
+    op: "flowStart",
+    token: p.token,
+    grants: p.permissions.filter(x=>x.tool!=="本机规则").map(x=>({id:x.node,logs:false})),
+  });
+  run = await supply(run, async (id, node, proof) => f.call({
+      op: "flowProof", id, node, proof, epoch: run.steps.find(x=>x.id===node)!.epoch,
+  }));
+  for (let i = 0; i < 100 && !run.report; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    run = await f.call({ op: "flowRead", id });
+  }
+  assert.equal(reads, version ?? 1);
+  assert.equal(
+    run.report?.grade,
+    "通过",
+    JSON.stringify(run.steps.map((s) => [s.state, s.error, s.current?.why])),
+  );
+  await act(root, { op: "核对回执", attempt: a.id });
+  return (await f.read()).work!.attempts.at(-1)!;
+  }
+  await verify();
+  await pass(root, await output(root));
+  if(nested){
+    await act(root,{op:"签收"});
+    const before=await f.read();
+    assert(before.progress.states[2].ready);
+    await f.apply({kind:"改计划",changes:[{op:"调整",node:root,name:"构建检查",why:"改名"}]});
+    const after=await f.read();
+    assert(after.progress.states[1].passed);
+    assert.deepEqual(before.work!.attempts,after.work!.attempts);
+    assert.deepEqual(before.work!.checks,after.work!.checks)
+  }
+  const changed=await output(root,"已更换验证对象和字段");
+  await assert.rejects(pass(root,changed),/自动验证/);
+  assert.equal((await f.read()).progress.states.find(s=>s.id===root)!.passed,false);
+  if(!nested)return;
+  await assert.rejects(act(root,{op:"签收"}));
+  await assert.rejects(act(ids[2],{op:"开始"}));
+  await assert.rejects(act(root,{op:"重新验证",target,version:1}),/受验版本/);
+  const old=(await f.read()).work!.attempts[0];
+  const stale=await f.note("补验前证明","",root);
+  const fresh=await verify(changed);
+  assert.notEqual(fresh.run,old.run);
+  assert.notEqual(fresh.verifiedObject,old.verifiedObject);
+  assert.equal(fresh.recheck?.version,changed);
+  await assert.rejects(act(root,{op:"验收",version:2,reason:"旧证明",result:"通过",proof:{turn:stale.turn!,part:"提问"}}),/人工核实/);
+  await pass(root,changed);
+  assert(!(await f.read()).progress.states[2].ready);
+  await act(root,{op:"签收"});
+  const v=await f.read();
+  assert.deepEqual(v.work!.attempts[0],old);
+  assert.equal(v.work!.outputs.length,2);
+  assert.deepEqual(v.work!.checks.map(x=>[x.version,x.signed]),[[1,1],[2,1]]);
+  assert(v.progress.states[2].ready);
+  await assert.rejects(act(root,{op:"核对回执",attempt:old.id}));
+  f.db.putBuild({...f.db.build(build)!,environment:"PROD"});
+  assert(!(await f.read()).progress.states[2].ready);
+  await assert.rejects(act(ids[2],{op:"开始"}));
+});
+
+test("T6.14 仅提取已验路径，脱敏、独立绑定、保留字段和签收规则，不改动冻结版",async t=>{
+ const {f,root,ids:[,a,b],configure,act,finish}=await deliveryJourney(t,["PRIVATE_TASK","/private/path"]);
+ await configure(b,[a],true);
+ await f.note("PRIVATE_THREAD","PRIVATE_ANSWER",a);
+ await act(b,{op:"验收设置",sign:true,automatic:false});
+ const extract={kind:"提取路径",nodes:[a,b]} as const;
+ await assert.rejects(f.preview({...extract,nodes:[a,b]}),/仅可提取/);
+ await finish(a);await finish(b);
+ await assert.rejects(f.preview({kind:"提取路径",nodes:[a,b]}),/仅可提取/);
+ await act(b,{op:"签收"});await finish(root);
+ for(const action of ["准备交付","交付"] as const)await act(root,{op:"需求状态",action});
+ await assert.rejects(f.preview({kind:"提取路径",nodes:[b]}),/关联步骤/);
+ const old=await f.read();
+ const card=await f.preview({kind:"提取路径",nodes:[a,b]});
+ assert.match(card.data.summary.join(),/不保留/);
+ assert.equal((await f.call({op:"demandPatterns"})).length,0);
+ await f.call(card.msg);await f.call(card.msg);
+ assert.deepEqual(await f.read(),old);
+ const list=await f.call({op:"demandPatterns"});assert.equal(list.length,1);
+ const [p]=list;
+ assert.doesNotMatch(JSON.stringify(p),/PRIVATE|private|版本正文|实测|消息中心|KEEP_SCOPE|签收/);
+ for(const id of [a,b,root])assert.ok(!JSON.stringify(p).includes(id));
+ assert.equal(p.steps[1].inputs[0].from,1);assert.equal(p.steps[1].sign,true);
+ const destination=randomUUID();
+ /** 同一存储中另一个同名需求，重新提交独立修订。 */
+ async function install(revision:number,action:DemandAction){
+ const x={canvas:destination,revision,action,requestId:randomUUID()};
+ const pre=await f.call({op:"demandPreview",...x});
+ return f.call({op:"demandDecide",...x,ticket:pre.ticket,accept:true});
+ }
+ await install(0,start);
+ const bindings=p.steps.map(({slot})=>({slot,name:"新步骤"+slot,goal:"重新绑定",delivery:"记录",check:"复核"}));
+ const apply={kind:"套用路径" as const,parent:destination,pattern:p.id,version:p.version,bindings};
+ await assert.rejects(install(1,{...apply,bindings:bindings.slice(1)}),/逐项/);
+ await install(1,apply);await install(2,apply);
+ const view=await f.call({op:"demandRead",canvas:destination});
+ const [,x,y,z,k]=view.nodes;assert.notEqual(x.id,z.id);
+ assert.equal(y.inputs[0].from,x.id);assert.equal(k.inputs[0].from,z.id);
+ assert.equal(y.sign,true);assert.equal(view.work!.checks.length+view.work!.attempts.length+view.messages.length,0);
+ assert.equal(view.progress.states[2].ready,false);
+ p.steps[0].deps=[2];f.db.putRecord("demandPattern",p.id,p);
+ await assert.rejects(install(3,apply),/环/);
+ assert.equal((await f.call({op:"demandRead",canvas:destination})).revision,3);
+});
+
+test("T6.14 模板技能钉住原版本，执行流程缺少该版本不允许排队",async t=>{
+ const {f,root}=await deliveryJourney(t,[]);
+ const pattern=randomUUID();
+ f.db.putRecord("demandPattern",pattern,{id:pattern,version:1,steps:[{slot:1,kind:"规则",required:true,deps:[],inputs:[],automatic:true,sign:false,skills:[{id:"audit",version:7}]}]});
+ await f.apply({kind:"套用路径",parent:root,pattern,version:1,bindings:[{slot:1,name:"新验收",goal:"核验",check:"逐项",delivery:"报告"}]});
+ const node=(await f.read()).nodes[1];
+ assert.deepEqual(node.skills,[{id:"audit",version:7}]);
+ const plan=await f.call({op:"flowSave",plan:examplePlan(["web"])});
+ await assert.rejects(f.preview({kind:"推进任务",node:node.id,move:{op:"开始",target:{id:plan.id,version:plan.version}}}),/audit v7/);
+ assert.equal((await f.read()).work!.attempts.length,0);
+});
+
+test("T6.25 A78 目标计划 160/161 节点及 100/101 条件，分段保留交接，拒绝丢弃条件",async t=>{
+ const f=fixture(t);
+ await f.apply(start);
+ const seed=f.db.record<import("../packages/protocol/src").DemandBoard>("demand",f.canvas)!;
+ const req={op:"demandSegments" as const,canvas:f.canvas,revision:seed.revision};
+ for(const [size,total] of [[160,2],[161,2],[10,100],[10,101]]){
+ const b=structuredClone(seed);
+ const fixed=freePlan();
+ b.requirements=[...fixed.criteria,...Array.from({length:total-1},(_,i)=>({id:"req"+i,title:"条件"+i,required:true}))];
+ const count=size-fixed.nodes.length;
+ for(let i=0;i<count;i++){
+ const id=randomUUID(),prior=b.nodes.at(-1)!;
+ b.rooms.push({id,node:id,turns:[]});
+ b.nodes.push({...b.nodes[0],id,parent:b.id,name:"步骤"+i,delivery:"结果"+i,check:"本人验证"+i,goal:"验收"+i,requirements:b.requirements.slice(1).filter((_,k)=>Math.floor(k*count/(total-1))===i).map(x=>x.id),deps:i?[prior.id]:[]});
+ }
+ f.db.putRecord("demand",b.id,b);
+ const parts=await f.call(req);
+ assert.equal(parts.length,size>160||total>100?2:1);
+ const all=new Set(parts.flatMap(x=>x.plan.criteria.map(c=>c.id)));
+ assert.equal(all.size,total);
+ assert.equal(parts.flatMap(x=>x.plan.nodes.filter(n=>n.kind==="补充验证")).length,count);
+ for(const p of parts){
+ flowPlan.parse(p.plan);
+ assert.deepEqual(inspectPlan(p.plan,builtinAgents),[]);
+ }
+ if(parts.length===2){
+ const cross=parts[1].links[0];
+ assert.equal(cross.passed,false);assert.equal(cross.version,undefined);
+ assert.ok(parts[0].plan.nodes.some(n=>n.id===cross.from));
+ const dest=b.nodes.find(n=>n.id===cross.to)!;
+ dest.when={from:cross.from,grade:"通过"};
+ f.db.putRecord("demand",b.id,b);
+ await assert.rejects(f.call(req),/跨段条件/);
+ }
+ assert.equal((await f.read()).nodes.length,count+1);
+ assert.equal(f.db.records("flow").length,0);
+ }
+});
+
+test("T6.25 A78 同库基线、修订分页、长对话定位与增量回读",async t=>{
+ const f=fixture(t);await f.apply(start);
+ const bytes=()=>[f.file,f.file+"-wal"].reduce((sum,p)=>sum+(statSync(p,{throwIfNoEntry:false})?.size??0),0);
+ const initial=bytes();
+ const ids:string[]=[];
+ for(let i=0;i<182;i++)ids.push((await f.note("原话"+i,"答复"+i)).turn!);
+ const req={op:"demandRead",canvas:f.canvas} as const;
+ const t0=performance.now(),base=await f.call(req),t1=performance.now(),page=await f.call({...req,windowed:true}),t2=performance.now();
+ const seen=[...page.events];
+ let pages=1;
+ while(seen[0].revision>1){
+ const older=await f.call({op:"demandHistory",canvas:f.canvas,beforeRevision:seen[0].revision});
+ assert.deepEqual(Object.keys(older).sort(),["events","revision"]);
+ assert.ok(older.events.length&&older.events.length<=80);
+ seen.unshift(...older.events);pages++;
+ }
+ assert.deepEqual(seen,base.events);
+ const early=await f.call({...req,windowed:true,around:ids[30]});
+ assert.ok(early.messages.some(x=>x.id===ids[30]&&x.answer==="答复30"));
+ const sync={op:"demandSync" as const,canvas:f.canvas,room:f.canvas,since:base.revision};
+ const {known}=await f.call({...sync,known:{}});
+ await f.note("新修订");
+ const t3=performance.now(),delta=await f.call({...req,windowed:true,since:base.revision}),t4=performance.now();
+ assert.equal(delta.events.length,1);assert.equal(delta.messages.length,80);
+ const patch=await f.call({...sync,known});
+ const idle=await f.call({...sync,known:patch.known,since:delta.revision});
+ assert(!("nodes" in patch.changes)&&!("work" in patch.changes));
+ assert(!("messages" in idle.changes));
+ assert(patch.append);
+ const {cursor,...merged}=mergeDemandDelta(page,patch);
+ assert.deepEqual(cursor,patch.known);
+ assert.deepEqual(JSON.parse(JSON.stringify(merged)),JSON.parse(JSON.stringify(delta)));
+ t.diagnostic(JSON.stringify({patch:Buffer.byteLength(JSON.stringify(patch)),idle:Buffer.byteLength(JSON.stringify(idle))}));
+ t.diagnostic(JSON.stringify({node:process.version,os:process.platform,arch:process.arch,pages,events:[base.events.length,page.events.length,delta.events.length],ms:[t1-t0,t2-t1,t4-t3],payloadBytes:[base,page,delta].map(x=>Buffer.byteLength(JSON.stringify(x))),maxRSS:process.resourceUsage().maxRSS,dbBytes:[initial,bytes()]}))
+});
+
+test("T6.25 转换拒绝交付物重名，不覆盖正式方案",async t=>{
+ const {f,root}=await deliveryJourney(t,["甲","乙"]);
+ const v=await f.read();
+ await assert.rejects(f.call({op:"demandSegments",canvas:root,revision:v.revision}),/交付物重名/);
+ assert.deepEqual(await f.read(),v);
+});
+
+test("T6.6 A64 消息中心示例从对话、拆分、验证到冻结，独立模板和工作流不共享凭据",async t=>{
+ const f=fixture(t);
+ await f.apply({...start,sample:"消息中心"});
+ const seed=await f.read();
+ assert.equal(seed.nodes.length,4);assert.equal(seed.coverage.rows.length,3);
+ const [,a,b,c]=seed.nodes;
+ assert.deepEqual(b.deps,[a.id]);assert.deepEqual(c.deps,[]);
+ /** 每步均需人为开始、提交、采纳和复核。 */
+ async function move(node:string,move:import("../packages/protocol/src").WorkMove){
+ return f.apply({kind:"推进任务",node,move})
+ }
+ for(const n of [a,b,c,seed.nodes[0]]){
+ await f.note("前置核对",n.check,n.id);
+ await move(n.id,{op:"开始"});
+ await move(n.id,{op:"保存成果",name:n.delivery,body:"本机示例核实结果",fields:[]});
+ await move(n.id,{op:"采纳版本",version:1});
+ const proof=await f.note("按本人标准检查","已确认",n.id);
+ await move(n.id,{op:"验收",result:"通过",version:1,reason:n.check,proof:{turn:proof.turn!,part:"回复"}});
+ }
+ assert.equal((await f.read()).coverage.releasable,false);
+ await move(f.canvas,{op:"签收"});
+ for(const action of ["准备交付","交付"] as const)await move(f.canvas,{op:"需求状态",action});
+ await f.apply({kind:"提取路径",nodes:[a.id,b.id,c.id]});
+ f.restart();
+ const done=await f.call({op:"demandRead",canvas:f.canvas,release:1});
+ assert.ok(done.coverage.releasable);
+ assert.equal(done.work!.attempts.length,4);assert.equal(done.work!.checks.length,4);
+ assert.equal(f.db.records("flow").length+f.db.records("demandUsage").length,0);
 });
