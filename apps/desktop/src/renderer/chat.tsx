@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ToolApproval } from "./codex-tools";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveRestore,
   ChevronLeft,
@@ -22,6 +23,7 @@ import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
 import { Composer, type ChatDraft } from "./chat-composer";
+import { followUp } from "./chat-followup";
 import { Timeline } from "./chat-content";
 import "./chat.css";
 
@@ -85,7 +87,9 @@ export default function ChatPage({ session, settings }: Props) {
   const selected = list.threads.find((t) => t.id === active);
   const thread = read?.thread.id === active ? read?.thread : undefined;
   const turns = thread ? read!.turns : [];
-  const running = turns.at(-1)?.status === "生成中";
+  const last = turns.at(-1);
+  const running = last?.status === "生成中";
+  const suggestion = useMemo(() => followUp(last), [last]);
   const key = active ?? "new:" + (project ?? "");
   const draft = session.drafts.get(key) ?? blank;
   // 项目对话仅显示获准使用的供应商，旧选择失效后必须由用户重选。
@@ -175,7 +179,22 @@ export default function ChatPage({ session, settings }: Props) {
           return;
         }
         const content = await call({ op: "chatRead", id: active });
-        if (ticket === latest.current) setRead(content);
+        if (ticket === latest.current)
+          setRead((prior) => {
+            // 读取审批状态期间可能已收到更新的摘要，终态则始终以引擎落库结果为准。
+            if (
+              content.revision !== undefined &&
+              prior?.thread.id === active &&
+              prior.turns.at(-1)?.id === content.turns.at(-1)?.id &&
+              (prior.revision ?? 0) > content.revision
+            )
+              return {
+                ...content,
+                turns: prior.turns,
+                revision: prior.revision,
+              };
+            return content;
+          });
       }
     } catch (e) {
       if (ticket === latest.current) report((e as Error).message);
@@ -222,14 +241,15 @@ export default function ChatPage({ session, settings }: Props) {
               prior.thread.id !== active ||
               last?.id !== delta.id ||
               last.status !== "生成中" ||
-              last.reply.length >= delta.reply.length
+              (prior.revision ?? 0) >= delta.revision
             )
               return prior;
             return {
               ...prior,
+              revision: delta.revision,
               turns: [
                 ...prior.turns.slice(0, -1),
-                { ...last, reply: delta.reply },
+                { ...last, reply: delta.reply, activity: delta.activity },
               ],
             };
           });
@@ -327,8 +347,23 @@ export default function ChatPage({ session, settings }: Props) {
       return report("请先选择可用模型");
     if (local && !codexModel)
       return report(catalogError ?? "正在读取本机 Codex 推理强度，请稍后重试");
-    const { text, files } = retry?.input ?? draft;
-    const delivery = { choice, input: { text, files }, retry };
+    const { text, files, skills, codexMode, tool } = retry?.input ?? draft;
+    if (skills?.length && !local)
+      return report("请切回本地 Codex，或编辑提问并移除本机技能");
+    const delivery = {
+      choice,
+      input: {
+        text,
+        files,
+        skills,
+        tool,
+        codexMode:
+          local && (!retry || retry.choice.mode === choice.mode)
+            ? codexMode
+            : undefined,
+      },
+      retry,
+    };
     const prior = turns.findLast(
       (t) => t.status === "已完成" && t.id !== retry?.id,
     );
@@ -447,6 +482,7 @@ export default function ChatPage({ session, settings }: Props) {
                   if (!choice) return;
                   update({
                     ...draft,
+                    codexMode: undefined,
                     choice: { ...choice, mode: "chat" },
                     text: draft.text || "请按上面的计划继续。",
                   });
@@ -468,6 +504,13 @@ export default function ChatPage({ session, settings }: Props) {
                 </h2>
               </div>
             )}
+            {thread && read?.review && (
+              <ToolApproval
+                key={read.review.nonce}
+                id={thread.id}
+                review={read.review}
+              />
+            )}
             {archive ? (
               <div className="chat-restore">
                 <button className="btn" onClick={restore}>
@@ -479,7 +522,10 @@ export default function ChatPage({ session, settings }: Props) {
               <Composer
                 key={"composer:" + key}
                 draft={{ ...draft, choice }}
+                suggestion={suggestion}
+                turnId={last?.id}
                 codexModel={codexModel}
+                models={catalog?.models}
                 catalogError={catalogError}
                 reloadCatalog={reload}
                 providers={providers}

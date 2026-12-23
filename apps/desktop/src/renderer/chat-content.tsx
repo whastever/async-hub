@@ -13,12 +13,14 @@ import {
 import {
   ArrowDown,
   Check,
+  ChevronRight,
   ClipboardList,
   Copy,
   FileText,
   GitBranch,
   Pencil,
   RefreshCw,
+  SquareTerminal,
 } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import gfm from "remark-gfm";
@@ -111,6 +113,30 @@ const Answer = memo(function Answer({ text }: { text: string }) {
   );
 });
 
+/** 生成时显示最新公开步骤，结束后可展开回看。纯文本展示，避免把工具或模型说明当作可执行内容。 */
+const Activity = memo(function Activity({ turn }: { turn: ChatTurn }) {
+  const running = turn.status === "生成中" && !turn.reply;
+  const lines = turn.activity;
+  if (!lines?.length) return null;
+  const latest = lines.at(-1)!.trim().split("\n", 1)[0].replace(/\*\*/g, "");
+  return (
+    <details className="chat-activity" data-running={running}>
+      <summary>
+        <SquareTerminal size={15} />
+        <span role={running ? "status" : undefined}>
+          {running ? latest || "正在生成摘要…" : "过程摘要 · " + lines.length}
+        </span>
+        <ChevronRight size={14} />
+      </summary>
+      <ol>
+        {lines.map((line, index) => (
+          <li key={index}>{line.trim().replace(/\*\*/g, "")}</li>
+        ))}
+      </ol>
+    </details>
+  );
+});
+
 /** 仅展示用户亲自选取的文件，图片预览直接来自选中的内嵌数据。 */
 export function Attachments({
   files,
@@ -190,6 +216,12 @@ export function Timeline({
               <div className="chat-question">
                 <div className="chat-bubble">
                   <Attachments files={t.input.files} />
+                  {t.input.tool && (
+                    <small>
+                      所选工具 · {t.input.tool.label} / {t.input.tool.name}
+                      <br />
+                    </small>
+                  )}
                   {t.input.text}
                 </div>
                 <div className="chat-message-tools">
@@ -213,12 +245,15 @@ export function Timeline({
                   )}
                 </div>
               </div>
+              <Activity turn={t} />
               {t.reply && <Answer text={t.reply} />}
               {t.status === "生成中" ? (
-                <div className="chat-generating" role="status">
-                  <i />
-                  {!t.reply && "正在生成…"}
-                </div>
+                (!t.activity?.length || t.reply) && (
+                  <div className="chat-generating" role="status">
+                    <SquareTerminal size={15} />
+                    {t.reply ? "正在生成回复…" : "正在等待模型回复…"}
+                  </div>
+                )
               ) : (
                 <>
                   {t.status !== "已完成" && (
