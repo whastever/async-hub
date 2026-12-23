@@ -19,6 +19,7 @@ import {
   attachmentIssue,
   incompatibleHistory,
   modelDestination,
+  type ChatStats,
   type ChatReplies,
   type ChatThread,
   type ChatTurn,
@@ -97,6 +98,30 @@ function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
   };
 }
 
+/** 时间线和输入栏共用一次只读补查，切换会话时立即隔离旧结果。 */
+function useHistoryStats(thread: string | undefined, turns: ChatTurn[]) {
+  const [history, setHistory] = useState<{ id: string; stats: Map<string, ChatStats> }>();
+  const missing = turns.some(
+    (t) => t.stats?.contextTokens === undefined && t.status === "已完成" && t.choice.protocol === "codex",
+  );
+  useEffect(() => {
+    if (!thread || !missing) return;
+    let current = true;
+    void window.hub
+      .call({ op: "chatHistoryStats", id: thread })
+      .then((rows) => {
+        if (current) setHistory({id: thread, stats: new Map(rows.map((row) => [row.id, row.stats]))});
+      })
+      .catch(() => {
+        // 本机文件不可用时保留原有计时。
+      });
+    return () => {
+      current = false;
+    };
+  }, [thread, missing]);
+  return history && history.id === thread ? history.stats : undefined;
+}
+
 /** 会话索引和正文独立加载，快速切换时只展示当前会话的最新结果。 */
 export default function ChatPage({ session, settings }: Props) {
   const [list, setList] = useState<ChatReplies["chatList"]>({
@@ -121,6 +146,7 @@ export default function ChatPage({ session, settings }: Props) {
   const selected = list.threads.find((t) => t.id === active);
   const thread = read?.thread.id === active ? read?.thread : undefined;
   const turns = thread ? read!.turns : [];
+  const historyStats = useHistoryStats(thread?.id, turns);
   const last = turns.at(-1);
   const running = last?.status === "生成中";
   const suggestion = useMemo(() => followUp(last), [last]);
@@ -588,6 +614,7 @@ export default function ChatPage({ session, settings }: Props) {
           <>
             {turns.length > 0 ? (
               <Timeline
+                history={historyStats}
                 thread={active}
                 key={"timeline:" + active}
                 turns={turns}
@@ -636,6 +663,7 @@ export default function ChatPage({ session, settings }: Props) {
               </div>
             ) : (
               <Composer
+                history={historyStats}
                 key={"composer:" + key}
                 turns={turns}
                 projectId={inProject ?? undefined}

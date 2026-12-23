@@ -483,7 +483,8 @@ export class Store {
         'elapsed', json_extract(t.data,'$.elapsedMs')) AS data
       FROM chat_turns t JOIN codex_bindings b ON b.thread=t.thread AND b.turn=t.id
       WHERE t.thread=${thread} AND json_extract(t.data,'$.choice.protocol')='codex'
-        AND json_extract(t.data,'$.status')='已完成' AND json_extract(t.data,'$.stats') IS NULL
+        AND json_extract(t.data,'$.status')='已完成' AND json_extract(b.data,'$.pending') IS NULL
+        AND json_extract(t.data,'$.stats.contextTokens') IS NULL
         AND json_extract(t.data,'$.elapsedMs') IS NOT NULL`);
   }
   /** 原生定位只保存在本机，不能由窗口、导入文件或供应商指定。 */
@@ -491,9 +492,18 @@ export class Store {
     return this.rows<NativeBinding>(sql`SELECT data FROM codex_bindings WHERE thread=${thread} AND turn=${turn}`)[0];
   }
 
+  /** 按 Orbit 轮次找最近的绑定，跨过中间的 HTTP 或隔离轮次，旧多线程会话从最后一次绑定续接。 */
+  latestNativeBinding(thread: string) {
+    return this.rows<{ turn: string; choice: ChatTurn["choice"]; binding: NativeBinding }>(sql`
+      SELECT json_object('turn',t.id,'choice',json_extract(t.data,'$.choice'),'binding',json(b.data)) AS data
+      FROM codex_bindings b JOIN chat_turns t ON t.thread=b.thread AND t.id=b.turn
+      WHERE b.thread=${thread} ORDER BY t.rowid DESC LIMIT 1`)[0];
+  }
+
   /** 与对应轮次在同一事务内保存，分支保留原所有者以便首次续聊时原生分叉。 */
   putNativeBinding(thread: string, turn: string, binding: NativeBinding) {
-    this.write(sql`INSERT INTO codex_bindings VALUES(${thread},${turn},${JSON.stringify(binding)})`);
+    this.write(sql`INSERT INTO codex_bindings VALUES(${thread},${turn},${JSON.stringify(binding)})
+      ON CONFLICT(thread,turn) DO UPDATE SET data=excluded.data`);
   }
 
   /** 迟到的建议只能补写原会话最后一轮，禁止重建已删除的记录或覆盖已有预测。 */

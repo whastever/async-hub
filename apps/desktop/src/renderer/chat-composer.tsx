@@ -18,6 +18,8 @@ import {
   snapshotSize,
   type ModelProvider,
   type CodexModel,
+  sameDestination,
+  type ChatStats,
   type ChatChoice,
   type ChatTurn,
   type PromptInput,
@@ -26,6 +28,7 @@ import { Icon, NativeSelect } from "./components";
 import { useSuggestions } from "./chat-suggestions";
 import { MessageInput, SendControl } from "./chat-input";
 import { questionText } from "./chat-mentions";
+import { ContextMeter } from "./chat-stats";
 import { Attachments } from "./chat-content";
 import { readAttachment } from "./chat-attachments";
 import { ModelSelect, usable } from "./model-settings";
@@ -37,6 +40,7 @@ export type ChatDraft = PromptInput & {
 };
 type Props = {
   turns: ChatTurn[];
+  history?: Map<string, ChatStats>;
   projectId?: string;
   draft: ChatDraft;
   suggestion?: string;
@@ -60,6 +64,7 @@ type Props = {
 /** 新对话居中显示，续聊固定在底部。计划开关和推理强度都随本次请求提交。 */
 export function Composer({
   turns,
+  history,
   projectId,
   draft,
   suggestion,
@@ -110,6 +115,9 @@ export function Composer({
     return false;
   }
   const target = usable(providers, choice);
+  const lastComplete = turns.findLast(t => t.status === "已完成");
+  const measured = choice && lastComplete && choice.model === lastComplete.choice.model &&
+    sameDestination(choice, lastComplete.choice) ? lastComplete : undefined;
   const input = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const [loading, load] = useState(false);
@@ -421,6 +429,7 @@ export function Composer({
             计划
           </button>
           <span className="flex" />
+          {choice && <ContextMeter turn={measured} recovered={measured && history?.get(measured.id)} />}
           {enabled ? (
             <ModelSelect
               choice={choice}

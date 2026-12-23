@@ -88,7 +88,7 @@ try {
   mkdirSync(dir, { recursive: true });
   const lines = [
     { type: "session_meta", payload: { id: threadId } },
-    { type: "event_msg", payload: { type: "task_started", turn_id: turnId } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: turnId, model_context_window: 128000 } },
     {
       type: "event_msg",
       payload: {
@@ -104,6 +104,7 @@ try {
         thread_id: threadId,
         turn_id: turnId,
         response_id: "one",
+        usage: { input_tokens: 8800, output_tokens: 2600 },
         turn_token_usage: { input_tokens: 8800, output_tokens: 2600 },
       },
     },
@@ -155,6 +156,14 @@ try {
     await page.keyboard.press("Escape");
     await panel.waitFor({ state: "hidden" });
   }
+  const meter = page.getByRole("button", { name: "上下文窗口" });
+  await meter.focus();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /已用 8%/);
+  assert.match(await panel.innerText(), /11,400.*128,000/);
+  assert.match(await panel.innerText(), /剩余约 116,600/);
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
   const turns = await page.evaluate(
     async (id) => (await window.hub.call({ op: "chatRead", id })).turns,
     id,

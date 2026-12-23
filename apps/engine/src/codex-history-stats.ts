@@ -65,6 +65,7 @@ async function readTurns(
   let completeTiming = true,
     hasAnswer = false;
   let tokens: z.infer<typeof usage> | undefined;
+  let contextWindow: number | undefined, contextTokens: number | undefined;
   for await (const row of lines) {
     if (!row.trim()) continue;
     const { type, payload: q } = JSON.parse(row);
@@ -78,6 +79,8 @@ async function readTurns(
     if (type === "event_msg" && q.type === "task_started") {
       active = wanted.has(q.turn_id) ? q.turn_id : undefined;
       tokens = undefined;
+      contextTokens = undefined;
+      contextWindow = z.int().positive().safeParse(q.model_context_window).data;
       replies.clear();
       tools.clear();
       completeTiming = true;
@@ -92,6 +95,10 @@ async function readTurns(
     // turn_token_usage 为本轮累计值，取最新快照。相同 response_id 只算一次。
     if (type === "token_usage_record" && q.thread_id === thread) {
       tokens = usage.safeParse(q.turn_token_usage).data;
+      // usage 仅对应最后一个请求，turn_token_usage 可能合计了多次搜索。
+      const last = usage.safeParse(q.usage).data;
+      contextTokens = last && Number.isSafeInteger(last.input_tokens + last.output_tokens)
+        ? last.input_tokens + last.output_tokens : undefined;
       if (typeof q.response_id === "string" && q.response_id)
         replies.add(q.response_id);
     }
@@ -124,6 +131,8 @@ async function readTurns(
     if (q.type === "task_complete") {
       if (tokens)
         found.set(active, {
+          ...(contextWindow !== undefined && { contextWindow }),
+          ...(contextTokens !== undefined && { contextTokens }),
           inputTokens: tokens.input_tokens,
           outputTokens: tokens.output_tokens,
           requests: replies.size || undefined,

@@ -111,6 +111,24 @@ test("对话历史统计按线程和轮次取最终快照，重复回执去重�
   assert.equal((await readCodexStats(root, thread, [one]))?.size, 1);
 });
 
+test("对话历史统计区分末次上下文和整轮用量，窗口大小不能串到下一轮", async t => {
+  const { root, save } = fixture(t);
+  const last = receipt(one, "b", 240);
+  save([
+    event(one, "task_started", { model_context_window: 1000 }),
+    receipt(one, "a", 100),
+    { ...last, payload: { ...last.payload, usage: { input_tokens: 140, output_tokens: 20 } } },
+    end,
+    event(two, "task_started"), receipt(two, "c", 45), event(two, "task_complete"),
+  ]);
+  const stats = await readCodexStats(root, thread, [one, two]);
+  assert.equal(stats?.get(one)?.contextTokens, 160);
+  assert.equal(stats?.get(one)?.contextWindow, 1000);
+  assert.equal(stats?.get(one)?.inputTokens, 240);
+  assert.equal(stats?.get(two)?.contextWindow, undefined);
+  assert.equal(stats?.get(two)?.contextTokens, undefined);
+});
+
 test("对话历史统计不猜测缺失时间，不接收截断、无效或错配的记录", async (t) => {
   const { root, save, file } = fixture(t);
   const read = async () =>

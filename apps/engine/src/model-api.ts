@@ -130,6 +130,8 @@ async function request(access: Route, signal: AbortSignal, payload?: object) {
       throw new Problem("接口返回重定向，请填写最终 API 地址");
     if (code === 401 || code === 403)
       throw new Problem("认证失败，请核对 API 密钥和模型权限");
+    if (payload && code === 409)
+      throw new Problem("接口返回冲突（HTTP 409），请核对服务状态后在原对话重试");
     if (code === 429) throw new Problem("请求过于频繁或额度不足，请稍后重试");
     if (code === 404)
       throw new Problem("接口或模型不存在，请检查根地址、协议和模型 ID");
@@ -422,9 +424,13 @@ function responseStats(
   protocol: Protocol,
   row: Record<string, unknown>,
 ) {
+  const payload = protocol === "messages" ? object(row.message) : object(row.response);
+  const usage = object(payload.usage ?? row.usage);
+  // 部分网关随用量返回上下文窗口，不能把最大输出长度当作总容量。
+  const limit = usage.context_window ?? usage.model_context_window ??
+    payload.context_window ?? row.context_window ?? row.model_context_window;
   if (protocol === "chat") {
-    const usage = object(row.usage);
-    updates.usageSnapshot(usage.prompt_tokens, usage.completion_tokens);
+    updates.usageSnapshot(usage.prompt_tokens, usage.completion_tokens, limit);
     return;
   }
   if (protocol === "responses") {
@@ -461,9 +467,6 @@ function responseStats(
     }
     if (row.type && row.type !== "response.completed") return;
   }
-  const payload =
-    protocol === "messages" ? object(row.message) : object(row.response);
-  const usage = object(payload.usage ?? row.usage);
   // Messages 的 input_tokens 不含缓存写入和读取。增量报告中的 output_tokens 已是累计值。
   let input = usage.input_tokens;
   if (protocol === "messages" && typeof input === "number") {
@@ -476,7 +479,7 @@ function responseStats(
     )
       input += write + read;
   }
-  updates.usageSnapshot(input, usage.output_tokens);
+  updates.usageSnapshot(input, usage.output_tokens, limit);
 }
 
 /** 普通回答与独立追问共用流式协议校验，断流内容不作为完整结果。 */

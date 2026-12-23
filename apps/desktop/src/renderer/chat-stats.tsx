@@ -1,7 +1,14 @@
 import "./chat-stats.css";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Clock3, CircleGauge, Zap } from "lucide-react";
-import type { ChatTurn } from "../../../../packages/protocol/src";
+import type { ChatStats, ChatTurn } from "../../../../packages/protocol/src";
 
 // 紧凑值使用 K、M 单位，详情可通过原生提示查看准确数量。
 const compact = new Intl.NumberFormat("en", {
@@ -28,13 +35,9 @@ export function TurnStats({
   turn: ChatTurn;
   recovered?: ChatTurn["stats"];
 }) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const timer = useRef<number | undefined>(undefined);
   const { elapsedMs: elapsed, progress } = turn;
   const stats = turn.stats ?? recovered;
+  const snapshot = contextSnapshot(turn, recovered);
   const input = stats?.inputTokens;
   const output = stats?.outputTokens;
   const total =
@@ -54,12 +57,177 @@ export function TurnStats({
       : undefined;
   const first = stats?.firstTextMs ?? progress?.firstTextMs;
 
+  return (
+    <StatsPopover
+      label="本轮统计"
+      triggerContent={
+        <>
+          <span className="chat-elapsed">
+            <Clock3 />
+            {duration(elapsed)}
+          </span>
+          {rate && (
+            <span>
+              <Zap />
+              {rate}
+            </span>
+          )}
+          {total !== undefined && (
+            <span>
+              <CircleGauge />
+              {tokens(total)}
+            </span>
+          )}
+        </>
+      }
+    >
+      <div className="stats-main">
+        <div className="stats-row">
+          <strong
+            title={
+              !turn.stats && recovered
+                ? "从本机 Codex 会话按轮次读取"
+                : undefined
+            }
+          >
+            <CircleGauge />
+            用量
+          </strong>
+          <div>
+            {!stats ? (
+              <span>此轮未保存 Token 用量</span>
+            ) : (
+              <>
+                <span title={input?.toLocaleString()}>
+                  输入 <b>{tokens(input)}</b>
+                </span>
+                <span title={output?.toLocaleString()}>
+                  输出 <b>{tokens(output)}</b>
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        {snapshot.used !== undefined && (
+          <div className="stats-row">
+            <strong>
+              <CircleGauge />
+              上下文
+            </strong>
+            <div>
+              <span>
+                已用约 <b>{tokens(snapshot.used)}</b>
+              </span>
+              {snapshot.limit && (
+                <span>
+                  上限 <b>{tokens(snapshot.limit)}</b>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+        {(rate || first !== undefined || stats?.requests !== undefined) && (
+          <div className="stats-row">
+            <strong>
+              <Zap />
+              性能
+            </strong>
+            <div>
+              {rate && (
+                <span title="输出 Token 数除以本轮非工具耗时">
+                  输出速率 <b>{rate}</b>
+                </span>
+              )}
+              {first !== undefined && (
+                <span title="从发送到收到首段正文">
+                  首次响应延迟 <b>{duration(first)}</b>
+                </span>
+              )}
+              {stats?.requests !== undefined && (
+                <span title="HTTP 按本轮生成请求计，Codex 按本轮可区分的用量回执计">
+                  请求 <b>{stats.requests}</b>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="stats-row stats-timing">
+        <strong>
+          <Clock3 />
+          耗时
+        </strong>
+        <div>
+          {percent !== undefined && (
+            <div className="stats-bar" aria-hidden="true">
+              {model !== undefined && model > 0 && (
+                <i style={{ flex: model }} />
+              )}
+              {tool !== undefined && tool > 0 && (
+                <i className="stats-tool" style={{ flex: tool }} />
+              )}
+            </div>
+          )}
+          {model === undefined ? (
+            <span>
+              总耗时 <b>{duration(elapsed)}</b>
+            </span>
+          ) : (
+            <>
+              <span title="总耗时扣除可观测的工具执行时间，包含准备与等待">
+                <i />
+                模型响应 <b>{duration(model)}</b>{" "}
+                {percent !== undefined && percent + "%"}
+              </span>
+              <span
+                title={
+                  stats &&
+                  "已记录 " + stats.toolCalls + " 次工具调用，并行时间只计一次"
+                }
+              >
+                <i className="stats-tool" />
+                工具调用 <b>{duration(tool)}</b>{" "}
+                {percent !== undefined && 100 - percent + "%"}
+              </span>
+            </>
+          )}
+          {!!progress?.reasoningMs && (
+            <span>
+              推理 <b>{duration(progress.reasoningMs)}</b>
+            </span>
+          )}
+        </div>
+      </div>
+    </StatsPopover>
+  );
+}
+
+/** 同一套键盘和指针交互用于每轮统计和输入栏的上下文窗口。 */
+function StatsPopover({
+  label,
+  triggerContent,
+  children,
+  context,
+}: {
+  label: string;
+  triggerContent: ReactNode;
+  children: ReactNode;
+  context?: boolean;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const timer = useRef<number | undefined>(undefined);
   /** 以整组的左边缘为起点，空间不足时翻到按钮下方。 */
   function show() {
     window.clearTimeout(timer.current);
     const popup = panel.current!;
     const button = trigger.current!;
-    if (!popup.matches(":popover-open")) popup.showPopover();
+    if (!popup.matches(":popover-open")) {
+      popup.showPopover();
+      setOpen(true);
+    }
     const rect = button.getBoundingClientRect();
     const left = (
       button.closest(".chat-receipt") ?? button
@@ -78,13 +246,14 @@ export function TurnStats({
 
   // 指针先于本机用量到达时，按补齐后的浮层高度重新定位。
   useLayoutEffect(() => {
-    if (recovered && panel.current?.matches(":popover-open")) show();
-  }, [recovered]);
+    if (panel.current?.matches(":popover-open")) show();
+  }, [children]);
 
   /** 允许鼠标跨过浮层间隙，键盘焦点离开和 Escape 则立即收起。 */
   function hide() {
     window.clearTimeout(timer.current);
     panel.current?.hidePopover();
+    setOpen(false);
   }
   /** 鼠标从统计条移动至详情时保持打开。 */
   function leave() {
@@ -92,7 +261,7 @@ export function TurnStats({
   }
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // 仅打开的浮层监听窗口变化，避免长对话为每一轮注册全局事件。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     /** 焦点可能仍在输入框，Esc 也要能关闭鼠标打开的详情。 */
     function dismiss(event: KeyboardEvent) {
@@ -111,37 +280,22 @@ export function TurnStats({
   // 生成状态原地切换为统计条时，指针可能已在内部，移动时也应打开。
   return (
     <div
-      className="chat-stats"
+      className={context ? "chat-stats chat-context" : "chat-stats"}
       onMouseEnter={show}
       onMouseMove={open ? undefined : show}
       onMouseLeave={leave}
     >
       <button
         type="button"
-        className="chat-stats-trigger"
+        className={context ? "chat-context-trigger" : "chat-stats-trigger"}
         ref={trigger}
-        aria-label="本轮统计"
+        aria-label={label}
         aria-describedby={id}
         onFocus={show}
         onBlur={hide}
         onClick={show}
       >
-        <span className="chat-elapsed">
-          <Clock3 />
-          {duration(elapsed)}
-        </span>
-        {rate && (
-          <span>
-            <Zap />
-            {rate}
-          </span>
-        )}
-        {total !== undefined && (
-          <span>
-            <CircleGauge />
-            {tokens(total)}
-          </span>
-        )}
+        {triggerContent}
       </button>
       <div
         className="chat-stats-panel"
@@ -149,106 +303,100 @@ export function TurnStats({
         ref={panel}
         popover="manual"
         role="tooltip"
-        onToggle={(e) => setOpen(e.newState === "open")}
       >
-        <div className="stats-main">
-          <div className="stats-row">
-            <strong
-              title={recovered ? "从本机 Codex 会话按轮次读取" : undefined}
-            >
-              <CircleGauge />
-              用量
-            </strong>
-            <div>
-              {!stats ? (
-                <span>此轮未保存 Token 用量</span>
-              ) : (
-                <>
-                  <span title={input?.toLocaleString()}>
-                    输入 <b>{tokens(input)}</b>
-                  </span>
-                  <span title={output?.toLocaleString()}>
-                    输出 <b>{tokens(output)}</b>
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-          {(rate || first !== undefined || stats?.requests !== undefined) && (
-            <div className="stats-row">
-              <strong>
-                <Zap />
-                性能
-              </strong>
-              <div>
-                {rate && (
-                  <span title="输出 Token 数除以本轮非工具耗时">
-                    输出速率 <b>{rate}</b>
-                  </span>
-                )}
-                {first !== undefined && (
-                  <span title="从发送到收到首段正文">
-                    首次响应延迟 <b>{duration(first)}</b>
-                  </span>
-                )}
-                {stats?.requests !== undefined && (
-                  <span title="HTTP 按本轮生成请求计，Codex 按本轮可区分的用量回执计">
-                    请求 <b>{stats.requests}</b>
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-        <div className="stats-row stats-timing">
-          <strong>
-            <Clock3 />
-            耗时
-          </strong>
-          <div>
-            {percent !== undefined && (
-              <div className="stats-bar" aria-hidden="true">
-                {model !== undefined && model > 0 && (
-                  <i style={{ flex: model }} />
-                )}
-                {tool !== undefined && tool > 0 && (
-                  <i className="stats-tool" style={{ flex: tool }} />
-                )}
-              </div>
-            )}
-            {model === undefined ? (
-              <span>
-                总耗时 <b>{duration(elapsed)}</b>
-              </span>
-            ) : (
-              <>
-                <span title="总耗时扣除可观测的工具执行时间，包含准备与等待">
-                  <i />
-                  模型响应 <b>{duration(model)}</b>{" "}
-                  {percent !== undefined && percent + "%"}
-                </span>
-                <span
-                  title={
-                    stats &&
-                    "已记录 " +
-                      stats.toolCalls +
-                      " 次工具调用，并行时间只计一次"
-                  }
-                >
-                  <i className="stats-tool" />
-                  工具调用 <b>{duration(tool)}</b>{" "}
-                  {percent !== undefined && 100 - percent + "%"}
-                </span>
-              </>
-            )}
-            {!!progress?.reasoningMs && (
-              <span>
-                推理 <b>{duration(progress.reasoningMs)}</b>
-              </span>
-            )}
-          </div>
-        </div>
+        {children}
       </div>
     </div>
+  );
+}
+
+/** 旧的 HTTP 单请求可由输入和输出还原，Codex 多请求累计不能当作上下文。 */
+function contextSnapshot(turn?: ChatTurn, recovered?: ChatStats) {
+  const stats = turn?.stats;
+  const input = stats?.inputTokens,
+    output = stats?.outputTokens;
+  const single = turn?.choice.protocol !== "codex" || stats?.requests === 1;
+  const used =
+    stats?.contextTokens ??
+    recovered?.contextTokens ??
+    (single && input !== undefined && output !== undefined
+      ? input + output
+      : undefined);
+  const limit = stats?.contextWindow ?? recovered?.contextWindow;
+  return { used, limit };
+}
+
+/** 圆环以最近完成轮次的最后一次请求为准，切换模型时不借用旧模型的窗口。 */
+export function ContextMeter({
+  turn,
+  recovered,
+}: {
+  turn?: ChatTurn;
+  recovered?: ChatStats;
+}) {
+  const { used, limit } = contextSnapshot(turn, recovered);
+  const ratio =
+    limit && used !== undefined ? Math.min(1, used / limit) : undefined;
+  const percent = ratio === undefined ? undefined : Math.floor(ratio * 100);
+  return (
+    <StatsPopover
+      context
+      label="上下文窗口"
+      triggerContent={
+        <svg
+          viewBox="0 0 18 18"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          aria-hidden="true"
+        >
+          <circle cx="9" cy="9" r="6.5" opacity=".23" />
+          {ratio === undefined ? (
+            <path
+              d="M7 7a2 2 0 1 1 3.2 1.6Q9 9.4 9 10.2M9 12.5v.1"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+          ) : (
+            ratio > 0 && (
+              <circle
+                cx="9"
+                cy="9"
+                r="6.5"
+                pathLength="100"
+                strokeDasharray={ratio * 100 + " 100"}
+                transform="rotate(-90 9 9)"
+              />
+            )
+          )}
+        </svg>
+      }
+    >
+      <div className="context-detail">
+        <strong>
+          上下文窗口 {percent !== undefined && <b>已用 {percent}%</b>}
+        </strong>
+        {used !== undefined ? (
+          <>
+            <span>
+              已用约 {used.toLocaleString()}{" "}
+              {limit && " / " + limit.toLocaleString()} Token
+            </span>
+            {limit && (
+              <span>
+                剩余约 {Math.max(0, limit - used).toLocaleString()} Token
+              </span>
+            )}
+          </>
+        ) : (
+          <span>{turn ? "未取得上下文用量" : "当前模型暂无用量记录"}</span>
+        )}
+        {limit && used === undefined && (
+          <span>上限 {limit.toLocaleString()} Token</span>
+        )}
+        {!limit && turn && <span>模型未返回窗口上限</span>}
+        {used !== undefined && <small>按最近完成的请求估算，不含草稿</small>}
+      </div>
+    </StatsPopover>
   );
 }
