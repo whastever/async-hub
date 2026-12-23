@@ -29,7 +29,7 @@ import {
   type ReviewDetail,
   type ReviewPreview,
 } from "../../../../packages/protocol/src";
-import { Sheet } from "./components";
+import { NativeSelect, Sheet } from "./components";
 import { reason } from "./auth";
 import "./reviews.css";
 
@@ -336,7 +336,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
           <>
             <label>
               角色修订
-              <select
+              <NativeSelect
                 value={role.id + role.version}
                 onChange={(e) => {
                   edit(
@@ -355,7 +355,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                     {r.name} · v{r.version} · {r.id.slice(0, 6)}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </label>
             <small>
               {bound
@@ -382,7 +382,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                 </label>
                 <label>
                   行动模型
-                  <select
+                  <NativeSelect
                     value={bound ? index.choices.indexOf(bound) : -1}
                     onChange={(e) =>
                       edit({
@@ -397,7 +397,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                         {c.model} · {c.host} · {c.providerId.slice(0, 8)}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
                 <small>
                   只列已验证组合。Codex 经 ChatGPT
@@ -518,14 +518,14 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                 <div className="review-row">
                   <label>
                     模式
-                    <select
+                    <NativeSelect
                       value={mode}
                       onChange={(e) => change(e.target.value as typeof mode)}
                     >
                       {["受控执行", "计划", "咨询"].map((m) => (
                         <option key={m}>{m}</option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </label>
                   <label>
                     <input
@@ -541,7 +541,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                 </div>
                 <label>
                   评审目标
-                  <select
+                  <NativeSelect
                     value={target}
                     disabled={offline}
                     onChange={(e) => pick(e.target.value)}
@@ -552,7 +552,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                         {t.host} · {t.account} · {t.repo} · {t.key}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
                 {target ? (
                   <small>
@@ -563,14 +563,14 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                 ) : (
                   <label>
                     样本
-                    <select
+                    <NativeSelect
                       value={sample}
                       onChange={(e) => choose(e.target.value as typeof sample)}
                     >
                       {reviewSamples.map((v) => (
                         <option key={v}>{v}</option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </label>
                 )}
                 {mode === "咨询" ? (

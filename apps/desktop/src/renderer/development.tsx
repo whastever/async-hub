@@ -8,7 +8,7 @@ import {
   type PatchCheck,
   type LabStatus,
 } from "../../../../packages/protocol/src";
-import { Sheet } from "./components";
+import { NativeSelect, Sheet } from "./components";
 import { reason } from "./auth";
 
 const { call } = window.hub;
@@ -97,7 +97,7 @@ export function Development({ close }: { close: () => void }) {
         style={{ minWidth: 0, padding: 0, border: 0 }}
       >
         <strong>1 · 冻结本地文件</strong>
-        {!!branches.length&&<label>关联已复核子项<select disabled={!!base} value={pick} onChange={e=>branch(e.target.value)}><option value="">独立补丁</option>{branches.map(x=><option key={x.child} value={x.child}>{x.label} · r{x.revision}</option>)}</select></label>}
+        {!!branches.length&&<label>关联已复核子项<NativeSelect disabled={!!base} value={pick} onChange={e=>branch(e.target.value)}><option value="">独立补丁</option>{branches.map(x=><option key={x.child} value={x.child}>{x.label} · r{x.revision}</option>)}</NativeSelect></label>}
         {!!parts.length&&<article>{parts.map(p=><p key={p.ticket}>{p.paths.join("、")} <button className="link" onClick={()=>keep(parts.filter(x=>x!==p))}>移除</button></p>)}
         <button className="btn" disabled={!!base} onClick={()=>void run(async()=>{preview(await call({op:"patchCombine",tickets:parts.map(x=>x.ticket)}));keep([]);verify("")})}>汇总父级补丁</button></article>}
         <small>
@@ -106,7 +106,7 @@ export function Development({ close }: { close: () => void }) {
         </small>
         <label>
           补丁仓库
-          <select
+          <NativeSelect
             disabled={!!base||!!parts.length}
             value={repo}
             onChange={(e) => {
@@ -120,7 +120,7 @@ export function Development({ close }: { close: () => void }) {
                 {r.name} · {r.id.slice(0, 8)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label>
           相对路径

@@ -5,7 +5,7 @@ import type {
   ToolReview,
   Prefs,
 } from "../../../../packages/protocol/src";
-import { Sheet } from "./components";
+import { NativeSelect, Sheet } from "./components";
 
 /** 只保存选择标识，不把工具定义、认证或执行参数带进草稿。 */
 function reference({ source, key, name, label }: CodexTool): CodexToolRef {
@@ -147,7 +147,7 @@ export function ToolPanel({
       {tool &&
         (!preview ? (
           <>
-            <select
+            <NativeSelect
               disabled={busy}
               aria-label="选择工具"
               value={tool.key}
@@ -161,12 +161,12 @@ export function ToolPanel({
                   {t.name} · {t.readOnly ? "只读" : "需确认"}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
             <span>{tool.description}</span>
             {setRule && (
               <label>
                 此工具的权限
-                <select
+                <NativeSelect
                   aria-label="此工具的权限"
                   value={rule}
                   onChange={(e) => {
@@ -179,7 +179,7 @@ export function ToolPanel({
                   </option>
                   <option value="ask">始终逐次确认</option>
                   <option value="deny">禁止调用</option>
-                </select>
+                </NativeSelect>
               </label>
             )}
             {rule !== "deny" && (

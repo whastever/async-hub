@@ -100,7 +100,10 @@
 .orbit-tools .line {
   flex-wrap: wrap;
 }
-.orbit-tools select,
+.orbit-tools .select {
+  width: 100%;
+}
+
 .orbit-tools textarea,
 .orbit-tools pre {
   width: 100%;

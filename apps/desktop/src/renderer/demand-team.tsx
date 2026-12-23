@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useEffect, useState } from "react";
 import type {
   DemandView,
@@ -203,7 +204,7 @@ export function TeamPanel({ v, a, preview, go }: Props) {
                     value={d.delivery}
                     onChange={(e) => patch(d.id, { delivery: e.target.value })}
                   />
-                  <select
+                  <NativeSelect
                     aria-label="委派角色"
                     value={d.role.id}
                     onChange={(e) =>
@@ -219,7 +220,7 @@ export function TeamPanel({ v, a, preview, go }: Props) {
                         {r.name}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                   <label>
                     <input
                       type="checkbox"
@@ -301,7 +302,7 @@ export function TeamPanel({ v, a, preview, go }: Props) {
                 value={reason}
                 onChange={(e) => why(e.target.value)}
               />
-              <select
+              <NativeSelect
                 aria-label="改派角色"
                 value={role}
                 onChange={(e) => choose(e.target.value)}
@@ -312,9 +313,9 @@ export function TeamPanel({ v, a, preview, go }: Props) {
                     {r.name}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
               {state.output && (
-                <select
+                <NativeSelect
                   aria-label="子项证据"
                   value={proof}
                   onChange={(e) => evidence(e.target.value)}
@@ -325,7 +326,7 @@ export function TeamPanel({ v, a, preview, go }: Props) {
                       {m.question.slice(0, 60)}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               )}
             </>
           )}

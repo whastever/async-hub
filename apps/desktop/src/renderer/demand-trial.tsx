@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useEffect, useRef, useState } from "react";
 import type {
   DemandView,
@@ -108,7 +109,7 @@ export function TrialPanel({ v, close }: { v: DemandView; close: () => void }) {
           </nav>
           <label>
             模拟节点
-            <select
+            <NativeSelect
               aria-label="模拟节点"
               value={id}
               onChange={(e) => choose(e.target.value)}
@@ -119,7 +120,7 @@ export function TrialPanel({ v, close }: { v: DemandView; close: () => void }) {
                   {trial.breaks.includes(x.id) ? " · 断点" : ""}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           <label>
             <input
@@ -158,7 +159,7 @@ export function TrialPanel({ v, close }: { v: DemandView; close: () => void }) {
               />
               副本中必需
             </label>
-            <select
+            <NativeSelect
               name="grade"
               aria-label="模拟结论"
               defaultValue={sample?.result}
@@ -166,7 +167,7 @@ export function TrialPanel({ v, close }: { v: DemandView; close: () => void }) {
               <option>通过</option>
               <option>不通过</option>
               <option>缺证</option>
-            </select>
+            </NativeSelect>
             <input
               name="body"
               required

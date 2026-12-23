@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import {TeamPanel} from "./demand-team";
 import { useState, useRef, useLayoutEffect } from "react";
 import {
@@ -142,7 +143,7 @@ export function WorkPanel({
         <strong>
           {n.name} · {s.stage} · {s.review}
         </strong>
-        <select
+        <NativeSelect
           aria-label="定位正式任务"
           value={id}
           onChange={(e) => go(e.target.value)}
@@ -153,7 +154,7 @@ export function WorkPanel({
               {w?.deferred.includes(x.id) ? "（已暂缓）" : ""}
             </option>
           ))}
-        </select>
+        </NativeSelect>
         {n.parent && (
           <button className="link" onClick={() => go(n.parent!)}>
             返回父级
@@ -185,7 +186,7 @@ export function WorkPanel({
           <nav>
             {mode !== "人工" && !!n.inputs.length && <span>此执行方式尚不能映射选定的交接字段，无法开始。可返回计划选择人工核验。</span>}
             {mode !== "人工" && !running && (
-              <select
+              <NativeSelect
                 aria-label="执行目标"
                 value={target}
                 onChange={(e) => choose(e.target.value)}
@@ -196,7 +197,7 @@ export function WorkPanel({
                     {x.name} v{x.version}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             )}
             {!running &&
               button(
@@ -291,7 +292,7 @@ export function WorkPanel({
                 value={body}
                 onChange={(e) => write(e.target.value)}
               />
-              <select
+              <NativeSelect
                 value={origin}
                 aria-label="成果原话"
                 onChange={(e) => pick(e.target.value)}
@@ -302,7 +303,7 @@ export function WorkPanel({
                     {x.name || "决定"} · {quote(x.turn, x.part)}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
               <details>
                 <summary>结构化交接字段</summary>
                 {outputs(n.operation ?? "分析").map((key) => (
@@ -421,7 +422,7 @@ export function WorkPanel({
         <article>
           <strong>本人复核 v{current.version}</strong>
           <p>先在本任务记录采纳后的人工检查结果，再选择作为证据。</p>
-          <select
+          <NativeSelect
             aria-label="验收证据"
             value={evidence ? proof : ""}
             onChange={(e) => select(e.target.value)}
@@ -432,7 +433,7 @@ export function WorkPanel({
                 {x.ref.part} · {quote(x.ref.turn, x.ref.part)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           <input
             aria-label="验收理由"
             placeholder="验收理由或待补事项"
@@ -472,7 +473,7 @@ export function WorkPanel({
         <details>
           <summary>替代正式决定</summary>
           {[previous, next].map((value, i) => (
-            <select
+            <NativeSelect
               key={i}
               aria-label={i ? "替代内容" : "原决定"}
               value={value}
@@ -484,7 +485,7 @@ export function WorkPanel({
                   r{m.revision} · {quote(m.turn, m.part)}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           ))}
           {button(
             "比较替代影响",

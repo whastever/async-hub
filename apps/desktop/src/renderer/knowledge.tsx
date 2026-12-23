@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useState, useEffect } from "react";
 import {
   type KnowledgeReplies,
@@ -32,7 +33,7 @@ function Project({
   return (
     <label>
       资料项目
-      <select
+      <NativeSelect
         aria-label="资料项目"
         value={value}
         onChange={(e) => select(e.target.value)}
@@ -43,7 +44,7 @@ function Project({
             {p.kind} · {p.name} · {p.key.slice(0, 8)}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </label>
   );
 }
@@ -85,7 +86,7 @@ function Finder({
   return (
     <section>
       <div className="review-row" onChange={() => show(undefined)}>
-        <select
+        <NativeSelect
           aria-label="知识来源筛选"
           value={source}
           onChange={(e) => choose(e.target.value)}
@@ -96,7 +97,7 @@ function Finder({
               {s.name} · {s.id.slice(0, 6)}
             </option>
           ))}
-        </select>
+        </NativeSelect>
         <input
           aria-label="相对路径筛选"
           placeholder="相对路径"
@@ -254,7 +255,7 @@ export function KnowledgeCenter({
       <strong>长期记忆</strong>
       <label>
         记忆范围
-        <select
+        <NativeSelect
           value={target}
           onChange={(e) => {
             link(undefined);
@@ -271,7 +272,7 @@ export function KnowledgeCenter({
               已失效 · {k.slice(0, 12)} · 仅供清理
             </option>
           ))}
-        </select>
+        </NativeSelect>
       </label>
       {index.blocked.map((b) => (
         <div key={b.id}>
@@ -408,7 +409,7 @@ function Memories({
           </label>
           <label>
             类型
-            <select
+            <NativeSelect
               value={kind}
               disabled={!!old}
               onChange={(e) => type(e.target.value as MemoryCandidate["kind"])}
@@ -416,7 +417,7 @@ function Memories({
               {["事实", "偏好", "推断"].map((k) => (
                 <option key={k}>{k}</option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           <label>
             记忆内容

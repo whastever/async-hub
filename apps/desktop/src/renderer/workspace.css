@@ -67,7 +67,6 @@
   color: var(--ink);
 }
 .dev-page input:not([type="checkbox"]),
-.dev-detail select,
 .dev-page textarea,
 .dev-page select.dev-native {
   background: var(--paper);
@@ -82,6 +81,9 @@
 .dev-page textarea {
   resize: vertical;
   line-height: 1.65;
+}
+.dev-detail .select {
+  max-width: 100%;
 }
 .dev-page .select,
 .dev-form .select {
