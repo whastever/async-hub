@@ -5,10 +5,12 @@ import {
   type ModelPrice,
   type ModelAccess,
   type ChatChoice,
+  type CodexPolicy,
   type ChatTurn,
   type PromptInput,
 } from "../../../packages/protocol/src";
 import { codexModels, generateWithCodex } from "./codex";
+import type { ChatUpdates } from "./chat-updates";
 
 type Protocol = ModelAccess["protocol"];
 type Route = ModelAccess & Pick<ModelOption, "auth">;
@@ -49,7 +51,12 @@ function content(input: PromptInput, protocol: Protocol) {
 }
 
 /** 仅重放完整历史。计划指令逐轮决定，切回普通对话后不沿用上轮系统提示。 */
-function body(choice: ChatChoice, history: ChatTurn[], input: PromptInput) {
+function body(
+  choice: ChatChoice,
+  history: ChatTurn[],
+  input: PromptInput,
+  desktop: boolean,
+) {
   const { protocol, model, mode, effort } = choice;
   const system = instructions + (mode === "plan" ? plan : "");
   const messages = history
@@ -60,15 +67,21 @@ function body(choice: ChatChoice, history: ChatTurn[], input: PromptInput) {
     ]);
   messages.push({ role: "user", content: content(input, protocol) });
   const reasoning = effort === "auto" ? undefined : effort;
-  if (protocol === "responses")
+  if (protocol === "responses") {
+    // 官方 Responses 需显式请求摘要。仅随已选择的推理强度发送，兼容网关保留原参数。
+    const summary =
+      desktop && choice.host === "https://api.openai.com/v1"
+        ? "auto"
+        : undefined;
     return {
       model,
       stream: true,
       store: false,
       instructions: system,
       input: messages,
-      reasoning: reasoning ? { effort: reasoning } : undefined,
+      reasoning: reasoning ? { effort: reasoning, summary } : undefined,
     };
+  }
   if (protocol === "messages")
     return { model, stream: true, max_tokens: 8192, system, messages };
   return {
@@ -140,7 +153,7 @@ async function* chunks(stream: ReadableStream<Uint8Array>) {
   }
 }
 
-/** 从不可信 JSON 逐层选择白名单字段，忽略工具调用、推理过程和额外元数据。 */
+/** 从不可信 JSON 逐层选择白名单字段，忽略工具调用、原始推理和额外元数据。 */
 function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
@@ -285,8 +298,45 @@ function responseText(value: unknown) {
   const { output, output_text } = object(value);
   if (typeof output_text === "string") return output_text;
   return Array.isArray(output)
-    ? output.map((item) => visible(object(item).content)).join("")
+    ? output
+        .map((item) => {
+          const { type, content } = object(item);
+          return !type || type === "message" ? visible(content) : "";
+        })
+        .join("")
     : "";
+}
+
+/** 兼容网关可能只在完成时返回公开摘要。按条目和分段覆盖增量，不读取推理正文。 */
+function responseActivity(
+  updates: ChatUpdates,
+  row: Record<string, unknown>,
+  json: boolean,
+) {
+  if (row.type === "response.reasoning_summary_text.delta")
+    updates.summary(row.item_id, row.summary_index, row.delta, true);
+  if (row.type === "response.reasoning_summary_text.done")
+    updates.summary(row.item_id, row.summary_index, row.text);
+  if (row.type === "response.reasoning_summary_part.done") {
+    const part = object(row.part);
+    if (part.type === "summary_text")
+      updates.summary(row.item_id, row.summary_index, part.text);
+  }
+  const output =
+    row.type === "response.output_item.done"
+      ? [row.item]
+      : json || row.type === "response.completed"
+        ? object(json ? row : row.response).output
+        : undefined;
+  if (!Array.isArray(output)) return;
+  for (const item of output) {
+    const { type, id, summary } = object(item);
+    if (type !== "reasoning" || !Array.isArray(summary)) continue;
+    summary.forEach((part, index) => {
+      const entry = object(part);
+      if (entry.type === "summary_text") updates.summary(id, index, entry.text);
+    });
+  }
 }
 
 /** 将模型返回统一为可中断的文本增量，截断或断流不计为成功。 */
@@ -297,6 +347,9 @@ export async function generate(
   input: PromptInput,
   signal: AbortSignal,
   append: (text: string) => void,
+  policy?: CodexPolicy,
+  tools?: import("./codex-tools").ToolAccess,
+  updates?: ChatUpdates,
 ) {
   if (access.protocol === "codex")
     return generateWithCodex(
@@ -306,8 +359,16 @@ export async function generate(
       instructions + (choice.mode === "plan" ? plan : ""),
       signal,
       append,
+      policy,
+      tools,
+      undefined,
+      updates,
     );
-  const stream = await request(access, signal, body(choice, history, input));
+  const stream = await request(
+    access,
+    signal,
+    body(choice, history, input, !!updates),
+  );
   let complete = false,
     received = false,
     streaming = false;
@@ -330,6 +391,7 @@ export async function generate(
     } else if (choice.protocol === "responses") {
       if (row.type === "response.incomplete" || row.status === "incomplete")
         throw new Problem(incomplete);
+      if (updates) responseActivity(updates, row, json);
       if (
         row.type === "response.output_text.delta" &&
         typeof row.delta === "string"
@@ -361,4 +423,113 @@ export async function generate(
   if (!received) throw new Problem(invalid);
   if (!complete) throw new Problem(incomplete);
   return { streaming };
+}
+
+/** 独立行动通道。普通对话可以展示残缺文本，行动只在唯一候选完整停止且读到流尾后返回。 */
+export async function reviewModel(
+  access: Route,
+  choice: ChatChoice,
+  account: string,
+  instructions: string,
+  text: string,
+  signal: AbortSignal,
+  progress: (size: number) => void,
+  recheck?: () => void,
+) {
+  let content = "",
+    usage: { input: number; output: number; costMicros: null } | null = null,
+    window: number | undefined;
+  /** 增量仅用于展示进度，完整内容在本轮校验后丢弃。 */
+  function append(delta: string) {
+    signal.throwIfAborted();
+    content += delta;
+    if (content.length > 65536) throw new Problem("行动超限");
+    progress(content.length);
+  }
+  /** 保留供应商上报的计量，缺失时不估零。 */
+  function meter(input: number, output: number, limit?: number) {
+    usage = { input, output, costMicros: null };
+    window = limit;
+  }
+  if (access.protocol === "codex") {
+    await generateWithCodex(
+      choice,
+      [],
+      { text, files: [] },
+      instructions,
+      signal,
+      append,
+      undefined,
+      undefined,
+      { account, usage: meter, recheck },
+    );
+  } else {
+    if (access.protocol !== "chat" || choice.protocol !== "chat")
+      throw new Problem("未验证的行动协议");
+    recheck?.();
+    const stream = await request(access, signal, {
+      model: choice.model,
+      stream: true,
+      max_completion_tokens: 2048,
+      ...(choice.effort === "auto" ? {} : { reasoning_effort: choice.effort }),
+      messages: [
+        { role: "system", content: instructions },
+        { role: "user", content: text },
+      ],
+    });
+    let stop = false,
+      done = false,
+      json = false,
+      matched = false;
+    const invalid = new Problem("模型、候选或轮次结束证明无效");
+    for await (const f of frames(stream)) {
+      if (done || json) throw invalid;
+      json = f.json;
+      if (!json && f.data === "[DONE]") {
+        done = true;
+        continue;
+      }
+      const frame = object(parse(f.data));
+      if (
+        frame.error != null ||
+        frame.model !== choice.model ||
+        !Array.isArray(frame.choices)
+      )
+        throw invalid;
+      const u = object(frame.usage);
+      if (
+        Number.isSafeInteger(u.prompt_tokens) &&
+        Number.isSafeInteger(u.completion_tokens) &&
+        Number(u.prompt_tokens) >= 0 &&
+        Number(u.completion_tokens) >= 0
+      )
+        meter(Number(u.prompt_tokens), Number(u.completion_tokens));
+      if (!frame.choices.length && stop && frame.usage) continue;
+      if (stop || frame.choices.length !== 1) throw invalid;
+      const c = object(frame.choices[0]),
+        d = object(json ? c.message : c.delta);
+      if (
+        (c.index !== undefined && c.index !== 0) ||
+        c.error != null ||
+        d.tool_calls != null ||
+        d.function_call != null ||
+        d.refusal != null ||
+        (d.role != null && d.role !== "assistant") ||
+        (json ? c.delta : c.message) != null
+      )
+        throw invalid;
+      if (typeof d.content === "string") append(d.content);
+      else if (d.content != null) throw invalid;
+      if (c.finish_reason != null && c.finish_reason !== "stop") throw invalid;
+      matched = true;
+      stop = c.finish_reason === "stop";
+    }
+    if (!matched || !stop || (!json && !done) || !content.trim()) throw invalid;
+  }
+  signal.throwIfAborted();
+  return {
+    content,
+    usage: usage as { input: number; output: number; costMicros: null } | null,
+    window,
+  };
 }
