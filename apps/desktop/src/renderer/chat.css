@@ -811,7 +811,7 @@ main.chat-page {
 .chat-activity summary { width:fit-content; max-width:100%; white-space:nowrap; cursor:pointer; user-select:none }
 .chat-activity summary:hover { color:var(--ink) }
 .chat-latest { overflow:hidden; text-overflow:ellipsis }
-.chat-activity[open] summary svg:last-of-type { transform:rotate(90deg) }
+.chat-activity[open] > summary svg:last-of-type, .chat-operation details[open] > summary svg:last-of-type { transform:rotate(90deg) }
 .chat-activity ol {
   list-style:none;
   border-left:1px solid var(--line);
@@ -833,6 +833,54 @@ main.chat-page {
 .chat-activity li[data-current="true"] { color:var(--text) }
 .chat-activity li[data-current="true"]::before { background:var(--accent) }
 .chat-activity li[data-tool="true"] svg { vertical-align:-2px; margin-right:6px }
+/* 操作组已有图标和缩进线，不重复显示外层时间线圆点。 */
+.chat-activity:has(.chat-operation) > ol {
+  margin-left:0;
+  padding-left:0;
+  border:0;
+}
+.chat-activity:has(.chat-operation) > ol > li::before { display:none }
+.chat-activity:has(.chat-operation) > ol > li:not(.chat-operation,[data-tool="true"]) {
+  color:var(--ink);
+  font-size:14px;
+}
+.chat-operation summary { color:inherit; white-space:normal; flex-wrap:nowrap }
+.chat-operation details > div {
+  margin:6px 0 2px 7px;
+  padding-left:14px;
+  border-left:1px solid var(--line);
+}
+.chat-operation .chat-reply-image {
+  display:inline-block;
+  vertical-align:top;
+  margin:3px 7px 3px 0;
+}
+.chat-operation .chat-reply-image img {
+  width:116px;
+  height:82px;
+  object-fit:contain;
+}
+.chat-operation-row {
+  display:flex;
+  align-items:baseline;
+  width:fit-content;
+  max-width:100%;
+  gap:7px;
+  color:var(--sub);
+  font:inherit;
+  line-height:1.7;
+  text-align:left;
+  cursor:pointer;
+  padding:2px 0;
+}
+.chat-operation-row + .chat-operation-row { margin-top:4px }
+.chat-operation-row > svg { flex:none; align-self:flex-start; margin-top:4px }
+.chat-operation-row > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.chat-operation-row:is(:hover,:focus-visible,[aria-expanded="true"]),
+.chat-operation-row:has([role="status"]) { color:var(--ink) }
+.chat-operation-row[aria-expanded="true"] > span { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text }
+.chat-operation-row[aria-expanded="true"] > svg:last-child { transform:rotate(90deg) }
+.chat-operation-row:not(:hover,:focus-visible,[aria-expanded="true"]) > svg:last-child { opacity:0 }
 .chat-reply-image {
   display:block; width:fit-content; max-width:100%; cursor:zoom-in;
   padding:0; margin:10px 0; border:1px solid var(--line);

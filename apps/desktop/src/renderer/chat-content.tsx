@@ -5,6 +5,7 @@ import {
   questionText,
 } from "./chat-mentions";
 import { BriefContext } from "./brief-context";
+import { ActivityLines } from "./chat-activity-lines";
 import { TurnStats } from "./chat-stats";
 import { streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
@@ -27,7 +28,6 @@ import {
   GitBranch,
   Pencil,
   RefreshCw,
-  Wrench,
   LoaderCircle,
   Clock3,
   Layers,
@@ -36,6 +36,7 @@ import { Answer } from "./reply-markdown";
 import { CopyButton, ReplyImage } from "./reply-tools";
 import {
   label,
+  operationLabels,
   type ChatFile,
   type ChatTurn,
   type ChatStats,
@@ -116,9 +117,10 @@ const Activity = memo(function Activity({
   const [expanded, expand] = useState(running);
   const progress = turn.progress;
   const writing = !!turn.reply && (!progress || progress.stage === "生成回复");
-  // 部分网关只返回摘要和正文，没有阶段事件。首段绘制前收起，避免定稿时整段上移。
+  // 有些进度说明直到定稿才标明身份。正文撤回或重新进入工具阶段时恢复展开，保留手动收起。
+  const collapsed = useRef(false);
   useLayoutEffect(() => {
-    if (!running || writing) expand(false);
+    expand(running && !writing && !collapsed.current);
   }, [running, writing]);
   const lines = turn.activity ?? [];
   const reasoning = progress?.reasoningMs ?? 0;
@@ -126,23 +128,26 @@ const Activity = memo(function Activity({
     return null;
   const latest = lines.at(-1)?.trim().split("\n", 1)[0].replace(/\*\*/g, "");
   const stage = progress?.stage;
+  const pending = Object.values(turn.operations ?? {}).findLast(
+    (op) => op.state === "running",
+  );
   const label = turn.imageGeneration
     ? "正在生成图片"
     : writing
       ? "正在生成回复"
-      : stage === "联网搜索"
-        ? "正在搜索网页"
-        : stage === "准备上下文"
-          ? "正在准备上下文"
-          : stage === "等待响应"
-            ? "等待模型响应"
-            : "思考中";
+      : pending && pending.kind !== "note"
+        ? pending.kind === "command" ? "正在运行命令" : operationLabels[pending.kind].running
+        : stage === "联网搜索"
+          ? "正在搜索网页"
+          : stage === "准备上下文"
+            ? "正在准备上下文"
+            : stage === "等待响应"
+              ? "等待模型响应"
+              : "思考中";
   const header = !running ? (
     <>
       <Layers size={14} />
-      <span>
-        {stats?.toolCalls ? stats.toolCalls + " 项操作" : "过程摘要"}
-      </span>
+      <span>{stats?.toolCalls ? stats.toolCalls + " 项操作" : "过程摘要"}</span>
     </>
   ) : (
     <>
@@ -174,7 +179,11 @@ const Activity = memo(function Activity({
       className="chat-activity"
       data-running={running}
       open={expanded}
-      onToggle={(e) => expand(e.currentTarget.open)}
+      onToggle={(e) => {
+        if (e.target !== e.currentTarget || e.currentTarget.open === expanded) return;
+        collapsed.current = !e.currentTarget.open;
+        expand(e.currentTarget.open);
+      }}
     >
       <summary>
         {header}
@@ -185,25 +194,7 @@ const Activity = memo(function Activity({
           </span>
         )}
       </summary>
-      <ol>
-        {lines.map((line, index) => {
-          const tool = index === turn.toolActivity;
-          const current = running && index === lines.length - 1 && !turn.reply;
-          return (
-            <li
-              key={index}
-              data-current={current}
-              data-tool={tool}
-              role={current ? "status" : undefined}
-            >
-              {tool && <Wrench size={13} />}
-              {tool && !running && line.startsWith("正在调用工具 · ")
-                ? line.replace("正在调用工具 · ", "工具未返回 · ")
-                : line.trim().replace(/\*\*/g, "")}
-            </li>
-          );
-        })}
-      </ol>
+      {expanded && <ActivityLines turn={turn} />}
     </details>
   ) : null;
   if (running) return activity;
