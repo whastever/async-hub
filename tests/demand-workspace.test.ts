@@ -2829,14 +2829,19 @@ test("T6.6 A64 消息中心示例从对话、拆分、验证到冻结，独立�
  const f=fixture(t);
  await f.apply({...start,sample:"消息中心"});
  const seed=await f.read();
- assert.equal(seed.nodes.length,4);assert.equal(seed.coverage.rows.length,3);
- const [,a,b,c]=seed.nodes;
+ assert.equal(seed.nodes.length,13);assert.equal(seed.coverage.rows.length,10);
+ const [root,scope,push,a,b,replay,ui,list,detail,c,api,integration,verify]=seed.nodes;
+ assert.equal(seed.position.room,ui.id);
+ assert.ok(seed.rooms.every(room=>room.turns.length===(room.id===ui.id?2:1)));
+ assert.equal(seed.marks[0].room,a.id);
+ assert.deepEqual(integration.deps,[scope.id,push.id,ui.id,api.id]);
+ assert.deepEqual(verify.deps,[integration.id]);
  assert.deepEqual(b.deps,[a.id]);assert.deepEqual(c.deps,[]);
  /** 每步均需人为开始、提交、采纳和复核。 */
  async function move(node:string,move:import("../packages/protocol/src").WorkMove){
  return f.apply({kind:"推进任务",node,move})
  }
- for(const n of [a,b,c,seed.nodes[0]]){
+ for(const n of [scope,a,b,replay,push,list,detail,c,ui,api,integration,verify,root]){
  await f.note("前置核对",n.check,n.id);
  await move(n.id,{op:"开始"});
  await move(n.id,{op:"保存成果",name:n.delivery,body:"本机示例核实结果",fields:[]});
@@ -2851,7 +2856,7 @@ test("T6.6 A64 消息中心示例从对话、拆分、验证到冻结，独立�
  f.restart();
  const done=await f.call({op:"demandRead",canvas:f.canvas,release:1});
  assert.ok(done.coverage.releasable);
- assert.equal(done.work!.attempts.length,4);assert.equal(done.work!.checks.length,4);
+ assert.equal(done.work!.attempts.length,13);assert.equal(done.work!.checks.length,13);
  assert.equal(f.db.records("flow").length+f.db.records("demandUsage").length,0);
 });
 
