@@ -4,6 +4,8 @@ import { Flows } from "./flows";
 import { Rules } from "./rules";
 import { handleBrief } from "./brief";
 import { actionHome, dailyActions } from "../../../packages/protocol/src";
+import { Patches } from "./patches";
+import { publisher } from "./patch-files";
 import { Knowledge } from "./knowledge";
 import { Capabilities } from "./capabilities";
 import { Reviews } from "./reviews";
@@ -199,6 +201,7 @@ export class Engine {
   private chat: Chat;
   private portable: PortableService;
   private flows: Flows;
+  private patches: Patches;
   private knowledge: Knowledge;
   private capabilities: Capabilities;
   private reviews: Reviews;
@@ -241,6 +244,7 @@ export class Engine {
     });
     this.flows = new Flows(db, host, this.workspace, this.chat, now);
     this.capabilities = new Capabilities(db, this.flows.skills);
+    this.patches = new Patches(db,now,publisher(host.patchAddon),undefined);
     this.knowledge = new Knowledge(db, now);
     this.reviews = new Reviews(
       db,
@@ -1002,6 +1006,17 @@ export class Engine {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
     switch (m.op) {
+      case "patchBranches":
+    case "patchCombine":
+    case "patchVerify":
+    case "patchFreeze":
+      case "patchPreview":
+      case "patchInspect":
+      case "patchDecide":
+      case "patchHistory":
+      case "patchCheck":
+      case "patchEvidence":
+        return this.patches.handle(m, selectedPath);
       case "knowledgeIndex":
       case "knowledgeBind":
       case "knowledgeRevoke":
@@ -1405,6 +1420,7 @@ export class Engine {
   private stopServices() {
     if (this.stopped) return;
     this.stopped = true;
+    this.patches.close();
     this.reviews.close();
     this.portable.close();
     this.rules.close();
