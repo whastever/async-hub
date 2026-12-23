@@ -17,6 +17,7 @@
 
 | 任务 | 查阅内容 |
 | --- | --- |
+| [TASK_0013 Codex 多账号管理](TASK_0013.md) | 已确认设计、M0 隔离验证和 M1 统一认证与模型绑定 |
 | [TASK_0012 对话中的 @ 引用](TASK_0012.md) | 六类资料、发送边界与桌面验证 |
 | [TASK_0012 对话驱动的需求画布](TASK_0012/canvas/README.md) | 独立原型、Orbit 首版、交互与验证边界 |
 | [TASK_0011 从讨论生成并持续调整需求画布](TASK_0011.md) | 首版已接入 · [验证与缺口](TASK_0011/results.md) · [产品设计](TASK_0011/design.md) · [技术设计](TASK_0011/runtime.md) · [24 项任务](TASK_0011/tasks.md) · [32 个验收场景](TASK_0011/acceptance.md) |
