@@ -52,7 +52,7 @@ const excerpt = z.strictObject({
   side: z.enum(["问答", "提问", "回复"]),
   start: rev.optional(),
   end: rev.optional(),
-  files: z.array(rev).max(8),
+  files: z.array(rev),
 });
 export type DemandExcerpt = z.infer<typeof excerpt>;
 const discussion=z.strictObject({thread:id,id,revision:rev}).optional();

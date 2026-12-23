@@ -50,7 +50,7 @@ export const detachedJob = z.strictObject({
 });
 export type DetachedJob = z.infer<typeof detachedJob>;
 const rule = ruleInput.refine((x) => !x.relay && !x.logs && !x.job&&!x.draft?.canvas&&!x.draft?.until);
-// 只读归档没有命令、授权或可执行链接。附件只能沿用当前允许的文本、位图协议。
+// 只读归档沿用附件副本协议，不携带命令、授权、原文件路径或可执行链接。
 export const archiveItem = z.strictObject({
   key: z.string().min(1).max(600),
   title: z.string().max(4000),

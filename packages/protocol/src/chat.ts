@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fileRef } from "./file-ref";
 
 const id = z.uuid();
 const name = z
@@ -281,8 +282,36 @@ export function sameDestination(a: ChatChoice, b: ChatChoice) {
     a.protocol === b.protocol
   );
 }
-// 限制单轮的 IPC 与落库体积。附件只接受显式上传的文本或常见位图，不接受路径。
+// HTTP 兼容接口直接内嵌材料。技能说明与业务资料各自沿用原有读取预算。
 export const attachmentLimit = 5 * 1024 * 1024;
+// 本机快照仍须整轮跨进程传输并写入 SQLite，沿用本机备份的单包内存预算。
+export const snapshotBytes = 64 * 1024 * 1024;
+export const snapshotExceeded = "本轮附件编码后合计超过 64 MiB，请拆分发送";
+// 使用来源标识重新解析内容，复制显示名称无法授权读取。文件片段沿用知识目录的校验规则。
+const mentionSource = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("对话"), thread: id, turn: id }),
+  z.strictObject({ kind: z.literal("知识"), ref: fileRef }),
+  z.strictObject({ kind: z.literal("记忆"), id }),
+  z.strictObject({ kind: z.literal("画布"), id }),
+  z.strictObject({ kind: z.literal("子任务"), id, node: id }),
+  z.strictObject({ kind: z.literal("需求"), id }),
+  z.strictObject({
+    kind: z.literal("任务"),
+    id,
+    task: z.string().min(1).max(80),
+  }),
+  z.strictObject({ kind: z.literal("Bug"), key: digest }),
+]);
+export const mentionCategories=["对话","画布","任务","Bug","需求","知识","记忆"] as const;
+export type MentionCategory=typeof mentionCategories[number];
+export type MentionSource = z.infer<typeof mentionSource>;
+export type MentionHit = { source: MentionSource; title: string; hint: string };
+const mention = z.strictObject({
+  source: mentionSource,
+  version: digest,
+  start: z.int().nonnegative(),
+  end: z.int().positive(),
+});
 const file = z
   .strictObject({
     name: z
@@ -292,36 +321,85 @@ const file = z
       .regex(/^[^/\\\x00-\x1f]+$/),
     type: z.enum([
       "text",
+      "file",
       "image/jpeg",
       "image/png",
       "image/webp",
       "image/gif",
     ]),
-    data: z.string().min(1).max(attachmentLimit),
+    // 通用文件使用选中时的字节副本，既不接受路径也不持有原文件的持续访问权。
+    data: z.string().max(snapshotBytes),
+    mention: mention.optional(),
+    // 独立标签与旧版正文引用共用本轮序号。旧版必须继续校验原标记。
+    chip: z.literal(true).optional(),
+    slot: z.int().positive().optional(),
   })
+  .refine((f) => !f.chip || !!f.slot)
   .refine((f) =>
     f.type === "text"
-      ? !f.data.includes("\0")
-      : /^[A-Za-z0-9+/]+={0,2}$/.test(f.data),
+      ? !!f.data && !f.data.includes("\0")
+      : !f.mention &&
+        ((f.type === "file" && !f.data) ||
+          (f.data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(f.data))),
   );
 export type ChatFile = z.infer<typeof file>;
+/** 文字按 UTF-8 计量，位图与通用文件在本机存储的是 Base64。 */
+export function snapshotSize(file: ChatFile) {
+  return file.type === "text"
+    ? new TextEncoder().encode(file.data).length
+    : file.data.length;
+}
+/** 让草稿、切换接收方和引擎在交付前采用相同的附件规则。 */
+export function attachmentIssue(files: ChatFile[], local: boolean) {
+  if (local)
+    return files.reduce((n, f) => n + snapshotSize(f), 0) > snapshotBytes
+      ? snapshotExceeded
+      : undefined;
+  if (files.some((f) => f.type === "file"))
+    return "当前接口仅支持文本和常用图片，请切换到本地 Codex 或移除文件";
+  if (
+    files.length > 8 ||
+    files.reduce((n, f) => n + f.data.length, 0) > attachmentLimit
+  )
+    return "当前接口的附件和引用合计最多 8 项、5 MiB，请拆分发送或使用本地 Codex";
+}
+/** 切换供应商时避免把历史文件误发为图片，引用只在原轮可用。 */
+export function incompatibleHistory(history: ChatTurn[]) {
+  return history.some(
+    (t) =>
+      t.status === "已完成" &&
+      attachmentIssue(t.input.files.filter((f) => !f.slot && !f.mention), false),
+  )
+    ? "历史附件超出当前接口的支持范围，请使用本地 Codex 或新建对话"
+    : undefined;
+}
+/** 生成供模型区分资料的名称，同时兼容历史内联标记。 */
+export function mentionTag(file: ChatFile) {
+  return file.slot
+    ? "@【" + (file.mention?.source.kind ?? "文件") + file.slot + "】"
+    : "";
+}
 export const promptInput = z
   .strictObject({
     // 保留粘贴代码的首行缩进，空白判断不改动原始输入。
     text: z.string().max(100000),
-    files: z.array(file).max(8),
+    files: z.array(file),
     skills: z.array(codexSkillRef).optional(),
     codexMode: effortId.optional(),
     tool: codexToolRef.optional(),
   })
-  .refine(
-    (v) =>
+  .refine((v) => {
+    const slots = v.files.flatMap((f) => f.slot ? [f.slot] : []);
+    return (
       !!(v.text.trim() || v.files.length) &&
+      new Set(slots).size === slots.length &&
+      v.files.every((f) => !f.slot || f.chip || v.text.includes(mentionTag(f))) &&
       (!v.skills ||
         (new Set(v.skills.map((s) => s.name)).size === v.skills.length &&
           v.skills.every((s) => mentionsSkill(v.text, s.name)))) &&
-      v.files.reduce((n, f) => n + f.data.length, 0) <= attachmentLimit,
-  );
+      !attachmentIssue(v.files, true)
+    );
+  });
 export type PromptInput = z.infer<typeof promptInput>;
 export type ChatProject = { id: string; name: string; pinned: boolean };
 export type ChatThread = {
@@ -341,8 +419,15 @@ export type ChatTurn = {
   choice: ChatChoice;
   providerName: string;
   reply: string;
+  // 仅在收到本轮真实生图开始事件后标记绘制中。
+  imageGeneration?: boolean;
+  generatedImages?: string[];
   // 用户可见的过程摘要和续问预测独立于回答，不随历史重放给模型。
   activity?: string[];
+  // 只标记引擎实际执行的工具行，不根据模型输出的文字猜测工具状态。
+  toolActivity?: number;
+  // 终态记录整轮耗时，旧对话没有计时时不推算。
+  elapsedMs?: number;
   prediction?: string;
   status: "生成中" | "已完成" | "已停止" | "失败";
   error?: string;
@@ -361,7 +446,7 @@ export function chatSuggestion(value: unknown) {
 }
 
 // 同轮内摘要可以替换为更短的定稿，不能用文本长度判断快照先后。
-export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity"> & {
+export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity" | "toolActivity" | "imageGeneration"> & {
   revision: number;
 };
 export const chatRequests = [
@@ -447,7 +532,9 @@ export const chatRequests = [
     input: promptInput,
     retry: id.optional(),
     confirmHistory: z.boolean().optional(),
-  }),
+  }).refine(
+    (m) => m.choice.protocol === "codex" || !attachmentIssue(m.input.files, false),
+  ),
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
