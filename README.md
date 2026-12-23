@@ -221,6 +221,8 @@ Orbit 是一个本地运行的个人自动化工作台，用来集中查看 GitL
 
 ### 开始与管理对话
 
+回复生成中会预览 Markdown，完成或停止后按收到的原文排版。代码可折叠、换行和另存，表格支持复制到 Excel 或导出 CSV。支持公式、常见 Mermaid 图表、SVG、JSON 树和 Diff。打开网页前需确认，文件定位仅适用于已添加的仓库。详见[回复中的代码、表格与图形](docs/operation%20manual/13-chat.md#回复中的代码表格与图形)。
+
 - 「新建对话」可单独使用，也可在项目旁点「＋」。项目用于本机分组，不读取本地目录，项目内不同对话不共享消息。输入框可按轮选择模型。推理强度「自动」沿用供应商默认值，手动强度和图片输入需要模型支持。
 - Enter 发送，Shift Enter 换行。点回形针、拖入或粘贴文件。本地 Codex 支持添加任意类型，按需读取所选副本，包含 PDF 文本层、DOCX、XLSX、PPTX 正文和 ZIP 条目。Orbit 对本地 Codex 不限件数，每轮副本编码后合计最多 64 MiB。其他接口继续支持文本、PNG、JPEG、GIF 和 WebP，每轮最多 8 项、5 MiB。只提交自己愿意交给该供应商的内容。
 - 对话结束后，回答上方显示本轮耗时、估算输出速率和 Token 总量。鼠标悬停或用 Tab 聚焦统计条，可查看输入和输出用量、首次响应延迟、请求次数、模型与工具耗时。已完成的本地 Codex 旧回复缺少统计时，Orbit 会按已有绑定只读匹配本机原生会话，不改写历史。无法匹配时注明「此轮未保存 Token 用量」，详见[对话操作说明](docs/operation%20manual/13-chat.md#查看过程和采用下一步建议)。
@@ -359,6 +361,7 @@ pnpm dev
 | `pnpm build`        | 类型检查、构建 Electron 主进程、预加载、前端与任务引擎，生成图标和平台资源 |
 | `pnpm start`        | 启动已构建的本地应用                                                       |
 | `pnpm test:desktop` | 构建后运行 Playwright 桌面测试，使用临时用户目录及本机 HTTP 和 HTTPS 服务  |
+| `node scripts/reply-smoke.mjs` | 构建后用隐藏窗口检查流式 Markdown、代码、表格、公式、图表和另存操作，使用回环服务与系统对话框替身 |
 | `node scripts/chat-smoke.mjs` | 构建后单独验证对话和模型设置，使用临时用户目录、凭据替身与本机模拟供应商 |
 | `node --import tsx scripts/iteration-smoke.mjs 0.7` | 构建后在隐藏窗口单独复核指定版本，末尾可选 0.2 至 0.7，0.5 会启动并停止临时示范项目的服务 |
 | `node --import tsx scripts/canvas-smoke.mjs` | 构建后在隐藏窗口复核智能体、技能挂载、拖放、交接、签收与本机模拟模型。加 `--capture` 将合成样例截图写入 `test-results/canvas/` |
