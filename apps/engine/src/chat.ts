@@ -1,4 +1,3 @@
-import { reviewModel } from "./model-api";
 import { fingerprint } from "./agent-access";
 import { randomUUID } from "node:crypto";
 import {
@@ -11,6 +10,8 @@ import {
   incompatibleHistory,
   promptInput,
   sameDestination,
+  chatSuggestion,
+  followUp,
   type ChatChoice,
   type ModelAccess,
   type ModelProvider,
@@ -21,7 +22,7 @@ import {
 } from "../../../packages/protocol/src";
 import type { Store, StoredProvider } from "./store";
 import type { Host } from "./engine";
-import { discoverModels, fetchPrices, generate } from "./model-api";
+import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } from "./model-api";
 import { ChatUpdates } from "./chat-updates";
 import {
   executeCodexTool,
@@ -58,6 +59,8 @@ export class Chat {
   // 只在当前引擎内保留授权，按来源、会话和工具签名区分。
   private grants = new Map<string, Set<string>>();
   private jobs = new Map<string, Job>();
+  // 建议不占用会话生成锁，用户随时可以继续发送或删除会话。
+  private suggestions = new Map<string, { controller: AbortController; provider: string }>();
   // 终态写入失败时保留当前回复供复制，避免后台异常中断任务引擎或重复扣费。
   private unsaved = new Map<string, ChatTurn>();
   private stopped = new AbortController();
@@ -166,6 +169,8 @@ export class Chat {
   private editable(id: string) {
     if ([...this.jobs.values()].some((j) => j.turn.choice.providerId === id))
       throw new Problem("该供应商仍有对话正在生成，请先停止生成");
+    for (const pending of this.suggestions.values())
+      if (pending.provider === id) pending.controller.abort();
   }
 
   /** 首个可用模型作为初始默认值，删除、停用和移除模型后重新检查。 */
@@ -490,7 +495,8 @@ export class Chat {
     }
     this.jobs.set(id, job);
     this.host.chatChanged?.("chat", id);
-    void this.run(id, job, history, p);
+    this.suggestions.get(id)?.controller.abort();
+    void this.run(id, job, history, p, !!m.suggest && !telegram);
     return id;
   }
 
@@ -500,6 +506,7 @@ export class Chat {
     job: Job,
     history: ChatTurn[],
     provider: StoredProvider,
+    suggest: boolean,
   ) {
     const { turn, controller } = job;
     const signal = AbortSignal.any([
@@ -516,13 +523,14 @@ export class Chat {
       }, 60);
     };
     const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, this.runtime);
+    let route: Parameters<typeof generate>[0] | undefined;
     try {
       // 用已保存的供应商绑定解密，逐模型覆盖仅改变该地址下的请求编码与认证头。
       const { protocol, auth } = modelRoute(provider, turn.choice.model);
       const access = await this.access(provider, auth === "none");
       signal.throwIfAborted();
       await generate(
-        { ...access, protocol, auth },
+        route = { ...access, protocol, auth },
         turn.choice,
         history,
         turn.input,
@@ -546,7 +554,34 @@ export class Chat {
       turn.error = failure(e, signal);
     }
     // 主动停止已同步保存结果，晚到的旧请求不得覆盖重试或已关闭的库。
-    if (this.jobs.get(id) === job) this.finish(id, job);
+    if (this.jobs.get(id) !== job) return;
+    this.finish(id, job);
+    if (suggest && route && turn.status === "已完成" && !this.unsaved.has(id) && !followUp(turn))
+      void this.suggest(id, turn, route, updates?.account);
+  }
+
+  /** 正文已保存并通知桌面后，才向本轮同一接收方补取一次建议。失败不改变回答状态。 */
+  private async suggest(
+    id: string,
+    turn: ChatTurn,
+    route: Parameters<typeof generate>[0],
+    account?: string,
+  ) {
+    const controller = new AbortController();
+    this.suggestions.set(id, { controller, provider: turn.choice.providerId });
+    // 限制后台等待，晚到结果没有重试价值。
+    const signal = AbortSignal.any([controller.signal, this.stopped.signal, AbortSignal.timeout(30000)]);
+    try {
+      const text = await generateFollowUp(route, turn, account, signal);
+      if (signal.aborted) return;
+      const prediction = chatSuggestion(text);
+      if (prediction && this.db.saveChatSuggestion(id, turn.id, prediction))
+        this.host.chatChanged?.("chat", id);
+    } catch {
+      // 不回显供应商错误，不自动重发或扣减下一轮的可用时间。
+    } finally {
+      if (this.suggestions.get(id)?.controller === controller) this.suggestions.delete(id);
+    }
   }
 
   /** 终态写入后再通知界面加载最后一次结果。 */
@@ -741,6 +776,7 @@ export class Chat {
           for (const t of this.db.chatThreads())
             if (t.projectId === m.id && !t.archived) {
               this.idle(t.id);
+              this.suggestions.get(t.id)?.controller.abort();
               this.db.putChatThread({ ...t, archived: true, pinned: false });
             }
         });
@@ -748,12 +784,14 @@ export class Chat {
         const t = this.db.chatThread(m.id);
         if (m.data.projectId) this.project(m.data.projectId);
         if (m.data.archived) this.idle(m.id);
+        if (m.data.archived || "projectId" in m.data) this.suggestions.get(m.id)?.controller.abort();
         const updated = { ...t, ...m.data };
         if (updated.archived) updated.pinned = false;
         return this.db.putChatThread(updated);
       }
       case "chatDelete":
         this.idle(m.id);
+        this.suggestions.get(m.id)?.controller.abort();
         this.db.removeChatThread(m.id);
         this.unsaved.delete(m.id);
         return;

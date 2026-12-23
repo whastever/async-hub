@@ -526,6 +526,8 @@ export const chatRequests = [
   }),
   z.strictObject({
     op: z.literal("chatSend"),
+    // 只有桌面对话显式请求时才允许额外调用模型，后台消息沿用原请求次数。
+    suggest: z.boolean().optional(),
     id: id.optional(),
     projectId: id.optional(),
     choice: chatChoice,

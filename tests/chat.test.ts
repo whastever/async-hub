@@ -1284,6 +1284,83 @@ test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本�
   );
 });
 
+test("对话补充建议使用同一模型和本轮文字，已有建议、失败、非法输出均不重试", async (t) => {
+  const { provider, call, end, seen, queue, db } = fixture(t);
+  const choice = await provider();
+  queue.push(answer("下一步：可以试一下。"), answer("本轮回答"), answer("怎样验证？"));
+  const id = await call({ op: "chatSend", choice, input: { text: "旧问题", files: [] }, suggest: true });
+  assert.equal(followUp(await end(id)), "可以试一下。");
+  assert.equal(seen.length, 1);
+  await call({ op: "chatSend", id, choice, suggest: true, input: {
+    text: "我的提问", files: [{ type: "text", name: "demo.txt", data: "附件内容" }],
+  } });
+  await end(id);
+  await tick();
+  const turns = db.chatTurns(id);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].reply, "本轮回答");
+  assert.equal(turns[1].prediction, "怎样验证？");
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].url, seen[1].url);
+  assert.equal(seen[2].body.model, choice.model);
+  const data = JSON.stringify(seen[2].body);
+  assert.match(data, /我的提问/);
+  assert.match(data, /本轮回答/);
+  assert.doesNotMatch(data, /旧问题|附件内容|demo.txt|可以试一下/);
+  for (const response of [answer("/plan"), new Response(null, { status: 500 })]) {
+    queue.push(answer(), response);
+    await call({ op: "chatSend", id, choice, input, suggest: true });
+    assert.equal((await end(id)).status, "已完成");
+    await tick();
+    assert.equal(db.chatTurns(id).at(-1)?.prediction, undefined);
+  }
+  assert.equal(seen.length, 7);
+  assert.doesNotMatch(JSON.stringify(seen[3].body), /怎样验证/);
+});
+
+test("对话补充建议不阻塞下一轮，迟到的结果不可覆盖新回答", async (t) => {
+  const { provider, call, end, queue, db, seen } = fixture(t);
+  const choice = await provider();
+  let delayed!: ReadableStreamDefaultController<Uint8Array>;
+  queue.push(answer(), new Response(new ReadableStream<Uint8Array>({
+    /** 模拟无视客户端取消的网关。 */
+    start(controller) { delayed = controller; },
+  })), answer("下一步：新建议"));
+  const id = await call({ op: "chatSend", choice, input, suggest: true });
+  const first = await end(id);
+  assert.equal(seen.length, 2);
+  assert.deepEqual((await call({ op: "chatList" })).running, []);
+  await call({ op: "chatSend", id, choice, input, suggest: true });
+  const second = await end(id);
+  delayed.enqueue(new Uint8Array(await answer("旧建议").arrayBuffer()));
+  delayed.close();
+  await tick();
+  assert.equal(db.saveChatSuggestion(id, first.id, "迟到"), false);
+  assert.deepEqual(db.chatTurns(id), [first, second]);
+  assert.equal(followUp(second), "新建议");
+});
+
+test("对话补充建议在本地 Codex 使用隔离线程且不注入历史或附件", async (t) => {
+  const { provider, call, end, db } = fixture(t);
+  const { messages } = mockCodex(t);
+  const choice = await provider(local);
+  const id = await call({ op: "chatSend", choice, suggest: true, input: {
+    text: "请检查", files: [{ type: "text", name: "demo.txt", data: "附件内容" }],
+  } });
+  await end(id);
+  for (let i = 0; i < 80 && !db.chatTurns(id)[0].prediction; i++) await tick();
+  assert.equal(db.chatTurns(id)[0].prediction, "本机回复");
+  const turns = messages.filter((m) => m.method === "turn/start");
+  assert.equal(turns.length, 2);
+  const thread = messages.findLast((m) => m.method === "thread/start")!.params;
+  assert.equal(thread.model, choice.model);
+  assert.equal(thread.isolatedDynamicTools, true);
+  assert.deepEqual(thread.dynamicTools, []);
+  assert.equal(turns[1].params.summary, undefined);
+  assert.doesNotMatch(JSON.stringify(turns[1].params), /附件内容|demo.txt/);
+  assert.equal(messages.some((m) => m.method === "thread/inject_items"), false);
+});
+
 test("对话下一步建议只接受已完成轮次的单行预测或明确提议，排除命令、引用和代码", () => {
   const turn = {
     status: "已完成" as const,
