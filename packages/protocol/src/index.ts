@@ -356,6 +356,27 @@ export type Run = {
   summary?: string;
 };
 export const preferences = z.object({
+  // 工具权限按来源和工具名的摘要保存，更新版本后仍保留用户的禁用决定。
+  codexToolRules: z
+    .record(
+      z.string().regex(/^[a-f0-9]{64}$/),
+      z.record(
+        z.string().regex(/^[a-f0-9]{64}$/),
+        z.enum(["deny", "ask", "default"]),
+      ),
+    )
+    .optional(),
+  // 单个来源可额外限制为只读。开启来源不授予免确认权限。
+  codexReadOnly: z
+    .record(z.string().regex(/^[a-f0-9]{64}$/), z.boolean())
+    .optional(),
+  // 仅存本机目录的不透明标识和 Orbit 偏好，不复制服务地址或凭据。
+  codexItems: z
+    .record(
+      z.string().regex(/^[a-f0-9]{64}$/),
+      z.enum(["on", "off", "removed"]),
+    )
+    .optional(),
   mode: z.number().int().min(0).max(2),
   pause: z.boolean(),
   alerts: z.boolean(),
