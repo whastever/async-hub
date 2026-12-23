@@ -1174,6 +1174,9 @@ export class Demands {
     }
     if (a.kind === "编辑") {
       const n = get(b.nodes, a.node);
+      if (n.parent && a.parent && n.parent !== a.parent) {
+        c.summary.push(n.name + " · 从「" + get(b.nodes,n.parent).name + "」移到「" + get(b.nodes,a.parent).name + "」下，依赖保持不变，继承的背景将重新核对");
+      }
       if (n.binding || (n.id === id && !a.details.goal.trim()))
         throw new Problem("已绑定执行或缺少根目标");
       c.summary.push(
@@ -1196,6 +1199,29 @@ export class Demands {
       if (a.kind === "记录" || a.kind === "咨询") {
         const x = push(r, a.question, a.kind === "记录" ? a.answer : "");
         c.summary.push(a.question, x.answer);
+        if (a.kind === "记录" && a.decision) {
+          const n = get(b.nodes, r.node);
+          if (r.fork || n.binding || a.answer || b.work?.confirmed === false)
+            throw new Problem("请在可编辑的主线核对决定");
+          const mark: DemandMark = {
+            id: randomUUID(), room: r.id, turn: x.id, part: "提问",
+            revision: next, time, by: "本人", recipients: [],
+          };
+          if (a.decision.previous) {
+            const previous = get(b.marks, a.decision.previous);
+            if (previous.name || previous.room !== r.id || !this.service(b).validMark(previous.id))
+              throw new Problem("请重新选择当前主线的有效决定");
+            const origin = read(previous.turn);
+            sources.push(origin);
+            c.summary.push("替代原决定 r" + previous.revision + " · " +
+              (previous.part === "提问" ? origin.question : origin.answer));
+            (b.work ??= emptyWork()).replaced.push({
+              previous: previous.id, next: mark.id, revision: next,
+            });
+          } else c.summary.push("新增决定，保留已有决定");
+          c.summary.push("适用于「" + n.name + "」，保留旧讨论，不自动启动或派发");
+          b.marks.push(mark);
+        }
         if (a.kind === "咨询") {
           const ctx = this.context(
             b,

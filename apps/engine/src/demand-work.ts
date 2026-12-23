@@ -138,7 +138,8 @@ export class DemandWorkService {
     return entries;
   }
   /** 标记的原问题、答案及摘要的实际输入均须仍可核对。 */
-  private validMark(id: string) {
+  /** 核对原决定和证据的来源、有效路径及替代关系。 */
+  validMark(id: string) {
     const m = this.b.marks.find((x) => x.id === id);
     return (
       !!m &&
