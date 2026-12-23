@@ -976,8 +976,8 @@ export class Chat {
       case "chatProgress": {
         const job = this.jobs.get(m.id);
         if (!job) return null;
-        const { id, reply, activity, toolActivity, imageGeneration, progress } = job.turn;
-        return { id, reply, activity, toolActivity, imageGeneration, progress, revision: job.revision };
+        const { id, reply, activity, operations, toolActivity, imageGeneration, progress } = job.turn;
+        return { id, reply, activity, operations, toolActivity, imageGeneration, progress, revision: job.revision };
       }
       case "chatHistoryStats":
         return historyStats(this.db, this.accounts, m.id);

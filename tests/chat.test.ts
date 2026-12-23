@@ -22,6 +22,7 @@ import {
   modelHost,
   request,
   type ChatChoice,
+  type ChatTurn,
   type ChatRequest,
   type ProviderInput,
   type Result,
@@ -1132,6 +1133,8 @@ test("对话本地 Codex 通用附件按轮取用，历史排除引用，换机�
   const result = await end(id);
   assert.equal(result.status, "已完成", result.error);
   assert.deepEqual(result.input.files, prompt.files);
+  assert.deepEqual(Object.values(result.operations!).map(op=>op.state), ["done", "done", "failed"]);
+  assert.match(result.activity![1], /材料.bin/);
   const thread = messages.findLast((m) => m.method === "thread/start")!.params;
   assert.equal(thread.sandbox, "read-only");
   assert.deepEqual(thread.environments, []);
@@ -1250,14 +1253,14 @@ test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建�
   state.events = [
     {method:"item/started",params:{item:{type:"reasoning",id:"r"}}},
     {method:"item/completed",params:{item:{type:"reasoning",id:"r",summary:["核实公开信息"]}}},
-    {method:"item/started",params:{item:{type:"webSearch",id:"w",query:"private"}}},
-    {method:"item/completed",params:{item:{type:"webSearch",id:"w",query:"private"}}},
+    {method:"item/started",params:{item:{type:"webSearch",id:"w",query:"公开资料"}}},
+    {method:"item/completed",params:{item:{type:"webSearch",id:"w",query:"公开资料"}}},
     {method:"thread/prediction/updated",params:{result:{type:"completed",text:"请查看第一项。"}}},
   ];
   const send = {op:"chatSend" as const,choice,input};
   const id = await first.call(send);
   const one = await first.end(id);
-  assert.deepEqual(one.activity,["核实公开信息","已完成网页搜索"]);
+  assert.deepEqual(one.activity,["核实公开信息","已搜索网页：公开资料"]);
   assert.equal(one.progress?.stage,"生成回复");
   assert.equal(typeof one.progress.firstTextMs,"number");
   const start = messages.find(m=>m.method==="thread/start")!.params;
@@ -1931,6 +1934,252 @@ test("对话计划、多轮上下文、分支、跨项目搜索、分组归档�
   await call({ op: "chatDelete", id });
   assert.equal(db.chatTurns(id).length, 0);
   assert.equal(db.chatTurns(fork).length, 2);
+});
+
+test("对话过程合并本轮搜索和命令，保留顺序与用时，仅传脱敏的公开说明", async (t) => {
+  const { state } = mockCodex(t);
+  const { provider, call, end, db } = fixture(t);
+  const choice = await provider(local);
+  state.canSearch = true;
+  const search = { type: "webSearch", id: "s", query: "资料" };
+  const command = {
+    type: "commandExecution",
+    id: "c",
+    command: "git status",
+    cwd: "隐藏目录",
+  };
+  const finish = {
+    ...command,
+    durationMs: 5000,
+    exitCode: 0,
+    aggregatedOutput: "隐藏输出",
+  };
+  state.events = [
+    { method: "item/started", params: { item: search } },
+    { method: "item/started", params: { item: command } },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          ...search,
+          action: { type: "search", queries: ["版本说明", "发布记录"] },
+        },
+      },
+    },
+    { method: "item/completed", params: { item: finish } },
+    { method: "item/completed", params: { item: finish } },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          ...command,
+          id: "d",
+          command: "demo --password 隐藏参数",
+          exitCode: 1,
+        },
+      },
+    },
+    {
+      method: "item/completed",
+      params: { item: { ...search, id: "z", query: "token=隐藏凭据" } },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: { ...search, id: "x", query: "隐藏轮次" },
+        turnId: "other",
+      },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: { ...command, id: "y", command: "隐藏线程" },
+        threadId: "other",
+      },
+    },
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const result = await end(id);
+  assert.equal(result.reply, "本机回复");
+  assert.equal(result.stats?.toolCalls, 4);
+  assert.equal(result.activity?.[0], "已搜索网页：版本说明、发布记录");
+  assert.match(result.activity![1], /已运行 git status.*5 秒/);
+  assert.match(result.activity![2], /运行失败/);
+  assert.deepEqual(result.operations?.[2], {
+    kind: "command",
+    state: "failed",
+  });
+  assert.doesNotMatch(
+    JSON.stringify(db.chatTurns(id)),
+    /隐藏(目录|输出|参数|凭据|轮次|线程)/,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(capturePortable(db, ["chat"], "1.0.0", 1)),
+    /版本说明|git status/,
+  );
+});
+
+test("对话过程逐段保留文件、命令、图像和说明，缩略图只关联本轮唯一的副本", async (t) => {
+  const { state } = mockCodex(t);
+  const { provider, call, end } = fixture(t);
+  const choice = await provider(local);
+  const file = {
+    name: "preview.png",
+    type: "image/png" as const,
+    data: "YWJj",
+  };
+  state.events = [
+    { type: "agentMessage", id: "a", phase: "commentary", text: "检查文件" },
+    {
+      type: "commandExecution",
+      id: "cmd",
+      command: "git status",
+      commandActions: [
+        { type: "read", path: "隐藏目录" },
+        { type: "search", query: "隐藏字段" },
+        { type: "unknown" },
+      ],
+    },
+    { type: "agentMessage", id: "b", phase: "commentary", text: "核对图片" },
+    { type: "imageView", id: "seen", path: "/隐藏目录/preview.png" },
+    { type: "imageView", id: "other", path: "/隐藏目录/other.png" },
+    {
+      type: "fileChange",
+      id: "edit",
+      changes: [{ diff: "隐藏字段" }],
+      status: "completed",
+    },
+  ].map((item) => ({ method: "item/completed", params: { item } }));
+  for (const files of [[file], [file, file]]) {
+    const turn = await end(
+      await call({ op: "chatSend", choice, input: { ...input, files } }),
+    );
+    assert.deepEqual(turn.activity, [
+      "检查文件",
+      "已运行 git status",
+      "核对图片",
+      "已查看图像 preview.png",
+      "已查看图像 other.png",
+      "已修改文件",
+    ]);
+    assert.deepEqual(turn.operations?.[1]?.actions, {
+      read: 1,
+      search: 1,
+      other: 1,
+    });
+    assert.equal(
+      turn.operations?.[3]?.imageIndex,
+      files.length === 1 ? 0 : undefined,
+    );
+    assert.equal(turn.operations?.[4]?.imageIndex, undefined);
+    assert.equal(turn.stats?.toolCalls, 4);
+    assert.doesNotMatch(JSON.stringify(turn), /隐藏目录|隐藏字段/);
+  }
+});
+
+test("对话 Responses 保留各类公开操作，忽略代码、工具参数和返回值", async (t) => {
+  const { provider, call, queue, end } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  queue.push(
+    Response.json({
+      output_text: "完成",
+      output: [
+        {
+          id: "a",
+          type: "file_search_call",
+          queries: ["说明书"],
+          results: ["隐藏内容"],
+        },
+        { id: "b", type: "code_interpreter_call", code: "隐藏代码" },
+        {
+          id: "c",
+          type: "mcp_call",
+          name: "lookup",
+          arguments: "隐藏参数",
+          output: "隐藏输出",
+        },
+        { id: "d", type: "image_generation_call", result: "隐藏图片" },
+      ],
+    }),
+  );
+  const turn = await end(await call({ op: "chatSend", choice, input }));
+  assert.deepEqual(
+    Object.values(turn.operations!).map((op) => op.kind),
+    ["fileSearch", "code", "tool", "draw"],
+  );
+  assert.match(turn.activity![0], /说明书/);
+  assert.doesNotMatch(JSON.stringify(turn), /隐藏/);
+});
+
+test("对话过程在滚动窗口内保持事件类型，忽略过期回执且只补全缺失搜索词", async (t) => {
+  const { provider } = fixture(t);
+  const turn: ChatTurn = {
+    id: "turn",
+    time: 1000,
+    choice: await provider(),
+    providerName: "模拟",
+    reply: "",
+    input,
+    status: "生成中",
+  };
+  const updates = new ChatUpdates(turn, () => {});
+  updates.operation("search", "old", false, { query: "旧条目" });
+  updates.operation("command", "cmd", true, {
+    command: "git worktree add -b test",
+  });
+  updates.operation("command", "cmd", false, { durationMs: 50 });
+  updates.operation("search", "new", false, {});
+  updates.operation("search", "new", false, { action: { query: "补全" } });
+  updates.operation("search", "page", false, {
+    action: { type: "openPage", url: "https://example.com/a?sig=隐藏参数" },
+  });
+  for (let i = 0; i < 117; i++) updates.step("line" + i, "已运行命令");
+  updates.operation("search", "old", false, { query: "旧条目" });
+  assert.equal(turn.activity?.length, 120);
+  assert.deepEqual(turn.activity?.slice(0, 3), [
+    "已运行 git worktree add -b test · 50 毫秒",
+    "已搜索网页：补全",
+    "已搜索网页：打开网页 · example.com",
+  ]);
+  assert.deepEqual(
+    Object.values(turn.operations!).map((op) => op.kind),
+    ["command", "search", "search"],
+  );
+  assert.equal(updates.finishStats(100).toolCalls, 4);
+});
+
+test("对话 Responses 搜索支持流式与完整结果，完成帧不重复计数，过程不重放", async (t) => {
+  const { provider, call, queue, seen, end } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  const item = {
+    type: "web_search_call",
+    id: "x",
+    action: { type: "search", query: "版本说明", sources: ["隐藏来源"] },
+  };
+  const response = {
+    output_text: "完成",
+    output: [item, { ...item, id: "y", action: undefined }],
+  };
+  queue.push(
+    stream(
+      { type: "response.output_item.added", item },
+      {
+        type: "response.output_item.done",
+        item: { type: item.type, id: item.id },
+      },
+      { type: "response.completed", response },
+    ),
+    Response.json(response),
+  );
+  const id = await call({ op: "chatSend", choice, input });
+  const first = await end(id);
+  await call({ op: "chatSend", choice, input, id });
+  for (const turn of [first, await end(id)]) {
+    assert.equal(turn.stats?.toolCalls, 2);
+    assert.deepEqual(turn.activity, ["已搜索网页：版本说明", "已搜索网页"]);
+    assert.doesNotMatch(JSON.stringify(turn), /隐藏来源/);
+  }
+  assert.doesNotMatch(JSON.stringify(seen[1].body), /版本说明/);
 });
 
 test("对话 Responses 正文为空时也推送公开进度，定稿覆盖片段，摘要不进入下轮", async (t) => {

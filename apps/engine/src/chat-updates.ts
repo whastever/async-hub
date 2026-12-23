@@ -1,5 +1,13 @@
 import type { CodexRuntime } from "./codex";
-import { chatSuggestion, type ChatStats, type ChatTurn, type ChatChoice } from "../../../packages/protocol/src";
+import {
+  chatSuggestion,
+  operationLabels,
+  redact,
+  type ChatOperation,
+  type ChatStats,
+  type ChatTurn,
+  type ChatChoice,
+} from "../../../packages/protocol/src";
 
 /** 只供引擎使用，保存原生线程、最近确认的节点和授权的本地资料轮次。 */
 export type NativeBinding = {
@@ -14,12 +22,77 @@ export type NativeBinding = {
   pending?: { through: string; choice: ChatChoice; attempt?: string };
 };
 
+// 只在引擎中暂存已脱敏的标题，结束帧可能省略开始帧的搜索词或命令。
+type OperationLine = ChatOperation & { detail: string; since?: number };
+
+/** 搜索词和命令按单行纯文本展示。含凭据的整行隐藏，避免只遮住参数的一部分。 */
+function publicDetail(value: unknown) {
+  if (typeof value !== "string") return "";
+  const line = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();
+  if (
+    redact(line) !== line ||
+    /\bcurl\b.*\s-[uHb]/.test(line) ||
+    /(?:^|\s)(?:--?(?:password|passwd|token|api[-_]?key|secret|auth|user|cookie|header|data(?:-raw)?)\b|\w+=)|:\/\/[^\s/]*@/i.test(
+      line,
+    )
+  )
+    return "[已隐藏]";
+  return line.length > 1800 ? line.slice(0, 1799) + "…" : line;
+}
+
+/** 只读取搜索动作的公开查询词，忽略网页正文、来源和其他工具参数。 */
+function searchDetail(item: Record<string, unknown>) {
+  const action =
+    item.action && typeof item.action === "object"
+      ? (item.action as Record<string, unknown>)
+      : {};
+  // 打开网页或在页内查找时仅显示站点，不保存可能含签名的路径和参数。
+  if (
+    typeof action.type === "string" &&
+    ["openPage", "open_page", "findInPage", "find_in_page"].includes(
+      action.type,
+    )
+  ) {
+    const url = typeof action.url === "string" ? URL.parse(action.url) : null;
+    const host =
+      url && /^https?:$/.test(url.protocol) ? " · " + url.hostname : "";
+    const pattern = publicDetail(action.pattern);
+    return (
+      (action.type.startsWith("open")
+        ? "打开网页"
+        : "页内查找" + (pattern ? " " + pattern : "")) + host
+    );
+  }
+  const list = action.queries ?? item.queries;
+  if (Array.isArray(list)) {
+    const queries = list.slice(0, 24).map(publicDetail).filter(Boolean);
+    if (queries.length) return queries.join("、");
+  }
+  return publicDetail(action.query) || publicDetail(item.query);
+}
+
+/** 一次执行可以包含多个动作。只按服务解析结果归类，不从命令文本推断行为。 */
+function commandCounts(raw: unknown) {
+  if (!Array.isArray(raw) || !raw.length) return;
+  const counts = { read: 0, search: 0, other: 0 };
+  for (const action of raw) {
+    if (action?.type === "read") counts.read++;
+    else if (action?.type === "search") counts.search++;
+    else counts.other++;
+  }
+  return counts;
+}
+
 /** 仅桌面对话接收公开进度。条目标识留在生成进程，界面和历史只保留有限的纯文本。 */
 export class ChatUpdates {
   // 仅在本轮内存中绑定补充请求的本机账号，不写入对话或渲染进程。
   account?: string;
   // 按来源条目合并流式片段和最终全文，防止长对话随每个 token 反复传输全部过程。
-  private lines = new Map<string, string>();
+  private characters = 0;
+  private lines = new Map<
+    string,
+    { text: string; operation?: OperationLine }
+  >();
 
   /** 与正文共用本轮的变更通知和停止条件。 */
   constructor(
@@ -153,12 +226,11 @@ export class ChatUpdates {
   private drawing = new Set<string>();
 
   /** 只按 App Server 实际工具事件切换状态，普通文本不触发生图提示。 */
-  imageStep(id: string, started: boolean) {
-    this.tool("image:" + id, started);
+  imageStep(id: string, started: boolean, failed = false) {
     if (started) this.drawing.add(id);
     else this.drawing.delete(id);
     this.turn.imageGeneration = this.drawing.size > 0;
-    this.step("image:" + id, started ? "已开始绘制图片" : "图片已生成");
+    this.operation("draw", id, started, failed ? {status:"failed"} : {});
   }
 
   /** 图片仅随终态持久化，避免重复传输。 */
@@ -171,18 +243,126 @@ export class ChatUpdates {
     this.turn.prediction = chatSuggestion(value);
   }
 
+  /** 合并本轮工具的开始与结束事件。已完成或已滚出窗口的事件不重复插入。 */
+  operation(
+    kind: Exclude<ChatOperation["kind"], "note">,
+    id: string,
+    started: boolean,
+    item: Record<string, unknown>,
+  ) {
+    if (!id) return;
+    const key = kind + ":" + id;
+    const prior = this.lines.get(key)?.operation;
+    const name =
+      kind === "view" && typeof item.path === "string"
+        ? item.path.split(/[\\/]/).pop()
+        : kind === "tool" || kind === "read" || kind === "view" ? item.name : undefined;
+    const value =
+      kind === "search" || kind === "fileSearch"
+        ? searchDetail(item)
+        : publicDetail(kind === "command" ? item.command : name);
+    if (this.seenTools.has(key) && !this.activeTools.has(key)) {
+      // Responses 有时到整轮定稿才给出搜索词。只补全缺失的说明，不重开工具或重复计时。
+      if ((kind === "search" || kind === "fileSearch") && !started && prior && !prior.detail && value)
+        this.step(key, this.lines.get(key)!.text + "：" + value, false, {
+          ...prior,
+          detail: value,
+        });
+      return;
+    }
+    this.tool(key, started);
+    // 本地 Codex 有独立阶段计时，并行操作结束一项时仍以其余在途操作为准。
+    if (
+      this.turn.choice.protocol === "codex" &&
+      (kind === "search" || kind === "command")
+    ) {
+      const active = [...this.activeTools].findLast(
+        (key) => key.startsWith("command:") || key.startsWith("search:"),
+      );
+      this.stage(
+        !active
+          ? "等待响应"
+          : active.startsWith("command:")
+            ? "运行命令"
+            : "联网搜索",
+      );
+    }
+    const detail = value || prior?.detail || "";
+    const since = prior?.since ?? (started ? this.now() : undefined);
+    const failed =
+      item.status === "failed" ||
+      item.status === "declined" ||
+      item.status === "incomplete" ||
+      item.status === "cancelled" ||
+      (typeof item.exitCode === "number" && item.exitCode !== 0);
+    const state = started ? "running" : failed ? "failed" : "done";
+    let text = operationLabels[kind][state];
+    if (detail) text += (kind === "search" ? "：" : " ") + detail;
+    else if (kind === "command") text += "命令";
+    if (!started && kind === "command") {
+      const ms =
+        typeof item.durationMs === "number" &&
+        Number.isSafeInteger(item.durationMs) &&
+        item.durationMs >= 0
+          ? item.durationMs
+          : since === undefined
+            ? undefined
+            : Math.max(0, this.now() - since);
+      if (ms !== undefined)
+        text +=
+          " · " +
+          (ms < 1000 ? ms + " 毫秒" : Number((ms / 1000).toFixed(1)) + " 秒");
+    }
+    const operation: OperationLine = { kind, state, detail, since };
+    if (kind === "command")
+      operation.actions = commandCounts(item.commandActions) ?? prior?.actions;
+    if (
+      kind === "view" &&
+      state === "done" &&
+      detail &&
+      detail !== "[已隐藏]"
+    ) {
+      // 文件名只能匹配本轮唯一的已上传副本。重名、未上传或历史文件仅显示文字。
+      const matches = this.turn.input.files.flatMap((file, index) =>
+        file.type.startsWith("image/") && file.name === detail ? [index] : [],
+      );
+      if (matches.length === 1) operation.imageIndex = matches[0];
+    }
+    this.step(key, text, false, operation);
+  }
+
   /** 同一条目增量追加，定稿原位替换。只保留最近的步骤，以免进度挤占回答空间。 */
-  step(key: string, text: unknown, append = false) {
+  step(key: string, text: unknown, append = false, operation?: OperationLine) {
     if (typeof text !== "string" || !text) return;
-    const previous = this.lines.get(key);
+    const previous = this.lines.get(key)?.text;
     const full = (append ? (previous ?? "") : "") + text;
     const next = full.length > 2000 ? full.slice(0, 1999) + "…" : full;
     if (previous === next) return;
-    this.lines.set(key, next);
-    if (this.lines.size > 24)
-      this.lines.delete(this.lines.keys().next().value!);
-    const visible = [...this.lines].filter(([, line]) => line.trim());
-    this.turn.activity = visible.map(([, line]) => line);
+    this.lines.set(key, { text: next, operation });
+    // 保留原有 48,000 字符预算，短操作较多时也能保留前面各环节的说明。
+    this.characters += next.length - (previous?.length ?? 0);
+    while (this.lines.size > 120 || this.characters > 48000) {
+      const oldest = this.lines.keys().next().value!;
+      this.characters -= this.lines.get(oldest)!.text.length;
+      this.lines.delete(oldest);
+    }
+    const visible = [...this.lines].filter(([, line]) => line.text.trim());
+    this.turn.activity = visible.map(([, line]) => line.text);
+    // 窗口淘汰旧行或空摘要变为可见时，按同一份快照重新定位操作。
+    delete this.turn.operations;
+    visible.forEach(([id, { operation }], index) => {
+      if (operation) {
+        const { kind, state, actions, imageIndex } = operation;
+        (this.turn.operations ??= {})[index] = {
+          kind,
+          state,
+          ...(actions && { actions }),
+          ...(imageIndex !== undefined && { imageIndex }),
+        };
+      } else if (id.startsWith("plan:") || id.startsWith("summary:")) {
+        (this.turn.operations ??= {})[index] = { kind: "note", state: "done" };
+      }
+    });
     const tool = visible.findIndex(([id]) => id === "tool");
     if (tool < 0) delete this.turn.toolActivity;
     else this.turn.toolActivity = tool;
