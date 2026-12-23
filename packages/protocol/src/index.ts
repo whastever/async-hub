@@ -68,6 +68,7 @@ import {
 export * from "./build";
 export * from "./address";
 export * from "./chat";
+export * from "./chat-followup";
 
 // 引擎用专用退出码通知主进程停止重试，避免把数据库版本不兼容误报为进程崩溃。
 export const newerDatabaseExit = 78;
