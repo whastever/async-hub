@@ -1,5 +1,5 @@
 import {Gallery} from "./demand-gallery";
-import {ArrowLeft,ArrowUp,MessagesSquare,Play,SlidersHorizontal,Orbit,Network,ListChecks,Columns2,MessageCircle,RefreshCw,Undo2,Circle,CheckCircle2} from "lucide-react";
+import {ChartColumn,Compass,Settings,FileText,Maximize2,Minimize2,X,ArrowLeft,ArrowUp,MessagesSquare,Play,SlidersHorizontal,Orbit,Network,ListChecks,Columns2,MessageCircle,RefreshCw,Undo2,Circle,CheckCircle2} from "lucide-react";
 import {MetricsPanel} from "./demand-metrics";
 import {PatternPanel} from "./demand-pattern";
 import {TrialPanel} from "./demand-trial";
@@ -7,10 +7,6 @@ import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
   demandIntent,mergeDemandDelta,
   demandKinds,
-  layoutOf,
-  freePlan,
-  newNode,
-  tileSize,
   flowTools,
   type Recipe,
   type ChatTurn,
@@ -27,7 +23,7 @@ import {
   type ChatChoice,
   type KnowledgeReplies,
 } from "../../../../packages/protocol/src";
-import { Sheet } from "./components";
+import { NativeSelect, Sheet } from "./components";
 import { ReadingPicker, blankReading, type ReadingDraft } from "./knowledge";
 import { reason } from "./auth";
 import { exchange } from "../../../../packages/protocol/src/blocks";
@@ -36,10 +32,18 @@ import { WorkPanel } from "./demand-work";
 import { discussionSteps,PlanPanel } from "./demand-plan";
 import { CoveragePanel } from "./demand-coverage";
 import { visibleTasks } from "./demand-filter";
-import {DiscussionPanel} from "./discussion";
+import {DiscussionPanel, DraftSteps} from "./discussion";
+import { DiscussionComposer, DiscussionModel, DiscussionReply, StreamingTurn, type Consultation } from "./demand-chat";
+import { MessageInput } from "./chat-input";
+import { defaultModel } from "./model-settings";
+import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
+import {DemandMap, dropAction, needsReview, trail} from "./demand-map";
+import {ChevronRight,History,Search,Ellipsis,Clock3,LoaderCircle,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
 import "./demands.css";
+import "./demand-map.css";
 const { call } = window.hub;
 type Entry = {
+  canvas?: string;
   trace?:DemandReplies['demandTrace'];
   thread?: string;
   turns?: ChatTurn[];
@@ -50,7 +54,7 @@ type Entry = {
   space?: string;
   text?: string;
 };
-type Card = { request: DemandChange; data: DemandPreview };
+type Card = { request: DemandChange; data: DemandPreview; moveDraft?: { room: string; value: Draft } };
 type Draft = {
   question: string;
   answer: string;
@@ -65,6 +69,15 @@ const blank: Draft = {
   reading: blankReading,
   omit: [],
 };
+// 子页共用画布索引，切换时保留尚未提交的探索内容。
+const canvasPages = [
+  ["需求探索", Compass],
+  ["需求管理", ListChecks],
+  ["运行统计", ChartColumn],
+  ["画布设置", Settings],
+] as const;
+type CanvasPage = typeof canvasPages[number][0];
+
 /** 各业务页只提供入口依据，本窗口保留未发送草稿。 */
 export function openDemands(detail: Entry) {
   window.dispatchEvent(new CustomEvent("orbit-demand", { detail }));
@@ -95,18 +108,74 @@ export function DemandCenter({visible}:{visible:(on:boolean)=>void}) {
   const content=<Studio key={entry.thread} entry={entry} drafts={drafts.current} exit={leave} nested={nested}/>;
   return nested?<Sheet title="需求画布" wide center close={leave}>{content}</Sheet>:<main className="dm-page">{content}</main>;
 }
+type Dock = {
+  host: HTMLDivElement | null;
+  turns: ChatTurn[];
+  recipient?: ChatChoice;
+  expand: () => void;
+};
+
+/** 面板只绑定当前会话。调整宽度或收到新消息时保留选区和草稿修订。 */
+export function ChatDemandDock({thread,turns,recipient,host,close}: Omit<Dock,"expand"> & {thread:string;close:()=>void}) {
+  const [entry] = useState<Entry>({thread});
+  const drafts = useRef(new Map<string,Draft>());
+  const [wide, maximize] = useState(false);
+  const [width, resize] = useState(44);
+  // 单栏时把草稿输入放回可见面板，避免键盘焦点留在被隐藏的聊天栏。
+  const container = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(()=>{
+    const observer = new ResizeObserver(([box])=>setNarrow(box.contentRect.width < 700));
+    observer.observe(container.current!.parentElement!);
+    return ()=>observer.disconnect();
+  },[]);
+  return <div ref={container} className="chat-demand dm-page" data-wide={wide||narrow} style={{flexBasis:width+"%"}}>
+    {!wide && !narrow && <div className="draft-divider" role="separator" aria-label="调整需求面板宽度"
+      aria-orientation="vertical" tabIndex={0} aria-valuenow={width} aria-valuemin={30} aria-valuemax={65}
+      onKeyDown={e=>{
+        if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+          e.preventDefault();
+          resize(Math.min(65,Math.max(30,width+(e.key==="ArrowLeft"?2:-2))));
+        }
+      }}
+      onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+      onPointerMove={e=>{
+        if(!e.currentTarget.hasPointerCapture(e.pointerId))return;
+        const box=e.currentTarget.parentElement!.parentElement!.getBoundingClientRect();
+        resize(Math.min(65,Math.max(30,Math.round((box.right-e.clientX)*100/box.width))));
+      }}/>}
+    <div className="draft-bar">
+      <FileText size={18}/><strong>需求草稿</strong><strong>需求画布</strong>
+      {!narrow && <button className="icon" aria-label={wide?"恢复分屏":"展开需求面板"} onClick={()=>maximize(!wide)}>
+        {wide?<Minimize2 size={16}/>:<Maximize2 size={16}/>}
+      </button>}
+      <button className="icon" aria-label="关闭" onClick={close}><X size={18}/></button>
+    </div>
+    <Studio entry={entry} exit={close} nested={false} drafts={drafts.current}
+      dock={{turns,recipient,host:wide||narrow?null:host,expand:()=>maximize(true)}}/>
+  </div>
+}
+
 /** 共用一份快照。浏览节点、输入房间与历史定位分开保存。 */
 function Studio({
+  dock,
   entry,
   nested,
   drafts,
   exit,
 }: {
+  dock?: Dock;
   entry: Entry;
   nested:boolean;
   drafts: Map<string, Draft>;
   exit: () => void;
 }) {
+  const [tray,displayTray]=useState<"工具"|"历史"|"定位"|"进度"|"节点">();
+  const [links,displayLinks]=useState(false);
+  const [split,resize]=useState(63);
+  const [compact,condense]=useState(false);
+  const [mobileChat,talk]=useState(false);
+  const [undo,offerUndo]=useState<{canvas:string;revision:number;label:string}>();
   const [asList,changeLayout]=useState(false),[expanded,expand]=useState(!!entry.plan||!!entry.scope||!!entry.project),
     [threads,chooseThreads]=useState<{id:string;title:string}[]>();
   /** 仅在选择从对话整理时读取普通会话目录，由用户决定具体范围。 */
@@ -117,6 +186,10 @@ function Studio({
   }
   const intent = demandIntent(entry.text ?? "");
   const [enabled,enable]=useState<boolean>(),[stopping,confirmStop]=useState(false);
+  const [initialModel, selectInitialModel] = useState("");
+  // 只允许本次首页提交触发一次首问。重新打开、切换节点和同步画布都不能重发。
+  const firstTurn = useRef<{canvas: string; draft: Draft} | undefined>(undefined);
+  const creating = useRef(false);
   useEffect(()=>{void call({op:"demandMode"}).then(enable,()=>enable(false))},[]);
   const [index, list] = useState<DemandReplies["demandIndex"]>([]),
     [kb, knowledge] = useState<KnowledgeReplies["knowledgeIndex"]>(),
@@ -128,7 +201,7 @@ function Studio({
     ),
     [scope, limit] = useState(entry.scope??entry.plan?.scope ?? ""),
     [project, bind] = useState(""),
-    [selected, select] = useState<string[]>([]),
+    [selected, select] = useState<string[]>(()=>dock?.turns.filter(t=>t.status==="已完成").slice(-1).map(t=>t.id)??[]),
     [ranges, clip] = useState<Record<string, DemandExcerpt>>({}),
     [planning, displayPlan] = useState(false),
     [coverage, displayCoverage] = useState(false),
@@ -143,27 +216,39 @@ function Studio({
     [debugging,debug]=useState(false),
     [working, displayWork] = useState(false),
     [busy, lock] = useState(false),
+    [canvasPage, setCanvasPage] = useState<CanvasPage>("需求探索"),
     [removal, confirmRemoval] = useState<(DemandReplies["demandRemoval"] & {canvas:string;revision:number})>(),
     [query, search] = useState(""),
     [outputHit, reveal] = useState<{canvas:string;node:string;version:number;revision:number}>();
+  // 额外材料的确认仅在本次打开的画布内沿用，普通问答无需预先授权。
+  const approved = useRef(new Map<string, string>());
   const current = useRef<DemandView | undefined>(undefined),
     serial = useRef(0),
     queue = useRef(Promise.resolve()),
     epoch = useRef(0),
     // 独立序号防止切换对话后，较慢的接收方核验把旧预览重新显示。
     previewNo = useRef(0),
+    // 只有本窗口刚收到的新回复需要跟到末尾，查看原话仍按已保存的位置恢复。
+    followEnd = useRef(false),
     log = useRef<HTMLDivElement>(null),
     map = useRef<HTMLDivElement>(null),
     panel = useRef<HTMLDivElement>(null),
     [tick, refresh] = useState(0);
   useEffect(()=>{
-    if(note!=="已采纳"&&note!=="已拒绝")return;
+    if(!note)return;
     const timer=window.setTimeout(()=>notice(""),3500);
     return ()=>window.clearTimeout(timer);
   },[note]);
+  useLayoutEffect(()=>{
+    const observer=new ResizeObserver(([entry])=>condense(entry.contentRect.width<740));
+    observer.observe(panel.current!);
+    return ()=>observer.disconnect();
+  },[]);
   /** 定位任务只改变画布，显式切换讨论才改变输入目标。 */
   function locateWork(id:string, plan=false) {
     reveal(undefined);
+    displayTray(undefined);
+    talk(true);
     displayPlan(plan);
     displayCoverage(false);
     displayWork(!plan);
@@ -182,6 +267,13 @@ function Studio({
   }
   /** 同步本窗口的选择，不用迟到的读取结果改写正在输入的房间。 */
   function paint(next?: DemandView) {
+    if (current.current?.id !== next?.id) {
+      approved.current.clear();
+      displayTray(undefined);
+      offerUndo(undefined);
+      talk(false);
+      filterGraph("");
+    }
     current.current = next;
     render(next);
   }
@@ -222,6 +314,7 @@ function Studio({
     turn?: string,
     part: DemandPosition["part"] = "提问",
     preserve = false,
+    followReply = false,
   ) {
     previewNo.current++;
     const t = ++epoch.current,
@@ -247,6 +340,8 @@ function Studio({
     if(!old&&b.serial===0)b.position.view="分屏";
     serial.current = b.serial;
     if (old?.id === canvas && room) b.position = old.position;
+    setCanvasPage("需求探索");
+    confirmStop(false);
     paint(b);
     show(undefined);
     search("");
@@ -256,12 +351,13 @@ function Studio({
         room: r.id,
         focus: r.node,
         view: b.position.view === "画布" ? "分屏" : b.position.view,
-        turn: r.turns.includes(turn ?? "") ? turn : undefined,
+        turn: !followReply && r.turns.includes(turn ?? "") ? turn : undefined,
         part,
         scroll: 0,
-        fold: [],
+        fold: b.position.fold.filter(id=>!trail(b,r.node).some(n=>n.id===id)),
       });
     }
+    followEnd.current = followReply;
     refresh((x) => x + 1);
   }
   /** 补读序号缺口。刷新撤权与删除的原话，即使画布本身没有新修订。 */
@@ -330,22 +426,30 @@ function Studio({
     return () => {
       active = false;
       clearInterval(timer);
+      previewNo.current++;
       epoch.current++;
     };
   }, []);
   useEffect(() => {
     void run(async () => {
-      const [i, k, r, l] = await Promise.all([
+      const [i, k, r, l, providers] = await Promise.all([
         call({ op: "demandIndex" }),
         call({ op: "knowledgeIndex" }),
         call({ op: "recipeIndex" }),
         call({ op: "reviewList" }),
+        call({ op: "chatProviders" }),
       ]);
       list(i);
       knowledge(k);
       templates(r);
       choices(l.choices);
       recipients(l.discussions);
+      const preferred = defaultModel(providers.filter(p => p.allowProjects !== false));
+      const selected = l.discussions.length === 1 ? l.discussions[0] : l.discussions.find(c =>
+        c.providerId === preferred?.providerId && c.host === preferred.host &&
+        c.protocol === preferred.protocol && c.model === preferred.model);
+      selectInitialModel(selected ? JSON.stringify(selected) : "");
+      if(entry.canvas) await open(entry.canvas);
       if(entry.trace){
         const x=entry.trace;
         const source=await call({op:"demandRead",canvas:x.canvas,windowed:true});
@@ -366,6 +470,41 @@ function Studio({
   const recommended = v?.nodes.find(x=>x.id===v.progress.recommendation?.node);
   const executing = v?.nodes.filter(n=>v.work?.attempts.some(a=>a.node===n.id&&!a.invalid&&["运行","排队","等待输入"].includes(a.state)))??[];
   const draft = (room && drafts.get(room.id)) || blank;
+  // 每个房间只占用自己的输入框，后台讨论不锁住其他节点的操作。
+  const [streams, setStreams] = useState<Consultation[]>([]);
+  const inRoom = streams.find(job=>job.canvas===v?.id&&job.room===room?.id);
+  const consulting = v?.rooms.filter(r=>v.pending.includes(r.id)||streams.some(job=>job.canvas===v.id&&job.room===r.id))??[];
+  const recipient = discussions.find((choice) => JSON.stringify(choice) === draft.model)
+    ?? (!draft.model && discussions.length === 1 ? discussions[0] : undefined);
+  const model = recipient ? JSON.stringify(recipient) : "";
+  /** 普通发送由引擎核对实际材料，手动预览和拆解咨询始终展示确认卡。 */
+  function consult(mode: "发送" | "预览" | "拆解") {
+    if (!v || !room || !recipient || !draft.question.trim() || busy || card || inRoom || v.pending.includes(room.id)) return;
+    preview({
+      kind: "咨询",
+      ...(mode === "拆解" ? { purpose: "拆解建议" as const } : {}),
+      room: room.id,
+      question: draft.question,
+      choice: recipient,
+      library: { ...draft.reading.scope, project: v.project },
+      files: draft.reading.files,
+      omit: draft.omit,
+    }, mode === "发送");
+  }
+  // 等根讨论挂载后沿用普通发送，资料核对、流式输出、停止和失败恢复只有一套逻辑。
+  useLayoutEffect(() => {
+    const pending = firstTurn.current;
+    if (!pending || busy) return;
+    firstTurn.current = undefined;
+    if (pending.canvas !== v?.id || pending.canvas !== room?.id || pending.draft !== draft) return;
+    consult("发送");
+  }, [busy, v, room, draft]);
+  /** 停止仅针对当前在途请求，切换房间不会中断原讨论。 */
+  function stopConsultation() {
+    if (!inRoom) return;
+    const { canvas, room, requestId } = inRoom;
+    void run(async () => { await call({ op: "demandStop", canvas, room, requestId }); });
+  }
   /** 草稿地址固定在发起时的房间，异步附件读取也按原房间写回。 */
   function write(d: Partial<Draft>) {
     if (!room) return;
@@ -378,14 +517,15 @@ function Studio({
   useLayoutEffect(() => {
     if (!pos) return;
     if (log.current) {
-      log.current.scrollTop = pos.scroll;
+      log.current.scrollTop = followEnd.current ? log.current.scrollHeight : pos.scroll;
+      followEnd.current = false;
       const anchor = log.current.querySelector("mark");
       if (anchor && !pos.scroll) anchor.scrollIntoView({ block: "center" });
     }
     if (map.current) map.current.scrollTo(pos.x, pos.y);
   }, [tick, pos?.view]);
   /** 所有按钮和自然语言共用预览，未采纳时不会创建正式记录。 */
-  function preview(action: DemandAction) {
+  function preview(action: DemandAction, send = false, immediate = false, moveDraft?: Card["moveDraft"]) {
     if (busy) return;
     const attempt = ++previewNo.current;
     const item = index.find((x) => x.id === existing);
@@ -404,31 +544,68 @@ function Studio({
       const data = await call(request);
       if (attempt !== previewNo.current || current.current?.id !== v?.id)
         return;
-      show({ request, data });
+      // 仅本人明确发起、可撤销且无执行影响的局部编辑可跳过二次点击。
+      if (immediate && v && !data.previewOnly && current.current?.revision===request.revision &&
+          (action.kind==="拆解" || action.kind==="编辑" || action.kind==="改计划" || action.kind==="撤销")) {
+        decide(true,{request,data},true);
+        return;
+      }
+      if (send && action.kind === "咨询" && action.purpose !== "拆解建议" &&
+          data.scopeKey && !data.previewOnly &&
+          (data.input?.materials?.length === 0 || approved.current.get(action.room) === data.scopeKey) &&
+          current.current?.position.room === action.room &&
+          current.current.revision === request.revision) {
+        decide(true, { request, data });
+        return;
+      }
+      show({ request, data, moveDraft });
       panel.current?.scrollTo(0, 0);
     });
   }
   /** 模型等待期间允许查看别处，回复不会强迫用户切换位置。 */
-  function decide(accept: boolean) {
-    if (!card || busy) return;
-    lock(true);
-    previewNo.current++;
-    const { request } = card,
+  function decide(accept: boolean, selected = card, immediate = false) {
+    if (!selected || busy) return;
+    const sequence=++previewNo.current;
+    const { request } = selected,
       a = request.action,
       old = current.current,
       from = room?.id;
+    const sending = accept && a.kind === "咨询";
+    if(!sending)lock(true);
+    // 发送后留出下一条输入，失败时仅在没有新输入的情况下恢复原稿。
+    const nextDraft = sending ? { ...blank, model: JSON.stringify(a.choice) } : undefined;
+    if (sending && nextDraft) {
+      approved.current.delete(a.room);
+      drafts.set(a.room, nextDraft);
+      show(undefined);
+      setStreams(jobs=>[...jobs,{ canvas: request.canvas, requestId: request.requestId, room: a.room, question: a.question }]);
+    }
+    let completed = false;
     void run(async () => {
       const result = await call({
         ...request,
         op: "demandDecide",
-        ticket: card.data.ticket,
+        ticket: selected.data.ticket,
         accept,
       });
-      show(undefined);
-      notice(result.status);
+      if(!sending)show(undefined);
+      if(!sending || result.status!=="已采纳")notice(result.status);
       if (!accept) return;
-      if (a.kind === "咨询" || a.kind === "记录")
-        if (drafts.get(a.room) === draft) drafts.delete(a.room);
+      if (a.kind === "咨询") {
+        if (result.status !== "已采纳") return;
+        completed = true;
+        if (result.nextScopeKey && a.purpose !== "拆解建议" && current.current?.id === request.canvas && current.current.revision<=result.revision)
+          approved.current.set(a.room, result.nextScopeKey);
+      }
+      if (a.kind==="拆解" && a.question && drafts.get(a.parent)===draft)
+        drafts.set(a.parent,{...blank,model:draft.model});
+      // 拖动和文字移动共用编辑卡片，只清理已确认且尚未改写的文字指令。
+      const moveDraft = selected.moveDraft;
+      if (result.status === "已采纳" && moveDraft && drafts.get(moveDraft.room) === moveDraft.value)
+        drafts.set(moveDraft.room, { ...blank, model: moveDraft.value.model });
+      if(a.kind==="记录" && a.decision) displayTray(undefined);
+      if (a.kind === "记录" && drafts.get(a.room) === draft)
+        drafts.set(a.room, { ...blank, model: draft.model });
       list(await call({ op: "demandIndex" }));
       if (result.status === "已撤销") {
         paint();
@@ -440,11 +617,39 @@ function Studio({
         from !== current.current?.position.room
       )
         return;
-      if (
-        a.kind === "咨询" &&
-        current.current?.position.turn !== old?.position.turn
-      )
+      if (sending && (current.current?.position.turn !== old?.position.turn ||
+          previewNo.current!==sequence && current.current?.position.focus!==old?.position.focus))
         return;
+      if (old && from && (immediate || a.kind==="拆解" && a.question)) {
+        const keep=old.position;
+        if(a.kind==="撤销"){
+          // 被撤销的可能正是用户刚点开的节点。重新读取引擎选出的有效房间和消息窗口。
+          await open(old.id);
+          offerUndo(undefined);
+          notice("已撤销");
+          return;
+        }
+        await open(old.id,from,undefined,"提问",true);
+        const fresh=current.current;
+        if(!fresh || fresh.id!==old.id || fresh.position.room!==from)return;
+        if (fresh.revision===result.revision) {
+          const label=a.kind==="拆解"?"新增 "+a.names.join("、"):a.kind==="编辑"?"已更新 "+a.details.name:"已调整顺序";
+          offerUndo({canvas:old.id,revision:result.revision,label});
+          notice("");
+          if (a.kind==="拆解") {
+            filterGraph("");
+            move({turn:undefined,part:undefined,fold:keep.fold.filter(id=>id!==a.parent)});
+            requestAnimationFrame(()=>{if(log.current)log.current.scrollTop=log.current.scrollHeight});
+          }
+        }
+        return;
+      }
+      if(a.kind==="探索"&&draft.question.trim()&&
+          (branch?.[1]===a.name||draft.question.trim()===a.name)&&drafts.get(a.room)===draft) {
+        drafts.set(a.room,{...blank,model:draft.model});
+        drafts.set(result.room,{...blank,model:draft.model,question:a.name});
+        displayTray(undefined);
+      }
       if (a.kind === "推进任务" && old && result.canvas === old.id && from) {
         // 手动验收只移动查看位置，保留原会话、轮次和未发送草稿。
         if (current.current?.position.focus !== old.position.focus) return;
@@ -454,12 +659,17 @@ function Studio({
         const accepted = fresh.progress.states.find(x=>x.id===a.node)?.passed;
         const advance = (a.move.op==="验收" || a.move.op==="签收") && accepted;
         const next = advance && fresh.progress.recommendation?.node;
-        if (next) locateWork(next);
+        if (next) {
+          displayWork(false);
+          notice("已通过 · 可选择下一项");
+        }
         else if (a.move.op==="改选") locateWork(a.node);
         return;
       }
       if(a.kind==="提取路径"){notice("已保存路径 "+request.requestId.slice(0,8)+" v1，可在目标需求选择模板");return}
-      await open(result.canvas, result.room, result.turn);
+      if(dock && !old) dock.expand();
+      await open(result.canvas, result.room, result.turn, sending ? "回复" : "提问",
+        false, sending && a.purpose !== "拆解建议");
       if(a.kind==="改计划")displayPlan(false);
       if((a.kind==="记录"&&discussionSteps(a.question,a.room).length)||(a.kind==="咨询"&&a.purpose==="拆解建议")){
         displayPlan(true);displayCoverage(false);panel.current?.scrollTo(0,0)
@@ -471,7 +681,13 @@ function Studio({
           refreshDraft((x) => x + 1);
         }
       }
-    }).finally(() => lock(false));
+    }).finally(() => {
+      if (sending) {
+        if (!completed && drafts.get(a.room) === nextDraft)
+          drafts.set(a.room, { ...draft, question: a.question, omit: a.omit });
+        setStreams(jobs=>jobs.filter(job=>job.requestId!==request.requestId));
+      } else lock(false);
+    });
   }
   /** 同名需求同时显示所属资料范围和稳定标识，失效项目不会降级显示为本机需求。 */
   function projectLabel(key?: string) {
@@ -479,8 +695,48 @@ function Studio({
     const project = kb?.projects.find((x) => x.key === key);
     return (project?.name ?? "资料项目失效") + " · " + key.slice(0, 8);
   }
-  /** 强制明确来源，禁止默认搬运全部聊天。 */
+  const directStart = !entry.thread && !entry.plan && !existing && !dock;
+  const canCreate = !!enabled && !busy && !card && (existing ? !!selected.length : !!goal.trim())
+    && (!directStart || (!!kb && (!discussions.length || !!initialModel)));
+  /** 首页只建立本人输入的目标。提交成功后再发起咨询，发送失败时沿用已建立的根节点。 */
+  async function startDiscussion() {
+    if (creating.current || !directStart || !canCreate) return;
+    creating.current = true;
+    lock(true);
+    const attempt = ++previewNo.current;
+    const question = goal.trim();
+    const request = {
+      canvas: crypto.randomUUID(), revision: 0, requestId: crypto.randomUUID(),
+      action: {kind: "新建" as const, goal: question, scope, project: project || undefined},
+    };
+    try {
+      const data = await call({...request, op: "demandPreview"});
+      if (attempt !== previewNo.current) return;
+      if (data.previewOnly) throw new Error(data.previewOnly);
+      const result = await call({...request, op: "demandDecide", ticket: data.ticket, accept: true});
+      if (result.status !== "已采纳") throw new Error(result.status);
+      const first = {...blank, model: initialModel, question};
+      if (initialModel) drafts.set(result.room, first);
+      target("");
+      limit("");
+      bind("");
+      expand(false);
+      void run(async () => list(await call({ op: "demandIndex" })));
+      if (attempt !== previewNo.current) return;
+      await open(result.canvas, result.room);
+      if (current.current?.id !== result.canvas) return;
+      talk(true);
+      if (initialModel) firstTurn.current = {canvas: result.canvas, draft: first};
+      else notice("已建立本机画布，暂无可用模型，未发送");
+    } finally {
+      creating.current = false;
+      lock(false);
+    }
+  }
+  /** 导入和关联时先核对明确选择的来源，禁止默认搬运全部聊天。 */
   function create() {
+    if (!canCreate) return;
+    if (directStart) return void run(startDiscussion);
     const source =
       entry.thread && selected.length
         ? {
@@ -643,6 +899,58 @@ function Studio({
     const msg = v?.messages.find((m) => m.id === id);
     if (msg && v) void run(() => open(v.id, msg.room, id, part));
   }
+  /** 单击同步输入目标，未发送文字按房间保存。仅查阅历史不会执行任务。 */
+  function enter(id:string,turn?:string,part:DemandPosition["part"]="提问",edit=false){
+    if(!v)return;
+    displayTray(edit?"节点":undefined);
+    displayWork(false);
+    displayPlan(false);
+    displayCoverage(false);
+    showPatterns(false);
+    debug(false);
+    if(!edit)talk(true);
+    void run(async()=>{
+      await open(v.id,id,turn,part,false,!turn);
+      if(current.current?.position.room!==id)return;
+      requestAnimationFrame(()=>map.current?.querySelector(".dm-tile.chosen,.dm-list-item[aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"}));
+    });
+  }
+  /** 单次撤销限当前修订，执行中、已有验收或存在绑定时必须查看实际影响。 */
+  function changeMap(a:DemandAction){
+    if(!v||!enabled||busy||card)return;
+    const local=!v.work?.attempts.length&&!v.pending.length&&!v.nodes.some(n=>n.binding)
+      && (a.kind==="拆解"||a.kind==="编辑"&&v.nodes.find(n=>n.id===a.node)?.parent===a.parent
+        ||a.kind==="改计划"&&a.changes.every(x=>x.op==="排序")
+        ||a.kind==="撤销"&&undo?.canvas===v.id&&undo.revision===v.revision);
+    preview(a,false,local);
+  }
+  const plain=!draft.answer&&!draft.reading.files.length&&!draft.reading.scope.picks.length&&!draft.reading.scope.directions.length;
+  const names=!room?.fork&&plain&&canvasChildren(draft.question);
+  const branch=plain?draft.question.trim().match(/^(?:从这里)?探索[：: ]?([^？?。！!\n]{1,60})[。]?$/):null;
+  const relocate=plain&&!room?.fork?draft.question.trim().match(/^把(.{1,80}?)(?:移动到|移到|放到)(.{1,80}?)(?:下面|下)[。]?$/):null;
+  const anchor=pos?.turn??(room?.path?.active??room?.turns)?.at(-1);
+  const changing=plain&&!room?.fork && /^(?:改成|改用|换成|替换为)[^?？\n]{1,120}$/.test(draft.question.trim());
+  const localAction=names?"拆解":relocate?"预览移动":branch&&anchor?"探索":changing?"比较方案":
+    !discussions.length&&plain&&draft.question.trim()?"预览记录":"";
+  /** 仅本人提交的明确意图走本机操作，未匹配的内容按原咨询边界处理。 */
+  function submitDiscussion(){
+    if(!room||!node||!v)return;
+    if(names)changeMap({kind:"拆解",parent:room.node,names,chain:false,question:draft.question});
+    else if(relocate){
+      const from=v.nodes.filter(n=>n.name===relocate[1].trim());
+      const to=v.nodes.filter(n=>n.name===relocate[2].trim());
+      if(from.length!==1||to.length!==1)return fail("没有唯一匹配的两个节点，请在图上拖动指定任务");
+      const action=dropAction(v,from[0].id,to[0],"inside");
+      if(!action)return fail("归属未变化或会形成循环，请核对移动目标");
+      preview(action, false, false, {room:room.id, value:draft});
+    }
+    else if(branch&&anchor) preview({kind:"探索",room:room.id,turn:anchor,name:branch[1],before:false});
+    else if(changing) {move({focus:room.node});displayTray("节点")}
+    else if(!discussions.length&&plain)preview({kind:"记录",room:room.id,question:draft.question,answer:""});
+    else consult("发送");
+  }
+  const review=v?.progress.states.filter(needsReview)??[];
+  const currentState=v?.progress.states.find(s=>s.id===room?.node);
   const views=v&&(<div className="dm-segments" aria-label="视图">
               {(["对话","分屏","画布","清单"] as const).map(view=>{
                 const Icon={"清单":ListChecks,"对话":MessageCircle,"分屏":Columns2,"画布":Network}[view];
@@ -653,52 +961,10 @@ function Studio({
                 }}><Icon size={14}/>{view}</button>
               })}
               </div>);
-  return (
-    <div role="region" aria-label="需求画布" className={"demand"+(!v?" dm-landing":"")} ref={panel}>
-        {!nested&&<header className="dm-top">
-          <button className="icon" aria-label="关闭" title="返回来源页" onClick={exit}><ArrowLeft size={18}/></button>
-          <h1>需求画布</h1>
-          {v&&<><span>/</span><nav className="dm-breadcrumb"><strong>{v.nodes[0].name} · r{v.revision}</strong></nav>
-          {!!v.coverage.total&&<span className="dm-meter"><progress max={v.coverage.total} value={v.coverage.completed}/>{v.coverage.completed} / {v.coverage.total}</span>}{views}</>}
-        </header>}
-        {error && (
-          <p role="alert" className="warn">
-            {error}
-          </p>
-        )}
-        {note && <small className="dm-feedback" role="status">{note}</small>}
-        {enabled===false&&<p role="status">画布已停用 · 仅可查阅。再次开启不会恢复后台授权。</p>}
-        {removal && <section className="dm-coverage" role="alert" aria-label="删除影响">
-          {removal.summary.map(x=><p key={x}>{x}</p>)}
-          {removal.holds.map(x=><p key={x}>{x}</p>)}
-          <button className="link" onClick={()=>confirmRemoval(undefined)}>取消删除</button>
-          {!removal.holds.length&&<button className="btn" onClick={()=>void run(async()=>{
-            const {canvas,revision,ticket}=removal;
-            confirmRemoval(undefined);
-            await call({op:"demandRemove",canvas,revision,ticket,confirm:true});
-            if(current.current?.id===canvas){paint();show(undefined);search("")}
-            list(await call({op:"demandIndex"}));notice("需求已删除");
-          })}>确认永久删除此需求</button>}
-        </section>}
-        {card && (
-          <CardPanel
-            key={card.data.ticket}
-            {...card}
-            {...{ busy, v, decide, preview }}
-            edit={() => show(undefined)}
-          />
-        )}
-        {!v || !pos || !room || !node || !focus ? (
-          <section className={"dm-start"+(entry.thread?" dm-import":"")}>
-            <div className="dm-intro">
-              <div className="dm-emblem"><Orbit size={34} strokeWidth={1.65}/></div>
-              <h2>{entry.plan?"另存为需求画布":entry.thread?"从对话整理需求":"想解决什么问题？"}</h2>
-              {entry.thread&&<p>勾选要保留的问答，可直接建立需求，也可以先生成草稿。</p>}
-            </div>
-            <div className="dm-origin">
-              {entry.thread&&<div className="dm-turns"><h3>选择讨论 <small>已选 {selected.length} 轮</small></h3>
+  const selectionControls = !v && <>
+              {entry.thread&&<div className="dm-turns"><h3>{dock?"讨论范围":"选择讨论"} <small>已选 {selected.length} 轮</small></h3>
               {entry.thread &&
-                entry.turns
+                (dock?.turns??entry.turns)
                   ?.filter((x) => x.status === "已完成")
                   .map((x, i) => (
                     <div key={x.id}>
@@ -714,7 +980,7 @@ function Studio({
                             )
                           }
                         />
-                        第 {i + 1} 轮 · {x.input.text.slice(0, 90)}
+                        <span><b>第 {i + 1} 轮</b> · {x.input.text.slice(0, 90)}{x.input.text.length>90?"…":""}</span>
                       </label>
                       {selected.includes(x.id) && (
                         <SelectExcerpt
@@ -733,7 +999,7 @@ function Studio({
                   ))}
               </div>}
               {entry.thread && (
-                <select
+                <label className="draft-option">{dock && "需求去向"}<NativeSelect
                   aria-label="关联已有需求"
                   value={existing}
                   onChange={(e) => link(e.target.value)}
@@ -744,18 +1010,152 @@ function Studio({
                       {b.goal} · {projectLabel(b.project)} · {b.id.slice(0, 8)}
                     </option>
                   ))}
-                </select>
+                </NativeSelect></label>
               )}
+  </>;
+  /** 离开管理或设置时清除确认状态，防止下次进入沿用上一次授权。 */
+  function switchCanvasPage(next: CanvasPage) {
+    if (next === canvasPage) return;
+    // 切换子页后不再展示上个页面迟到的打开结果和删除预览。
+    epoch.current++;
+    confirmRemoval(undefined);
+    confirmStop(false);
+    setCanvasPage(next);
+    panel.current?.scrollTo(0, 0);
+  }
+  const discussion = !v && <>
+              {entry.thread&&<DiscussionPanel
+                selection={{thread:entry.thread,parts:(dock?.turns??entry.turns??[]).filter(t=>t.status==="已完成"&&selected.includes(t.id)).map(({id:turn})=>ranges[turn]??{turn,side:"问答",files:[]})}}
+                models={models} recipient={dock?.recipient??entry.turns?.at(-1)?.choice} goal={goal}
+                project={existing?index.find(x=>x.id===existing)?.project:project||undefined}
+                canvas={existing||undefined} base={index.find(x=>x.id===existing)?.revision}
+                dock={dock && {host:dock.host, selection:selectionControls, setGoal:target,
+                  target:index.find(x=>x.id===existing)?.goal, link, confirming:!!card}}
+                preview={preview} disabled={busy||!enabled||!!card}
+              />}
+  </>;
+  return (
+    <div role="region" aria-label="需求画布" className={"demand"+(!v?" dm-landing":" orbit-board")} ref={panel}>
+        {!v&&!nested&&!dock&&<header className="dm-top">
+          <button className="icon" aria-label="关闭" title="返回来源页" onClick={exit}><ArrowLeft size={18}/></button>
+          <h1>需求画布</h1>
+        </header>}
+        {v&&<header className="dm-top orbit-head">
+          <button className="icon" aria-label="全部需求" title="全部需求" onClick={()=>{
+            epoch.current++;changeLayout(false);displayWork(false);displayCoverage(false);displayPlan(false);
+            showPatterns(false);debug(false);paint();notice("");show(undefined);fail("");search("");
+          }}><ArrowLeft size={17}/><span className="orbit-access">全部需求</span></button>
+          <nav className="orbit-identity" aria-label="画布修订"><strong>
+            <button className="orbit-goal" title={v.original} onClick={()=>enter(v.id)}>{v.nodes[0].name}</button>
+            <small>r{v.revision}</small>
+          </strong></nav>
+          <span className="flex"/>
+          <button className="dm-quiet" aria-label="查看任务进度" aria-expanded={tray==="进度"} onClick={()=>displayTray(tray==="进度"?undefined:"进度")}>
+            <LoaderCircle size={15}/>{executing.length+consulting.length} 项进行中
+            <Clock3 size={15}/>{review.length} 项待确认
+          </button>
+          <button className="icon" title="查找节点或原话" aria-label="查找节点或原话" onClick={()=>{displayTray(tray==="定位"?undefined:"定位");requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>('[aria-label="查找位置"]')?.focus())}}><Search size={16}/></button>
+          <button className="icon" title="历史" aria-label="历史" onClick={()=>displayTray(tray==="历史"?undefined:"历史")}><History size={16}/></button>
+          <button className="icon" title="画布工具" aria-label="画布工具" onClick={()=>displayTray(tray==="工具"?undefined:"工具")}><Ellipsis size={18}/></button>
+          {!nested&&!dock&&<button className="icon" aria-label="关闭" title="返回来源页" onClick={exit}><X size={17}/></button>}
+        </header>}
+        {error && (
+          <p role="alert" className="warn">
+            {error}
+          </p>
+        )}
+        {note && <small className="dm-feedback" role="status">{note}</small>}
+        {v&&undo?.canvas===v.id&&undo.revision===v.revision&&!card&&<div className="orbit-undo" role="status">
+          <span>{undo.label}</span><button className="link" disabled={busy} onClick={()=>changeMap({kind:"撤销"})}><Undo2 size={13}/>撤销</button>
+          <button className="icon" aria-label="关闭修改提示" onClick={()=>offerUndo(undefined)}><X size={14}/></button>
+        </div>}
+        {enabled===false&&<p role="status">画布已停用 · 仅可查阅。再次开启不会恢复后台授权。</p>}
+        {dock && !v && card && <DraftSteps step={3} updating={card.request.action.kind!=="新建"}/>}
+        {card && (
+          <CardPanel
+            key={card.data.ticket}
+            {...card}
+            {...{ busy, v, decide, preview }}
+            edit={() => show(undefined)}
+          />
+        )}
+        {dock && !v ? discussion : !v || !pos || !room || !node || !focus ? (
+          <div className="dm-home" inert={busy}>
+          {canvasPage!=="需求探索" ? (
+            <section className="dm-subpage" aria-label={canvasPage}>
+              <button className="dm-quiet" disabled={busy} onClick={()=>switchCanvasPage("需求探索")}>
+                <ArrowLeft size={16}/>返回需求探索
+              </button>
+              <h2>{canvasPage}</h2>
+              {canvasPage==="运行统计" ? (
+                <MetricsPanel open={x=>void run(()=>open(x.canvas!,x.node,x.turn))}/>
+              ) : canvasPage==="画布设置" ? (
+                enabled!==undefined&&<article className="dm-settings">
+                  <h3>画布能力 · {enabled?"已开启":"已停用"}</h3>
+                  <p>{enabled
+                    ?"停用将撤销画布触发规则与预览，停止新的派发并取消协作队列。保留历史和原有独立工作流。已发送的内容不能撤回。"
+                    :"重新开启后可以创建和编辑需求。原有触发规则需要重新授权。"}</p>
+                  {enabled&&<label><input type="checkbox" disabled={busy} checked={stopping} onChange={e=>confirmStop(e.target.checked)}/>确认停止画布派发</label>}
+                  <button className="btn" disabled={busy||(enabled&&!stopping)} onClick={()=>void run(async()=>{
+                    enable(await call({op:"demandMode",enabled:!enabled}));
+                    confirmStop(false);
+                  })}>{enabled?"停用画布":"重新开启画布"}</button>
+                </article>
+              ) : <div className="dm-management">
+                {removal && <section className="dm-coverage" role="alert" aria-label="删除影响">
+                  {removal.summary.map(x=><p key={x}>{x}</p>)}
+                  {removal.holds.map(x=><p key={x}>{x}</p>)}
+                  <button className="link" onClick={()=>confirmRemoval(undefined)}>取消删除</button>
+                  {!removal.holds.length&&<button className="btn" onClick={()=>void run(async()=>{
+                    const {canvas,revision,ticket}=removal;
+                    confirmRemoval(undefined);
+                    await call({op:"demandRemove",canvas,revision,ticket,confirm:true});
+                    if(current.current?.id===canvas){paint();show(undefined);search("")}
+                    list(await call({op:"demandIndex"}));notice("需求已删除");
+                  })}>确认永久删除此需求</button>}
+                </section>}
+                {!index.length&&<p>暂无需求</p>}
+                {index.map(row=><article key={row.id}>
+                  <div>
+                    <b>{row.goal}</b>
+                    <small>{projectLabel(row.project)} · {row.phase} · {row.count} 项任务 · r{row.revision} · {row.id.slice(0,8)}</small>
+                  </div>
+                  <button className="btn" disabled={busy} onClick={()=>void run(()=>open(row.id))}>打开画布</button>
+                  {enabled&&<button className="link" disabled={busy||!!removal} onClick={()=>void run(async()=>{
+                    const args={canvas:row.id,revision:row.revision};
+                    const request=++epoch.current;
+                    const data=await call({op:"demandRemoval",...args});
+                    if(request!==epoch.current)return;
+                    confirmRemoval({...args,...data});panel.current?.scrollTo(0,0);
+                  })}>查看删除影响</button>}
+                </article>)}
+              </div>}
+            </section>
+          ) : <section className={"dm-start"+(entry.thread?" dm-import":"")}>
+            <div className="dm-intro">
+              <div className="dm-emblem"><Orbit size={34} strokeWidth={1.65}/></div>
+              <h2>{entry.plan?"另存为需求画布":entry.thread?"从对话整理需求":"想解决什么问题？"}</h2>
+              {entry.thread&&<p>勾选要保留的问答，可直接建立需求，也可以先生成草稿。</p>}
+            </div>
+            <div className="dm-origin">
+              {selectionControls}
               <div className="dm-prompt">
               {!existing && (
                 <>
-                  <textarea
+                  {directStart ? <MessageInput
+                    aria-label="需求目标"
+                    placeholder="描述你的需求，例如，给消息中心增加未读提醒…"
+                    maxLength={4000}
+                    value={goal}
+                    onChange={e => target(e.target.value)}
+                    submit={create}
+                  /> : <textarea
                     aria-label="需求目标"
                     placeholder={entry.thread?"用一句话概括需求目标…":"描述你的需求，例如，给消息中心增加未读提醒…"}
-                    onKeyDown={e=>{if((e.metaKey||e.ctrlKey)&&e.key==="Enter"&&!e.nativeEvent.isComposing&&goal.trim()&&!busy&&enabled&&!card)create()}}
+                    onKeyDown={e=>{if((e.metaKey||e.ctrlKey)&&e.key==="Enter"&&!e.nativeEvent.isComposing){e.preventDefault();create()}}}
                     value={goal}
                     onChange={(e) => target(e.target.value)}
-                  />
+                  />}
                   <div className="dm-context" hidden={!expanded}>
                   <textarea
                     aria-label="需求限制"
@@ -763,7 +1163,7 @@ function Studio({
                     value={scope}
                     onChange={(e) => limit(e.target.value)}
                   />
-                  <select
+                  <NativeSelect
                     aria-label="绑定资料项目"
                     value={project}
                     onChange={(e) => bind(e.target.value)}
@@ -774,21 +1174,29 @@ function Studio({
                         {x.name} · {x.key.slice(0, 8)}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                   </div>
                 </>
               )}
               <nav>
               {!existing&&<button className="dm-quiet" aria-expanded={expanded} onClick={()=>expand(!expanded)}><SlidersHorizontal size={15}/>{project?projectLabel(project):scope?"已补充范围":"范围与资料"}</button>}
-              <button className="btn primary" disabled={!enabled||busy||(existing?!selected.length:!goal.trim())} onClick={create}>
-                {existing ? "预览关联" : "预览建立"} <ArrowUp size={16}/>
+              {directStart && !!discussions.length && <DiscussionModel
+                label="首轮讨论模型" models={discussions} model={initialModel} choose={selectInitialModel} disabled={busy}
+              />}
+              <button className="btn primary" disabled={!canCreate} onClick={create}>
+                {directStart ? (kb && !discussions.length ? "建立画布" : "发送") : existing ? "预览关联" : "预览建立"} <ArrowUp size={16}/>
               </button>
               </nav></div>
               {!entry.thread&&!entry.plan&&<>
+                <div>
+                {kb && <small className="dm-start-hint">
+                  {!discussions.length ? "暂无可用模型 · 仅在本机建立画布" : !initialModel ? "选择模型后即可发送" : "Enter 发送并建立画布 · Shift Enter 换行"}
+                </small>}
                 <nav className="dm-shortcuts">
                 <button className="dm-quiet" aria-expanded={!!threads} onClick={()=>void run(pickThread)}><MessagesSquare size={16}/>从对话整理</button>
                 <button className="dm-quiet" aria-label="预览消息中心示例" disabled={!enabled} onClick={()=>preview({kind:"新建",sample:"消息中心",goal:"消息中心示例",scope:"仅本机合成数据"})}><Play size={15}/>体验示例</button>
                 </nav>
+                </div>
                 {threads&&<div className="dm-turns">{!threads.length&&<small>还没有可用的对话，请先到「对话」完成一轮问答。</small>}{threads.map(t=><button key={t.id} className="dm-result" onClick={()=>void run(async()=>{
                   const data=await call({op:"chatRead",id:t.id});
                   if(!data.turns.some(x=>x.status==="已完成"))return fail("该对话暂无已完成的问答");
@@ -797,53 +1205,28 @@ function Studio({
               </>}
             </div>
             {entry.thread&&<div className="dm-extract">
-              {entry.thread&&<DiscussionPanel
-                selection={{thread:entry.thread,parts:selected.map(turn=>ranges[turn]??{turn,side:"问答",files:[]})}}
-                models={models} recipient={entry.turns?.at(-1)?.choice} goal={goal}
-                project={existing?index.find(x=>x.id===existing)?.project:project||undefined}
-                canvas={existing||undefined} base={index.find(x=>x.id===existing)?.revision}
-                preview={preview} disabled={busy||!enabled||!!card}
-              />}
+              {discussion}
             </div>}
-            {!!index.length&&enabled&&<details className="dm-options">
-              <summary>管理需求与删除记录</summary>
-              {index.map(row=><p key={row.id}>{row.goal} · {row.id.slice(0,8)} · r{row.revision}{" "}
-                <button className="link" onClick={()=>void run(async()=>{
-                  const args={canvas:row.id,revision:row.revision};
-                  const data=await call({op:"demandRemoval",...args});
-                  confirmRemoval({...args,...data});panel.current?.scrollTo(0,0);
-                })}>查看删除影响</button></p>)}
-            </details>}
-            <Gallery rows={index} label={projectLabel} open={id=>void run(()=>open(id))}/>
-            <div className="dm-options">
-              {enabled!==undefined&&<details><summary>画布能力 · {enabled?"已开启":"已停用"}</summary>
-              <p>停用将撤销画布触发规则与预览，停止新的派发并取消协作队列。保留历史和原有独立工作流。已发送的内容不能撤回。</p>
-              {enabled&&<label><input type="checkbox" checked={stopping} onChange={e=>confirmStop(e.target.checked)}/>确认停止画布派发</label>}
-              <button className="btn" disabled={enabled&&!stopping} onClick={()=>void run(async()=>{enable(await call({op:"demandMode",enabled:!enabled}));confirmStop(false)})}>{enabled?"停用画布":"重新开启画布"}</button></details>}
-              <MetricsPanel open={x=>void run(()=>open(x.canvas!,x.node,x.turn))}/>
-            </div>
           </section>
+          }
+          <aside className="dm-directory" aria-label="画布目录">
+            <nav aria-label="画布子页面">
+              {canvasPages.map(([name, Icon])=>(
+                <button key={name} aria-current={canvasPage===name?"page":undefined}
+                  disabled={busy||!!card} onClick={()=>switchCanvasPage(name)}>
+                  <Icon size={17}/>{name}
+                </button>
+              ))}
+            </nav>
+            <Gallery rows={index} label={projectLabel} open={id=>void run(()=>open(id))}/>
+          </aside>
+          </div>
         ) : (
           <>
-            <nav className="dm-tools">
-              <button
-                className="link"
-                onClick={() => {
-                  epoch.current++;
-                  changeLayout(false);
-                  displayWork(false);
-                  displayCoverage(false);
-                  displayPlan(false);
-                  showPatterns(false);
-                  debug(false);
-                  paint();
-                  notice("");
-                  show(undefined);
-                }}
-              >
-                全部需求
-              </button>
-              {nested&&<><strong>{v.nodes[0].name} · r{v.revision}</strong>{views}</>}
+            <div className="orbit-shelf" hidden={!tray||tray==="节点"||!!card}>
+              <button className="icon" aria-label="收起工具" onClick={()=>{displayTray(undefined);search("")}}><X size={16}/></button>
+            <nav className="dm-tools" hidden={tray!=="工具"}>
+              {views}
               <button
                 className="btn"
                 aria-expanded={working}
@@ -892,7 +1275,12 @@ function Studio({
                 <Undo2 size={16}/>
               </button>
             </nav>
-            {!card&&<nav aria-label="推进建议">
+            {tray==="进度"&&<nav aria-label="推进建议">
+              {[...executing,...v.nodes.filter(n=>review.some(s=>s.id===n.id))].map(n=><button key={n.id} className="btn" onClick={()=>locateWork(n.id)}>{n.name} · {v.progress.states.find(s=>s.id===n.id)?.stage}</button>)}
+              {consulting.map(r=><button className="btn" key={r.id} onClick={()=>enter(r.id)}>
+                {r.fork?.name??v.nodes.find(n=>n.id===r.node)?.name} · 正在讨论
+              </button>)}
+              {!executing.length&&!review.length&&!consulting.length&&<small>暂无进行中或待确认的任务</small>}
               {executing.length>0&&<small>当前执行 · {executing.map(x=>x.name).join("、")}</small>}
               {recommended&&v.progress.recommendation?<><small>建议下一步 · {v.progress.recommendation.reason} · r{v.progress.recommendation.revision}</small>
               <button className="link" onClick={()=>locateWork(recommended.id)}>定位 · {recommended.name}</button>
@@ -908,7 +1296,7 @@ function Studio({
               const clash=checks.some(({c,q})=>q?.result==="冲突"||q?.result==="不通过"&&checks.some(x=>x.q?.result==="通过"&&x.c.acceptance.some(k=>c.acceptance.includes(k))));
               return clash?<button className="link" key={t.attempt} onClick={()=>locateWork(t.node)}>协作证据冲突 · 查看{v.nodes.find(n=>n.id===t.node)?.name}</button>:null
             })}
-            <details key={v.id+"-trace"}>
+            <details hidden={tray!=="历史"} key={v.id+"-trace"}>
               <summary>决定、探索与验收影响</summary>
               {v.marks.filter(m=>!m.name).map((m,i)=><button key={m.id} className="link" onClick={()=>void run(()=>open(v.id,m.room,m.turn,m.part))}>D{i+1} · r{m.revision} · {m.part} · {m.reason||"查看原话"}</button>)}
               {v.rooms.filter(r=>r.fork).map(r=><button key={r.id} className="link" onClick={()=>void run(()=>open(v.id,r.id))}>探索 · {r.fork?.name}</button>)}
@@ -922,6 +1310,7 @@ function Studio({
                 </div>
               })}
             </details>
+            </div>
             {patterns&&!card&&<PatternPanel key={v.id+":"+v.revision} v={v} preview={preview}/>}
             {debugging && !card && <TrialPanel key={v.id+":"+v.revision} v={v} close={()=>debug(false)}/>}
             {coverage && (
@@ -936,7 +1325,7 @@ function Studio({
                 }}
               />
             )}
-            <details>
+            {tray==="历史"&&!card&&<details className="orbit-history" open>
               <summary>
                 主线 v{v.main} · {v.nodes.length - 1} 项任务 · {v.issues.length}{" "}
                 项缺口 · {v.work?.phase ?? "未启动"}
@@ -1010,14 +1399,15 @@ function Studio({
                   r{e.revision} {e.operation??e.kind}{e.decision&&" · "+e.decision+" · "+e.requestId.slice(0,8)}
                 </button>
               ))}
-            </details>
+            </details>}
+            <div className="orbit-search" hidden={tray!=="定位"&&!query||!!card}>
             <nav>
               <label>
                 正在与
-                <select
+                <NativeSelect
                   aria-label="讨论位置"
                   value={room.id}
-                  onChange={(e) => void run(() => open(v.id, e.target.value))}
+                  onChange={(e) => {talk(true);void run(() => open(v.id, e.target.value))}}
                 >
                   {v.rooms.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -1029,7 +1419,7 @@ function Studio({
                       · {r.id.slice(0, 6)}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
                 讨论
               </label>
               <input
@@ -1054,13 +1444,14 @@ function Studio({
                       void run(async()=>{
                         const canvas=h.canvas??v.id;
                         await open(canvas,h.room,h.turn,h.part);
+                        talk(true);
                         if(current.current?.id!==canvas||current.current.position.room!==h.room)return;
                         if(h.requirement){highlightRequirement(h.requirement);displayCoverage(true)}
                         if(h.version){
                           if(!current.current.work?.outputs.some(x=>x.node===h.room&&x.version===h.version)){
                             notice("该版本已不可用，请重新查找");return;
                           }
-                          debug(false);showPatterns(false);locateWork(h.room);
+                          debug(false);showPatterns(false);locateWork(h.room);displayTray("定位");
                           reveal({canvas,node:h.room,version:h.version,revision:h.revision});
                           notice("已定位成果 V"+h.version+" · r"+h.revision)
                         }
@@ -1090,11 +1481,33 @@ function Studio({
                 </button>
               </nav>
             )}
-            <div className="dm-panes" data-view={working&&pos.view==="画布"?"分屏":pos.view}>
-              <section className="dm-conversation" hidden={pos.view === "画布"&&!working}>
-                <div className="dm-rail-title"><MessageCircle size={17}/> <b>{node.name}</b><small>{room.turns.length} 轮讨论</small>
-                  {focus.id!==room.node&&<button className="link" onClick={()=>void run(()=>open(v.id,focus.id))}>切换到所选任务</button>}
+            </div>
+            <div className="dm-panes"
+              style={{"--orbit-split":split+"%"} as React.CSSProperties}
+              data-view={compact?(mobileChat||working||planning||pos.view==="对话"?"对话":"画布"):working&&pos.view==="画布"?"分屏":pos.view}>
+              <section className="dm-conversation" hidden={compact?!mobileChat&&!working&&!planning&&pos.view!=="对话":pos.view==="画布"&&!working}>
+                <div className="dm-rail-title">
+                  {compact&&<button className="icon" aria-label="返回画布" onClick={()=>{talk(false);displayWork(false);displayPlan(false);move({view:"分屏"})}}><ArrowLeft size={15}/></button>}
+                  <nav aria-label="当前讨论路径">
+                    {trail(v,node.id).map((n,i)=><span key={n.id}>{i>0&&<ChevronRight size={13}/>}
+                      <button title={n.name} onClick={()=>enter(n.id)}>{n.name}</button></span>)}
+                    {room.fork&&<span><GitFork size={14}/>{room.fork.name}</span>}
+                  </nav>
+                  <button className="icon" aria-label="节点操作" onClick={()=>displayTray(tray==="节点"?undefined:"节点")}><Ellipsis size={17}/></button>
+                  {!compact&&<button className="icon" title={pos.view==="对话"?"恢复分屏":"专注对话"} aria-label={pos.view==="对话"?"恢复分屏":"专注对话"} onClick={()=>move({view:pos.view==="对话"?"分屏":"对话"})}>
+                    {pos.view==="对话"?<PanelRightOpen size={16}/>:<PanelRightClose size={16}/>}
+                  </button>}
                 </div>
+                {focus.id!==room.node&&<button className="link" onClick={()=>enter(focus.id)}>正在查看 {focus.name} · 切换到所选任务</button>}
+                <details className="orbit-context" key={room.id}>
+                  <summary><Layers3 size={15}/> 已知背景 <span>{room.fork?.scope||node.scope||v.nodes[0].scope||v.original}</span></summary>
+                  {trail(v,node.id).map(n=><p key={n.id}><b>{n.name}</b>　{[n.goal,n.scope].filter(Boolean).join(" · ")}</p>)}
+                  {node.check&&<p>验收 · {node.check}</p>}
+                  {node.deps.map(id=><button className="link" key={id} onClick={()=>enter(id)}>前置 · {v.nodes.find(n=>n.id===id)?.name}</button>)}
+                  {v.origins?.filter(o=>o.node===node.id).map((o,i)=><button className="link" key={i} onClick={()=>enter(v.id,o.turn,o.part)}>来源 · 原聊天第 {o.ordinal} 轮 · r{o.revision}</button>)}
+                  {v.marks.filter(m=>(m.room===node.id||m.recipients.includes(node.id))&&!v.work?.replaced.some(r=>r.previous===m.id)).map(m=><button key={m.id} className="link" onClick={()=>enter(m.room,m.turn,m.part)}>{m.name||"决定"} · {m.reason||"回到原话"} · r{m.revision}</button>)}
+                </details>
+                {room.fork&&<button className="link" onClick={()=>enter(room.fork!.room,room.fork!.turn)}>返回出发点 · {room.fork.name}</button>}
             {working && !patterns && !debugging && !coverage && !planning && (
               <div hidden={!!card} className="dm-inspector">
                 <WorkPanel
@@ -1134,7 +1547,7 @@ function Studio({
                   }
                   onMouseLeave={() => move({})}
                 >
-                  {room.turns.length>0&&<b>{[room.fork?.goal||node.goal||node.name,room.fork?.scope??node.scope].filter(Boolean).join(" · ")}</b>}
+
                   {room.fork && (
                     <p>
                       出发 r{room.fork.at} · {room.fork.goal} / 当前主线 v
@@ -1196,30 +1609,20 @@ function Studio({
                           const content =
                             part === "提问" ? x.question : x.answer;
                           if (!content) return null;
-                          const body = (
-                            <>
-                              {part} · {content}
-                            </>
+                          const selected = pos.turn === id && pos.part === part;
+                          /** 选中任意一侧原话时保持当前讨论的任务归属。 */
+                          const selectPart = () => move({
+                            turn: id, part, focus: room.node, view: "分屏", fold: [],
+                          });
+                          if (part === "回复") return (
+                            <DiscussionReply key={part} text={content} room={room.id}
+                              turn={id} selected={selected} select={selectPart} />
                           );
+                          const body = "提问 · " + content;
                           return (
-                            <button
-                              className="dm-quote" data-part={part} data-room={room.id} data-turn={id}
-                              key={part}
-                              onClick={() =>
-                                move({
-                                  turn: id,
-                                  part,
-                                  focus: room.node,
-                                  view: "分屏",
-                                  fold: [],
-                                })
-                              }
-                            >
-                              {pos.turn === id && pos.part === part ? (
-                                <mark>{body}</mark>
-                              ) : (
-                                body
-                              )}
+                            <button className="dm-quote chat-bubble" data-part={part}
+                              data-room={room.id} data-turn={id} key={part} onClick={selectPart}>
+                              {selected ? <mark>{body}</mark> : body}
                             </button>
                           );
                         })}
@@ -1312,41 +1715,69 @@ function Studio({
                       </article>
                     );
                   })}
+                  {inRoom && <StreamingTurn key={inRoom.requestId} job={inRoom} />}
                 </div>
                 <div className="dm-compose">
-                  <textarea
-                    aria-label="讨论输入"
-                    placeholder="输入想法或操作，例如「从这里探索」"
-                    value={draft.question}
-                    onChange={(e) => write({ question: e.target.value })}
-                  />
-                  <nav>
-                    <button
-                      className="btn"
-                      onClick={() =>
-                        preview({
-                          kind: "记录",
-                          room: room.id,
-                          question: draft.question,
-                          answer: draft.answer,
-                        })
-                      }
-                    >
-                      本机记录
-                    </button>
-                    <button className="btn" onClick={parse}>
-                      识别操作
-                    </button>
-                    <button
-                      className="link"
-                      onClick={() =>
-                        move({ view: "分屏", focus: node.id, fold: [] })
-                      }
-                    >
-                      定位任务
-                    </button>
-                    {v.pending.includes(room.id) && <span>等待咨询回复</span>}
+                  {recommended&&v.progress.recommendation&&<button className="orbit-next" onClick={()=>enter(recommended.id)}>
+                    <ArrowRight size={14}/>建议下一步 · {recommended.name} · {v.progress.recommendation.reason}
+                  </button>}
+                  <nav className="orbit-chips">
+                    <button aria-expanded={working} onClick={()=>{if(working)displayWork(false);else locateWork(node.id)}}>{currentState&&needsReview(currentState)?"查看成果并验收":"任务推进"}</button>
+                    <button aria-expanded={planning} onClick={()=>{if(planning)displayPlan(false);else locateWork(node.id,true)}}>调整计划</button>
+                    {!room.fork&&<button onClick={()=>{if(!draft.question)write({question:"拆成"});panel.current?.querySelector<HTMLTextAreaElement>('[aria-label="讨论输入"]')?.focus()}}>拆解子项</button>}
+                    {anchor&&<button onClick={()=>preview({kind:"探索",room:room.id,turn:anchor,name:"探索 · "+node.name.slice(0,150),before:false})}>另开探索</button>}
+                    {v.rooms.filter(r=>r.node===node.id&&r.fork&&r.id!==room.id).map(r=><button key={r.id} onClick={()=>enter(r.id)}><GitFork size={12}/>{r.fork!.name}</button>)}
                   </nav>
+                  <DiscussionComposer
+                    key={room.id}
+                    text={draft.question}
+                    update={(question) => write({ question })}
+                    model={model}
+                    models={discussions}
+                    choose={(model) => {
+                      approved.current.delete(room.id);
+                      write({ model, omit: [] });
+                    }}
+                    disabled={busy || !enabled || !!card || v.pending.includes(room.id)}
+                    sending={!!inRoom}
+                    stop={inRoom ? stopConsultation : undefined}
+                    action={localAction}
+                    send={submitDiscussion}
+                    preview={() => consult("预览")}
+                    locate={() => move({ view: "分屏", focus: node.id, fold: [] })}
+                  >
+                    <nav>
+                      <button className="btn" data-discussion-action disabled={busy || !draft.question.trim()}
+                        onClick={() => preview({kind:"记录",room:room.id,question:draft.question,answer:draft.answer})}>
+                        本机记录
+                      </button>
+                      <button className="btn" data-discussion-action disabled={busy} onClick={parse}>
+                        识别操作
+                      </button>
+                      <button className="btn" data-discussion-action
+                        disabled={busy || !draft.question.trim() || !models.some(m=>JSON.stringify(m)===model)}
+                        onClick={() => consult("拆解")}>预览拆解咨询</button>
+                    </nav>
+                    <textarea aria-label="人工答复" placeholder="补充人工答复，仅本机记录使用"
+                      value={draft.answer} onChange={(e) => write({ answer: e.target.value })} />
+                    {kb && (
+                      <ReadingPicker
+                        value={{
+                          ...draft.reading,
+                          scope: { ...draft.reading.scope, project: v.project },
+                        }}
+                        set={(reading) => write({ reading })}
+                        run={run}
+                        index={{
+                          ...kb,
+                          projects: kb.projects.filter(
+                            (x) => x.key === v.project,
+                          ),
+                        }}
+                      />
+                    )}
+                  </DiscussionComposer>
+                  {!inRoom && v.pending.includes(room.id) && <span>等待咨询回复</span>}
                   {activeGuide&&<section aria-label="操作建议">
                     {activeGuide.kind==="待办"&&<>
                       {v.progress.states.filter(s=>!s.passed).map(s=><div key={s.id}><button className="link" onClick={()=>locateWork(s.id)}>{v.nodes.find(n=>n.id===s.id)?.name} · {s.stage} · {s.review}</button> {s.blocked.join("、")} {recommended?.id===s.id&&"建议下一项"}</div>)}
@@ -1368,111 +1799,24 @@ function Studio({
                     </>}
                     <button className="link" onClick={()=>guideTo(undefined)}>放弃本次建议</button>
                   </section>}
-                  <details key={room.id}>
-                    <summary>补充答复或咨询模型</summary>
-                    <textarea
-                      aria-label="人工答复"
-                      placeholder="仅本机记录使用"
-                      value={draft.answer}
-                      onChange={(e) => write({ answer: e.target.value })}
-                    />
-                    <select
-                      aria-label="咨询接收方"
-                      value={draft.model}
-                      onChange={(e) =>
-                        write({ model: e.target.value, omit: [] })
-                      }
-                    >
-                      <option value="">选择已验证容量的接收方</option>
-                      {discussions.map((c) => (
-                        <option
-                          key={JSON.stringify(c)}
-                          value={JSON.stringify(c)}
-                        >
-                          {c.model} · {c.host==="codex://local"?"本机 Codex":c.host} {models.filter(x=>x.host===c.host&&x.model===c.model).length>1?c.providerId.slice(0,6):""}{!models.some(m=>JSON.stringify(m)===JSON.stringify(c))&&" · 仅讨论"}
-                        </option>
-                      ))}
-                    </select>
-                    {kb && (
-                      <ReadingPicker
-                        value={{
-                          ...draft.reading,
-                          scope: { ...draft.reading.scope, project: v.project },
-                        }}
-                        set={(reading) => write({ reading })}
-                        run={run}
-                        index={{
-                          ...kb,
-                          projects: kb.projects.filter(
-                            (x) => x.key === v.project,
-                          ),
-                        }}
-                      />
-                    )}
-                    <button
-                      className="btn"
-                      disabled={!models.some(m=>JSON.stringify(m)===draft.model)}
-                      onClick={() =>
-                        preview({
-                          kind: "咨询",
-                          purpose: "拆解建议",
-                          choice: JSON.parse(draft.model),
-                          question: draft.question,
-                          room: room.id,
-                          library: {
-                            ...draft.reading.scope,
-                            project: v.project,
-                          },
-                          files: draft.reading.files,
-                          omit: draft.omit,
-                        })
-                      }
-                    >
-                      预览拆解咨询
-                    </button>
-                    <button
-                      className="btn"
-                      disabled={!draft.model}
-                      onClick={() =>
-                        preview({
-                          kind: "咨询",
-                          choice: JSON.parse(draft.model),
-                          question: draft.question,
-                          room: room.id,
-                          library: {
-                            ...draft.reading.scope,
-                            project: v.project,
-                          },
-                          files: draft.reading.files,
-                          omit: draft.omit,
-                        })
-                      }
-                    >
-                      预览本轮依据
-                    </button>
-                  </details>
                 </div>
               </section>
-              <section className="dm-visual" hidden={pos.view === "对话"}>
-                <nav>
-                  <label hidden={asList}>
-                    缩放
-                    <input
-                      type="range"
-                      min=".5"
-                      max="2"
-                      step=".1"
-                      value={pos.zoom}
-                      onChange={(e) => move({ zoom: Number(e.target.value) })}
-                    />
-                  </label>
-                  <button
-                    className="btn"
-                    onClick={() => void run(() => open(v.id, focus.id))}
-                  >
-                    在此讨论
-                  </button>
-                  <select
+              <div className="orbit-divider" role="separator" aria-label="调整画布宽度" aria-orientation="vertical" tabIndex={0}
+                aria-valuenow={split} aria-valuemin={35} aria-valuemax={75}
+                onDoubleClick={()=>resize(63)} onKeyDown={e=>{if(["ArrowLeft","ArrowRight"].includes(e.key)){e.preventDefault();resize(Math.min(75,Math.max(35,split+(e.key==="ArrowRight"?2:-2))))}}}
+                onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+                onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId)){
+                  const b=e.currentTarget.parentElement!.getBoundingClientRect();
+                  resize(Math.min(75,Math.max(35,Math.round(100*(e.clientX-b.left)/b.width))));
+                }}}/>
+              <section className="dm-visual" hidden={pos.view==="对话"||compact&&(mobileChat||working||planning)}>
+                <nav className="orbit-actions">
+                  <div className="dm-segments">
+                    <button aria-pressed={!asList} onClick={()=>changeLayout(false)}><Network size={14}/>画布</button>
+                    <button aria-pressed={asList} onClick={()=>changeLayout(true)}><ListChecks size={14}/>清单</button>
+                  </div>
+                  <span className="flex"/>
+                  <NativeSelect
                     aria-label="筛选节点"
                     value={filter}
                     onChange={(e) => {
@@ -1492,10 +1836,17 @@ function Studio({
                     ].map((x) => (
                       <option key={x}>{x}</option>
                     ))}
-                  </select>
+                  </NativeSelect>
+                  <button className="icon" title={pos.view==="画布"?"恢复分屏":"专注画布"} aria-label={pos.view==="画布"?"恢复分屏":"专注画布"}
+                    onClick={()=>{if(compact)talk(true);move({view:pos.view==="画布"||compact?"分屏":"画布"})}}>
+                    {pos.view==="画布"?<Minimize2 size={16}/>:<Maximize2 size={16}/>}
+                  </button>
                 </nav>
                 <div
                   ref={map}
+                  onPointerDown={e=>{if(!asList&&!(e.target as Element).closest(".dm-tile")&&e.button===0)e.currentTarget.setPointerCapture(e.pointerId)}}
+                  onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.scrollBy(-e.movementX,-e.movementY)}}
+                  onPointerUp={()=>move({})}
                   className={"dm-map"+(asList?" dm-list":"")}
                   onScroll={(e) =>
                     move(
@@ -1508,10 +1859,40 @@ function Studio({
                   }
                   onMouseLeave={() => move({})}
                 >
-                  {asList?<TaskList v={v} filter={filter} select={id=>move({focus:id})}/>:<Graph {...{ v, move, filter }} />}
+                  {asList?<TaskList v={v} filter={filter} select={id=>enter(id)}/>:<DemandMap
+                    {...{v,move,filter,links}} select={id=>enter(id)} change={changeMap} edit={id=>enter(id,undefined,"提问",true)}
+                    disabled={!enabled||busy||!!card}/>}
                 </div>
-                <div className="dm-work">
-                  <nav><b>{focus.name}</b><small>{focus.kind} · r{focus.revision}</small></nav>
+                {!asList&&<nav className="orbit-zoom">
+                  <button className="icon" aria-label="缩小" onClick={()=>move({zoom:Math.max(.5,pos.zoom-.1)})}><Minus size={14}/></button>
+                  <button onClick={()=>move({zoom:1})}>{Math.round(pos.zoom*100)}%</button>
+                  <button className="icon" aria-label="放大" onClick={()=>move({zoom:Math.min(2,pos.zoom+.1)})}><Plus size={14}/></button>
+                  <button className="icon" aria-label="适应画布" onClick={()=>{move({zoom:1,x:0,y:0});map.current?.scrollTo(0,0)}}><Scan size={15}/></button>
+                  <button aria-pressed={links} onClick={()=>displayLinks(!links)}><GitFork size={14}/>依赖</button>
+                </nav>}
+              </section>
+            </div>
+                <div className="dm-work orbit-editor" hidden={tray!=="节点"||!!card}>
+                  <nav><b>{focus.name}</b><small>{focus.kind} · r{focus.revision}</small>
+                    <button className="icon" aria-label="关闭节点操作" onClick={()=>displayTray(undefined)}><X size={16}/></button>
+                  </nav>
+                  {changing&&<article><b>待讨论 · {draft.question}</b>
+                    <p>当前范围 · {node.scope||node.goal||node.name}</p>
+                    <p>直接依赖此项 · {v.nodes.filter(n=>n.deps.includes(node.id)).map(n=>n.name).join("、")||"无"}</p>
+                    <p>选择要替代的决定，下一步会先预览实际影响。</p>
+                    {v.marks.filter(m=>!m.name&&m.room===room.id&&!v.work?.replaced.some(r=>r.previous===m.id)).map(m=>{
+                      const msg=v.messages.find(x=>x.id===m.turn);
+                      const text=m.part==="回复"?msg?.answer:msg?.question;
+                      return <button className="link" key={m.id} disabled={!text||msg?.archived}
+                        onClick={()=>preview({kind:"记录",room:room.id,question:draft.question,answer:"",decision:{previous:m.id}})}>
+                        比较替代 · r{m.revision} · {text||"原话不可用"}
+                      </button>
+                    })}
+                    <button className="btn" onClick={()=>preview({kind:"记录",room:room.id,question:draft.question,answer:"",decision:{}})}>预览新增决定</button>
+                    {anchor&&<button className="btn" onClick={()=>preview({kind:"探索",room:room.id,turn:anchor,name:draft.question.trim().slice(0,160),before:false})}>先探索</button>}
+                    {model&&<button className="btn" onClick={()=>{displayTray(undefined);consult("发送")}}>只讨论</button>}
+                    <button className="link" onClick={()=>{displayTray(undefined);write({question:""})}}>保持原方案</button>
+                  </article>}
                   {v.rooms
                     .filter((r) => r.node === focus.id && r.fork)
                     .map((r) => (
@@ -1572,7 +1953,7 @@ function Studio({
                             </button>
                           )}
                           {m.name && m.room === focus.id && (
-                            <select
+                            <NativeSelect
                               value=""
                               aria-label="交接成果"
                               onChange={(e) =>
@@ -1595,7 +1976,7 @@ function Studio({
                                     {n.name} · {n.id.slice(0, 6)}
                                   </option>
                                 ))}
-                            </select>
+                            </NativeSelect>
                           )}
                         </article>
                       );
@@ -1606,8 +1987,6 @@ function Studio({
                     {...{ focus, v, recipes, preview }}
                   /></details>
                 </div>
-              </section>
-            </div>
           </>
         )}
       </div>
@@ -1641,8 +2020,18 @@ function CardPanel({
   const stale = v?.id === request.canvas && v.revision !== request.revision;
   return (
     <article className="dm-card">
-      <strong>操作预览 · {request.canvas.slice(0, 8)}</strong>
-      <pre>{data.summary.join("\n")}</pre>
+      {a.kind === "咨询" && data.input ? (
+        <>
+          <strong>{a.purpose === "拆解建议" ? "拆解咨询" : "本轮发送内容"} · {a.choice.model} · {a.choice.host === "codex://local" ? "本机 Codex" : a.choice.host}</strong>
+          <pre>{a.question}</pre>
+          {data.input.materials?.map((label, index) => <p key={index}>{label}</p>)}
+        </>
+      ) : (
+        <>
+          <strong>{"discussion" in a && a.discussion ? (a.kind==="新建"?"最后一步 · 确认建立需求":"最后一步 · 确认更新需求") : "操作预览 · "+request.canvas.slice(0, 8)}</strong>
+          <pre>{data.summary.join("\n")}</pre>
+        </>
+      )}
       {"name" in a && (
         <input
           aria-label="卡片名称"
@@ -1653,7 +2042,7 @@ function CardPanel({
       {a.kind === "决定" && (
         <>
           <p>适用范围 · {v?.nodes.find(n=>n.id===sourceRoom?.node)?.name} · 追加决定，保留已有决定及原话</p>
-          <select
+          <NativeSelect
             aria-label="关联问题"
             value={a.question}
             onChange={(e) => set({ ...a, question: e.target.value })}
@@ -1664,7 +2053,7 @@ function CardPanel({
                 {v?.messages.find((m) => m.id === id)?.question.slice(0, 38)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           <input
             placeholder="决定理由"
             value={a.reason}
@@ -1675,7 +2064,7 @@ function CardPanel({
       {a.kind === "采纳" && v && (
         <label>
           主线处理
-          <select
+          <NativeSelect
             value={a.previous ?? ""}
             onChange={(e) =>
               set({ ...a, previous: e.target.value || undefined })
@@ -1697,7 +2086,7 @@ function CardPanel({
                     ?.question.slice(0, 60)}
                 </option>
               ))}
-          </select>
+          </NativeSelect>
         </label>
       )}
       {!!data.issues.length && (
@@ -1708,14 +2097,11 @@ function CardPanel({
       )}
       {data.input && a.kind === "咨询" && (
         <>
-          <b>
-            {data.input.recipient} · {data.input.used} tokens
-          </b>
-          <pre>
-            {data.input.instructions}
-            {"\n"}
-            {data.input.text}
-          </pre>
+          <details>
+            <summary>查看发送原文和技术信息</summary>
+            <p>{data.input.recipient} · {data.input.used} tokens</p>
+            <pre>{data.summary.join("\n")}{"\n"}{data.input.instructions}{"\n"}{data.input.text}</pre>
+          </details>
           {data.input.omitted.join("、")}
           {data.input.optional.map((k) => (
             <label key={k}>
@@ -1751,7 +2137,7 @@ function CardPanel({
             disabled={busy}
             onClick={() => decide(true)}
           >
-            {data.input ? "确认本轮发送" : "采纳"}
+            {data.input ? "确认本轮发送" : "discussion" in a && a.discussion ? (a.kind==="新建"?"确认建立需求":"确认更新需求") : "采纳"}
           </button>
         )}
         <button className="btn" disabled={busy} onClick={edit}>
@@ -1765,7 +2151,7 @@ function CardPanel({
   );
 }
 
-/** 清单与图共享筛选和焦点。查看任一节点都不切换输入房间。 */
+/** 清单和导图共用筛选与切换讨论行为。 */
 function TaskList({v,filter,select}:{v:DemandView;filter:string;select:(id:string)=>void}){
   const names=new Map(v.nodes.map(n=>[n.id,n.name]));
   const states=new Map(v.progress.states.map(x=>[x.id,x]));
@@ -1782,129 +2168,6 @@ function TaskList({v,filter,select}:{v:DemandView;filter:string;select:(id:strin
     })}
   </div>
 }
-/** 使用已有节点分层和尺寸，实线显示任务树，虚线显示依赖。 */
-function Graph({
-  v,
-  move,
-  filter,
-}: {
-  filter: string;
-  v: DemandView;
-  move: (p: Partial<DemandPosition>) => void;
-}) {
-  const { fold, zoom, focus } = v.position;
-  const nodes = visibleTasks(v, filter),
-    points = layoutOf({
-      ...freePlan(),
-      layout: [],
-      nodes: nodes.map((n) =>
-        newNode(
-          n.id,
-          "补充验证",
-          "",
-          "人工举证",
-          n.parent ? [n.parent] : [],
-          n.name,
-        ),
-      ),
-    });
-  const {width,height}=tileSize;
-  // 自动适配只在默认缩放时生效；手动缩放后仍可滚动到大图边缘。
-  const bounds={width:Math.max(0,...Array.from(points.values(),p=>p.x))+width,height:Math.max(0,...Array.from(points.values(),p=>p.y))+height};
-  const box=useRef<HTMLDivElement>(null);
-  const [fit,measure]=useState(1);
-  useLayoutEffect(()=>{
-    const el=box.current?.parentElement;
-    if(!el)return;
-    const observer=new ResizeObserver(([entry])=>{
-      const {width:w,height:h}=entry.contentRect;
-      if(w&&h)measure(Math.max(.68,Math.min(1,w/bounds.width,h/bounds.height)));
-    });
-    observer.observe(el);
-    return ()=>observer.disconnect();
-  },[bounds.width,bounds.height]);
-  return (
-    <div ref={box}
-      style={{
-        zoom:zoom*fit,
-        position: "relative",
-        ...bounds,
-      }}
-    >
-      <svg width="100%" height="100%" style={{overflow:"visible"}} aria-hidden="true">
-        <defs><marker id="dm-arrow" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="var(--accent)"/></marker></defs>
-        {nodes.flatMap((n) =>
-          [n.parent, ...n.deps].map((id, i) => {
-            const p = id && points.get(id),
-              q = points.get(n.id)!;
-            return p ? (
-              <path
-                key={n.id + i}
-                markerEnd={i?"url(#dm-arrow)":undefined}
-                d={p.x===q.x
-                  ? Math.abs(q.y-p.y)===tileSize.dy
-                    ? `M${p.x+width/2} ${p.y<q.y?p.y+height:p.y} V${p.y<q.y?q.y:q.y+height}`
-                    : `M${p.x+width} ${p.y+height/2} h15 V${q.y+height/2} H${q.x+width}`
-                  : `M${p.x+width} ${p.y+height/2} C${p.x+width+36} ${p.y+height/2},${q.x-36} ${q.y+height/2},${q.x} ${q.y+height/2}`}
-                fill="none" strokeWidth={1.6} stroke={i ? "var(--accent)" : "var(--hint)"}
-                strokeDasharray={i ? "5 4" : undefined}
-              />
-            ) : null;
-          }),
-        )}
-      </svg>
-      {nodes.map((n) => {
-        const p = points.get(n.id)!;
-        const state = v.progress?.states.find((s) => s.id === n.id);
-        const attempt =
-          state?.attempt &&
-          v.work?.attempts.find((x) => x.id === state.attempt);
-        return (
-          <div
-            key={n.id}
-            data-done={state?.passed}
-            className={"dm-tile " + (focus === n.id ? "chosen" : "")}
-            style={{ left: p.x, top: p.y, width, height }}
-          >
-            <button className="link" onClick={() => move({ focus: n.id })}>
-              {state?.passed?<CheckCircle2 size={15}/>:<Circle size={15}/>}<span>{n.name}</span>
-            </button>
-            <small>
-              {state?.passed?"已通过":n.kind} · {state?.review} ·{" "}
-              {attempt
-                ? "第 " + attempt.generation + " 代 · " + attempt.state
-                : !n.check
-                  ? "缺验收"
-                  : state?.ready
-                    ? "待开始"
-                    : state?.blocked.length
-                      ? "待处理"
-                      : "待讨论"}{" "}
-              {n.when && " · 条件 " + n.when.grade} ·{" "}
-              {v.rooms.find((r) => r.id === n.id)?.turns.length} 轮
-            </small>
-            {v.nodes.some((x) => x.parent === n.id) && (
-              <button
-                className="link"
-                onClick={() =>
-                  move({
-                    fold: fold.includes(n.id)
-                      ? fold.filter((x) => x !== n.id)
-                      : [...fold, n.id],
-                    focus: n.id,
-                  })
-                }
-              >
-                {fold.includes(n.id) ? "展开" : "收起"}
-              </button>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 /** 名称即可创建；任务配置与依赖均在明确采纳后生效。 */
 function NodeForm({
   focus,
@@ -1965,7 +2228,7 @@ function NodeForm({
         >
           预览拆解
         </button>
-        <select
+        <NativeSelect
           aria-label="放入子流程"
           value=""
           onChange={(e) => {
@@ -1983,7 +2246,7 @@ function NodeForm({
               {r.title} v{r.version}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       </nav>
       <details>
         <summary>节点详情与前置条件</summary>
@@ -2001,7 +2264,7 @@ function NodeForm({
         )}
         <label>
           类型
-          <select
+          <NativeSelect
             value={d.kind}
             onChange={(e) =>
               update({
@@ -2015,10 +2278,10 @@ function NodeForm({
             {demandKinds.map((k) => (
               <option key={k}>{k}</option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         {d.kind === "工具" && (
-          <select
+          <NativeSelect
             aria-label="所需工具"
             value={d.tool ?? ""}
             onChange={(e) =>
@@ -2029,7 +2292,7 @@ function NodeForm({
             {flowTools.map((k) => (
               <option key={k}>{k}</option>
             ))}
-          </select>
+          </NativeSelect>
         )}
         {d.kind === "智能体" && (
           <input
@@ -2043,13 +2306,13 @@ function NodeForm({
         {parent && (
           <label>
             上级
-            <select value={owner} onChange={(e) => assign(e.target.value)}>
+            <NativeSelect value={owner} onChange={(e) => assign(e.target.value)}>
               {others.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
         )}
         <label>
@@ -2118,7 +2381,7 @@ function NodeForm({
             </details>
           ))}
         {!d.required && (
-          <select
+          <NativeSelect
             aria-label="条件"
             value={d.when ? JSON.stringify(d.when) : ""}
             onChange={(e) =>
@@ -2141,7 +2404,7 @@ function NodeForm({
                   </option>
                 )),
               )}
-          </select>
+          </NativeSelect>
         )}
         <button
           className="btn"
@@ -2167,8 +2430,8 @@ function SelectExcerpt({
 }) {
   return (
     <details>
-      <summary>问答范围与附件 · 已选 {value.files.length} 个</summary>
-      <select
+      <summary>问答范围与附件{value.files.length>0 && " · 已选 "+value.files.length+" 个"}</summary>
+      <NativeSelect
         aria-label="引用侧"
         value={value.side}
         onChange={(e) =>
@@ -2183,7 +2446,7 @@ function SelectExcerpt({
         {["问答", "提问", "回复"].map((x) => (
           <option key={x}>{x}</option>
         ))}
-      </select>
+      </NativeSelect>
       {value.side !== "问答" && (
         <>
           <textarea
@@ -2208,7 +2471,7 @@ function SelectExcerpt({
         <label key={i}>
           <input
             type="checkbox"
-            disabled={x.type !== "text"}
+            disabled={x.type !== "text" || !!x.mention || !!x.slot}
             checked={value.files.includes(i)}
             onChange={(e) =>
               set({
@@ -2220,7 +2483,7 @@ function SelectExcerpt({
             }
           />
           {x.name}
-          {x.type !== "text" ? " · 仅支持文本" : ""}
+          {x.mention || x.slot ? " · 仅供原轮引用" : x.type !== "text" ? " · 仅支持文本" : ""}
         </label>
       ))}
     </details>

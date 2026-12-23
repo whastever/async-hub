@@ -1,5 +1,5 @@
-import {requestsCanvas} from "../../../../packages/protocol/src/discussion";
-import { openDemands } from "./demands";
+import {discussionAction, requestsCanvas} from "../../../../packages/protocol/src/discussion";
+import { ChatDemandDock, openDemands } from "./demands";
 import { openReviews } from "./reviews";
 import { ToolApproval } from "./codex-tools";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -108,6 +108,8 @@ export default function ChatPage({ session, settings }: Props) {
   const [active, setActive] = useState(session.active);
   const [project, setProject] = useState(session.project);
   const [archive, setArchive] = useState(!!session.archive);
+  const [dockThread, dock] = useState<string>();
+  const [composerHost, mountComposer] = useState<HTMLDivElement | null>(null);
   const [hidden, hide] = useState(false);
   const [error, report] = useState("");
   const [busy, submit] = useState(false);
@@ -163,6 +165,7 @@ export default function ChatPage({ session, settings }: Props) {
   /** 切换会话时清理上一条错误提示和旧正文，保留会话各自的草稿。 */
   const select = useCallback(
     (id?: string, projectId?: string, archived = false) => {
+      if (id !== active || archived) dock(undefined);
       session.archive = archived;
       session.project = projectId;
       session.active = id;
@@ -383,11 +386,47 @@ export default function ChatPage({ session, settings }: Props) {
     }
   }
 
+  const docked = !!thread && !archive && dockThread === thread.id;
+  const sourceTurns = turns.filter(t=>t.status==="已完成" && t.input.text.trim()).slice(-256);
+  /** 快速入口只在本地处理按钮标明的问答范围，保留原始来源校验和提交票据。 */
+  async function buildCanvas(command = false) {
+    if (!thread || archive || busy || running || !sourceTurns.length) return;
+    submit(true);
+    report("");
+    try {
+      const local = await call({
+        op:"draftManual", thread:thread.id, requestId:crypto.randomUUID(),
+        goal:sourceTurns[0].input.text.trim().slice(0,180),
+        localTurns:sourceTurns.map(t=>t.id),
+      });
+      const request = {canvas:crypto.randomUUID(),revision:0,requestId:crypto.randomUUID(),action:discussionAction(local)};
+      const data = await call({...request,op:"demandPreview"});
+      if (data.previewOnly) throw new Error(data.previewOnly);
+      if (session.active !== thread.id) return;
+      const result = await call({...request,op:"demandDecide",ticket:data.ticket,accept:true});
+      if (result.status !== "已采纳") throw new Error(result.status);
+      if (command && session.drafts.get(key) === draft) session.drafts.delete(key);
+      if (session.active === thread.id) openDemands({canvas:result.canvas});
+    } catch(e) {
+      report((e as Error).message);
+    } finally {
+      submit(false);
+    }
+  }
+  /** 普通对话保留原始消息和未发送输入，空对话仍可进入独立画布。 */
+  function organize() {
+    if (!thread || archive) return openDemands({ text: draft.text });
+    if (!turns.some(t => t.status === "已完成")) return report("请先完成一轮问答再整理需求");
+    dock(thread.id);
+  }
+
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
   function send(retry?: ChatTurn) {
     if (busy || running) return;
     if(!retry&&thread&&!archive&&!draft.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
-      openDemands({thread:thread.id,turns,text:draft.text});
+      if (sourceTurns.length && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
+        void buildCanvas(true);
+      else organize();
       return;
     }
     if (!choice || !usable(providers, choice))
@@ -448,7 +487,7 @@ export default function ChatPage({ session, settings }: Props) {
 
   return (
     <div className="chat-workspace">
-      {!hidden && (
+      {!hidden && !docked && (
         <ChatHistory
           list={list}
           active={active}
@@ -465,8 +504,8 @@ export default function ChatPage({ session, settings }: Props) {
           <Icon
             i={PanelLeft}
             size={16}
-            label={hidden ? "展开对话列表" : "收起对话列表"}
-            onClick={() => hide(!hidden)}
+            label={docked || hidden ? "展开对话列表" : "收起对话列表"}
+            onClick={() => { if(docked) dock(undefined); hide(docked ? false : !hidden); }}
           />
           {parent && (
             <button
@@ -501,24 +540,17 @@ export default function ChatPage({ session, settings }: Props) {
               ))}
             </NativeSelect>
           )}
-          <button
-            className="link"
-            onClick={() =>
-              openDemands({
-                thread: !archive ? thread?.id : undefined,
-                turns: !archive ? turns : [],
-                text: draft.text,
-              })
-            }
-          >
-            {thread && !archive ? "整理为需求" : "需求画布"}
-          </button>
-          <button
-            className="link"
-            onClick={() => openReviews({ source: "chat", turns })}
-          >
-            分配评审
-          </button>
+          {!docked && <>
+            {!archive && !!sourceTurns.length && <button className="link"
+              title="仅在本机整理当前对话最近的完整问答，不含附件。要指定范围请点「整理为需求」"
+              disabled={busy||running} onClick={()=>void buildCanvas()}>
+              生成需求画布 · {sourceTurns.length} 轮
+            </button>}
+            <button className="link" onClick={organize}>
+              {thread && !archive ? "整理为需求" : "需求画布"}
+            </button>
+            <button className="link" onClick={() => openReviews({ source: "chat", turns })}>分配评审</button>
+          </>}
           <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
         </div>
         {error && (
@@ -527,9 +559,9 @@ export default function ChatPage({ session, settings }: Props) {
             <Icon label="关闭提示" i={X} size={14} onClick={() => report("")} />
           </div>
         )}
-        {thread&&!archive&&turns.length>=2&&!hiddenHints.has(thread.id)&&turns.some(t=>t.status==="已完成"&&/我想做|需求范围|需要实现|验收条件/.test(t.input.text))&&
+        {!docked&&thread&&!archive&&turns.length>=2&&!hiddenHints.has(thread.id)&&turns.some(t=>t.status==="已完成"&&/我想做|需求范围|需要实现|验收条件/.test(t.input.text))&&
           <div className="chat-restore">
-            <button className="link" onClick={()=>openDemands({thread:thread.id,turns})}>选择几轮讨论，整理成需求画布</button>
+            <button className="link" disabled={busy||running||!sourceTurns.length} onClick={()=>void buildCanvas()}>用最近 {sourceTurns.length} 轮完整问答在本机生成画布</button>
             <Icon label="不再提示整理" i={X} size={14} onClick={()=>hideHint(old=>new Set(old).add(thread.id))}/>
           </div>}
         {!ready || (active && !thread) ? (
@@ -615,10 +647,13 @@ export default function ChatPage({ session, settings }: Props) {
                 update={update}
               />
             )}
+            <div className="draft-composer-host" ref={mountComposer} />
             {!turns.length && <div className="chat-spacer" />}
           </>
         )}
       </div>
+      {docked && <ChatDemandDock key={thread.id} thread={thread.id} turns={turns}
+        recipient={choice} host={composerHost} close={() => dock(undefined)} />}
       {pending && (
         <Sheet
           center
