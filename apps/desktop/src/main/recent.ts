@@ -239,6 +239,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowCopy":
     case "state":
     case "chatProviders":
+    case "codexAccounts":
+    case "codexLogin":
     case "chatModels":
     case "chatCodexShortcuts":
     case "chatCodexTools":

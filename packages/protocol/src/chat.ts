@@ -67,12 +67,15 @@ export const modelHost = z
     }
   });
 const destination = {
+  // 显式认证只引用认证管理的编号，旧版本地供应商没有此字段。
+  codexAuthId: id.optional(),
   host: z.union([z.literal(codexHost), modelHost]),
   protocol: z.enum([...protocol.options, "codex"]),
 };
 /** 本地入口与普通供应商双向隔离，禁止把外部地址交给 Codex 或向网关转交本机身份。 */
-function validDestination(data: { host: string; protocol: string }) {
-  return (data.protocol === "codex") === (data.host === codexHost);
+function validDestination(data: { host: string; protocol: string; codexAuthId?: string }) {
+  return (data.protocol === "codex") === (data.host === codexHost) &&
+    (data.protocol === "codex" || !data.codexAuthId);
 }
 /** 在确认框和配置页明确标出云端接收方，避免将本机调用误认为离线推理。 */
 export function modelDestination(host: string) {
@@ -143,6 +146,8 @@ export const providerInput = access
 export type ModelAccess = z.infer<typeof access>;
 export type ProviderInput = z.infer<typeof providerInput>;
 export type ModelProvider = Omit<ProviderInput, "id" | "token"> & {
+  /** 展示时按认证编号解析，修改备注不会改变模型接收方。 */
+  codexAuthName?: string;
   id: string;
   hasKey: boolean;
   preferred?: string;
@@ -277,6 +282,7 @@ export type ChatChoice = z.infer<typeof chatChoice>;
 /** 同名模型可能位于不同账号或网关。接收方变化时须再次确认携带上下文。 */
 export function sameDestination(a: ChatChoice, b: ChatChoice) {
   return (
+    a.codexAuthId === b.codexAuthId &&
     a.providerId === b.providerId &&
     a.host === b.host &&
     a.protocol === b.protocol
