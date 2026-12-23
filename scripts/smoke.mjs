@@ -618,6 +618,17 @@ try {
   await about.getByRole("heading", { name: "Orbit by Async" }).waitFor();
   await page.keyboard.press("Escape");
   await about.waitFor({ state: "hidden" });
+  await page.getByTitle("设置", { exact: true }).click();
+  await openSettingsSection("关于");
+  const details = page.getByRole("article", { name: "关于", exact: true });
+  const version = await app.evaluate(({ app }) => app.getVersion());
+  await details.getByText("v" + version, { exact: true }).waitFor();
+  await click("版本更新与校验", details);
+  const updates = page.getByRole("dialog", { name: "版本更新与校验" });
+  await updates.getByText("本机 v" + version + " · 手动更新").waitFor();
+  await page.keyboard.press("Escape");
+  await updates.waitFor({ state: "hidden" });
+  await page.getByTitle("工作台", { exact: true }).click();
   const perm = await call("permission");
   console.log("通知授权", perm.permission);
   if (process.platform === "darwin")

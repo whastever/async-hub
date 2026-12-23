@@ -18,6 +18,7 @@ import {
   Database,
   Download,
   FileSliders,
+  Info,
   Monitor,
   Palette,
   Plus,
@@ -30,6 +31,8 @@ import {
 import type { Prefs, Replies } from "../../../../packages/protocol/src";
 import {
   Badge,
+  KV,
+  Logo,
   Option,
   PageBody,
   Seg,
@@ -37,6 +40,8 @@ import {
   type ExitGuard,
 } from "./components";
 import { useModelSettings } from "./model-settings";
+import { author, license, version } from "../../../../package.json";
+import { Updates } from "./updates";
 import { ServiceList } from "./services";
 
 type SettingsProps = {
@@ -234,12 +239,42 @@ function ServiceSettings({ services }: SettingsProps) {
   return <ServiceList {...services} />;
 }
 
+/** 设置与头像弹窗共用构建时的应用信息，检查更新仍由用户手动发起。 */
+export function About() {
+  return (
+    <div className="about-info">
+      <div className="about-brand">
+        <Logo size={56} />
+        <div>
+          <h3>
+            Orbit <span>by {author}</span>
+          </h3>
+          <p>个人自动化工作台</p>
+        </div>
+        <Updates version={version} />
+      </div>
+      <p>
+        在本机跟踪合并请求、Bug 和消息，管理构建、模型对话与自动化任务。
+        关闭窗口后，任务会在后台继续运行。退出 Orbit 即可停止调度。
+      </p>
+      <KV
+        data={[
+          ["当前版本", <strong>v{version}</strong>],
+          ["本机时区", Intl.DateTimeFormat().resolvedOptions().timeZone],
+          ["软件许可", license],
+        ]}
+      />
+    </div>
+  );
+}
+
 // 目录与正文共用模块定义，切页只挂载选中模块。
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "服务管理", icon: Blocks, Page: ServiceSettings },
+  about: { title: "关于", icon: Info, Page: About },
 };
 export type SettingsSection = keyof typeof sections;
 const sectionKeys = Object.keys(sections) as SettingsSection[];
