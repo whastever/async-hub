@@ -1,4 +1,5 @@
 import { NativeSelect } from "./native-select";
+import { highlightMatch } from "./search-match";
 import React, {
   useState,
   useEffect,
@@ -660,7 +661,15 @@ function Trend({
   );
 }
 // 单条变化。打开详情后由引擎持久化已读状态。
-function ChangeRow({ x, open }: { x: Change; open: (x: Change) => void }) {
+function ChangeRow({
+  x,
+  open,
+  query,
+}: {
+  query?: string;
+  x: Change;
+  open: (x: Change) => void;
+}) {
   return (
     <button
       className={"change " + (x.read ? "read" : "")}
@@ -672,12 +681,13 @@ function ChangeRow({ x, open }: { x: Change; open: (x: Change) => void }) {
       </span>
       <div className="flex">
         <div className="rowtitle">
-          <b>{x.title}</b>
+          <b>{highlightMatch(x.title, query)}</b>
         </div>
         <div className="meta">
           <Kind x={x} />
           <span>
-            {x.repo} <em>{x.code}</em>
+            {highlightMatch(x.repo, query)}{" "}
+            <em>{highlightMatch(x.code, query)}</em>
           </span>
           <u />
           {x.who}

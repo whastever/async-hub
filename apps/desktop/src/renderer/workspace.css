@@ -246,27 +246,120 @@
   flex: 1 1 min(16em, 100%);
   min-width: 0;
 }
-.dev-search {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
+/* 列表锚定在输入框下方，窄窗口也为右侧工具和侧栏留出空间。 */
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(580px, 52vw);
+  max-height: min(60vh, 540px);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 10px 32px #10182824;
+  white-space: normal;
 }
-.dev-search input {
-  min-width: 0;
+.search-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 6px 6px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.search-summary .select {
+  width: 112px;
+}
+.search-summary > span:last-child {
+  margin-left: auto;
+}
+.search-results {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  flex: 1;
+  overscroll-behavior: contain;
+}
+.search-empty {
+  min-height: 120px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: var(--sub);
 }
 .dev-hit {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: var(--ink);
 }
-.dev-hit small {
-  display: block;
-  color: var(--sub);
-  padding-top: 2px;
-}
-.dev-hit span {
+.search-open {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr);
+  gap: 12px;
   text-align: left;
+}
+/* 主按钮覆盖整行，独立的跟进按钮在上层接收点击。 */
+.search-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+}
+.dev-hit > .link {
+  position: relative;
+}
+.search-open > svg {
+  color: var(--sub);
+}
+.search-open strong,
+.search-open small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.search-open strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.search-open small {
+  color: var(--sub);
+  margin-top: 3px;
+  font-size: 12px;
+}
+.dev-hit > b {
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 8px;
+}
+.dev-hit > svg:last-child {
+  color: var(--hint);
+}
+.dev-hit:is(:hover, :focus-within) {
+  background: var(--fill);
+}
+.search-open :is(strong, small):has(mark) {
+  white-space: normal;
   overflow-wrap: anywhere;
+}
+.search-results mark {
+  background: light-dark(#ffe59a, #76531c);
+  color: light-dark(#553400, #fff2c3);
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px light-dark(#ffe59a, #76531c);
 }
 @container workspace (max-width: 860px) {
   .dev-card {

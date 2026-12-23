@@ -734,8 +734,21 @@ try {
   await page.keyboard.press(
     process.platform === "darwin" ? "Meta+k" : "Control+k",
   );
-  await page.getByRole("dialog", { name: "搜索" }).waitFor();
+  const globalSearch = page.getByRole("search");
+  const keyword = globalSearch.getByLabel("搜索任务、动态");
+  await globalSearch.locator(".search-dropdown").waitFor();
+  assert.ok(await keyword.evaluate((el) => el === document.activeElement));
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+  await globalSearch.getByLabel("搜索分类").selectOption("动作");
+  await keyword.fill("新建");
+  await globalSearch.locator("mark").first().waitFor();
+  assert.ok((await globalSearch.locator(".dev-hit").count()) <= 10);
+  await keyword.fill("不存在的动作.*[");
+  await globalSearch.locator(".search-empty").waitFor();
+  assert.equal(await globalSearch.locator(".page-slot > *").count(), 0);
   await page.keyboard.press("Escape");
+  await globalSearch.locator(".search-dropdown").waitFor({ state: "hidden" });
+  assert.equal(await keyword.inputValue(), "");
   await page.getByTitle("工作台", { exact: true }).click();
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].setContentSize(1024, 720),

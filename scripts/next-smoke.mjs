@@ -565,6 +565,34 @@ async function checkDelivery({ menu, p, call }, { space, plan }) {
     signed.report,
   );
 }
+/** 同时命中检查任务与动态，验证标题平齐、类型靠右和独立的清单跟进入口。 */
+async function checkFlatSearch({ p }) {
+  const search = p.getByRole("search");
+  const input = search.getByLabel("搜索任务、动态");
+  await input.click();
+  await input.fill("演示");
+  const rows = search.locator(".search-results > .dev-hit");
+  await rows.locator(":scope > b").filter({ hasText: /^动态$/ }).first().waitFor();
+  const columns = await rows.evaluateAll((items) =>
+    items.map((item) => ({
+      title: item.querySelector("strong").getBoundingClientRect().left,
+      tag: item.querySelector("b").getBoundingClientRect().right,
+      kind: item.querySelector("b").textContent,
+    })),
+  );
+  assert.ok(columns.some((row) => row.kind === "检查任务"));
+  assert.equal(new Set(columns.map((row) => row.title)).size, 1);
+  assert.equal(new Set(columns.map((row) => row.tag)).size, 1);
+  await input.fill("!42");
+  const pending = rows.filter({ hasText: "!42" });
+  await pending.getByText("清单", { exact: true }).waitFor();
+  await pending.getByRole("button", { name: "跟进", exact: true }).click();
+  await p.getByRole("dialog", { name: "跟进事项" }).waitFor();
+  await p.keyboard.press("Escape");
+  await input.fill("!71");
+  await search.getByRole("button", { name: /动态 · GitLab 跟进项 !71/ }).click();
+  await p.locator("dialog[open]").getByText("GitLab 跟进项", { exact: true }).first().waitFor();
+}
 /** 只点搜索和近期记录，核对定位版本、角色和实际运行，事件总量不应增加。 */
 async function checkSearch({ p, call }, { plan }) {
   const signed = await signDemo(call, plan);
@@ -575,18 +603,38 @@ async function checkSearch({ p, call }, { plan }) {
   await modal.getByText("编排", { exact: true }).click();
   await modal.getByText("签收编排", { exact: true }).waitFor();
   await p.keyboard.press("Escape");
+  const search = p.getByRole("search");
+  const input = search.getByLabel("搜索任务、动态");
+  const initialWidth = await input.evaluate((el) => el.clientWidth);
+  await input.click();
+  await p.keyboard.insertText("退款");
+  assert.equal(await input.inputValue(), "退款");
+  await p.waitForFunction(
+    (width) => document.querySelector(".global-search input").clientWidth > width,
+    initialWidth,
+  );
+  assert.equal(await modal.count(), 0);
+  await p.locator("main > header h1").click();
+  await search.locator(".search-dropdown").waitFor({ state: "hidden" });
+  await p.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await search.locator(".search-dropdown").waitFor();
+  assert.ok(await input.evaluate((el) => el === document.activeElement));
+  assert.equal(await input.inputValue(), "");
+  await p.keyboard.press("Escape");
+  await search.locator(".search-dropdown").waitFor({ state: "hidden" });
   /** 输入版本与分类定位指定本机对象。 */
   async function locate(kind, text) {
-    await p.getByLabel("搜索任务、动态", { exact: true }).click();
-    await modal.getByLabel("搜索分类").selectOption(kind);
-    await modal.locator("input").first().fill(text);
+    await input.click();
+    assert.equal(await modal.count(), 0);
+    await search.getByLabel("搜索分类").selectOption(kind);
+    await input.fill(text);
     if (kind === "编排计划")
       await shot(
         p,
         "search",
-        modal.locator(".dev-hit").filter({ hasText: kind }).first(),
+        search.locator(".dev-hit").filter({ hasText: kind }).first(),
       );
-    await modal.locator(".dev-hit").filter({ hasText: kind }).first().click();
+    await search.locator(".dev-hit").filter({ hasText: kind }).first().click();
   }
   await locate("编排计划", "5635 v1");
   await modal.getByText(/定位 · 双端退款提测 v1/).waitFor();
@@ -1933,6 +1981,7 @@ const cases = {
   "08-assets": [fixtures.seedDelivery, checkAssets],
   "08-report": [fixtures.seedDelivery, checkReport],
   "08-notice": [seedReminder, checkNotice],
+  "08-flat-search": [(db) => seedHistory(db, 1), checkFlatSearch],
   "08-search": [fixtures.seedDelivery, checkSearch],
   "08-delivery": [fixtures.seedDelivery, checkDelivery],
   "08-merge": [fixtures.seedMRs, checkMerge],

@@ -61,6 +61,8 @@ export function useCatalog(state: Snapshot, active: boolean) {
   }, [active, state]);
   return data;
 }
+// 各来源共用十个展示位置，按原分类顺序分配。
+export const searchLimit = 10;
 export const categories = [
   "全部",
   "动作",
@@ -104,7 +106,7 @@ export function useMoreSearch(
     let live = true;
     const timer = setTimeout(
       () =>
-        void call({ op: "chatSearch", query: q }).then(
+        void call({ op: "chatSearch", query: q, limit: searchLimit }).then(
           (ids) => {
             if (live) set({ query: q, ids });
           },
@@ -119,43 +121,8 @@ export function useMoreSearch(
       clearTimeout(timer);
     };
   }, [active, q, category]);
-  const [flows, found] = useState<{
-    q: string;
-    category: string;
-    hits: FlowHit[];
-    note?: string;
-  }>();
-  useEffect(() => {
-    const kind = lookupKinds.find((x) => x === category);
-    if (!active || !q || (!kind && category !== "全部")) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      void call({ op: "flowSearch", query: q, kind }).then(
-        (result) => {
-          if (live)
-            found({
-              q,
-              category,
-              hits: result.hits,
-              note: result.limited
-                ? "编排结果每类先列 100 项，请增加需求号、名称或 v 版本号缩小范围。"
-                : undefined,
-            });
-        },
-        (e) => {
-          if (live) found({ q, category, hits: [], note: reason(e) });
-        },
-      );
-    }, 150);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [active, q, category, state]);
-  const matches =
-    flows?.q === q && flows.category === category ? flows : undefined;
   const hits: SearchHit[] = [];
-  if (!active) return { hits };
+
   /** 只按指定类别和显示内容匹配；不用服务凭据与附件构建检索字符串。 */
   function add(
     kind: string,
@@ -167,117 +134,205 @@ export function useMoreSearch(
     if (
       (category === "全部" || category === kind) &&
       (include || (name + " " + hint).toLowerCase().includes(q))
-    )
+    ) {
       hits.push({ kind, name, hint, open });
+    }
+    return hits.length === searchLimit;
   }
-  const instance = (t: BuildTarget) =>
-    state.auths.find((a) => a.id === t.authId)?.name || "已移除服务";
-  add("动作", "检查所有任务", "只检查已启用的任务", check);
-  add("动作", "打开我的审核", "查看待处理 MR", () =>
-    go(8, undefined, "@review"),
-  );
-  add("动作", "查看今日 Bug", "今天首次发现", () => go(8, undefined, "@bugs"));
-  add("动作", "新建对话", "保留未发送草稿", () => go(3, 3));
-  add("动作", "新建提测检查", "编辑跨仓库编排计划", () =>
-    go(12, undefined, "new"),
-  );
-  add("动作", "运行与验收", "查看智能体编排运行", () => go(14));
-  add("动作", "管理自动化", "查看规则与本地服务", () => go(11));
-  for (const p of state.buildPresets)
-    add(
-      "动作",
-      "构建 " + p.name,
-      p.group + " · " + instance(p) + " · 仅打开参数核对",
-      () => go(5, undefined, p.id),
+  /** 按分类顺序收集，前面的分类占满后不再扫描后续来源。 */
+  function collectLocal() {
+    const instance = (t: BuildTarget) =>
+      state.auths.find((a) => a.id === t.authId)?.name || "已移除服务";
+    add("动作", "检查所有任务", "只检查已启用的任务", check);
+    add("动作", "打开我的审核", "查看待处理 MR", () =>
+      go(8, undefined, "@review"),
     );
-  if (!q) return { hits };
-  for (const x of matches?.hits ?? []) {
-    const page = {
-      编排计划: 12,
-      编排运行: 14,
-      智能体: 13,
-      技能: 16,
-      子流程: 15,
-    }[x.kind];
-    add(
-      x.kind,
-      x.name,
-      x.hint,
-      () =>
-        go(
-          page,
-          undefined,
-          page === 14 ? x.id : "locate:" + x.id + "/" + x.version,
-        ),
-      true,
+    add("动作", "查看今日 Bug", "今天首次发现", () =>
+      go(8, undefined, "@bugs"),
     );
+    add("动作", "新建对话", "保留未发送草稿", () => go(3, 3));
+    add("动作", "新建提测检查", "编辑跨仓库编排计划", () =>
+      go(12, undefined, "new"),
+    );
+    add("动作", "运行与验收", "查看智能体编排运行", () => go(14));
+    add("动作", "管理自动化", "查看规则与本地服务", () => go(11));
+    for (const p of state.buildPresets)
+      if (
+        add(
+          "动作",
+          "构建 " + p.name,
+          p.group + " · " + instance(p) + " · 仅打开参数核对",
+          () => go(5, undefined, p.id),
+        )
+      )
+        return;
+    if (!q) return;
+    for (const x of data.spaces) {
+      const open = () => go(7, undefined, x.id);
+      if (
+        add(
+          "需求",
+          x.number + " " + x.name,
+          x.product + " · " + x.status + " · " + x.owner,
+          open,
+        )
+      )
+        return;
+    }
+    for (const p of data.projects)
+      if (add("项目", p.name, "对话项目", () => go(3, 2, p.id))) return;
+    for (const p of new Set((state.checklist ?? []).map((x) => x.repo)))
+      if (add("项目", p, "当前清单", () => go(8, undefined, p))) return;
+    for (const x of data.repos) {
+      const open = () => go(9, undefined, x.id);
+      if (add("仓库", x.name, x.path, open)) return;
+    }
+    for (const x of data.repos) {
+      const open = () => go(9, undefined, x.id);
+      if (
+        add("分支", x.branch, x.name + " · " + (x.upstream || "无上游"), open)
+      )
+        return;
+    }
+    for (const x of state.checklist ?? [])
+      if (x.from)
+        if (
+          add("分支", x.from, x.repo + " · " + x.code, () =>
+            props.follow(x.identity),
+          )
+        )
+          return;
+    const jobs = new Map(
+      [
+        ...data.jobs,
+        ...state.buildFavorites,
+        ...state.buildPresets,
+        ...state.builds,
+      ].map((x) => [mappingKey(x), x]),
+    );
+    for (const { authId, user, job } of jobs.values())
+      if (
+        add(
+          "Job",
+          job.join("/"),
+          instance({ authId, user, job }) + " · " + user,
+          () => act(() => call({ op: "ciOpen", authId, user, job })),
+        )
+      )
+        return;
+    for (const x of state.buildPresets)
+      if (
+        add(
+          "构建预设",
+          x.group + " / " + x.name,
+          instance(x) + " · " + x.job.join("/"),
+          () => go(5, undefined, x.id),
+        )
+      )
+        return;
+    for (const x of state.builds)
+      if (
+        add(
+          "构建历史",
+          x.job.join("/") + " #" + (x.number ?? "未知"),
+          instance(x) + " · " + x.status,
+          () => go(6, undefined, x.id),
+        )
+      )
+        return;
+    for (const x of data.spaces) {
+      for (const doc of x.links)
+        if (
+          add(
+            "资料",
+            doc.title,
+            doc.kind + " · " + x.number + " " + x.name,
+            () => act(() => call({ op: "workOpen", id: x.id, link: doc.id })),
+          )
+        )
+          return;
+    }
   }
-  for (const x of data.spaces) {
-    const open = () => go(7, undefined, x.id);
-    add(
-      "需求",
-      x.number + " " + x.name,
-      x.product + " · " + x.status + " · " + x.owner,
-      open,
-    );
-    for (const doc of x.links)
-      add("资料", doc.title, doc.kind + " · " + x.number + " " + x.name, () =>
-        act(() => call({ op: "workOpen", id: x.id, link: doc.id })),
+  if (active) collectLocal();
+  const remaining = searchLimit - hits.length;
+  const [flows, found] = useState<{
+    q: string;
+    category: string;
+    hits: FlowHit[];
+    note?: string;
+  }>();
+  useEffect(() => {
+    const kind = lookupKinds.find((x) => x === category);
+    if (!remaining || !active || !q || (!kind && category !== "全部")) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void call({ op: "flowSearch", query: q, kind, limit: remaining }).then(
+        (result) => {
+          if (live)
+            found({
+              q,
+              category,
+              hits: result.hits,
+            });
+        },
+        (e) => {
+          if (live) found({ q, category, hits: [], note: reason(e) });
+        },
       );
-  }
-  for (const p of data.projects)
-    add("项目", p.name, "对话项目", () => go(3, 2, p.id));
-  for (const p of new Set((state.checklist ?? []).map((x) => x.repo)))
-    add("项目", p, "当前清单", () => go(8, undefined, p));
-  for (const x of data.repos) {
-    const open = () => go(9, undefined, x.id);
-    add("仓库", x.name, x.path, open);
-    add("分支", x.branch, x.name + " · " + (x.upstream || "无上游"), open);
-  }
-  for (const x of state.checklist ?? [])
-    if (x.from)
-      add("分支", x.from, x.repo + " · " + x.code, () =>
-        props.follow(x.identity),
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [active, q, category, state, remaining]);
+  const matches =
+    flows?.q === q && flows.category === category ? flows : undefined;
+  if (active && q) {
+    for (const x of matches?.hits ?? []) {
+      if (hits.length === searchLimit) break;
+      const page = {
+        编排计划: 12,
+        编排运行: 14,
+        智能体: 13,
+        技能: 16,
+        子流程: 15,
+      }[x.kind];
+      add(
+        x.kind,
+        x.name,
+        x.hint,
+        () =>
+          go(
+            page,
+            undefined,
+            page === 14 ? x.id : "locate:" + x.id + "/" + x.version,
+          ),
+        true,
       );
-  const jobs = new Map(
-    [
-      ...data.jobs,
-      ...state.buildFavorites,
-      ...state.buildPresets,
-      ...state.builds,
-    ].map((x) => [mappingKey(x), x]),
-  );
-  for (const { authId, user, job } of jobs.values())
-    add(
-      "Job",
-      job.join("/"),
-      instance({ authId, user, job }) + " · " + user,
-      () => act(() => call({ op: "ciOpen", authId, user, job })),
-    );
-  for (const x of state.buildPresets)
-    add(
-      "构建预设",
-      x.group + " / " + x.name,
-      instance(x) + " · " + x.job.join("/"),
-      () => go(5, undefined, x.id),
-    );
-  for (const x of state.builds)
-    add(
-      "构建历史",
-      x.job.join("/") + " #" + (x.number ?? "未知"),
-      instance(x) + " · " + x.status,
-      () => go(6, undefined, x.id),
-    );
-  for (const t of data.threads) {
-    const open = () => go(3, undefined, t.id);
-    if (category === "对话正文" && text?.query === q && text.ids.includes(t.id))
-      add("对话正文", t.title, "含标题匹配 · 仅本机查找", open, true);
-    else add("对话标题", t.title, t.archived ? "已归档" : "本机对话", open);
+    }
+    for (const t of data.threads) {
+      if (hits.length === searchLimit) break;
+      const open = () => go(3, undefined, t.id);
+      if (
+        category === "对话正文" &&
+        text?.query === q &&
+        text.ids.includes(t.id)
+      )
+        add("对话正文", t.title, "含标题匹配 · 仅本机查找", open, true);
+      else add("对话标题", t.title, t.archived ? "已归档" : "本机对话", open);
+    }
   }
   return {
-    hits: hits.sort(
-      (a, b) => categories.indexOf(a.kind) - categories.indexOf(b.kind),
-    ),
+    hits,
+    pending:
+      active &&
+      !!q &&
+      (category === "对话正文"
+        ? text?.query !== q
+        : remaining > 0 &&
+          (category === "全部" ||
+            lookupKinds.some((kind) => kind === category)) &&
+          !matches),
     error:
       category === "对话正文" && text?.query === q ? text.error : matches?.note,
   };
