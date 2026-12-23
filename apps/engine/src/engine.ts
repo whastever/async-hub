@@ -1,4 +1,5 @@
 import { AgentScheduler } from "./agent-scheduler";
+import { CodexAccounts } from "./codex-accounts";
 import { PortableService } from "./portable-service";
 import { Flows } from "./flows";
 import { Rules } from "./rules";
@@ -203,6 +204,7 @@ export class Engine {
   private telegram: Telegram;
   private builds: Builds;
   private chat: Chat;
+  private codexAccounts: CodexAccounts;
   private portable: PortableService;
   private flows: Flows;
   private patches: Patches;
@@ -241,6 +243,7 @@ export class Engine {
       this.rules.tick();
     });
     this.knowledge = new Knowledge(db, now);
+    this.codexAccounts = new CodexAccounts(db, now);
     this.chat = new Chat(db, host, now, this.knowledge);
     this.discussions=new Discussions(db,this.chat,now);
     this.agents.configure({
@@ -1101,6 +1104,9 @@ export class Engine {
       case "reviewDecision":
       case "reviewControl":
         return this.reviews.handle(m);
+      case "codexLogin":
+      case "codexAccounts":
+        return this.codexAccounts.handle(m);
       case "chatProviders":
       case "chatModels":
       case "chatCodexShortcuts":
@@ -1293,6 +1299,7 @@ export class Engine {
           daily: actionHome(actions, flows.waiting - flows.rows.length),
           ...this.inbox.snapshot(),
           telegramBots: this.telegram.snapshot(),
+          codexAccounts: this.codexAccounts.list(),
         };
       }
       case "telegramPrepare":
@@ -1450,8 +1457,8 @@ export class Engine {
     if (this.shutdownJob) return this.shutdownJob;
     if (this.stopped) return Promise.resolve();
     this.stopServices();
-    this.shutdownJob = this.agents
-      .shutdown(timeoutMs)
+    this.shutdownJob = Promise.all([this.agents.shutdown(timeoutMs), this.codexAccounts.close()])
+      .then(() => undefined)
       .finally(() => this.db.close());
     return this.shutdownJob;
   }
@@ -1460,6 +1467,7 @@ export class Engine {
     if (this.stopped) return;
     this.stopServices();
     try {
+      void this.codexAccounts.close().catch(() => {});
       this.agents.close();
     } finally {
       this.db.close();

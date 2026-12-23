@@ -131,16 +131,18 @@ function emit(kind: string, id?: string) {
   if (win && !win.isDestroyed() && !win.webContents.isLoading())
     win.webContents.send("hub:event", { kind, id });
 }
+// 授权页属于引擎到主进程的私有响应，窗口只能收到一次性设备码。
+type WorkerResult<T extends Request> = T extends {op:"codexLogin"} ? Result<T> & {url:string} : Result<T>;
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
 function call<T extends Request>(
   command: T,
   selectedPath?: string,
-): Promise<Result<T>> {
+): Promise<WorkerResult<T>> {
   if (quitting || !online || !worker)
     return Promise.reject(new Problem("引擎正在恢复，请稍后重试"));
   const id = randomUUID();
   return new Promise((resolve, reject) => {
-    jobs.set(id, { resolve: (v) => resolve(v as Result<T>), reject });
+    jobs.set(id, { resolve: (v) => resolve(v as WorkerResult<T>), reject });
     worker!.postMessage({ kind: "call", id, command, selectedPath });
   });
 }
@@ -567,6 +569,20 @@ async function perform(cmd: Request) {
 }
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (cmd.op === "codexLogin") {
+    // 引擎已校验官方域名和回调。授权链接只在主进程消费，不进入页面或最近操作。
+    const result = await call(cmd);
+    try {
+      const url = new URL(result.url);
+      if (url.origin !== "https://auth.openai.com" || url.username || url.password)
+        throw new Problem("授权地址无效");
+      await shell.openExternal(url.href);
+      return { data: { code: result.code } };
+    } catch {
+      await call({ op: "codexAccounts", action: { kind: "cancel", ticket: cmd.ticket } }).catch(() => {});
+      throw new Problem("无法打开登录页面，请检查默认浏览器");
+    }
+  }
   if (cmd.op === "patchExport") {
     const owner = win,
       session = worker;
