@@ -43,6 +43,7 @@ type Job = {
   review?: ToolReview;
   decide?: (ok: boolean) => void;
   turn: ChatTurn;
+  binding?: ChatUpdates["binding"];
   revision: number;
   controller: AbortController;
   timer?: NodeJS.Timeout;
@@ -50,6 +51,17 @@ type Job = {
   onFinish?: (turn: ChatTurn) => void;
 };
 type Send = Extract<ChatRequest, { op: "chatSend" }>;
+
+/** 首次发送和重建历史共用脱敏名称，避免会话标题泄漏未选中的首问。 */
+function outboundFiles(files: ChatTurn["input"]["files"]) {
+  return files.map((file) =>
+    file.mention?.source.kind === "对话"
+      ? { ...file, name: mentionTag(file) || "@对话片段" }
+      : file.slot
+        ? { ...file, name: mentionTag(file) + " " + (file.mention ? file.name.replace(/^@[^ ]+ · /, "") : file.name) }
+        : file,
+  );
+}
 
 /** 只向渲染进程报告可处理的错误，原始异常可能包含请求地址、凭据或响应片段。 */
 function failure(e: unknown, signal: AbortSignal) {
@@ -331,8 +343,11 @@ export class Chat {
         parentId: source.id,
         choice: turns[index].choice,
       });
-      for (const t of turns.slice(0, index + (m.before ? 0 : 1)))
+      for (const t of turns.slice(0, index + (m.before ? 0 : 1))) {
         this.db.putChatTurn(id, t);
+        const binding = this.db.nativeBinding(source.id, t.id);
+        if (binding) this.db.putNativeBinding(id, t.id, binding);
+      }
     });
     return id;
   }
@@ -474,13 +489,6 @@ export class Chat {
       const issue = incompatibleHistory(history);
       if (issue) throw new Problem(issue);
     }
-    // 引用只授权当前轮。历史中的普通附件沿用原规则，不重发已引用的业务材料。
-    for (const prior of history) {
-      const files = prior.input.files.filter((file) => !file.mention && !file.slot);
-      if (files.length !== prior.input.files.length && !files.length && !prior.input.text.trim())
-        prior.input.text = "（本轮引用未重发）";
-      prior.input.files = files;
-    }
     const last = history.at(-1);
     if (m.retry && (last?.id !== m.retry || last.status === "已完成"))
       throw new Problem("该消息已变化，请重新打开对话");
@@ -550,7 +558,50 @@ export class Chat {
         this.host.chatChanged?.("chatProgress", id);
       }, 60);
     };
-    const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, this.runtime);
+    // 默认排除所有历史引用。只允许当前账号、相同接收方的原生对话恢复已授权的副本。
+    const prior = history.findLast(t => t.status === "已完成");
+    const originals = new Map(history.map(t => [t.id, t.input]));
+    for (const t of history) {
+      const files = t.input.files.filter(f => !f.mention && !f.slot);
+      t.input = { ...t.input, files, text: !files.length && !t.input.text.trim()
+        ? "（引用未重发）" : t.input.text };
+    }
+    const retained: ChatTurn["input"]["files"] = [];
+    const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, this.runtime, id, account => {
+      if (!prior || !sameDestination(prior.choice, turn.choice)) return;
+      const binding = this.db.nativeBinding(id, prior.id);
+      if (!binding || binding.account !== account) return;
+      const references = new Set(binding.references);
+      const completed = history.filter(t => t.status === "已完成");
+      for (const t of completed) {
+        if (!references.has(t.id)) continue;
+        const original = originals.get(t.id)!;
+        const refs = original.files.filter(f => f.mention || f.slot);
+        if (!refs.length) {
+          retained.length = 0;
+          return;
+        }
+        retained.push(...refs);
+      }
+      // 资料撤权、内容改变或清理附件后，不再打开含旧副本的原生线程。
+      try {
+        this.mentions.check(this.db.chatThread(id).projectId, retained, provider.allowProjects);
+      } catch {
+        retained.length = 0;
+        return;
+      }
+      const files = completed.reduce((n, t) => n + t.input.files.length, retained.length);
+      if (binding.files !== files) {
+        retained.length = 0;
+        return;
+      }
+      for (const t of completed) {
+        if (!references.has(t.id)) continue;
+        const original = originals.get(t.id)!;
+        t.input = { ...original, files: outboundFiles(original.files) };
+      }
+      return binding;
+    }, this.now);
     let route: Parameters<typeof generate>[0] | undefined;
     try {
       // 用已保存的供应商绑定解密，逐模型覆盖仅改变该地址下的请求编码与认证头。
@@ -558,10 +609,10 @@ export class Chat {
       const access = await this.access(provider, auth === "none");
       signal.throwIfAborted();
       // HTTP 在获取凭据后复核。本地 Codex 还要等待线程就绪，交给适配器在发送前复核。
-      const recheck = turn.input.files.some((file) => file.mention)
+      const recheck = protocol === "codex" || turn.input.files.some((file) => file.mention)
         ? () => this.mentions.check(
             this.db.chatThread(id).projectId,
-            turn.input.files,
+            [...retained, ...turn.input.files],
             this.checkChoice(turn.choice).allowProjects,
           )
         : undefined;
@@ -573,14 +624,7 @@ export class Chat {
         history,
         {
           ...turn.input,
-          // 会话标题通常由首问生成。只给模型发送选中的问答，避免标题泄漏未选片段。
-          files: turn.input.files.map((file) =>
-            file.mention?.source.kind === "对话"
-              ? { ...file, name: mentionTag(file) || "@对话片段" }
-              : file.slot
-                ? { ...file, name: mentionTag(file) + " " + (file.mention ? file.name.replace(/^@[^ ]+ · /, "") : file.name) }
-                : file,
-          ),
+          files: outboundFiles(turn.input.files),
         },
         signal,
         (text) => {
@@ -597,6 +641,7 @@ export class Chat {
         },
         updates,
       ));
+      job.binding = updates?.binding;
       turn.status = "已完成";
     } catch (e) {
       turn.status = "失败";
@@ -640,7 +685,11 @@ export class Chat {
     job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
     if (job.turn.status !== "已完成") delete job.turn.prediction;
     try {
-      this.db.putChatTurn(id, job.turn);
+      this.db.tx(() => {
+        this.db.putChatTurn(id, job.turn);
+        if (job.binding && job.turn.status === "已完成")
+          this.db.putNativeBinding(id, job.turn.id, job.binding);
+      });
     } catch {
       this.unsaved.set(id, {
         ...job.turn,
@@ -800,8 +849,8 @@ export class Chat {
       case "chatProgress": {
         const job = this.jobs.get(m.id);
         if (!job) return null;
-        const { id, reply, activity, toolActivity, imageGeneration } = job.turn;
-        return { id, reply, activity, toolActivity, imageGeneration, revision: job.revision };
+        const { id, reply, activity, toolActivity, imageGeneration, progress } = job.turn;
+        return { id, reply, activity, toolActivity, imageGeneration, progress, revision: job.revision };
       }
       case "chatRead": {
         const thread = this.db.chatThread(m.id);
