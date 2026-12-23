@@ -1,3 +1,4 @@
+import { openReviews } from "./reviews";
 import { ToolApproval } from "./codex-tools";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -450,6 +451,12 @@ export default function ChatPage({ session, settings }: Props) {
               ))}
             </NativeSelect>
           )}
+          <button
+            className="link"
+            onClick={() => openReviews({ source: "chat", turns })}
+          >
+            分配评审
+          </button>
           <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
         </div>
         {error && (
