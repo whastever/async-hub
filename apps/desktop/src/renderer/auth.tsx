@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { TelegramEditor } from "./telegram";
+import { CodexAuthEditor } from "./codex-account-settings";
 import { Info, Plus, Terminal, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -15,6 +16,7 @@ import {
 } from "./components";
 import {
   jenkins,
+  codexService,
   telegram,
   serviceCredential,
   serviceNames,
@@ -121,6 +123,8 @@ export function AuthEditor({
       setBusy(false);
     }
   }
+  if (s === codexService && onStandaloneSaved)
+    return <CodexAuthEditor close={close} done={onStandaloneSaved} change={changeSource}/>;
   if (s === telegram && onStandaloneSaved)
     return (
       <TelegramEditor

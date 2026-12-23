@@ -168,9 +168,11 @@ function Seg({
   v,
   set,
   hints,
+  disabledIndex,
 }: {
   list: string[];
   hints?: string[];
+  disabledIndex?: number;
   v: number;
   set: (i: number) => void;
 }) {
@@ -182,6 +184,7 @@ function Seg({
             type="button"
             key={i}
             aria-pressed={v === i}
+            disabled={i === disabledIndex}
             onClick={() => set(i)}
           >
             {l}

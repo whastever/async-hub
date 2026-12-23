@@ -334,7 +334,7 @@ export function SettingsPage(props: SettingsProps) {
             <button
               className="btn primary"
               title={
-                "添加服务\nGitLab 和禅道可供多个任务使用。\n钉钉消息可按账号转发至 Telegram。\nJenkins 任务请在「构建管理」查看。"
+                "添加服务\nGitLab 和禅道可供多个任务使用。\n钉钉消息可按账号转发至 Telegram。\nJenkins 任务请在「构建管理」查看。\nCodex 认证可在「模型与集成」选择。"
               }
               onClick={() => props.services.show("auth")}
             >

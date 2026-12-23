@@ -1,4 +1,5 @@
 import { Trash2 } from "lucide-react";
+import { useEffect } from "react";
 import {
   jenkins,
   label,
@@ -11,6 +12,7 @@ import { DwsCard } from "./auth";
 import { Badge, Empty, Icon, KV, Mark, ServiceRow } from "./components";
 import { usePagination, useRowFocus } from "./pagination";
 import { TelegramCard } from "./telegram";
+import { CodexAuthRow } from "./codex-account-settings";
 
 type ServiceListProps = {
   state: Snapshot;
@@ -43,16 +45,22 @@ export function ServiceList({
     auths,
     telegramBots,
     dwsAuths,
+    codexAccounts = [],
     prefs: { alerts },
   } = state;
+  // 模型编辑不会刷新整个工作台。进入认证管理时复核供应商引用及删除权限。
+  useEffect(() => {
+    if (codexAccounts.length) void sync();
+  }, []);
   // 分页和最近执行定位共用相同的分段顺序，已绑定的连接归入对应认证行。
   const unboundConnections = conns.filter((c) => !c.active);
   const botOffset = unboundConnections.length;
   const dwsOffset = botOffset + telegramBots.length;
   const authOffset = dwsOffset + dwsAuths.length;
-  const total = authOffset + auths.length;
+  const codexOffset = authOffset + auths.length;
+  const total = codexOffset + codexAccounts.length;
   const target = focus
-    ? [...unboundConnections, ...telegramBots, ...dwsAuths, ...auths].findIndex(
+    ? [...unboundConnections, ...telegramBots, ...dwsAuths, ...auths, ...codexAccounts].findIndex(
         (a) => a.id === focus,
       )
     : -1;
@@ -61,7 +69,7 @@ export function ServiceList({
 
   if (!total)
     return (
-      <Empty title="添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务" />
+      <Empty title="添加 GitLab、禅道、本机 DWS、Jenkins、Telegram Bot 或 Codex 服务" />
     );
   return (
     <>
@@ -245,6 +253,9 @@ export function ServiceList({
             </ServiceRow>
           );
         })}
+        {services.slice(codexAccounts, codexOffset).map(account=>(
+          <CodexAuthRow key={account.id} account={account} sync={sync}/>
+        ))}
       </div>
       {services.bar}
     </>

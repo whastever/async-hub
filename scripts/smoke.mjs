@@ -654,7 +654,7 @@ try {
   });
   await openServices();
   await page
-    .getByText("添加 GitLab、禅道、本机 DWS、Jenkins 或 Telegram Bot 服务")
+    .getByText("添加 GitLab、禅道、本机 DWS、Jenkins、Telegram Bot 或 Codex 服务")
     .waitFor();
   await page.getByTitle("工作台", { exact: true }).click();
   await connect(false);

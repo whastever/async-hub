@@ -84,9 +84,11 @@ export const serviceNames = [
   "本机 DWS",
   "Jenkins",
   "Telegram Bot",
+  "Codex · ChatGPT",
 ] as const;
 export const jenkins = 3;
 export const telegram = 4;
+export const codexService = 5;
 export const scopes = [
   ["指定我审核", "指派给我", "项目", "群组"],
   ["指派给我", "指定需求"],
