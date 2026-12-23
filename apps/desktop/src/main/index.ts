@@ -507,6 +507,12 @@ function spawn() {
   });
   child.postMessage({
     kind: "init",
+    patchAddon: join(
+      app.isPackaged
+        ? process.resourcesPath
+        : join(app.getAppPath(), "resources"),
+      "patch.node",
+    ),
     file: database,
     version: app.getVersion(),
   });
@@ -555,6 +561,52 @@ async function perform(cmd: Request) {
 }
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (cmd.op === "patchExport") {
+    const owner = win,
+      session = worker;
+    if (!owner) throw new Problem("请打开主窗口");
+    const save = await dialog.showSaveDialog(owner, {
+      title: "另存补丁到项目外的空闲位置",
+      defaultPath: "Orbit.patch",
+      filters: [{ name: "补丁", extensions: ["patch"] }],
+    });
+    if (save.canceled || !save.filePath) return { data: false };
+    const view = await call({ op: "patchInspect", ticket: cmd.ticket });
+    if (
+      owner !== win ||
+      worker !== session ||
+      !save.filePath.endsWith(".patch")
+    )
+      throw new Problem("请重新预览并选择 .patch 文件");
+    try {
+      writeFileSync(save.filePath, view.diff, { flag: "wx", mode: 0o600 });
+    } catch {
+      throw new Problem("文件已存在或无法写入，请另选空闲位置");
+    }
+    return { data: true };
+  }
+  if (cmd.op === "patchDecide" && cmd.approve) {
+    const session = worker;
+    const view = await call({ op: "patchInspect", ticket: cmd.ticket });
+    if (!view.canWrite || session !== worker)
+      throw new Problem("当前无法安全应用，请保留补丁");
+    const approved = await confirmDesktop(
+      "仅应用以下补丁到工作树？",
+      [
+        view.project,
+        ...view.paths,
+        "目标 " + view.target,
+        "保留暂存区，不执行测试。中断时可能仅写入部分文件。",
+      ].join("\n"),
+    );
+    if (worker !== session) throw new Problem("引擎已变更，许可失效");
+    return {
+      data: await call(
+        { ...cmd, approve: approved },
+        approved ? view.target : undefined,
+      ),
+    };
+  }
   if (
     cmd.op === "knowledgeBind" ||
     cmd.op === "capTrust" ||

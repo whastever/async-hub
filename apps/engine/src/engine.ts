@@ -6,6 +6,7 @@ import { handleBrief } from "./brief";
 import { actionHome, dailyActions } from "../../../packages/protocol/src";
 import { Patches } from "./patches";
 import { publisher } from "./patch-files";
+import { PlatformGate } from "./isolation";
 import { Knowledge } from "./knowledge";
 import { Capabilities } from "./capabilities";
 import { Reviews } from "./reviews";
@@ -202,6 +203,7 @@ export class Engine {
   private portable: PortableService;
   private flows: Flows;
   private patches: Patches;
+  private lab = new PlatformGate();
   private knowledge: Knowledge;
   private capabilities: Capabilities;
   private reviews: Reviews;
@@ -1017,6 +1019,15 @@ export class Engine {
       case "patchCheck":
       case "patchEvidence":
         return this.patches.handle(m, selectedPath);
+      case "labCheck":
+      case "labRequest":
+      case "labRevoke":
+        return this.lab.desktop(
+          m,
+          m.op === "labRequest" && m.entry.kind === "skill"
+            ? this.capabilities.scriptCard(m.entry.ref)
+            : undefined,
+        );
       case "knowledgeIndex":
       case "knowledgeBind":
       case "knowledgeRevoke":

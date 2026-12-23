@@ -1,3 +1,5 @@
+import { Development } from "./development";
+import { openReviews } from "./reviews";
 import { useState, useRef } from "react";
 import {
   Blocks,
@@ -439,6 +441,7 @@ export function SkillPage({
     ),
     [impact, see] = useState(false),
     [disabling, ask] = useState<FlowSkill>();
+  const [develop, openDevelopment] = useState(false);
   const [adding, attach] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const latest = latestSkills(book);
@@ -479,6 +482,7 @@ export function SkillPage({
   }
   return (
     <>
+      {develop && <Development close={() => openDevelopment(false)} />}
       <div className="skill-head">
         <div>
           <h2>
@@ -505,6 +509,17 @@ export function SkillPage({
               }
             }}
           />
+          <button
+            className="btn"
+            onClick={() =>
+              openReviews({ source: "direct", capabilities: true })
+            }
+          >
+            能力中心
+          </button>
+          <button className="btn" onClick={() => openDevelopment(true)}>
+            本地开发
+          </button>
           <button className="btn" onClick={() => file.current?.click()}>
             <FileUp size={15} />
             导入 SKILL.md
