@@ -87,7 +87,10 @@ async function launch() {
 }
 /** 只点击指定画布中的明确动作。 */
 async function click(name) {
-  await sheet.getByRole("button", { name, exact: true }).first().click();
+  if (["本机记录", "识别操作"].includes(name) && !(await sheet.locator(".dm-extra").isVisible()))
+    await sheet.getByRole("button", { name: "更多操作", exact: true }).click();
+  const area = ["本机调整","预览与 AI 讨论","关闭"].includes(name) && await page.locator(".chat-demand").count() ? page.locator(".chat-workspace:has(.chat-demand)") : sheet;
+  await area.getByRole("button", { name, exact: true }).first().click();
 }
 /** 从正式业务入口回读身份和修订。 */
 async function boards() {
@@ -138,7 +141,7 @@ async function deliver(saved, step, drift) {
     await page.getByRole("button", { name: "需求画布", exact: true }).click();
     if (await sheet.getByText("全部需求", { exact: true }).count())
       await click("全部需求");
-    await sheet.getByText("运行与采纳统计", { exact: true }).click();
+    await sheet.getByRole("button", { name: "运行统计", exact: true }).click();
     const group = sheet.locator("summary").filter({ hasText: "画布 · 人工" });
     await group.waitFor();
     assert((await group.innerText()).includes("业务通过 " + ratio));
@@ -771,6 +774,7 @@ async function verifyLocations(saved, step) {
   const showBoard = async (name) => {
     await page.getByRole("button", { name: "需求画布", exact: true }).click();
     await sheet.locator(".dm-result").filter({ hasText: name }).last().click();
+    await click("查找节点或原话");
     await sheet.getByLabel("查找位置").waitFor();
   };
   await showBoard("Web 消息中心");
@@ -814,55 +818,7 @@ async function verifyLocations(saved, step) {
   assert(origin);
   const source = await call({ op: "chatRead", id: origin.id });
   assert.equal(source.turns.length, 3);
-  await input.fill("SKIP_UNSENT");
-  await page.getByRole("button", { name: "整理为需求", exact: true }).click();
-  await sheet.getByLabel(/第 3 轮/).check();
-  await click("预览所选讨论 · 1 轮");
-  await sheet
-    .getByText(/选 SSE/)
-    .last()
-    .waitFor();
-  assert(
-    !(await sheet.locator(".draft-panel").innerText()).includes("SKIP_UNSENT"),
-  );
-  await sheet.getByPlaceholder(/用一句话概括需求目标/).fill("同名草稿");
-  await click("只用目标保存草稿");
-  await sheet.getByText("需求草稿 · r1").waitFor();
-  const kinds = ["功能", "约束", "决定", "待讨论", "暂缓", "下一步"];
-  for (const [i, kind] of kinds.entries()) {
-    await sheet.getByLabel("新增类别").selectOption({ label: kind });
-    await sheet.getByLabel("新条目").fill(kind + "样本");
-    await click("添加");
-    await sheet.getByText("需求草稿 · r" + (i + 2)).waitFor();
-  }
-  await sheet.getByLabel("调整需求草稿").fill("本地未发");
-  for (const width of [1360, 920, 1360]) {
-    await app.evaluate(
-      ({ BrowserWindow }, w) =>
-        BrowserWindow.getAllWindows()[0].setSize(w, 780),
-      width,
-    );
-    const row = sheet.locator(".draft-row").first();
-    await row.locator("summary").press("Enter");
-    await row.getByLabel("条目 同名草稿").waitFor();
-    await row.locator("summary").press("Enter");
-    assert.equal(
-      await sheet.getByLabel("调整需求草稿").inputValue(),
-      "本地未发",
-    );
-    assert.equal(await sheet.locator(".draft-row").count(), 7);
-  }
-  await click("返回草稿列表");
-  await click("只用目标保存草稿");
-  await sheet.getByText("需求草稿 · r1").waitFor();
-  assert.equal(await sheet.getByLabel("调整需求草稿").inputValue(), "");
-  await click("返回草稿列表");
-  await click("同名草稿 · 编辑中 · r7");
-  await sheet.getByText("需求草稿 · r7").waitFor();
-  assert.equal(await sheet.getByLabel("调整需求草稿").inputValue(), "本地未发");
-  assert.equal(await sheet.locator(".draft-row").count(), 7);
-  await click("关闭");
-  assert.equal(await input.inputValue(), "SKIP_UNSENT");
+  await verifyManualDraft();
   const canvas = randomUUID();
   let revision = 0;
   /** 使用预览和确认建立历史，保留真实翻页和位置存储。 */
@@ -928,6 +884,7 @@ async function verifyLocations(saved, step) {
   await showBoard("跨页核对");
   /** 只认可本房间指定一侧的高亮。 */
   const find = async () => {
+    if(!(await sheet.getByLabel("查找位置").isVisible()))await click("查找节点或原话");
     await sheet.getByLabel("查找位置").fill("回到第 3 轮");
     await sheet
       .getByRole("button", { name: /跨页核对 · 第 3 轮 · 提问/ })
@@ -1027,11 +984,11 @@ async function verifyLocations(saved, step) {
     0,
   );
   await click("全部需求");
-  await sheet.getByText("管理需求与删除记录").click();
+  await click("需求管理");
   /** 按指定身份打开影响清单。 */
   const impact = (name) =>
     sheet
-      .locator(".dm-options p")
+      .locator(".dm-management article")
       .filter({ hasText: name })
       .getByText("查看删除影响")
       .first()
@@ -1057,6 +1014,62 @@ async function verifyLocations(saved, step) {
   console.log(
     "PASS A81 A96 A109 引用和框选不发送，跨页重启定位原侧，删除后无替代高亮，按验收理由定位版本",
   );
+}
+/** 在同一对话核对本地草稿、未发送输入、窄窗和同名草稿的隔离。 */
+async function verifyManualDraft(expected="选 SSE") {
+  const input=page.getByLabel("输入消息");
+  await input.fill("SKIP_UNSENT");
+  await page.getByRole("button", { name: "整理为需求", exact: true }).click();
+  assert.equal(await sheet.locator(".dm-turns input:checked").count(),1);
+  await click("预览所选讨论 · 1 轮");
+  await sheet.locator(".draft-question").filter({hasText:expected}).waitFor();
+  assert(
+    !(await sheet.locator(".draft-panel").innerText()).includes("SKIP_UNSENT"),
+  );
+  await click("取消");
+  await sheet.getByText("手动填写目标").click();
+  await sheet.getByPlaceholder(/用一句话概括需求目标/).fill("同名草稿");
+  await click("只用目标保存草稿");
+  await sheet.getByText("草稿已保存 · r1").waitFor();
+  await sheet.getByText("添加条目",{exact:true}).click();
+  const kinds = ["功能", "约束", "决定", "待讨论", "暂缓", "下一步"];
+  for (const [i, kind] of kinds.entries()) {
+    await sheet.getByLabel("新增类别").selectOption({ label: kind });
+    await sheet.getByLabel("新条目").fill(kind + "样本");
+    await click("添加");
+    await sheet.getByText("草稿已保存 · r" + (i + 2)).waitFor();
+  }
+  await page.getByLabel("调整需求草稿").fill("本地未发");
+  for (const width of [1360, 920, 1360]) {
+    await app.evaluate(
+      ({ BrowserWindow }, w) =>
+        BrowserWindow.getAllWindows()[0].setSize(w, 780),
+      width,
+    );
+    await page.getByLabel("调整需求草稿").waitFor();
+    assert(await sheet.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    const row = sheet.locator(".draft-row").first();
+    await row.locator("summary").press("Enter");
+    await row.getByLabel("条目 同名草稿").waitFor();
+    await row.locator("summary").press("Enter");
+    assert.equal(
+      await page.getByLabel("调整需求草稿").inputValue(),
+      "本地未发",
+    );
+    assert.equal(await sheet.locator(".draft-row").count(), 7);
+  }
+  await click("返回草稿列表");
+  await sheet.getByText("手动填写目标").click();
+  await click("只用目标保存草稿");
+  await sheet.getByText("草稿已保存 · r1").waitFor();
+  assert.equal(await page.getByLabel("调整需求草稿").inputValue(), "");
+  await click("返回草稿列表");
+  await click("同名草稿 · 编辑中 · r7");
+  await sheet.getByText("草稿已保存 · r7").waitFor();
+  assert.equal(await page.getByLabel("调整需求草稿").inputValue(), "本地未发");
+  assert.equal(await sheet.locator(".draft-row").count(), 7);
+  await click("关闭");
+  assert.equal(await input.inputValue(), "SKIP_UNSENT");
 }
 const reports = [];
 try {
@@ -1116,52 +1129,87 @@ try {
     );
     await input.press("Enter");
     await sheet.waitFor();
+    assert(await sheet.getByLabel(/第 4 轮/).isChecked());
+    assert.equal(await sheet.locator(".dm-turns input:checked").count(), 1);
+    assert(await page.locator(".chat-main").isVisible());
+    await page.getByRole("separator",{name:"调整需求面板宽度"}).press("ArrowLeft");
+    await page.getByLabel("展开需求面板").click();
+    await page.getByLabel("恢复分屏").click();
+    // 两个入口都应使用主题菜单，Esc 收起时保留原选择和当前面板。
+    for (const label of ["关联已有需求", "提炼模型"]) {
+      const picker = sheet.getByLabel(label, { exact: true });
+      const value = await picker.inputValue();
+      await picker.click();
+      assert(await picker.evaluate((el) =>
+        el.matches(":open") && getComputedStyle(el).appearance === "base-select" &&
+        getComputedStyle(el, "::picker(select)").appearance === "base-select"
+      ), label);
+      await page.keyboard.press("Escape");
+      assert.equal(await picker.inputValue(), value);
+      assert.equal(await picker.evaluate((el) => el.matches(":open")), false);
+    }
     for (const n of [1, 3, 4])
       await sheet.getByLabel(new RegExp("第 " + n + " 轮")).check();
+    // 重启后从当前窗口重新定位步骤。
+    const currentStep=()=>sheet.locator('[aria-current="step"]');
+    assert.match(await currentStep().innerText(),/选择讨论/);
     await click("预览所选讨论 · 3 轮");
+    await sheet.locator(".draft-review").waitFor();
+    assert.match(await currentStep().innerText(),/核对发送/);
+    assert.equal(await sheet.locator(".draft-exchange").count(),3);
+    assert.equal(await sheet.locator(".draft-exchange .chat-answer").count(),3);
+    assert.doesNotMatch(await sheet.locator(".draft-preview").innerText(),/PRIVATE_SKIP|SKIP_FILE|"编号":/);
     await click("确认发送并生成草稿");
-    await sheet.getByText("需求草稿 · r1").waitFor();
+    await sheet.getByText("草稿已保存 · r1").waitFor();
+    assert.match(await currentStep().innerText(),/审阅草稿/);
     assert.equal(sent.length, 1);
     assert.doesNotMatch(sent[0], /PRIVATE_SKIP|SKIP_FILE|排期\.txt/);
     assert(sent[0].includes("未读数"));
+    if(process.env.DOCK_SHOTS) await page.screenshot({path:"draft.png"});
+    await page.getByText("返回普通对话",{exact:true}).click();
+    assert(await input.isVisible());
+    await page.getByText("切换到调整草稿",{exact:true}).click();
+    await sheet.locator(".draft-meta summary").click();
     await sheet
       .getByRole("button", { name: "第 3 轮", exact: true })
       .first()
       .press("Enter");
     await sheet.getByText("收起原话").waitFor();
     await click("收起原话");
-    await sheet
+    await page
       .getByLabel("调整需求草稿")
       .fill("已读管理放进消息管理，再加消息设置，允许按类型关闭提醒。");
-    await click("发送调整");
-    await sheet.getByText("需求草稿 · r2").waitFor();
+    await click("本机调整");
+    await sheet.getByText("草稿已保存 · r2").waitFor();
+    await sheet.getByText("调整与版本",{exact:true}).click();
     await click("撤销本次调整");
-    await sheet.getByText("需求草稿 · r3").waitFor();
+    await sheet.getByText("草稿已保存 · r3").waitFor();
     await sheet.getByText("查看差异与历史").click();
     await click("还原此版");
-    await sheet.getByText("需求草稿 · r4").waitFor();
+    await sheet.getByText("草稿已保存 · r4").waitFor();
     const title = sheet.locator(".draft-row").first();
     await title.locator("summary").click();
     await title.getByLabel("条目 消息中心").fill("Web 消息中心");
     await click("保存修改");
-    await sheet.getByText("需求草稿 · r5").waitFor();
-    await sheet.getByLabel("调整需求草稿").fill("移动端这期也做");
-    await click("发送调整");
+    await sheet.getByText("草稿已保存 · r5").waitFor();
+    await page.getByLabel("调整需求草稿").fill("移动端这期也做");
+    await click("本机调整");
     await sheet.getByText(/尚未调整/).waitFor();
-    await sheet.getByLabel("调整需求草稿").fill("请改标题，移动端也纳入本期");
+    await page.getByLabel("调整需求草稿").fill("请改标题，移动端也纳入本期");
     await click("预览与 AI 讨论");
+    await sheet.locator(".draft-scope").first().waitFor();
     assert.equal(sent.length, 1);
     await click("确认发送本轮");
-    await sheet.getByText("需求草稿 · r6").waitFor();
+    await sheet.getByText("草稿已保存 · r6").waitFor();
     assert.equal(sent.length, 2);
     assert.equal(
       await sheet.getByRole("button", { name: "拒绝此建议" }).count(),
       2,
     );
     await click("拒绝此建议");
-    await sheet.getByText("需求草稿 · r7").waitFor();
+    await sheet.getByText("草稿已保存 · r7").waitFor();
     await click("拒绝此建议");
-    await sheet.getByText("需求草稿 · r8").waitFor();
+    await sheet.getByText("草稿已保存 · r8").waitFor();
     assert.equal((await boards()).length, 0);
     await app.close();
     app = undefined;
@@ -1169,7 +1217,7 @@ try {
     await page.getByText("我想做消息中心", { exact: false }).first().click();
     await page.getByRole("button", { name: "整理为需求", exact: true }).click();
     await click("Web 消息中心 · 编辑中 · r8");
-    await sheet.getByText("需求草稿 · r8").waitFor();
+    await sheet.getByText("草稿已保存 · r8").waitFor();
     assert.equal(
       await sheet
         .locator("article strong")
@@ -1177,6 +1225,7 @@ try {
         .count(),
       2,
     );
+    await sheet.locator(".draft-meta summary").click();
     await click("第 3 轮");
     await sheet.getByText("收起原话").waitFor();
     await click("收起原话");
@@ -1200,8 +1249,13 @@ try {
       requestId: randomUUID(),
     };
     const stale = await call({ ...second, op: "demandPreview" });
-    await click("预览确认需求");
-    await click("采纳");
+    await click("预览建立需求");
+    await sheet.locator(".dm-card").waitFor();
+    assert.match(await currentStep().innerText(),/确认建立/);
+    assert.equal((await boards()).length,0);
+    await click("返回编辑");
+    await click("预览建立需求");
+    await click("确认建立需求");
     await sheet.locator("nav strong").filter({ hasText: "r1" }).waitFor();
     await assert.rejects(
       call({
@@ -1245,16 +1299,25 @@ try {
       view.nodes.find((n) => n.name === "消息设置").id,
     );
     assert(!view.nodes.some((n) => /SSE|移动端/.test(n.name)));
+    if(process.env.DOCK_ONLY){
+      await click("关闭");
+      await verifyManualDraft("只做 Web，技术先不定");
+      assert.deepEqual(errors,[]);
+      console.log("PASS 对话分屏、选区、调整、跨重启恢复与确认建画布");
+      break;
+    }
+    await click("查找节点或原话");
     await sheet.getByLabel("讨论位置").selectOption(node.id);
     await sheet.getByText("正在查看 · 实时提醒").waitFor();
     await sheet.getByRole("button", { name: /来源 · 原聊天第 3 轮/ }).click();
     await sheet.getByText("正在查看 · Web 消息中心").waitFor();
     await sheet.getByLabel("讨论位置").selectOption(node.id);
     await sheet.getByText("正在查看 · 实时提醒").waitFor();
+    await click("画布工具");
     await sheet.getByLabel("讨论输入").fill("帮我看看还有什么没做");
     for (const name of ["清单", "画布", "分屏", "对话", "分屏"]) {
       await sheet
-        .locator(".dm-segments")
+        .locator(".dm-tools .dm-segments")
         .getByRole("button", { name, exact: true })
         .click();
       assert.equal(await sheet.getByLabel("讨论位置").inputValue(), node.id);
@@ -1263,6 +1326,7 @@ try {
         "帮我看看还有什么没做",
       );
     }
+    await click("收起工具");
     await sheet.getByLabel("讨论输入").fill("接下来做什么");
     await click("识别操作");
     await sheet
@@ -1364,8 +1428,10 @@ try {
     }
     rmSync(desktop.profile, { recursive: true, force: true });
   }
+  if(!process.env.DOCK_ONLY){
   assert.deepEqual(reports[0], reports[1]);
   console.log("PASS 两条路径的目标、尝试数、验收版、结论、签收和覆盖一致");
+  }
 } catch (e) {
   console.log(
     errors,

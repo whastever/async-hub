@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { NativeSelect } from "./native-select";
+import { useEffect, useState } from "react";
 import type { DemandMetric } from "../../../../packages/protocol/src";
 /** 业务判定与采纳各自用有明确结果的样本作分母。 */
 export function counts(rows: DemandMetric[]) {
@@ -17,12 +18,22 @@ export function counts(rows: DemandMetric[]) {
     actions: total((x) => x.actions),
   };
 }
-/** 明确展开时才读取本机统计，不修改任何任务或执行记录。 */
+/** 进入统计页时才读取本机统计，不修改任何任务或执行记录。 */
 export function MetricsPanel({ open }: { open: (x: DemandMetric) => void }) {
-  const [rows, set] = useState<DemandMetric[]>([]),
+  const [rows, set] = useState<DemandMetric[]>(),
     [group, choose] = useState("正式"),
     [dimension, by] = useState("任务类型"),
     [error, fail] = useState("");
+  useEffect(() => {
+    let active = true;
+    void window.hub.call({ op: "demandMetrics" }).then(
+      (data) => { if (active) set(data); },
+      () => { if (active) fail("无法读取统计"); },
+    );
+    return () => { active = false; };
+  }, []);
+  if (error) return <p role="alert">{error}</p>;
+  if (!rows) return <p role="status">正在读取统计…</p>;
   const index = new Map<string, DemandMetric[]>();
   for (const row of rows.filter((x) => x.group === group)) {
     const keys =
@@ -42,18 +53,9 @@ export function MetricsPanel({ open }: { open: (x: DemandMetric) => void }) {
     }
   }
   return (
-    <details
-      onToggle={(e) => {
-        if (e.currentTarget.open)
-          void window.hub
-            .call({ op: "demandMetrics" })
-            .then(set, () => fail("无法读取统计"));
-      }}
-    >
-      <summary>运行与采纳统计</summary>
-      {error && <p role="alert">{error}</p>}
+    <>
       <nav>
-        <select
+        <NativeSelect
           aria-label="样本类别"
           value={group}
           onChange={(e) => choose(e.target.value)}
@@ -61,8 +63,8 @@ export function MetricsPanel({ open }: { open: (x: DemandMetric) => void }) {
           {["正式", "讨论", "调整", "委派", "探索", "试跑", "复用"].map((x) => (
             <option key={x}>{x}</option>
           ))}
-        </select>
-        <select
+        </NativeSelect>
+        <NativeSelect
           aria-label="统计维度"
           value={dimension}
           onChange={(e) => by(e.target.value)}
@@ -70,7 +72,7 @@ export function MetricsPanel({ open }: { open: (x: DemandMetric) => void }) {
           {["任务类型", "角色修订", "技能版本", "模型"].map((x) => (
             <option key={x}>{x}</option>
           ))}
-        </select>
+        </NativeSelect>
       </nav>
       <p>
         采纳只计明确反馈。通过只计当前有效业务判定。多技能样本会分列，不能跨组相加。费用单位为微单位。
@@ -112,6 +114,6 @@ export function MetricsPanel({ open }: { open: (x: DemandMetric) => void }) {
           </details>
         );
       })}
-    </details>
+    </>
   );
 }

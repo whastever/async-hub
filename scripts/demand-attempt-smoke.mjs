@@ -61,14 +61,14 @@ async function launch(first) {
   await page.getByRole("button", { name: "需求画布", exact: true }).click();
   sheet = page.getByRole("region", { name: "需求画布", exact:true });
   if(!first){
-    await sheet.getByText("画布能力 · 已开启",{exact:true}).click();
+    await sheet.getByRole("button",{name:"画布设置",exact:true}).click();
     await sheet.getByLabel("确认停止画布派发").check();
     await sheet.getByRole("button",{name:"停用画布",exact:true}).click();
     await sheet.getByText(/画布已停用 · 仅可查阅/).waitFor();
     await sheet.getByRole("button",{name:"重新开启画布",exact:true}).click();
     await sheet.getByText("画布能力 · 已开启",{exact:true}).waitFor();
     console.log("PASS 停用确认及手动重新开启");
-    await sheet.getByText("运行与采纳统计",{exact:true}).click();
+    await sheet.getByRole("button",{name:"运行统计",exact:true}).click();
     await sheet.locator("summary").filter({hasText:"画布 · 人工"}).first().click();
     await sheet.getByRole("button",{name:/定位样本/}).first().click();
     console.log("PASS 从正式统计定位人工样本");
@@ -89,6 +89,10 @@ async function attempts() {
 
 /** 按可见的操作名称点击，避免误操作其他聊天。 */
 async function click(name) {
+  if(["刷新","画布试跑","路径模板"].includes(name)&&!(await sheet.locator(".dm-tools").isVisible()))
+    await sheet.getByRole("button",{name:"画布工具"}).click();
+  if (["本机记录", "识别操作"].includes(name) && !(await sheet.locator(".dm-extra").isVisible()))
+    await sheet.getByRole("button", { name: "更多操作", exact: true }).click();
   await sheet.getByRole("button", { name, exact: true }).first().click();
 }
 /** 每次决定都等可见修订更新，避免后一次点击复用旧卡。 */
@@ -120,7 +124,7 @@ try {
   await app.close();
   await launch(false);
   assert.deepEqual(await attempts(), before);
-  await click("分屏");
+  await sheet.locator(".dm-panes[data-view=分屏]").waitFor();
   assert.match(await sheet.locator(".dm-tile").first().innerText(), /第 1 代/);
   await click("任务推进");
   await click("暂停任务");
@@ -154,7 +158,7 @@ try {
   await sheet.locator(".dm-card").waitFor({state:"hidden"});
   console.log("PASS 协作树授权、人工接管、子项复核、摘要预览拒绝");
   await sheet.getByLabel("讨论输入").fill("核对分页");
-  await sheet.getByText("补充答复或咨询模型", { exact: true }).click();
+  await click("更多操作");
   await sheet.getByLabel("人工答复").fill("三页条数一致");
   await decide("本机记录", 13);
   await sheet
@@ -229,16 +233,19 @@ try {
     return [a.id, b.id];
   }, canvas);
   await click("刷新");
+  await click("查找节点或原话");
   await sheet.getByLabel("讨论位置").selectOption(a);
   await sheet.getByLabel("验收证据").selectOption({ index: 1 });
   await sheet.getByLabel("讨论输入").fill("甲的未发送草稿");
   await sheet.getByLabel("验收理由").fill("甲满足");
   await decide("通过", 22);
-  await sheet.getByText("正在查看 · 乙步骤", { exact: true }).waitFor();
+  await sheet.locator(".orbit-next").filter({hasText:"乙步骤"}).waitFor();
+  await click("查看任务进度");
   assert.match(await sheet.getByLabel("推进建议").innerText(), /甲步骤 v1/);
   await decide("暂缓建议", 23);
   await click("已暂缓 · 乙步骤");
   await decide("改选本项", 24);
+  await click("查看任务进度");
   await click("定位 · 乙步骤");
   assert.equal(await sheet.getByLabel("讨论位置").inputValue(), a);
   assert.equal(await sheet.getByLabel("定位正式任务").inputValue(), b);
@@ -246,7 +253,7 @@ try {
     await sheet.getByLabel("讨论输入").inputValue(),
     "甲的未发送草稿",
   );
-  await click("在此讨论");
+  await click("正在查看 乙步骤 · 切换到所选任务");
   await page.waitForFunction(
     (b) => document.querySelector('[aria-label="讨论位置"]').value === b,
     b,
@@ -299,6 +306,8 @@ try {
     return (await read()).work.attempts.at(-1).run;
   },{canvas,b});
   await click("刷新");
+  await click("收起工具");
+  await click("任务推进");
   await click("原运行 · "+runId.slice(0,8));
   const back=page.getByRole("button",{name:/回到需求 · 乙步骤/});
   await back.click();

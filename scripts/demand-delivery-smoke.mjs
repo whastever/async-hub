@@ -76,6 +76,10 @@ async function launch(first) {
 
 /** 点击当前弹窗里的按钮。 */
 async function click(name) {
+  if(name==="路径模板"&&!(await sheet.locator(".dm-tools").isVisible()))
+    await sheet.getByRole("button",{name:"画布工具"}).click();
+  if (["本机记录", "识别操作"].includes(name) && !(await sheet.locator(".dm-extra").isVisible()))
+    await sheet.getByRole("button", { name: "更多操作", exact: true }).click();
   await sheet.getByRole("button", { name, exact: true }).first().click();
 }
 /** 等待正式修订成功再进入下一步。 */
