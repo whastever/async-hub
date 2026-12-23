@@ -1,4 +1,3 @@
-import { Updates } from "./updates";
 import { TraceButton } from "./notice-trail";
 import { DailyPanel } from "./daily";
 import { FlowPage } from "./flow-pages";
@@ -61,7 +60,6 @@ import {
   Icon,
   PageBody,
   Mark,
-  Logo,
   Badge,
   Seg,
   Toggle,
@@ -94,12 +92,11 @@ import {
   type Prefs,
   type Replies,
 } from "../../../../packages/protocol/src";
-import { version as appVersion } from "../../../../package.json";
 import { AuthEditor, Connect, reason } from "./auth";
-import { Recent } from "./recent";
+import { Recent, RecentRail } from "./recent";
 import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
-import { SettingsPage, type SettingsSection } from "./settings";
+import { About, SettingsPage, type SettingsSection } from "./settings";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import { Sidebar, pages } from "./sidebar";
@@ -821,7 +818,7 @@ function App() {
           go={go}
           openTask={(id) => show("task", id)}
         />
-        <main ref={main} className={page === 3 ? "chat-page" : undefined}>
+        <main ref={main} className={page === 3 ? "chat-page" : page === 0 ? "workbench" : undefined}>
           <header>
             {pages[page].parent && (
               <span className="page-parent">
@@ -1022,186 +1019,171 @@ function App() {
                     />
                   </>
                 )}
-                <div className="columns">
-                  <article className="panel feed">
-                    <button
-                      className="metric blue"
-                      onClick={showUnread}
-                      title="近 160 分钟收到且仍未读的动态和钉钉消息"
-                    >
-                      <span className="metricLabel">
-                        <Inbox size={18} />
-                        未读总数
-                      </span>
-                      <span className="number">
-                        {allUnread}
-                        <small>{`动态 ${unreadChanges[0]} · 钉钉 ${unreadMessages.length}`}</small>
-                      </span>
-                      <Trend data={bins(trend, 16, 10, now)} id={0} />
-                    </button>
-                    <div className="between panelhead">
-                      <Seg
-                        list={[
-                          "MR 与 Bug " + allPending.length + " 条",
-                          "最新动态",
-                          "钉钉消息" +
-                            (unreadMessages.length
-                              ? " " + unreadMessages.length
-                              : ""),
-                        ]}
-                        hints={[
-                          "点击打开原单",
-                          "点击查看变化",
-                          "已读状态同步自钉钉",
-                        ]}
-                        v={workbenchView}
-                        set={selectWorkbenchView}
-                      />
-                      {workbenchView === 1 && (
-                        <div className="desk-actions">
+                <article className="panel feed">
+                  <button
+                    className="metric blue"
+                    onClick={showUnread}
+                    title="近 160 分钟收到且仍未读的动态和钉钉消息"
+                  >
+                    <span className="metricLabel">
+                      <Inbox size={18} />
+                      未读总数
+                    </span>
+                    <span className="number">
+                      {allUnread}
+                      <small>{`动态 ${unreadChanges[0]} · 钉钉 ${unreadMessages.length}`}</small>
+                    </span>
+                    <Trend data={bins(trend, 16, 10, now)} id={0} />
+                  </button>
+                  <div className="between panelhead">
+                    <Seg
+                      list={[
+                        "MR 与 Bug " + allPending.length + " 条",
+                        "最新动态",
+                        "钉钉消息" +
+                          (unreadMessages.length
+                            ? " " + unreadMessages.length
+                            : ""),
+                      ]}
+                      hints={[
+                        "点击打开原单",
+                        "点击查看变化",
+                        "已读状态同步自钉钉",
+                      ]}
+                      v={workbenchView}
+                      set={selectWorkbenchView}
+                    />
+                    {workbenchView === 1 && (
+                      <div className="desk-actions">
+                        <button
+                          className="link"
+                          disabled={!unreadChanges[source]}
+                          onClick={() =>
+                            act(
+                              () =>
+                                call({
+                                  op: "readScope",
+                                  source,
+                                  through: dynamic.through,
+                                }),
+                              source ? "当前来源已读" : "所有动态已读",
+                            )
+                          }
+                        >
+                          <CheckCheck size={16} />
+                          {source ? "当前筛选已读" : "全部已读"}（
+                          {unreadChanges[source]}）
+                        </button>
+                        {!!source && (
                           <button
-                            className="link"
-                            disabled={!unreadChanges[source]}
+                            className="link muted"
+                            disabled={!unreadChanges[0]}
                             onClick={() =>
                               act(
                                 () =>
                                   call({
                                     op: "readScope",
-                                    source,
-                                    through: dynamic.through,
+                                    source: 0,
+                                    through: state.summary?.changeMax ?? 0,
                                   }),
-                                source ? "当前来源已读" : "所有动态已读",
+                                "所有动态已读",
                               )
                             }
                           >
-                            <CheckCheck size={16} />
-                            {source ? "当前筛选已读" : "全部已读"}（
-                            {unreadChanges[source]}）
+                            所有来源已读（{unreadChanges[0]}）
                           </button>
-                          {!!source && (
-                            <button
-                              className="link muted"
-                              disabled={!unreadChanges[0]}
-                              onClick={() =>
-                                act(
-                                  () =>
-                                    call({
-                                      op: "readScope",
-                                      source: 0,
-                                      through: state.summary?.changeMax ?? 0,
-                                    }),
-                                  "所有动态已读",
-                                )
-                              }
-                            >
-                              所有来源已读（{unreadChanges[0]}）
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    {workbenchView === 2 ? (
-                      <Messages
-                        key={navigation}
-                        focus={rowFocus}
-                        state={state}
-                        manage={() =>
-                          dwsAuths.length
-                            ? openServices()
-                            : show("auth", undefined, { s: 2 })
-                        }
-                        read={(id, ids) =>
-                          act(() => call({ op: "readDws", id, ids }))
-                        }
-                      />
-                    ) : workbenchView === 0 ? (
-                      <section aria-label="待处理事项">
-                        <DailyPanel dev={dev} />
-                        <div className="between bar">
-                          <Select
-                            label="待办范围"
-                            options={viewNames}
-                            v={workFilter}
-                            set={setWorkFilter}
-                          />
-                          <small>MR 与 Bug · {pendingItems.length} 条</small>
-                        </div>
-                        {inbox.slice(pendingItems).map((x) => (
-                          <WorkRow
-                            key={x.identity}
-                            x={x}
-                            state={state}
-                            now={now}
-                            act={act}
-                            edit={() => show("follow", x.identity)}
-                          />
-                        ))}
-                        {inbox.bar}
-                        {!pendingItems.length &&
-                          (active.length > 0 ||
-                            (!state.flowHome?.total &&
-                              !state.daily?.count)) && (
-                            <Empty
-                              title={
-                                active.some((t) => t.last !== undefined)
-                                  ? "此筛选下没有 MR 或 Bug"
-                                  : "监控任务首次检查成功后会显示 MR 与 Bug"
-                              }
-                            />
-                          )}
-                      </section>
-                    ) : (
-                      <>
-                        <div className="between bar">
-                          <Seg
-                            list={["全部", "未读 " + unreadChanges[0]]}
-                            v={tab}
-                            set={setTab}
-                          />
-                          <Select
-                            label="来源"
-                            options={["全部来源", ...providers]}
-                            v={source}
-                            set={setSource}
-                          />
-                        </div>
-                        {feed.map((x) => (
-                          <ChangeRow key={x.id} x={x} open={open} />
-                        ))}
-                        {inbox.bar}
-                        {!feed.length && (
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {workbenchView === 2 ? (
+                    <Messages
+                      key={navigation}
+                      focus={rowFocus}
+                      state={state}
+                      manage={() =>
+                        dwsAuths.length
+                          ? openServices()
+                          : show("auth", undefined, { s: 2 })
+                      }
+                      read={(id, ids) =>
+                        act(() => call({ op: "readDws", id, ids }))
+                      }
+                    />
+                  ) : workbenchView === 0 ? (
+                    <section aria-label="待处理事项">
+                      <DailyPanel dev={dev} />
+                      <div className="between bar">
+                        <Select
+                          label="待办范围"
+                          options={viewNames}
+                          v={workFilter}
+                          set={setWorkFilter}
+                        />
+                        <small>MR 与 Bug · {pendingItems.length} 条</small>
+                      </div>
+                      {inbox.slice(pendingItems).map((x) => (
+                        <WorkRow
+                          key={x.identity}
+                          x={x}
+                          state={state}
+                          now={now}
+                          act={act}
+                          edit={() => show("follow", x.identity)}
+                        />
+                      ))}
+                      {inbox.bar}
+                      {!pendingItems.length &&
+                        (active.length > 0 ||
+                          (!state.flowHome?.total && !state.daily?.count)) && (
                           <Empty
                             title={
-                              items.length
-                                ? "暂无匹配动态"
-                                : "首次检查建立基准，之后的变化会显示在这里"
-                            }
-                            reset={
-                              items.length
-                                ? () => {
-                                    setSource(0);
-                                    setTab(0);
-                                  }
-                                : undefined
+                              active.some((t) => t.last !== undefined)
+                                ? "此筛选下没有 MR 或 Bug"
+                                : "监控任务首次检查成功后会显示 MR 与 Bug"
                             }
                           />
                         )}
-                      </>
-                    )}
-                  </article>
-                  <article className="panel activity-panel">
-                    <DeskAlerts
-                      state={state}
-                      overview={() => show("overview")}
-                      build={(id) => go(6, undefined, id)}
-                    />
-                    <Recent
-                      state={state}
-                      open={visit}
-                      more={() => show("recent")}
-                    />
-                  </article>
-                </div>
+                    </section>
+                  ) : (
+                    <>
+                      <div className="between bar">
+                        <Seg
+                          list={["全部", "未读 " + unreadChanges[0]]}
+                          v={tab}
+                          set={setTab}
+                        />
+                        <Select
+                          label="来源"
+                          options={["全部来源", ...providers]}
+                          v={source}
+                          set={setSource}
+                        />
+                      </div>
+                      {feed.map((x) => (
+                        <ChangeRow key={x.id} x={x} open={open} />
+                      ))}
+                      {inbox.bar}
+                      {!feed.length && (
+                        <Empty
+                          title={
+                            items.length
+                              ? "暂无匹配动态"
+                              : "首次检查建立基准，之后的变化会显示在这里"
+                          }
+                          reset={
+                            items.length
+                              ? () => {
+                                  setSource(0);
+                                  setTab(0);
+                                }
+                              : undefined
+                          }
+                        />
+                      )}
+                    </>
+                  )}
+                </article>
               </>
             )}
 
@@ -1448,6 +1430,16 @@ function App() {
               />
             )}
           </PageBody>
+          {page === 0 && (
+            <RecentRail more={() => show("recent")}>
+              <DeskAlerts
+                state={state}
+                overview={() => show("overview")}
+                build={(id) => go(6, undefined, id)}
+              />
+              <Recent state={state} open={visit} />
+            </RecentRail>
+          )}
         </main>
 
         {wizard && (
@@ -1838,7 +1830,7 @@ function App() {
         )}
         {kind === "recent" && (
           <Sheet {...detail} title="最近执行" wide>
-            <Recent expanded state={state} open={visit} more={() => go(2)} />
+            <Recent state={state} open={visit} more={() => go(2)} />
           </Sheet>
         )}
         {kind === "overview" && (
@@ -2192,22 +2184,7 @@ function App() {
         )}
         {kind === "about" && (
           <Sheet center close={close} title="关于 Orbit">
-            <div className="about-brand">
-              <Logo size={64} />
-              <div>
-                <h3>
-                  Orbit <span>by Async</span>
-                </h3>
-                <p>个人自动化工作台</p>
-              </div>
-              <span>v{appVersion}</span>
-            </div>
-            <p>
-              在一处查看合并请求、Bug 和消息，管理构建与对话。
-              关闭窗口后，任务会在后台继续运行。退出 Orbit 即可停止调度。
-            </p>
-            <p className="about-zone">本机时区 · {zone}</p>
-            <Updates version={appVersion} />
+            <About />
           </Sheet>
         )}
         {!kind && feedback}
