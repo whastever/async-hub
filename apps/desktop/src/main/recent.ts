@@ -330,6 +330,30 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "labCheck":
     case "labRequest":
     case "labRevoke":
+    case "demandTrace":
+    case "demandSegments":
+    case "demandPatterns":
+    case "demandTrial":
+    case "demandRemoval":
+    case "demandRemove":
+    case "demandMode":
+    case "demandMetrics":
+    case "draftIndex":
+    case "draftRead":
+    case "draftMaterials":
+    case "draftPreview":
+    case "draftGenerate":
+    case "draftManual":
+    case "draftChange":
+    case "demandIndex":
+    case "demandSuggestion":
+    case "demandSync":
+    case "demandHistory":
+    case "demandSearch":
+    case "demandRead":
+    case "demandPosition":
+    case "demandPreview":
+    case "demandDecide":
     case "knowledgeIndex":
     case "knowledgeBind":
     case "knowledgeRevoke":
