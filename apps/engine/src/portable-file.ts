@@ -5,7 +5,7 @@ import {
   createCipheriv,
   createDecipheriv,
 } from "node:crypto";
-import { open, rename, unlink, type FileHandle } from "node:fs/promises";
+import { statfs,open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { Problem } from "../../../packages/protocol/src";
 
@@ -143,6 +143,8 @@ export async function writePortable(
   let owned = false;
   try {
     const bytes = await seal(value, password);
+    const disk=await statfs(directory,{bigint:true});
+    ensureCapacity(disk.bavail*disk.bsize,bytes.length);
     const file = await open(temp, "wx+", 0o600);
     owned = true;
     try {
@@ -164,4 +166,9 @@ export async function writePortable(
   } finally {
     if (owned) await unlink(temp).catch(() => {});
   }
+}
+
+/** 只用当前用户可分配块估计下限。并发写满仍由临时文件失败保护旧包。 */
+export function ensureCapacity(available:bigint,bytes:number){
+ if(available<BigInt(bytes))throw new Problem("可用空间不足，旧备份保留，请按类别分批备份或更换目录");
 }
