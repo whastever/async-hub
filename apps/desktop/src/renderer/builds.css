@@ -5,6 +5,7 @@
   flex-wrap: wrap;
 }
 .ci-top .line {
+  flex-wrap: wrap;
   max-width: 100%;
 }
 .ci-top .select,
@@ -17,11 +18,11 @@
 }
 .ci-tools .find {
   flex: 1;
-  min-width: 190px;
+  min-width: min(100%, 12rem);
   max-width: none;
 }
 .ci-tools .find input {
-  max-width: 360px;
+  max-width: 100%;
 }
 .ci-caption,
 .ci small,

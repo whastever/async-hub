@@ -2,7 +2,8 @@
   border: 0;
   background: transparent;
   color: inherit;
-  flex: 1;
+  flex: 1 1 min(16em, 100%);
+  justify-content: flex-start;
   min-width: 0;
   text-align: left;
   padding: 5px 0;
@@ -12,8 +13,18 @@
   display: block;
   margin-top: 4px;
 }
+.feed .today-actions {
+  margin: 0 var(--panel-inset) 1em;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+.today-actions > .dev-row:first-child {
+  border-bottom: 0;
+  padding-top: 0;
+}
 .today-actions .desk-actions {
-  flex-wrap: wrap;
+  margin-bottom: 0.5em;
 }
 .today-actions .btn[aria-pressed="true"] {
   color: var(--accent);

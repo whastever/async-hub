@@ -3,12 +3,16 @@
   display: grid;
   gap: 16px;
   min-width: 0;
-  max-width: 1160px;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
   font-size: 13px;
   color: var(--text);
   align-content: start;
   margin: 0 auto;
   overflow-wrap: anywhere;
+}
+.dev-page {
+  container: workspace / inline-size;
 }
 .dev-detail {
   margin-block: 18px;
@@ -86,6 +90,7 @@
 }
 .dev-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   line-height: 1.55;
@@ -96,7 +101,7 @@
   overflow-wrap: anywhere;
 }
 .dev-row > span:first-child {
-  flex: 1;
+  flex: 1 1 min(14em, 100%);
   min-width: 0;
 }
 .dev-row > button {
@@ -113,6 +118,7 @@
   width: min(164px, 100%);
 }
 .dev-click {
+  justify-content: flex-start;
   width: 100%;
   color: var(--ink);
   font-size: 13px;
@@ -137,7 +143,7 @@
 }
 .dev-page pre,
 .dev-detail pre {
-  max-height: 310px;
+  max-height: 40dvh;
   overflow: auto;
   font:
     12px/1.65 ui-monospace,
@@ -164,15 +170,28 @@
 .dev-table {
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   min-width: 0;
+}
+/* 双字段在抽屉和画布侧面板中按实际可用宽度改为单列。 */
+.dev-pair {
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(15em, 45%)), 1fr)
+  );
+}
+/* 并排模板的说明行数不同，标题仍从同一行开始。 */
+.dev-pair > .dev-click {
+  align-items: flex-start;
 }
 .dev-stats,
 .dev-table {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 10px 0;
 }
+.dev-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11em), 1fr));
+}
 .dev-table {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0;
   font-size: 12px;
 }
@@ -200,12 +219,11 @@
   border: 1px solid var(--line);
 }
 .dev-stats b {
-  display: block;
   font-size: 22px;
-  margin-bottom: 4px;
+  order: 1;
 }
 .dev-choices {
-  max-height: 300px;
+  max-height: 38dvh;
   overflow: auto;
   display: grid;
   gap: 4px;
@@ -220,6 +238,11 @@
   font-style: normal;
   font-size: 12px;
   color: var(--accent);
+}
+/* 搜索框占用筛选栏剩余空间，空间不足时与筛选器分行。 */
+.dev-page > .desk-actions > input:not([type]) {
+  flex: 1 1 min(16em, 100%);
+  min-width: 0;
 }
 .dev-search {
   display: grid;
@@ -243,13 +266,7 @@
   text-align: left;
   overflow-wrap: anywhere;
 }
-@media (max-width: 860px) {
-  .dev-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .dev-row {
-    flex-wrap: wrap;
-  }
+@container workspace (max-width: 860px) {
   .dev-card {
     padding: 12px;
   }
