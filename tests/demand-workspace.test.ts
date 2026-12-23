@@ -440,6 +440,44 @@ async function endpoint(t: TestContext, f: ReturnType<typeof fixture>, model="gp
   }
   return { received, ask, release, receivedFirst };
 }
+test("画布续聊仅同一接收方、历史与材料可沿用确认", async (t) => {
+  const f = fixture(t), a = await endpoint(t, f), b = await endpoint(t, f);
+  await f.apply(start);
+  const first = await f.apply(a.ask(f.canvas, "第一轮"));
+  const next = a.ask(f.canvas, "下一轮");
+  assert.ok(first.nextScopeKey);
+  const plain = (await f.preview(next)).data;
+  assert.deepEqual(plain.input!.materials, []);
+  assert.equal(plain.scopeKey, first.nextScopeKey);
+  assert.notEqual((await f.preview(b.ask(f.canvas, "下一轮"))).data.scopeKey, first.nextScopeKey);
+  const withFile = { ...next, files: [{ name: "说明.txt", text: "补充", required: true }] };
+  const attached = (await f.preview(withFile)).data;
+  assert.deepEqual(attached.input!.materials, ["附件 · 说明.txt"]);
+  assert.notEqual(attached.scopeKey, first.nextScopeKey);
+  await f.note("另行补录");
+  assert.notEqual((await f.preview(next)).data.scopeKey, first.nextScopeKey);
+  assert.equal(a.received.length, 1);
+  assert.equal(b.received.length, 0);
+});
+test("画布流式咨询按请求隔离，停止后不提交残缺回复", async (t) => {
+  const f = fixture(t), net = await endpoint(t, f);
+  await f.apply(start);
+  const { msg } = await f.preview(net.ask(f.canvas, "SLOW_ROUND"));
+  const job = { canvas: f.canvas, room: f.canvas, requestId: msg.requestId };
+  const done = assert.rejects(f.call(msg));
+  await net.receivedFirst;
+  try {
+    assert.equal(await f.call({ ...job, op: "demandProgress", room: randomUUID() }), null);
+    assert.equal(await f.call({ ...job, op: "demandStop", requestId: randomUUID() }), false);
+    assert.equal(await f.call({ ...job, op: "demandProgress" }), "");
+    assert.equal(await f.call({ ...job, op: "demandStop" }), true);
+  } finally {
+    net.release();
+  }
+  await done;
+  assert.equal(await f.call({ ...job, op: "demandProgress" }), null);
+  assert.equal((await f.read()).messages.length, 0);
+});
 test("6A A20 A22 A23 A25 A27 A29 A55 A63 A67 A70 A76 HTTP 逐轮收包、拒绝、双接收方、恢复、旧窗、重启和计量", async (t) => {
   const f = fixture(t),
     a = await endpoint(t, f),
@@ -552,6 +590,7 @@ test("6A A11 A12 A23 A27 A32 A56 A75 HTTP 仅交接成果字段，必需超限�
     library: { ...ask.library, picks: [{ ref: pick.ref, required: true }] },
   });
   assert(doc.data.input!.text.includes("REVOKED_DOC"));
+  assert(doc.data.input!.materials.some(label => label.startsWith("文档 · ")));
   await f.call({
     op: "knowledgeRevoke",
     id: source.id,
@@ -3191,6 +3230,7 @@ test("9B-01 A84 只发送上游选定字段并追踪实际消费",async t=>{
  const net=await endpoint(t,f),ask=net.ask(b,"交接");
  const {data}=await f.preview(ask);
  assert.match(data.input!.text,/87123/);
+ assert.deepEqual(data.input!.materials, ["上游交接 · facts"]);
  assert.doesNotMatch(data.input!.text,/PRIVATE_BODY|PRIVATE_FIELD/);
  await f.apply(ask);assert.equal(net.received.at(-1),data.input!.text);
  const usage=f.db.records<{fields:{name:string}[]}>("demandUsage");
