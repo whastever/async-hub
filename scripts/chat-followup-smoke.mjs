@@ -106,10 +106,31 @@ try {
   await live.waitFor();
   emit({type:"response.reasoning_summary_text.delta",item_id:"demo",summary_index:1,delta:"核对键盘操作与图片预览"});
   await page.locator(".chat-activity[open] li").nth(1).waitFor();
-  await page.locator(".chat-activity summary").click();
+  await page.locator(".chat-activity > summary").click();
   await page.locator(".chat-latest").waitFor();
-  await page.locator(".chat-activity summary").click();
+  await page.locator(".chat-activity > summary").click();
   await page.locator(".chat-activity[open] li").nth(1).waitFor();
+  // 搜索开始和结束复用同一行，组内展开不影响外层摘要。
+  const group = page.locator(".chat-operation summary");
+  const rows = page.locator(".chat-operation-row");
+  const query = "Orbit 桌面对话 " + "搜索关键词".repeat(30);
+  for (const [id, text] of [["one", query], ["two", "键盘操作"]]) {
+    const item = { type: "web_search_call", id, action: { type: "search", query: text } };
+    emit({ type: "response.output_item.added", item });
+    await rows.filter({ hasText: "正在搜索网页：" + text }).waitFor();
+    emit({ type: "response.output_item.done", item });
+    await rows.filter({ hasText: "已搜索网页：" + text }).waitFor();
+  }
+  await group.filter({ hasText: "已搜索网页 2 次" }).waitFor();
+  await group.click();
+  await rows.first().waitFor({ state: "hidden" });
+  await page.locator(".chat-activity[open]").waitFor();
+  await group.click();
+  const long = rows.first().locator("span");
+  assert.ok(await long.evaluate((el) => el.scrollWidth > el.clientWidth));
+  await rows.first().click();
+  assert.ok(await long.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await rows.first().click();
   assert.equal(await preview.count(), 0);
   assert.equal(await page.locator(".chat-answer").count(), 0);
   await page.screenshot({
@@ -117,7 +138,7 @@ try {
     scale: "css",
   });
   emit({type:"response.output_text.delta",delta:"已整理"});
-  await page.locator(".chat-activity summary").filter({hasText:"正在生成回复"}).waitFor();
+  await page.locator(".chat-activity > summary").filter({hasText:"正在生成回复"}).waitFor();
   // 生成结束时统计条替换原进度，正在阅读的首段应保持原位。
   const answer = page.locator(".chat-answer");
   await page.locator(".chat-activity:not([open])").waitFor();
@@ -198,7 +219,9 @@ try {
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].setSize(920, 640),
   );
-  await page.locator(".chat-activity summary").click();
+  await page.locator(".chat-activity > summary").click();
+  await group.filter({ hasText: "已搜索网页 2 次" }).waitFor();
+  assert.equal(await rows.count(), 2);
   await page
     .locator(".chat-activity li")
     .filter({ hasText: progress })
