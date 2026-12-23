@@ -17,6 +17,14 @@ export * from "./flow-status";
 export * from "./trace";
 export * from "./actions";
 export * from "./agent";
+export * from "./review";
+export * from "./development";
+import { developmentRequests, type DevelopmentReplies } from "./development";
+export * from "./knowledge";
+import { knowledgeRequests, type KnowledgeReplies } from "./knowledge";
+export * from "./capabilities";
+import { capabilityRequests, type CapabilityReplies } from "./capabilities";
+import { reviewRequests, type ReviewReplies } from "./review";
 import { flowRequests, type FlowReplies } from "./flow";
 export * from "./flow";
 export * from "./skill-types";
@@ -569,6 +577,10 @@ export const request = z.discriminatedUnion("op", [
   ...diagnosticRequests,
   ...updateRequests,
   ...automationRequests,
+  ...developmentRequests,
+  ...knowledgeRequests,
+  ...capabilityRequests,
+  ...reviewRequests,
   ...flowRequests,
   ...templatesRequests,
   ...deskRequests,
@@ -657,6 +669,10 @@ export type Replies = AssetReplies &
   MaintenanceReplies &
   MigrationReplies &
   TemplatesReplies &
+  DevelopmentReplies &
+  KnowledgeReplies &
+  CapabilityReplies &
+  ReviewReplies &
   FlowReplies &
   AutomationReplies &
   BriefReplies &
