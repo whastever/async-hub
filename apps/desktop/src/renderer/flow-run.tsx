@@ -1,3 +1,4 @@
+import {TraceLink} from "./demand-trace";
 import { TraceSheet } from "./flow-trace";
 import { RunVersions } from "./flow-replay";
 import { ParityView } from "./flow-parity";
@@ -244,6 +245,7 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
               {run.archived ? "已归档" : phase} · {label(run.started)} 启动 ·{" "}
               {expired ? "授权已到期" : "授权至 " + label(run.deadline)}
             </small>
+            <TraceLink key={run.id} run={run.id} mode="固定工作流"/>
           </span>
           <div className="desk-actions">
             {active && (

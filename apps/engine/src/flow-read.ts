@@ -85,6 +85,8 @@ export function permission(db: Store, plan: SavedPlan, n: FlowNode): Approved {
         throw new Problem("Jenkins 登录身份变化");
       row.scope =
         s.name + " · " + s.job + " #" + b.number + " · " + s.environment;
+      // 计划环境保持不变时，本机绑定的实际环境也可能已经切换。
+      if (b.environment !== s.environment) row.scope += " · 本机提交环境 " + b.environment;
       row.fields = ["编号", "实际结果", "提交", "本机提交环境"];
     } else if (n.tool === "禅道") {
       if (
