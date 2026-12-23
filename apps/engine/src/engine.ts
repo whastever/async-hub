@@ -9,6 +9,7 @@ import { publisher } from "./patch-files";
 import { PlatformGate } from "./isolation";
 import {Discussions} from "./discussion";
 import {discussionSource} from "./discussion-source";
+import { Demands } from "./demands";
 import { Knowledge } from "./knowledge";
 import { Capabilities } from "./capabilities";
 import { Reviews } from "./reviews";
@@ -207,6 +208,7 @@ export class Engine {
   private patches: Patches;
   private lab = new PlatformGate();
   private discussions:Discussions;
+  private demands: Demands;
   private knowledge: Knowledge;
   private capabilities: Capabilities;
   private reviews: Reviews;
@@ -250,7 +252,7 @@ export class Engine {
     });
     this.flows = new Flows(db, host, this.workspace, this.chat, now);
     this.capabilities = new Capabilities(db, this.flows.skills);
-    this.patches = new Patches(db,now,publisher(host.patchAddon),undefined);
+    this.patches = new Patches(db,now,publisher(host.patchAddon),undefined,()=>this.demands.patchBranches());
     this.knowledge = new Knowledge(db, now);
     this.reviews = new Reviews(
       db,
@@ -262,6 +264,7 @@ export class Engine {
       this.capabilities,
       this.knowledge,
     );
+    this.demands = new Demands(db, now, this.flows, this.knowledge, this.chat, this.reviews,this.agents);
     this.telegram = new Telegram(
       db,
       host,
@@ -1039,6 +1042,26 @@ export class Engine {
       case "draftMaterials":return discussionSource(this.db,m).rows;
       case "draftIndex":return this.db.discussions.index(m.thread,m.offset);
       case "draftRead":return this.db.discussions.read(m.thread,m.id);
+      case "demandMode":
+        if(m.enabled===false)this.rules.disableDrafts();
+        return this.demands.handle(m);
+      case "demandRemoval":
+      case "demandRemove":
+      case "demandTrace":
+      case "demandSegments":
+      case "demandPatterns":
+      case "demandTrial":
+      case "demandMetrics":
+    case "demandIndex":
+      case "demandSuggestion":
+    case "demandSync":
+    case "demandHistory":
+    case "demandSearch":
+      case "demandRead":
+      case "demandPosition":
+      case "demandPreview":
+      case "demandDecide":
+        return this.demands.handle(m);
       case "knowledgeIndex":
       case "knowledgeBind":
       case "knowledgeRevoke":
