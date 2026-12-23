@@ -669,7 +669,7 @@ kbd {
     0 0 0 1px #29305b06;
   font-weight: 550;
 }
-.seg button:hover {
+.seg button:enabled:hover {
   color: var(--accent);
 }
 .seg-hint {
