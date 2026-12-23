@@ -8,6 +8,7 @@ import {
   enabledModels,
   codexEnabled,
   modelRoute,
+  incompatibleHistory,
   promptInput,
   sameDestination,
   type ChatChoice,
@@ -27,6 +28,7 @@ import {
   listCodexTools,
   codexDirectory,
   codexEfforts,
+  CodexRuntime,
   codexSkills,
   codexModes,
 } from "./codex";
@@ -59,13 +61,41 @@ export class Chat {
   // 终态写入失败时保留当前回复供复制，避免后台异常中断任务引擎或重复扣费。
   private unsaved = new Map<string, ChatTurn>();
   private stopped = new AbortController();
+  private runtime = new CodexRuntime();
+  // 启动预热和同时进入页面的目录查询共用一个请求，不缓存账号或凭据。
+  private catalogs = new Map<string, ReturnType<typeof codexEfforts>>();
 
   /** 数据库和系统凭据通道由所属引擎提供。 */
   constructor(
     private db: Store,
     private host: Host,
     private now: () => number,
-  ) {}
+  ) {
+    const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex");
+    if (local) void this.efforts(local).catch(() => {});
+  }
+
+  /** 冷启动不阻塞引擎就绪。每次刷新都会重新检查账号与目录。 */
+  private efforts(provider: StoredProvider) {
+    const key = JSON.stringify([provider.id, provider.codexEffort]);
+    let request = this.catalogs.get(key);
+    if (!request) {
+      const signal = AbortSignal.any([this.stopped.signal, AbortSignal.timeout(30000)]);
+      request = codexEfforts(signal, provider.codexEffort, this.runtime).finally(() => {
+        if (this.catalogs.get(key) === request) this.catalogs.delete(key);
+      });
+      this.catalogs.set(key, request);
+    }
+    return request;
+  }
+
+  /** 禁用最后一个本地供应商时不再保留后台进程。 */
+  private releaseUnused() {
+    if (this.db.chatProviders().some(p => p.enabled && p.protocol === "codex")) return;
+    this.runtime.close();
+    this.runtime = new CodexRuntime();
+    this.catalogs.clear();
+  }
 
   /** 窗口只可知道密钥是否存在。 */
   private providers(): ModelProvider[] {
@@ -172,6 +202,7 @@ export class Chat {
       this.db.putChatProvider({ ...config, id, cipher, preferred });
       this.ensureDefault();
     });
+    this.releaseUnused();
     return id;
   }
 
@@ -217,7 +248,9 @@ export class Chat {
           return await codexSkills(signal, this.db.settings().codexItems);
         if (m.op === "chatCodexModes") return await codexModes(signal);
         const enabled = new Set(enabledModels(provider));
-        return (await codexEfforts(signal)).filter((m) => enabled.has(m.model));
+        return (await this.efforts(provider)).filter((m) =>
+          enabled.has(m.model),
+        );
       }
       const access = await this.access(
         m.data,
@@ -404,6 +437,17 @@ export class Chat {
       throw new Problem("此供应商未允许项目使用，请选择其他模型");
     if (thread.projectId) this.project(thread.projectId);
     const history = m.id ? this.db.chatTurns(id) : [];
+    if (p.protocol !== "codex") {
+      const issue = incompatibleHistory(history);
+      if (issue) throw new Problem(issue);
+    }
+    // 引用只授权当前轮。历史中的普通附件沿用原规则，不重发已引用的业务材料。
+    for (const prior of history) {
+      const files = prior.input.files.filter((file) => !file.mention && !file.slot);
+      if (files.length !== prior.input.files.length && !files.length && !prior.input.text.trim())
+        prior.input.text = "（本轮引用未重发）";
+      prior.input.files = files;
+    }
     const last = history.at(-1);
     if (m.retry && (last?.id !== m.retry || last.status === "已完成"))
       throw new Problem("该消息已变化，请重新打开对话");
@@ -471,6 +515,7 @@ export class Chat {
         this.host.chatChanged?.("chatProgress", id);
       }, 60);
     };
+    const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, this.runtime);
     try {
       // 用已保存的供应商绑定解密，逐模型覆盖仅改变该地址下的请求编码与认证头。
       const { protocol, auth } = modelRoute(provider, turn.choice.model);
@@ -493,7 +538,7 @@ export class Chat {
           approve: (tool, args, signal) =>
             this.approve(id, job, tool, args, signal),
         },
-        job.onFinish ? undefined : new ChatUpdates(turn, changed),
+        updates,
       );
       turn.status = "已完成";
     } catch (e) {
@@ -507,6 +552,8 @@ export class Chat {
   /** 终态写入后再通知界面加载最后一次结果。 */
   private finish(id: string, job: Job) {
     clearTimeout(job.timer);
+    delete job.turn.imageGeneration;
+    job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
     if (job.turn.status !== "已完成") delete job.turn.prediction;
     try {
       this.db.putChatTurn(id, job.turn);
@@ -535,6 +582,7 @@ export class Chat {
   /** 退出引擎前取消网络请求，在数据库关闭前完成本机收尾。 */
   close() {
     this.stopped.abort();
+    this.runtime.close();
     for (const [id, job] of this.jobs) this.stop(id, job.turn.id);
   }
 
@@ -635,10 +683,11 @@ export class Chat {
         return this.save(m.data);
       case "chatRemoveProvider":
         this.editable(m.id);
-        return this.db.tx(() => {
+        this.db.tx(() => {
           this.db.removeChatProvider(m.id);
           this.ensureDefault();
         });
+        return this.releaseUnused();
       case "chatDefault": {
         const selected = this.provider(m.id);
         if (!selected.enabled || !enabledModels(selected).includes(m.model))
@@ -663,8 +712,8 @@ export class Chat {
       case "chatProgress": {
         const job = this.jobs.get(m.id);
         if (!job) return null;
-        const { id, reply, activity } = job.turn;
-        return { id, reply, activity, revision: job.revision };
+        const { id, reply, activity, toolActivity, imageGeneration } = job.turn;
+        return { id, reply, activity, toolActivity, imageGeneration, revision: job.revision };
       }
       case "chatRead": {
         const thread = this.db.chatThread(m.id);
