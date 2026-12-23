@@ -68,6 +68,7 @@ export class SkillLibrary {
   }
   /** 旧窗口不能覆盖新说明。前置技能必须同时适用于声明的执行方式。 */
   save(data: SkillSpec) {
+    if (data.id.startsWith("pkg.")) throw new Problem("请在能力中心另存副本");
     const list = this.list(),
       old = latestSkills(list).find((x) => x.id === data.id);
     if ((old?.version ?? 0) !== data.version)
@@ -93,6 +94,11 @@ export class SkillLibrary {
   /** 停用只影响后续派发与授权。已存说明和历史报告仍可查阅。 */
   toggle(id: string, disabled: boolean) {
     if (!this.list().some((x) => x.id === id)) throw new Problem("找不到技能");
+    this.db.putRecord(
+      "capEpoch",
+      id,
+      (this.db.record<number>("capEpoch", id) ?? 0) + 1,
+    );
     if (disabled) this.db.putRecord("disabledSkill", id, { id });
     else this.db.dropRecord("disabledSkill", id);
     this.refresh();

@@ -1,8 +1,13 @@
+import { commitLines } from "./extra-read";
+import type { ExtraRead } from "../../../packages/protocol/src";
 import { z } from "zod";
 import {
   Problem,
   redact,
   type ReviewInfo,
+  type ReviewProof,
+  type ReviewTarget,
+  type ReviewField,
   type StoryInfo,
   type Workspace,
   type BuildInfo,
@@ -50,6 +55,7 @@ async function pages<T>(
   kind: string,
   schema: z.ZodType<T>,
   warnings: string[],
+  strict = false,
 ) {
   const rows: T[] = [];
   for (let page = 1; page <= 5; page++) {
@@ -60,6 +66,20 @@ async function pages<T>(
     const list = z.array(schema).parse(data);
     rows.push(...list);
     const next = h.get("x-next-page");
+    if (strict) {
+      const total = h.get("x-total"),
+        current = h.get("x-page"),
+        last = h.get("x-total-pages");
+      if (
+        list.length > 100 ||
+        (current !== null && Number(current) !== page) ||
+        (!next &&
+          ((total !== null && Number(total) !== rows.length) ||
+            (last !== null && Number(last) > page))) ||
+        (next && !list.length)
+      )
+        throw new Problem("分页异常");
+    }
     if (next === "" || (next === null && list.length < 100)) return rows;
     if (next !== null && Number(next) !== page + 1)
       throw new Problem("分页异常");
@@ -433,4 +453,130 @@ export async function failureContext(reader: Reader, run: BuildRun) {
       .map((x) => redact(x.name + " · " + x.status));
   await errorsFor(reader, run, result);
   return result;
+}
+
+/** 只读一个已批准的子资源，前后校验同项目、分支及版本。任何身份漂移均丢弃本次材料。 */
+export async function reviewEvidence(
+  reader: Reader,
+  target: ReviewTarget,
+  field: ReviewField,
+  extra?: ExtraRead,
+): Promise<ReviewProof> {
+  if (!/^\d+:\d+$/.test(target.key)) throw new Problem("目标不明确");
+  const [project, iid] = target.key.split(":"),
+    base = "/projects/" + project + "/merge_requests/" + iid;
+  /** 版本检查不读取提交、审批、人员或流水线详情。 */
+  async function version() {
+    const mr = z
+      .object({
+        project_id: scalar,
+        iid: scalar,
+        sha: z.string().min(1),
+        target_branch: z.string(),
+        changes_count: scalar.nullish(),
+      })
+      .parse((await reader.detail(base)).data);
+    if (
+      mr.project_id !== project ||
+      mr.iid !== iid ||
+      mr.sha !== target.sha ||
+      mr.target_branch !== target.branch
+    )
+      throw new Problem("目标或版本已变化，请重新取证");
+    return mr;
+  }
+  if (field === "file" && extra?.kind === "file") {
+    await version();
+    const result = await commitLines(reader, target, extra);
+    await version();
+    return result;
+  }
+  if (!["version", "diff", "discussion"].includes(field))
+    throw new Problem("未知补读范围");
+  const mr = await version(),
+    warnings: string[] = [],
+    items: ReviewProof["items"] = [];
+  let left = 60000;
+  /** 片段编号不由外部文本提供，脱敏、折叠和本地截断均影响覆盖结论。 */
+  function add(path: string, body: string, partial = false) {
+    const text = redact(body).slice(0, Math.min(10000, left));
+    if (partial || !text || text !== body)
+      warnings.push("内容折叠、截断或已脱敏");
+    left -= text.length;
+    items.push({
+      ref: (field === "diff" ? "D" : "C") + (items.length + 1),
+      path: redact(path),
+      text,
+    });
+  }
+  if (field === "version")
+    items.push({
+      ref: "V1",
+      path: "",
+      text: target.key + " " + target.branch + " " + mr.sha,
+    });
+  else {
+    try {
+      if (field === "diff") {
+        const files = await pages(
+          reader,
+          base,
+          "diffs",
+          z.object({
+            new_path: z.string().min(1).max(4096),
+            diff: z.string().nullish(),
+            collapsed: z.boolean().optional(),
+            too_large: z.boolean().optional(),
+          }),
+          warnings,
+          true,
+        );
+        for (const f of files)
+          add(f.new_path, f.diff ?? "", f.collapsed || f.too_large);
+        if (
+          !files.length ||
+          Number(mr.changes_count) !== files.length ||
+          new Set(files.map((x) => x.new_path)).size !== files.length
+        )
+          warnings.push("文件清单不完整或重复");
+      } else {
+        const threads = await pages(
+          reader,
+          base,
+          "discussions",
+          z.object({
+            notes: z.array(
+              z.object({ body: z.string(), system: z.boolean().optional() }),
+            ),
+          }),
+          warnings,
+          true,
+        );
+        for (const thread of threads)
+          for (const note of thread.notes)
+            if (!note.system) {
+              if (items.length >= 500) {
+                warnings.push("讨论截断");
+                break;
+              }
+              add("", note.body);
+            }
+      }
+    } catch (e) {
+      const reason =
+        e instanceof Problem && /权限|无权|分页/.test(e.message)
+          ? e.message
+          : "子资源不可用或响应异常";
+      await version();
+      return { field, sha: mr.sha, items: [], coverage: "unavailable", reason };
+    }
+    await version();
+  }
+  return {
+    field,
+    sha: mr.sha,
+    items,
+    coverage: warnings.length ? "partial" : "complete",
+    reason: [...new Set(warnings)].join("、"),
+  };
 }
