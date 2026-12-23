@@ -611,7 +611,7 @@ async function dispatch(cmd: Request) {
       throw new Problem("图片格式无效");
     const name = { txt: "代码", csv: "表格", png: "图片" }[ext];
     const save = await dialog.showSaveDialog(owner, {
-      title: "保存回复中的" + name,
+      title: cmd.open ? "另存 PNG 并用默认应用打开" : "保存回复中的" + name,
       defaultPath: "Orbit-" + name + "." + ext,
       filters: [{ name, extensions: [ext] }],
     });
@@ -622,6 +622,11 @@ async function dispatch(cmd: Request) {
       writeFileSync(save.filePath, data, { flag: "wx", mode: 0o600 });
     } catch {
       throw new Problem("文件已存在或无法写入，请另选文件名");
+    }
+    // 仅打开本次由原生保存框选择且已独占创建的 PNG，不接收渲染端路径。
+    if (cmd.open && ext === "png") {
+      const failed = await shell.openPath(save.filePath).catch(() => "failed");
+      if (failed) throw new Problem("图片已保存，但无法用默认应用打开");
     }
     return { data: true };
   }

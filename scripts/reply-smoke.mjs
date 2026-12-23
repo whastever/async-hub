@@ -171,6 +171,8 @@ try {
     join(process.cwd(), "README.md"),
   );
   await button("放大查看 Mermaid 图表").first().click();
+  await button("适应窗口").click();
+  await button("100% · 实际大小").click();
   await button("放大图片").click();
   await button("125%").waitFor();
   await button("下载 PNG").click();

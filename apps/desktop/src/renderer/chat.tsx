@@ -33,6 +33,7 @@ import { ChatHistory } from "./chat-history";
 import { MessageQueue } from "./chat-queue";
 import { Composer, type ChatDraft } from "./chat-composer";
 import { questionText } from "./chat-mentions";
+import { ImageDraft } from "./image-preview";
 import { Timeline } from "./chat-content";
 import "./chat.css";
 
@@ -611,7 +612,22 @@ export default function ChatPage({ session, settings }: Props) {
             </button>
           </div>
         ) : (
-          <>
+          <ImageDraft.Provider value={archive || busy ? undefined : {
+            files: draft.files,
+            /** 复用当前接口的容量限制，把图片和说明一次性写入本会话草稿。 */
+            apply(image, note, original) {
+              // 编辑未发附件时保留引用的序号。历史图片始终作为新的普通附件加入。
+              const files = original
+                ? draft.files.map(f => f === original ? { ...f, ...image } : f)
+                : [...draft.files, image];
+              const issue = attachmentIssue(files, !!local);
+              if (issue) throw Error(issue);
+              const text = [draft.text, note].filter(Boolean).join("\n");
+              if (text.length > 100000) throw Error("消息过长，请缩短说明");
+              update({ ...draft, text, files });
+              requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chat-composer textarea")?.focus());
+            },
+          }}>
             {turns.length > 0 ? (
               <Timeline
                 history={historyStats}
@@ -690,7 +706,7 @@ export default function ChatPage({ session, settings }: Props) {
             )}
             <div className="draft-composer-host" ref={mountComposer} />
             {!turns.length && <div className="chat-spacer" />}
-          </>
+          </ImageDraft.Provider>
         )}
       </div>
       {docked && <ChatDemandDock key={thread.id} thread={thread.id} turns={turns}
