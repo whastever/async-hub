@@ -53,6 +53,7 @@ port.on("message", async ({ data: m }) => {
           seal: (c) => secret("seal", c, c.token),
           unlock: (c) => secret("unlock", c, c.cipher),
           version: m.version,
+          patchAddon: m.patchAddon,
           backupVault: (action, id, value) =>
             secret(action, { s: "portable", host: id }, value),
           buildVault: (action, id, value) =>
