@@ -1832,9 +1832,9 @@ function App() {
             )}
             {!bound(t) && (
               <div className="note">
-                请在「设置 → 服务管理」为连接选择认证，再编辑任务绑定。
+                请在「设置 → 认证管理」为连接选择认证，再编辑任务绑定。
                 <button className="link" onClick={() => openServices(t.conn)}>
-                  服务管理
+                  认证管理
                 </button>
               </div>
             )}

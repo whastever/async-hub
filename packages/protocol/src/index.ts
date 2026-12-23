@@ -76,7 +76,7 @@ export const newerDatabaseExit = 78;
 export const backupFailedExit = 79;
 export const migrationFailedExit = 80;
 export const providers = ["GitLab", "禅道"] as const;
-// 独立服务只在服务管理提供，不作为查询任务的来源。
+// 独立服务只在认证管理提供，不作为查询任务的来源。
 export const serviceNames = [
   ...providers,
   "本机 DWS",

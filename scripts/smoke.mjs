@@ -283,7 +283,7 @@ async function until(fn) {
 async function click(name, scope = page) {
   await scope.getByRole("button", { name, exact: true }).first().press("Enter");
 }
-/** 从工作台或服务管理一次保存认证和同名连接，失败不能遗留半条服务。 */
+/** 从工作台或认证管理一次保存认证和同名连接，失败不能遗留半条服务。 */
 async function connect(zen) {
   const name = zen ? "项目管理" : "代码托管";
   if (zen) await openServices();
@@ -462,17 +462,17 @@ async function openServices() {
   const sidebar = page.locator(".sidebar");
   assert.equal(
     await sidebar
-      .getByRole("button", { name: "服务管理", exact: true })
+      .getByRole("button", { name: "认证管理", exact: true })
       .count(),
     0,
   );
   const settings = sidebar.getByRole("button", { name: "设置", exact: true });
   await settings.click();
-  await openSettingsSection("服务管理");
+  await openSettingsSection("认证管理");
   assert.equal(await settings.getAttribute("aria-current"), "page");
   assert.equal(await page.locator("main > header h1").textContent(), "设置");
   await page
-    .getByRole("article", { name: "服务管理", exact: true })
+    .getByRole("article", { name: "认证管理", exact: true })
     .getByRole("button", { name: "添加服务", exact: true })
     .waitFor();
 }
@@ -500,7 +500,7 @@ async function migrate(backup) {
   }
   await submit([connection], [], /将导入 0 个任务和 1 个连接/);
   const card = page
-    .getByRole("article", { name: "服务管理", exact: true })
+    .getByRole("article", { name: "认证管理", exact: true })
     .locator("article.service")
     .filter({ hasText: connection.name });
   await card.getByText("待绑定", { exact: true }).waitFor();
@@ -667,7 +667,7 @@ try {
     .filter({ hasText: "添加服务" })
     .click();
   await page
-    .getByRole("article", { name: "服务管理", exact: true })
+    .getByRole("article", { name: "认证管理", exact: true })
     .locator("details[open] .service-name")
     .getByText("项目管理", { exact: true })
     .waitFor();

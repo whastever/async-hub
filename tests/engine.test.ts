@@ -1571,7 +1571,7 @@ test("Jenkins 测试不落库，独立保存和更新认证，不创建任务连
   assert.deepEqual(db.snapshot(), before);
 });
 
-test("服务管理一次保存认证和连接，重名或核验失败不产生孤立记录", async (t) => {
+test("认证管理一次保存认证和连接，重名或核验失败不产生孤立记录", async (t) => {
   const { db, engine } = fixture();
   let deny = false;
   t.mock.method(globalThis, "fetch", async (url: string) =>

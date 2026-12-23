@@ -43,7 +43,7 @@ const fallback = {
   recipe: "子流程库",
   skill: "技能管理",
   build: "构建管理",
-  service: "服务管理",
+  service: "认证管理",
   task: "任务管理",
   tasks: "任务管理",
   settings: "设置",
