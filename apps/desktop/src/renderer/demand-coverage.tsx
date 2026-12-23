@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useState } from "react";
 import type {
   DemandView,
@@ -93,7 +94,7 @@ export function CoveragePanel({
             ))}
         </p>
       )}
-      <select
+      <NativeSelect
         aria-label="调整哪条要求"
         value={selected}
         onChange={(e) => select(e.target.value)}
@@ -104,7 +105,7 @@ export function CoveragePanel({
             {r.title} · {r.id.slice(0, 8)}
           </option>
         ))}
-      </select>
+      </NativeSelect>
       <form
         key={selected}
         onSubmit={(e) => {

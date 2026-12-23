@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import React, {
   useState,
   useEffect,
@@ -219,18 +220,6 @@ function Toggle({
         <i />
       </Switch.Thumb>
     </Switch.Root>
-  );
-}
-/** 共用箭头和内边距，保留原生选项、分组和键盘交互。 */
-function NativeSelect({
-  className = "",
-  ...props
-}: React.ComponentPropsWithoutRef<"select">) {
-  return (
-    <span className={"select " + className}>
-      <select {...props} />
-      <ChevronDown size={14} aria-hidden="true" />
-    </span>
   );
 }
 /** 分支和预设分组共用候选列表。输入原样交给表单，由调用方判断是否允许新值。 */

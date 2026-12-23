@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useState, useEffect } from "react";
 import type {
   DemandAction,
@@ -77,7 +78,7 @@ export function PatternPanel({
         </span>)}
         {suggestions.some(x=>x.state!=="待处理")&&<details><summary>建议处理记录</summary>{suggestions.filter(x=>x.state!=="待处理").map(x=><p key={x.id}>{x.name} · {x.state} {x.applied&&"r"+x.applied}
           {x.state==="暂缓"&&<button className="link" onClick={()=>void handleSuggestion(x,"待处理")}>恢复建议</button>}</p>)}</details>}
-        <select
+        <NativeSelect
           aria-label="模板版本"
           value={id}
           onChange={(e) => {pick(undefined);select(e.target.value)}}
@@ -88,7 +89,7 @@ export function PatternPanel({
               路径 {x.id.slice(0, 8)} v{x.version} · {x.steps.length} 步
             </option>
           ))}
-        </select>
+        </NativeSelect>
       </nav>
       <button className="btn" onClick={() => void convert()}>
         预览转工作流

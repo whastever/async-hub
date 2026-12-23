@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { openReviews } from "./reviews";
 import { BriefContext } from "./brief-context";
 import { useContext } from "react";
@@ -213,7 +214,7 @@ export function CiInspect({
     <section className="dev-detail">
       <h3>参数与版本对比</h3>
       <div className="desk-actions">
-        <select
+        <NativeSelect
           aria-label="对比预设"
           value={selected}
           onChange={(e) => choose(e.target.value)}
@@ -224,7 +225,7 @@ export function CiInspect({
               {p.group} / {p.name}
             </option>
           ))}
-        </select>
+        </NativeSelect>
         <button
           className="btn"
           disabled={loading || !run.number}

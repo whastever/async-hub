@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useState } from "react";
 import type {
   DemandView,
@@ -172,7 +173,7 @@ export function PlanPanel({
           e.currentTarget.reset();
         }}
       >
-        <select
+        <NativeSelect
           aria-label="计划操作"
           value={op}
           onChange={(e) => setOp(e.target.value)}
@@ -183,7 +184,7 @@ export function PlanPanel({
           ).map((x) => (
             <option key={x}>{x}</option>
           ))}
-        </select>
+        </NativeSelect>
         {op === "拆分" ? (
           <textarea
             name="name"
@@ -219,14 +220,14 @@ export function PlanPanel({
             </label>
           ))}
         {op === "排序" && (
-          <select name="before" aria-label="移到哪一项前面">
+          <NativeSelect name="before" aria-label="移到哪一项前面">
             <option value="">移至最后</option>
             {peers.map((n) => (
               <option key={n.id} value={n.id}>
                 移到 {n.name} 前
               </option>
             ))}
-          </select>
+          </NativeSelect>
         )}
         <input
           name="why"

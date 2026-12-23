@@ -1,3 +1,4 @@
+import { NativeSelect } from "./native-select";
 import { useState } from "react";
 import {
   extraKinds,
@@ -196,7 +197,7 @@ export function Center(props: Props) {
       </div>
       {catalog.repos.length > 0 && (
         <div className="review-row">
-          <select
+          <NativeSelect
             aria-label="技能项目"
             value={repo}
             onChange={(e) => pick(e.target.value)}
@@ -207,7 +208,7 @@ export function Center(props: Props) {
                 {r.name} · {r.id.slice(0, 6)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           <input
             placeholder="项目内技能目录，如 skills/review"
             value={path}
@@ -474,7 +475,7 @@ export function Mounts({
       {catalog.skills.map((c) => (
         <label key={skillKey(c)}>
           {title(c)}
-          <select
+          <NativeSelect
             aria-label={"挂载 " + title(c)}
             value={
               mounts.find((m) => skillKey(m) === skillKey(c))?.policy ?? ""
@@ -494,7 +495,7 @@ export function Mounts({
             {["必选", "自动", "禁止"].map((p) => (
               <option key={p}>{p}</option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
       ))}
       <p>允许申请补读</p>
@@ -588,7 +589,7 @@ export function ScopePicker({
         <>
           <label>
             差异后补读
-            <select
+            <NativeSelect
               value={x?.kind ?? ""}
               onChange={(e) => {
                 const kind = e.target.value as ExtraRead["kind"];
@@ -613,14 +614,14 @@ export function ScopePicker({
                     {readers[k]}
                   </option>
                 ))}
-            </select>
+            </NativeSelect>
           </label>
           {x &&
             (x.kind === "external" ? (
               <>
                 <label>
                   已核验工具
-                  <select
+                  <NativeSelect
                     value={x.key}
                     onChange={(e) =>
                       set({ ...v, extra: { ...x, key: e.target.value } })
@@ -632,7 +633,7 @@ export function ScopePicker({
                         {t.ref.label} · {t.ref.name} · {t.ref.key.slice(0, 8)}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
                 <pre>
                   {catalog.trusted.find((t) => t.ref.key === x.key)?.ref.schema}
@@ -650,7 +651,7 @@ export function ScopePicker({
                 {x.kind === "local" && (
                   <label>
                     登记项目
-                    <select
+                    <NativeSelect
                       value={x.repo}
                       onChange={(e) =>
                         set({ ...v, extra: { ...x, repo: e.target.value } })
@@ -662,7 +663,7 @@ export function ScopePicker({
                           {r.name} · {r.id.slice(0, 6)}
                         </option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </label>
                 )}
                 <label>
