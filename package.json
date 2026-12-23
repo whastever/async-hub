@@ -31,6 +31,7 @@
     "react-dom": "19.2.7",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "js-tiktoken": "1.0.21",
     "lucide-react": "0.468.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
