@@ -263,8 +263,8 @@ export async function selectedSkills(
     | { type: "skill"; name: string; path: string }
     | { type: "text"; text: string; text_elements: never[] }
   )[] = [];
-  let remaining =
-    attachmentLimit - input.files.reduce((n, f) => n + f.data.length, 0);
+  // 大文件可由模型按需读取，不能挤占显式选择的技能说明。
+  let remaining = attachmentLimit;
   for (const ref of input.skills ?? []) {
     const skill = skills.get(ref.key);
     if (
