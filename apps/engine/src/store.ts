@@ -1,3 +1,5 @@
+import type { StoredCodexAccount } from "./codex-accounts";
+import { dirname, join } from "node:path";
 import {DiscussionStore,discussionSchema,discussionTables,discussionTriggers} from "./discussion-store";
 import {
   DemandSources,
@@ -134,6 +136,7 @@ export class Store {
       "chat_projects",
       "chat_threads",
       "chat_turns",
+      "codex_accounts",
     ];
     const existingTables = new Set(
       this.db
@@ -185,6 +188,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS ci_runs(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS ci_inputs(id TEXT PRIMARY KEY REFERENCES ci_runs(id) ON DELETE CASCADE, cipher TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_providers(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS codex_accounts(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_projects(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_threads(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS telegram_chats(bot TEXT PRIMARY KEY NOT NULL REFERENCES telegram_bots(id) ON DELETE CASCADE, choice TEXT NOT NULL, thread TEXT UNIQUE REFERENCES chat_threads(id) ON DELETE SET NULL, stamp INTEGER NOT NULL, last_update INTEGER NOT NULL);
@@ -338,6 +342,22 @@ export class Store {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+  /** 账号目录由本机数据库位置推导，不接受窗口或备份指定的路径。 */
+  codexRoot() {
+    return join(dirname(this.path), "codex", "accounts");
+  }
+  /** 只存本机账号元数据，不加入供应商导出和可移植配置。 */
+  codexAccounts() {
+    return this.rows<StoredCodexAccount>(sql`SELECT data FROM codex_accounts ORDER BY rowid`);
+  }
+  /** 以稳定的 Orbit 编号更新身份核对结果和备注。 */
+  putCodexAccount(account: StoredCodexAccount) {
+    this.write(sql`INSERT INTO codex_accounts VALUES(${account.id},${JSON.stringify(account)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`);
+  }
+  /** 仅解除账号关联，不级联删除对话。 */
+  removeCodexAccount(id: string) {
+    this.write(sql`DELETE FROM codex_accounts WHERE id=${id}`);
   }
   /** 模型配置不进入任务快照或导出，密文只在引擎内解析。 */
   chatProviders() {
