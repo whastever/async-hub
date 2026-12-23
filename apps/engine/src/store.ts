@@ -875,6 +875,26 @@ export class Store {
           ) as import("../../../packages/protocol/src").NoticeTrace,
       );
   }
+  /** 自动匹配只在 SQLite 投影名称、工具和依赖等元数据，正文留到选中版本再读。 */
+  skillHeaders() {
+    return this.rows<
+      Omit<import("../../../packages/protocol/src").FlowSkill, "instructions">
+    >(
+      sql`SELECT json_remove(data,'$.instructions') AS data FROM orbit_records WHERE kind='skill' ORDER BY rowid DESC`,
+    );
+  }
+  /** 只向引擎返回目标作用域内的记忆，避免把其他项目正文带入检索。 */
+  memories(scope: string) {
+    return this.rows<import("../../../packages/protocol/src").MemoryItem>(
+      sql`SELECT data FROM orbit_records WHERE kind='kbMemory' AND json_extract(data,'$.scope')=${scope} ORDER BY rowid DESC`,
+    );
+  }
+  /** 原项目移除后仍需能按编号找到并删除残留记录，只列范围元数据。 */
+  memoryScopes() {
+    return this.rows<string>(
+      sql`SELECT DISTINCT json_quote(json_extract(data,'$.scope')) AS data FROM orbit_records WHERE kind='kbMemory'`,
+    );
+  }
   /** 只列出指定业务域的记录。 */
   records<T>(kind: string): T[] {
     return this.rows<T>(
