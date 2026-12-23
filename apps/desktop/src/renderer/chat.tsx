@@ -14,6 +14,10 @@ import {
 } from "lucide-react";
 import {
   sameDestination,
+  enabledModels,
+  followUp,
+  attachmentIssue,
+  incompatibleHistory,
   modelDestination,
   type ChatReplies,
   type ChatThread,
@@ -26,12 +30,14 @@ import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
 import { Composer, type ChatDraft } from "./chat-composer";
-import { followUp } from "../../../../packages/protocol/src";
+import { questionText } from "./chat-mentions";
 import { Timeline } from "./chat-content";
 import "./chat.css";
 
 const { call } = window.hub;
 export type ChatSession = {
+  // 仅在本窗口复用已经过滤的模型目录，后台按供应商配置重新校验。
+  catalog?: { key: string; error?: never; models: ChatReplies["chatCodexEfforts"] };
   drafts: Map<string, ChatDraft>;
   active?: string;
   project?: string;
@@ -41,30 +47,51 @@ type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
 type Props = { session: ChatSession; settings: () => void };
 const blank: ChatDraft = { text: "", files: [] };
 
-/** 同一对话页按供应商实例复用目录，切换会话无需重启 CLI。重新进页或引擎重连会刷新实例。 */
-function useCodexCatalog(provider?: ModelProvider) {
+/** 重进页面先显示可用目录，后台刷新。令牌、账号与错误都不进入缓存。 */
+function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
+  const key =
+    provider &&
+    JSON.stringify([
+      provider.id,
+      provider.codexEffort,
+      enabledModels(provider),
+    ]);
+  const id = provider?.id;
+  const [attempt, retry] = useState(0);
   const [result, setResult] = useState<{
-    provider: ModelProvider;
+    key: string;
     models?: ChatReplies["chatCodexEfforts"];
     error?: string;
   }>();
   useEffect(() => {
-    if (!provider || result?.provider === provider) return;
+    if (!id || !key) return;
     let current = true;
-    void call({ op: "chatCodexEfforts", id: provider.id })
+    void call({ op: "chatCodexEfforts", id })
       .then((models) => {
-        if (current) setResult({ provider, models });
+        if (!current) return;
+        session.catalog = { key, models };
+        setResult(session.catalog);
       })
       .catch((error) => {
-        if (current) setResult({ provider, error: error.message });
+        if (!current) return;
+        if (session.catalog?.key === key) delete session.catalog;
+        setResult({ key, error: error.message });
       });
     return () => {
       current = false;
     };
-  }, [provider, result?.provider]);
+  }, [session, provider, id, key, attempt]);
   return {
-    catalog: result?.provider === provider ? result : undefined,
-    reload: () => setResult(undefined),
+    catalog:
+      key && result?.key === key
+        ? result
+        : key && session.catalog?.key === key
+          ? session.catalog
+          : undefined,
+    reload: () => {
+      setResult(undefined);
+      retry((n) => n + 1);
+    },
   };
 }
 
@@ -108,16 +135,18 @@ export default function ChatPage({ session, settings }: Props) {
     !archive && (!active || thread) && saved?.protocol === "codex"
       ? usable(providers, saved)
       : undefined;
-  const { catalog, reload } = useCodexCatalog(local);
+  const { catalog, reload } = useCodexCatalog(session, local);
   const codexModel = catalog?.models?.find((m) => m.model === saved?.model);
   const catalogError =
     catalog?.error ??
     (catalog?.models && !codexModel
       ? "本机 Codex 目录中没有该模型，请重新选择"
       : undefined);
-  // 历史记录只恢复仍受支持的档位。新模型和失效档位使用目录推荐值，界面和重试共用本轮选择。
+  // 历史记录只恢复仍受支持的档位。新模型和失效档位使用引擎按本机偏好解析的默认值。
   const choice =
-    saved && codexModel && !codexModel.efforts.includes(saved.effort)
+    saved &&
+    codexModel &&
+    (saved.effort === "auto" || !codexModel.efforts.includes(saved.effort))
       ? { ...saved, effort: codexModel.defaultEffort ?? "auto" }
       : saved;
   const parent = list.threads.find((t) => t.id === thread?.parentId);
@@ -303,7 +332,12 @@ export default function ChatPage({ session, settings }: Props) {
         turnId: turn.id,
         before: edit,
       });
-      if (edit) session.drafts.set(id, { ...turn.input, choice: turn.choice });
+      if (edit) session.drafts.set(id, {
+        ...turn.input,
+        text: questionText(turn.input),
+        files: turn.input.files.map(file => file.slot ? { ...file, chip: true } : file),
+        choice: turn.choice,
+      });
       select(id);
     } catch (e) {
       report((e as Error).message);
@@ -327,6 +361,7 @@ export default function ChatPage({ session, settings }: Props) {
       }
       const sent = await call({
         op: "chatSend",
+        suggest: true,
         id,
         projectId: !id ? project : undefined,
         choice,
@@ -334,7 +369,11 @@ export default function ChatPage({ session, settings }: Props) {
         retry: regenerate ? undefined : retry?.id,
         confirmHistory,
       });
-      if (!retry) session.drafts.delete(key);
+      if (!retry) {
+        // 发送回填内容后仍保留浏览前暂存的草稿，失败时继续显示待发内容。
+        if (draft.recall) session.drafts.set(key, draft.recall.original);
+        else session.drafts.delete(key);
+      }
       select(sent);
       if (sent === active) await refresh();
     } catch (e) {
@@ -356,6 +395,10 @@ export default function ChatPage({ session, settings }: Props) {
     if (local && !codexModel)
       return report(catalogError ?? "正在读取本机 Codex 推理强度，请稍后重试");
     const { text, files, skills, codexMode, tool } = retry?.input ?? draft;
+    // 编辑重发只继承所选提问之前的历史，在创建分支前就报告不兼容附件。
+    const history = retry ? turns.slice(0, turns.findIndex((t) => t.id === retry.id)) : turns;
+    const issue = attachmentIssue(files, !!local) || (!local && incompatibleHistory(history));
+    if (issue) return report(issue);
     if (skills?.length && !local)
       return report("请切回本地 Codex，或编辑提问并移除本机技能");
     const delivery = {
@@ -552,6 +595,8 @@ export default function ChatPage({ session, settings }: Props) {
             ) : (
               <Composer
                 key={"composer:" + key}
+                turns={turns}
+                projectId={inProject ?? undefined}
                 draft={{ ...draft, choice }}
                 suggestion={suggestion}
                 turnId={last?.id}

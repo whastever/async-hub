@@ -8,24 +8,40 @@ import { desktopTest } from "./desktop-test.mjs";
 const desktop = desktopTest();
 const progress = "正在排查 Orbit 对话框的下一步建议";
 const suggestion = "请补充键盘操作的验证步骤。";
+// 延后补充请求的结果，核实桌面静默等待并允许用户先写草稿。
+const generated = Promise.withResolvers();
+let supplements = 0;
 let app,
   response,
   count = 0;
 const server = createServer(async (req, res) => {
-  for await (const _ of req) {
+  let data = "";
+  for await (const chunk of req) data += chunk.toString();
+  const payload = JSON.parse(data);
+  if (payload.instructions?.includes("代用户")) {
+    supplements++;
+    if (supplements === 1) generated.resolve(res);
+    else res.end(JSON.stringify({ output_text: "如何复测？" }));
+    return;
   }
   count++;
   response = res;
   res.writeHead(200, { "content-type": "text/event-stream" });
+  if(count===1)return;
+  publish();
+});
+
+/** 首轮延后公开摘要，以便单独验证等待状态和计时。 */
+function publish(){
   emit({
     type: "response.reasoning_summary_text.delta",
     item_id: "demo",
     summary_index: 0,
     delta: progress,
   });
-});
+}
 
-/** 使用同一条流注入模拟事件，不触发真实模型或额外预测。 */
+/** 使用同一条流注入模拟事件，不触发真实模型。 */
 function emit(event) {
   response.write("data: " + JSON.stringify(event) + "\n\n");
 }
@@ -71,15 +87,34 @@ try {
   await button("对话").click();
   await box.fill(question);
   await box.press("Enter");
+  await page.locator(".chat-generating").filter({hasText:"思考中"}).waitFor();
+  await page.locator(".chat-elapsed").filter({hasText:/[1-9]\d* 秒/}).waitFor();
+  assert(response);
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), question);
+  await box.press("Enter");
+  assert.equal(count, 1);
+  await box.press("ArrowDown");
+  assert.equal(await box.inputValue(), "");
+  publish();
   await live.waitFor();
+  emit({type:"response.reasoning_summary_text.delta",item_id:"demo",summary_index:1,delta:"核对键盘操作与图片预览"});
+  await page.locator(".chat-activity[open] li").nth(1).waitFor();
+  await page.locator(".chat-activity summary").click();
+  await page.locator(".chat-latest").waitFor();
+  await page.locator(".chat-activity summary").click();
+  await page.locator(".chat-activity[open] li").nth(1).waitFor();
   assert.equal(await preview.count(), 0);
   assert.equal(await page.locator(".chat-answer").count(), 0);
   await page.screenshot({
     path: "test-results/chat-progress.png",
     scale: "css",
   });
-  finish("已整理输入框的交互。\n\n**下一步建议**：" + suggestion);
+  emit({type:"response.output_text.delta",delta:"已整理"});
+  await page.locator(".chat-activity summary").filter({hasText:"正在生成回复"}).waitFor();
+  finish("输入框的交互。\n\n**下一步建议**：" + suggestion);
   await preview.waitFor();
+  await page.locator(".chat-activity:not([open]) .chat-elapsed").waitFor();
   assert.equal(await box.getAttribute("placeholder"), suggestion);
   assert.equal(await box.inputValue(), "");
   assert.ok(await button("发送消息").isDisabled());
@@ -146,12 +181,39 @@ try {
   await box.press("Enter");
   await live.waitFor();
   await box.fill("已写好的下一条消息");
+  await box.press("Shift+ArrowUp");
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), "已写好的下一条消息");
+  await box.press("End");
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), "第二轮");
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), question);
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), question);
+  assert.equal(count, 2);
+  assert.equal(supplements, 0);
   finish("下一步：请检查会话切换。");
   await button("停止生成").waitFor({ state: "hidden" });
+  await box.press("ArrowDown");
+  assert.equal(await box.inputValue(), "第二轮");
+  await box.press("ArrowDown");
   assert.equal(await box.inputValue(), "已写好的下一条消息");
   assert.equal(await preview.count(), 0);
   await box.fill("");
   assert.equal(await box.getAttribute("placeholder"), "请检查会话切换。");
+  await box.fill("第一行\n第二行");
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), "第一行\n第二行");
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), "第二轮");
+  await button("新建对话").click();
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), "");
+  await page.locator(".chat-link").filter({ hasText: question }).click();
+  await box.press("ArrowDown");
+  assert.equal(await box.inputValue(), "第一行\n第二行");
+  await box.fill("");
   await box.press("Tab");
   await box.press("Enter");
   await live.waitFor();
@@ -160,13 +222,75 @@ try {
   assert.equal(await preview.count(), 0);
   await button("重试").click();
   await live.waitFor();
-  finish("本轮没有可继续的步骤。");
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 166" width="440" height="166">'+
+    Array.from({length:13},(_,i)=>'<ellipse cx="'+(40+60*(i%7)+(i>=7?30:0))+'" cy="'+(i<7?45:121)+'" rx="23" ry="32" fill="#ffebc6" stroke="#a86e35"/>').join("")+'</svg>';
+  finish(["![13个鸡蛋插画](data:image/svg+xml,"+encodeURIComponent(svg)+")",
+    "![像素](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=)",
+    "```svg\n"+svg+"\n```",
+    "![外部图](https://example.invalid/blocked.png)",
+    "![文件](file:///blocked.png)"].join("\n\n"));
   await button("停止生成").waitFor({ state: "hidden" });
   assert.equal(await preview.count(), 0);
+  const images=page.locator(".chat-reply-image img");
+  await images.nth(2).waitFor();
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll(".chat-reply-image img")).every(el=>el.naturalWidth>0));
+  assert.equal(await images.count(),3);
+  await button("放大查看 13个鸡蛋插画").click();
+  await page.locator("dialog .chat-image-large").waitFor();
+  await page.locator("dialog").evaluate(el=>Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished)));
+  assert(await page.locator("dialog .chat-image-large").evaluate(el=>el.clientWidth>440));
+  await page.screenshot({path:"test-results/chat-zoom.png",scale:"css"});
+  await page.keyboard.press("Escape");
+  await page.locator("dialog .chat-image-large").waitFor({state:"hidden"});
+  assert.equal(await page.locator(".chat-answer img:not([src^='data:image/'])").count(),0);
+  await page.screenshot({path:"test-results/chat-images.png",scale:"css"});
   assert.equal(count, 4);
+  const extra = await Promise.race([
+    generated.promise,
+    new Promise((_, reject) => setTimeout(() => reject(Error("未收到补充请求")), 5500).unref()),
+  ]);
+  assert.equal(await box.getAttribute("placeholder"), "输入消息，@ 引用资料，/ 查看命令");
+  assert.equal(await preview.count(), 0);
+  await box.fill("我先写自己的问题");
+  const next = "能把插画改成横版吗？";
+  extra.writeHead(200, { "content-type": "application/json" });
+  extra.end(JSON.stringify({ output_text: next }));
+  await page.waitForFunction(async () => {
+    const [thread] = (await window.hub.call({ op: "chatList" })).threads;
+    return !!(await window.hub.call({ op: "chatRead", id: thread.id })).turns.at(-1)?.prediction;
+  });
+  assert.equal(await box.inputValue(), "我先写自己的问题");
+  assert.equal(await preview.count(), 0);
+  await box.fill("");
+  await preview.waitFor();
+  await box.press("Tab");
+  assert.equal(await box.inputValue(), next);
+  assert.equal(count, 4);
+  assert.equal(supplements, 1);
+  await box.fill("暂存带附件的草稿");
+  await page.getByLabel("选择附件", { exact: true }).setInputFiles({
+    name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("草稿附件"),
+  });
+  const attachment = button("移除 draft.txt");
+  await attachment.waitFor();
+  await box.press("ArrowUp");
+  assert.equal(await box.inputValue(), "请检查会话切换。");
+  assert.equal(await attachment.count(), 0);
+  await box.press("ArrowDown");
+  assert.equal(await box.inputValue(), "暂存带附件的草稿");
+  await attachment.waitFor();
+  await box.press("ArrowUp");
+  await box.press("Enter");
+  await live.waitFor();
+  await attachment.waitFor();
+  assert.equal(await box.inputValue(), "暂存带附件的草稿");
+  finish("已检查。\n下一步：请复测。");
+  await button("停止生成").waitFor({ state: "hidden" });
+  assert.equal(count, 5);
+  assert.equal(supplements, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "通过 · 实时摘要、展开回看、Tab 与点击填入、焦点、草稿、切换、命令、停止重试和请求次数",
+    "通过 · 生成中方向键回填、多行与跨会话草稿恢复、实时摘要、计时、展开回看、内嵌图片、SVG 预览、Tab 与点击填入、焦点、命令、停止重试和请求次数",
   );
 } finally {
   response?.end();
