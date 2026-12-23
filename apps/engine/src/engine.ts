@@ -244,7 +244,7 @@ export class Engine {
     });
     this.knowledge = new Knowledge(db, now);
     this.codexAccounts = new CodexAccounts(db, now);
-    this.chat = new Chat(db, host, now, this.knowledge);
+    this.chat = new Chat(db, host, now, this.knowledge, this.codexAccounts);
     this.discussions=new Discussions(db,this.chat,now);
     this.agents.configure({
       parallel: 3,
