@@ -1,3 +1,4 @@
+import {captureDemand} from "./demand-archive";
 import {
   Problem,
   redact,
@@ -146,6 +147,7 @@ export function capturePortable(
   }
   if (selected.includes("chat")) data.chat = [];
   if (selected.includes("files")) data.files = [];
+  captureDemand(db,data,add);
   if (data.chat || data.files) {
     const projects = new Map(db.chatProjects().map((x) => [x.id, x.name]));
     const threads = new Map(db.chatThreads().map((x) => [x.id, x]));

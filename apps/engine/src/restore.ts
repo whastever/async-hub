@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   assetNames,
+  redact,
+  type DemandTurn,
+  type DemandBoard,
   Problem,
   type RestorePreview,
   type ArchiveGroup,
@@ -33,13 +36,36 @@ function history(db: Store, b: RestoreBatch, data: Portable["data"]) {
     const rows = category === "drafts" ? data.drafts?.follows : data[category];
     if (!rows?.length) continue;
     const added: StoredArchive[] = [];
+    let isolated=0;
     for (const item of rows) {
+      // 旧版画布输出缺少可复核的来源分类，只保留缺口。独立的普通聊天与手写轮次不受影响。
+      const [prefix,canvas,part,turn]=item.key.split("/");
+      if(prefix==="canvas"||prefix==="canvas-safe"){
+        const lost=db.discussions.blocked(canvas)||(part==="turn"&&db.demandSources.denied(turn));
+        if(lost || item.file || db.record("demandDeleted",canvas)){isolated++;continue}
+        if(prefix==="canvas"){
+          // 旧包没有来源类别，单凭 turn、mark 或 room 这样的键名不能认定为独立原话。
+          const local = category==="chat" && part==="turn" && turn && db.record<DemandTurn>("demandTurn",turn);
+          const board = local && db.record<DemandBoard>("demand",canvas);
+          if(!local || !board || local.source || local.model || local.archived || local.gap ||
+             !board.rooms.some(r=>r.id===local.room && r.turns.includes(local.id)) ||
+             item.body!==redact([local.room,"轮次 "+local.id+" · r"+local.revision,local.question,local.answer].join("\n"))){
+            isolated++;continue;
+          }
+          // 只取本机核对过的正文与身份，旧标题可能含有已失效的引用。
+          const verified={...item,title:"画布 "+canvas.slice(0,8)+" · 轮次 "+local.id};
+          const id=digest([category,verified]);
+          if(!existing.has(id)){added.push({id,category,item:verified});existing.add(id)}
+          continue;
+        }
+      }
       const id = digest([category, item]);
       if (existing.has(id)) continue;
       added.push({ id, category, item });
       existing.add(id);
     }
     const label = category === "drafts" ? "跟进备注" : assetNames[category];
+    if(isolated)b.add(category,label,"跳过","旧画布来源失效或无法确认正文权限，保留原备份供核对",undefined,isolated);
     b.add(
       category,
       label,

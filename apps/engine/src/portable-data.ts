@@ -49,7 +49,7 @@ export const detachedJob = z.strictObject({
   presets: z.array(preset),
 });
 export type DetachedJob = z.infer<typeof detachedJob>;
-const rule = ruleInput.refine((x) => !x.relay && !x.logs && !x.job);
+const rule = ruleInput.refine((x) => !x.relay && !x.logs && !x.job&&!x.draft?.canvas&&!x.draft?.until);
 // 只读归档没有命令、授权或可执行链接。附件只能沿用当前允许的文本、位图协议。
 export const archiveItem = z.strictObject({
   key: z.string().min(1).max(600),
@@ -260,6 +260,7 @@ function detachedRule(r: Rule) {
       path = ["待重新选择 Job"];
     }
   }
+  if(data.draft)data.draft={pattern:data.draft.pattern,version:data.draft.version,limit:data.draft.limit};
   return { data: { ...data, logs: false }, job: path };
 }
 
