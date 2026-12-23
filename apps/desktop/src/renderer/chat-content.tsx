@@ -5,6 +5,7 @@ import {
   questionText,
 } from "./chat-mentions";
 import { BriefContext } from "./brief-context";
+import { streamBlocks, streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
 import { parseSeed } from "../../../../packages/protocol/src";
@@ -160,46 +161,87 @@ const components: Components = {
     </div>
   ),
 };
-/** 输入新问题时复用已完成回复的渲染结果。 */
-export const Answer = memo(function Answer({ text }: { text: string }) {
+/** 已稳定的段落沿用上次解析结果，尾段继续使用相同的 GFM 和链接安全策略。 */
+const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
+  return (
+    <Markdown
+      skipHtml
+      remarkPlugins={[gfm]}
+      components={components}
+      urlTransform={(url, key, node) =>
+        key === "src" && node.tagName === "img" && embeddedImage.test(url)
+          ? url
+          : defaultUrlTransform(url)
+      }
+    >
+      {text}
+    </Markdown>
+  );
+});
+
+/** 定稿始终整篇解析，保留跨段引用及完整 SVG 的原有语义。 */
+export const Answer = memo(function Answer({
+  text,
+  streaming = false,
+}: {
+  text: string;
+  streaming?: boolean;
+}) {
+  const svg = /^\s*<svg[\s>]/i.test(text) && /<\/svg>\s*$/i.test(text);
+  const source = svg ? "~~~~svg\n" + text + "\n~~~~" : text;
+  // GFM 会为缺失的列补空单元格，正文行无需等到换行才展示。
+  const blocks = streaming ? streamBlocks(source) : [source];
   return (
     <div className="chat-answer">
-      <Markdown skipHtml remarkPlugins={[gfm]} components={components}
-        urlTransform={(url,key,node)=>key==="src" && node.tagName==="img" && embeddedImage.test(url)
-          ? url : defaultUrlTransform(url)}>
-        {/^\s*<svg[\s>]/i.test(text) && /<\/svg>\s*$/i.test(text) ? "~~~~svg\n"+text+"\n~~~~" : text}
-      </Markdown>
+      {blocks.map((block, i) => (
+        <MarkdownBlock key={i} text={block} />
+      ))}
     </div>
   );
 });
 
-/** 正文按帧追上增量，结束、回退和减少动态效果时直接使用完整原文。 */
+/** 首包和切回会话时直接展示已有内容。随后只平滑追加，不重播历史。 */
 function StreamAnswer({ text, running }: { text: string; running: boolean }) {
-  const [visible, show] = useState(() => running ? "" : text);
-  const target = useRef(text);
+  const [visible, show] = useState(text);
+  // 新一批到达时，从上一帧实际送出的进度继续，避免重启动画时回退。
+  const cursor = useRef(text);
   useLayoutEffect(() => {
-    target.current = text;
-  }, [text]);
-  useEffect(() => {
-    if (!running || visible === text) return;
-    if (!text.startsWith(visible) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!running || cursor.current === text) return;
+    const start = cursor.current.length;
+    if (
+      !text.startsWith(cursor.current) ||
+      streamEnd(text, start, 0) === text.length ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      cursor.current = text;
       show(text);
       return;
     }
-    const frame = requestAnimationFrame(() => {
-      const full = target.current;
-      let end = visible.length + Math.max(2, Math.ceil((full.length - visible.length) / 4));
-      if (/[\uD800-\uDBFF]/.test(full.charAt(end - 1))) end++;
-      show(full.slice(0, end));
-    });
+    const began = performance.now();
+    let frame: number;
+    let painted = 0;
+    /** 短批次分帧呈现，限制高刷屏上 Markdown 重排次数。 */
+    function advance(now: number) {
+      if (now - painted >= 24) {
+        const end = streamEnd(text, start, now - began);
+        if (end > cursor.current.length) {
+          cursor.current = text.slice(0, end);
+          show(cursor.current);
+          painted = now;
+        }
+      }
+      if (cursor.current.length < text.length)
+        frame = requestAnimationFrame(advance);
+    }
+    frame = requestAnimationFrame(advance);
     return () => cancelAnimationFrame(frame);
-  }, [running, visible, text]);
-  if (!running) return <Answer text={text} />;
-  // 不把正在流入的一行表格当作完整行排版，避免列宽和标题来回跳动。
-  const prefix = text.startsWith(visible) ? visible : text;
-  const last = prefix.lastIndexOf("\n") + 1;
-  const stable = /^\s*\|/.test(prefix.slice(last)) ? prefix.slice(0, last) : prefix;
-  return stable ? <Answer text={stable} /> : null;
+  }, [running, text]);
+  return (
+    <Answer
+      text={running && text.startsWith(visible) ? visible : text}
+      streaming={running}
+    />
+  );
 }
 
 /** 计时组件独立刷新，长回答无需每秒重新渲染 Markdown。 */
@@ -380,21 +422,52 @@ export function Timeline({
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
   const last = turns.at(-1);
-  useLayoutEffect(() => {
-    const el = scroll.current!;
-    if (away) return;
-    // 输入框增高、窗口缩放和图片加载都会改变可见范围，即使没有新消息。
-    const follow = new ResizeObserver(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-    follow.observe(el);
-    follow.observe(el.firstElementChild!);
-    el.scrollTop = el.scrollHeight;
-    return () => follow.disconnect();
-  }, [away]);
+  // 浏览器延迟派发滚动事件。记录实际写入位置，避免大段追加后把自动跟随误判为上翻。
+  const autoTop = useRef(0);
   useLayoutEffect(() => {
     setAway(false);
   }, [last?.id]);
+  useLayoutEffect(() => {
+    if (away) return;
+    const el = scroll.current!;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let frame = 0;
+    let previous = 0;
+    /** 只平滑短距离增量。首屏、切换轮次和大量追赶直接定位，避免长时间滚动。 */
+    function follow(now: number) {
+      frame = 0;
+      const bottom = el.scrollHeight - el.clientHeight;
+      const gap = bottom - el.scrollTop;
+      // 上翻可能先于 scroll 事件到达，不能用待执行的动画覆盖用户操作。
+      if (el.scrollTop < autoTop.current && gap > 1) {
+        setAway(true);
+        return;
+      }
+      const elapsed = now - previous;
+      previous = now;
+      if (gap <= 1 || gap >= el.clientHeight || reduced.matches) {
+        el.scrollTop = bottom;
+      } else {
+        el.scrollTop += Math.max(1, gap * (1 - Math.exp(-elapsed / 48)));
+        frame = requestAnimationFrame(follow);
+      }
+      autoTop.current = el.scrollTop;
+    }
+    // 图片、窗口和输入框尺寸变化共用一个跟随循环，不因连续追加反复重启动画。
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      previous = performance.now();
+      frame = requestAnimationFrame(follow);
+    });
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    el.scrollTop = el.scrollHeight;
+    autoTop.current = el.scrollTop;
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [away, last?.id]);
   return (
     <div className="chat-timeline">
       <div
@@ -402,7 +475,8 @@ export function Timeline({
         ref={scroll}
         onScroll={(e) => {
           const el = e.currentTarget;
-          setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 70);
+          if (!away && el.scrollTop === autoTop.current) return;
+          setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 1);
         }}
       >
         <div className="chat-width">
