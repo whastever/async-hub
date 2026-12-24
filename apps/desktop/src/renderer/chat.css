@@ -387,7 +387,7 @@ main.chat-page {
   field-sizing: content;
   min-height: 57px;
   max-height: min(27vh, 235px);
-  font: 15px/1.6 var(--font);
+  font: var(--chat-input-size) / var(--chat-input-line) var(--chat-font);
   scrollbar-width: thin;
 }
 .chat-composer textarea::placeholder {
@@ -625,17 +625,30 @@ main.chat-page {
   background: var(--paper);
   box-shadow: var(--shadow);
 }
+/* 对话与讨论使用相同的排版偏好，不让字号改变工具栏或草稿文档。 */
+.chat-turn,
+.dm-log {
+  --reply-code-size: var(--chat-code-size);
+  --reply-spacing: var(--chat-gap);
+}
 .chat-turn {
-  font-size: 15px;
-  line-height: 1.72;
+  --reply-size: var(--chat-size);
+  font-size: var(--chat-size);
+  line-height: var(--chat-question-line);
   overflow-wrap: anywhere;
   user-select: text;
 }
+.dm-log {
+  --reply-size: var(--chat-compact-size);
+}
+:is(.chat-turn, .dm-log) :is(.chat-bubble, .chat-answer) {
+  font-family: var(--chat-font);
+}
 .chat-turn + .chat-turn {
-  margin-top: 29px;
+  margin-top: calc(29px * var(--chat-gap));
 }
 .chat-question {
-  margin: 0 0 13px auto;
+  margin: 0 0 calc(13px * var(--chat-gap)) auto;
   width: fit-content;
   max-width: 86%;
 }
@@ -691,13 +704,13 @@ main.chat-page {
   font-weight: 600;
 }
 .chat-answer h1 {
-  font-size: 21px;
+  font-size: calc(var(--reply-size, 15px) + 6px);
 }
 .chat-answer h2 {
-  font-size: 18px;
+  font-size: calc(var(--reply-size, 15px) + 3px);
 }
 .chat-answer h3 {
-  font-size: 16px;
+  font-size: calc(var(--reply-size, 15px) + 1px);
 }
 .chat-answer ol,
 .chat-answer ul {
@@ -715,8 +728,12 @@ main.chat-page {
   padding-left: 14px;
   color: var(--text);
 }
+/* 代码块的行框也采用代码字号，避免正文较大的行高撑开每一行。 */
+:is(.chat-turn, .dm-log) .chat-code pre,
 .chat-answer code {
-  font: 13px/1.65 var(--mono);
+  font: var(--reply-code-size, 13px) / 1.65 var(--mono);
+}
+.chat-answer code {
   background: var(--fill);
   padding: 2px 5px;
   border-radius: 5px;
@@ -757,7 +774,7 @@ main.chat-page {
 }
 .chat-table table {
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: calc(var(--reply-size, 15px) - 1px);
 }
 .chat-table :is(th, td) {
   padding: 6px 12px;

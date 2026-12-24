@@ -1,4 +1,5 @@
 import { PluginSettings } from "./plugin-settings";
+import { AppearanceSettings } from "./appearance-settings";
 import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
@@ -52,7 +53,7 @@ import { ServiceList } from "./services";
 type SettingsProps = {
   prefs: Prefs;
   rights?: Replies["permission"];
-  change: (data: Partial<Prefs>) => void;
+  change: (data: Partial<Prefs>) => Promise<boolean>;
   openTray: () => void;
   importData: ChangeEventHandler<HTMLInputElement>;
   openExport: () => void;
@@ -274,6 +275,7 @@ export function About() {
 // 目录与正文共用模块定义，切页只挂载选中模块。
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
+  appearance: { title: "外观", icon: Palette, Page: AppearanceSettings },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
   resources: { title: "资源管理", icon: FolderOpen, Page: ProjectResources },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },

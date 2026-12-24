@@ -100,6 +100,7 @@ import { Recent, RecentRail } from "./recent";
 import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
 import { About, SettingsPage, type SettingsSection } from "./settings";
+import { useChatTypography } from "./chat-typography";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import { Sidebar, pages } from "./sidebar";
@@ -366,6 +367,7 @@ function Desktop({
     prefs: pref,
   } = state;
   const { mode, pause, alerts } = pref;
+  useChatTypography(pref.chatAppearance);
   // 画布独立占用正文，来源页留在原位以保留未发消息与编辑现场。
   const [canvasOpen, showCanvas] = useState(false);
   const [page, setPage] = useState(0),
@@ -640,9 +642,16 @@ function Desktop({
       say(reason(e));
     }
   }
-  /** 应用级偏好单独持久化，不改变单任务开关。 */
-  function preference(data: Partial<Prefs>) {
-    void act(() => call({ op: "pref", data }));
+  /** 偏好写入失败时通知编辑器保留预览，允许重试。 */
+  async function preference(data: Partial<Prefs>) {
+    try {
+      await call({ op: "pref", data });
+      await sync();
+      return true;
+    } catch (e) {
+      say(reason(e));
+      return false;
+    }
   }
   /** 在最新任务上仅修改选中的偏好字段。 */
   function update(t: Task, o: Partial<Task>) {

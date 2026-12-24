@@ -1,0 +1,213 @@
+.appearance-settings {
+  container-type: inline-size;
+  padding-block: 20px 14px;
+}
+.appearance-intro,
+.appearance-actions,
+.appearance-spacing,
+.appearance-caption {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.appearance-intro,
+.appearance-spacing {
+  justify-content: space-between;
+}
+.appearance-intro {
+  margin-bottom: 20px;
+}
+.appearance-intro h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.appearance-intro p {
+  margin: 4px 0 0;
+}
+.appearance-actions {
+  flex: none;
+  gap: 8px;
+}
+.appearance-intro .btn {
+  flex: none;
+  height: 32px;
+  padding-inline: 11px;
+}
+.appearance-editor {
+  display: grid;
+  grid-template-columns: clamp(254px, 43%, 370px) minmax(0, 1fr);
+  gap: clamp(20px, 4cqw, 40px);
+  align-items: start;
+}
+.appearance-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.appearance-font {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+  padding: 0 0 12px;
+}
+.appearance-font .select input {
+  height: 36px;
+  text-overflow: ellipsis;
+}
+/* 窄窗时下拉列表朝字段标签方向展开，保留右侧的对话预览。 */
+.appearance-font .search-select [role="listbox"] {
+  position-area: bottom span-left;
+  justify-self: end;
+  width: max(anchor-size(width), 248px);
+}
+.appearance-font-note {
+  grid-column: 2;
+}
+.appearance-font-note,
+.appearance-status {
+  font-size: 12px;
+  color: var(--sub);
+}
+.appearance-slider {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 58px;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  border-top: 1px solid var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.appearance-slider > span:last-child {
+  text-align: right;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.appearance-slider input[type="range"] {
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  height: 20px;
+  accent-color: var(--accent);
+  background: transparent;
+}
+/* 保留系统高对比模式的原生滑块，普通模式沿用主题色和焦点轮廓。 */
+@media (forced-colors: none) {
+  .appearance-slider input[type="range"] {
+    appearance: none;
+  }
+  .appearance-slider input::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 4px;
+    background: linear-gradient(
+      to right,
+      var(--accent) var(--progress),
+      var(--line) var(--progress)
+    );
+  }
+  .appearance-slider input::-webkit-slider-thumb {
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    margin-top: -5.5px;
+    background: var(--paper);
+    border: 3px solid var(--accent);
+    border-radius: 50%;
+    box-shadow: 0 1px 3px #14214026;
+  }
+  .appearance-slider input:active::-webkit-slider-thumb {
+    box-shadow: var(--field-focus-ring);
+  }
+}
+.appearance-spacing {
+  padding-block: 12px;
+  border-top: 1px solid var(--soft);
+}
+.appearance-spacing .seg button {
+  padding-inline: clamp(8px, 1.7cqw, 16px);
+}
+.appearance-status {
+  margin-top: 6px;
+}
+/* 以设置面板可用高度为准，给标题、说明和底边留白，最大字号下仍可试写。 */
+.appearance-preview {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: max(360px, calc(100cqh - var(--settings-title-height) - 108px));
+  min-width: 0;
+  padding: clamp(14px, 2.6cqw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+}
+.appearance-caption {
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 550;
+  gap: 6px;
+  margin-bottom: 17px;
+}
+.appearance-preview .chat-turn {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  margin-bottom: 18px;
+}
+.appearance-preview .chat-code {
+  margin-block: 12px 0;
+}
+.appearance-preview .chat-code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px 13px;
+}
+.appearance-preview .chat-composer {
+  flex: none;
+  padding: 12px 8px;
+  border-radius: 15px;
+}
+.appearance-preview .chat-composer textarea {
+  min-height: 2lh;
+  max-height: min(5lh, 18vh);
+  padding-block: 0;
+}
+@media (max-height: 740px) {
+  .appearance-settings {
+    padding-block: 14px 6px;
+  }
+  .appearance-intro {
+    margin-bottom: 12px;
+  }
+  .appearance-slider {
+    min-height: 40px;
+  }
+  .appearance-spacing {
+    padding-block: 8px;
+  }
+  .appearance-preview {
+    padding: 13px;
+  }
+  .appearance-caption,
+  .appearance-preview .chat-turn {
+    margin-bottom: 12px;
+  }
+}
+@container (max-width: 544px) {
+  .appearance-intro {
+    flex-wrap: wrap;
+  }
+  .appearance-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .appearance-preview {
+    position: static;
+  }
+}

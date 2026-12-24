@@ -943,6 +943,13 @@ dialog.modal:has(.demand) {
   margin-block: 8px;
   font-size: 14px;
 }
+.dm-log .dm-quote,
+.dm-log .dm-stream {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--chat-compact-size);
+  line-height: var(--chat-compact-line);
+}
 .dm-quote[data-part="提问"] {
   width: fit-content;
   max-width: 88%;
@@ -965,7 +972,7 @@ dialog.modal:has(.demand) {
 .dm-log .chat-answer {
   user-select: text;
   cursor: text;
-  line-height: 1.65;
+  line-height: var(--chat-compact-line);
 }
 .dm-log .chat-answer > :first-child {
   margin-top: 0;
@@ -976,7 +983,7 @@ dialog.modal:has(.demand) {
 }
 .dm-log .dm-stream {
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--chat-compact-size);
 }
 .dm-empty-chat {
   display: grid;
@@ -1012,7 +1019,7 @@ dialog.modal:has(.demand) {
   background: transparent;
   resize: none;
   box-shadow: none;
-  font-size: 14px;
+  font: var(--chat-compact-input-size) / var(--chat-input-line) var(--chat-font);
 }
 .dm-composer .chat-controls .model-select select {
   text-overflow: ellipsis;
