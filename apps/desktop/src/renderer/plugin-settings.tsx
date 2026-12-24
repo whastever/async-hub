@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { ToolPanel } from "./codex-tools";
 import { useState, useEffect } from "react";
@@ -183,7 +184,7 @@ export function PluginSettings({
           </button>
         </div>
       ) : !data ? (
-        <p role="status">正在读取本机 Codex 目录…</p>
+        <p role="status"><Loading>正在读取本机 Codex 目录…</Loading></p>
       ) : !rows.length ? (
         <p role="status">
           {query

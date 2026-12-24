@@ -2,6 +2,7 @@ import { PluginSettings } from "./plugin-settings";
 import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
+import { Loading } from "./loading";
 import { ProjectResources } from "./project-folders";
 import {
   useLayoutEffect,
@@ -107,9 +108,7 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
         icon={Bell}
         title="系统通知"
         hint={
-          "系统权限 · " +
-          (rights?.permission || "正在检查") +
-          "　任务详情可单独静音"
+          <>系统权限 · {rights?.permission || <Loading>正在检查</Loading>}　任务详情可单独静音</>
         }
       >
         <Toggle
@@ -231,7 +230,7 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
         hint="密钥只在请求时解密，无法从工作台读回"
       >
         <Badge tone={rights?.encrypted ? "green" : "orange"}>
-          {rights?.encrypted ? "可用" : rights ? "不可用" : "检测中"}
+          {rights?.encrypted ? "可用" : rights ? "不可用" : <Loading>检测中</Loading>}
         </Badge>
       </SettingRow>
     </>

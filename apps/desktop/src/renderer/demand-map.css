@@ -189,7 +189,7 @@
   align-items: center;
   font-size: 14px;
 }
-.orbit-tree .dm-tile span {
+.orbit-tree .dm-tile span:not(.orbit-loading) {
   text-align: left;
   flex: 1;
 }
@@ -272,7 +272,7 @@
 .orbit-board .orbit-identity {
   min-width: 0;
 }
-.orbit-board .orbit-tree .dm-tile > button:first-child span {
+.orbit-board .orbit-tree .dm-tile > button:first-child span:not(.orbit-loading) {
   white-space: normal;
   display: -webkit-box;
   -webkit-box-orient: vertical;

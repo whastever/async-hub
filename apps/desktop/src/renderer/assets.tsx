@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useState } from "react";
 import {
@@ -49,7 +50,7 @@ export function AssetViewer({ close }: { close: () => void }) {
       {error ? (
         <div className="warn">{error}</div>
       ) : !info ? (
-        <p>统计本机资产…</p>
+        <p><Loading>统计本机资产…</Loading></p>
       ) : (
         <>
           <h3>可携带备份</h3>

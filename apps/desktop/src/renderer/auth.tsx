@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelegramEditor } from "./telegram";
 import { CodexAuthEditor } from "./codex-account-settings";
@@ -191,7 +192,7 @@ export function AuthEditor({
             disabled={busy}
             onClick={() => send(false)}
           >
-            <Activity size={16} aria-hidden="true" />
+            {busy ? <Loading /> : <Activity size={16} aria-hidden="true" />}
             {busy ? "正在验证…" : "测试认证"}
           </button>
           <button className="btn" disabled={busy} onClick={close}>
@@ -566,7 +567,7 @@ function DwsEditor({
             disabled={!selected || saving}
             onClick={bind}
           >
-            {saving ? "正在检查…" : "检查并保存"}
+            {saving ? <Loading>正在检查…</Loading> : "检查并保存"}
           </button>
         </>
       }
@@ -581,6 +582,7 @@ function DwsEditor({
           <div className="line">
             <NativeSelect
               aria-label="组织与账号"
+              loading={loading}
               disabled={loading || !accounts.length}
               value={profile}
               onChange={(e) => {
@@ -799,7 +801,7 @@ export function DwsCard({
       </fieldset>
       <div className="line flex-wrap">
         <button className="btn" disabled={busy} onClick={inspect}>
-          {busy ? "正在检查…" : "检查登录状态"}
+          {busy ? <Loading>正在检查…</Loading> : "检查登录状态"}
         </button>
         <button className="btn" disabled={busy || !alerts} onClick={testNotice}>
           测试提醒

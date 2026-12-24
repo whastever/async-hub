@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { usePagination, useRowFocus } from "./pagination";
 import { useState, useEffect, useRef, type ReactNode } from "react";
@@ -596,7 +597,7 @@ export function BuildTasks({
           {tab === 1 && active && (
             <Icon
               i={RefreshCw}
-              cls={loading ? "spin" : ""}
+              loading={loading}
               disabled={loading}
               label="刷新 Jenkins 任务"
               onClick={() => reload(rev + 1)}
@@ -875,13 +876,15 @@ export function BuildTasks({
                 />
               ) : (
                 !catalogError &&
-                !error && (
-                  <Empty
-                    title={
-                      loading ? "正在读取 Jenkins…" : "当前目录没有匹配的任务"
-                    }
-                  />
-                )
+                !error &&
+                (loading ? (
+                  <div className="empty" role="status">
+                    <Loading size={36} />
+                    正在读取 Jenkins…
+                  </div>
+                ) : (
+                  <Empty title="当前目录没有匹配的任务" />
+                ))
               )}
             </>
           )}

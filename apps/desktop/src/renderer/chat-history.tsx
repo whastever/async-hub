@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -9,7 +10,6 @@ import {
   FolderInput,
   FolderPlus,
   GitBranch,
-  LoaderCircle,
   Pencil,
   Pin,
   PinOff,
@@ -255,7 +255,7 @@ export function ChatHistory({
           onClick={() => open(t)}
         >
           {busy ? (
-            <LoaderCircle className="spin" size={14} />
+            <Loading />
           ) : t.parentId ? (
             <GitBranch size={14} />
           ) : null}
@@ -524,7 +524,7 @@ export function ChatHistory({
             {term
               ? result?.term === term
                 ? "未找到匹配的对话"
-                : "正在搜索…"
+                : <Loading>正在搜索…</Loading>
               : archive
                 ? "暂无归档对话"
                 : "暂无对话"}

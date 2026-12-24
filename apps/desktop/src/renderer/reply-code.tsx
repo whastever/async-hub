@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useBlockState } from "./reply-state";
 import { memo, useState, useMemo, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, WrapText, Download } from "lucide-react";
@@ -311,7 +312,7 @@ export function CodeBlock({
   )
     return (
       <div className="reply-placeholder" role="status">
-        {ready ? "正在绘制图表…" : "正在接收图形…"}
+        <Loading>{ready ? "正在绘制图表…" : "正在接收图形…"}</Loading>
       </div>
     );
   return (

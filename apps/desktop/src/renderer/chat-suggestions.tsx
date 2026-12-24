@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useMentions } from "./chat-mentions";
 import { ToolPanel } from "./codex-tools";
 import {
@@ -391,12 +392,12 @@ export function useSuggestions({
     kind === "@"
       ? undefined
       : provider && !catalog
-        ? "正在读取本机 Codex…"
+        ? <Loading>正在读取本机 Codex…</Loading>
         : (catalog?.note ??
           (kind === "/" && provider && !shortcuts
             ? directoryError
               ? "插件目录读取失败"
-              : "正在读取插件…"
+              : <Loading>正在读取插件…</Loading>
             : undefined));
   return {
     changed,

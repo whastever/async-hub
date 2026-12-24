@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useState } from "react";
 import { ArrowDown, ArrowUp, CornerDownRight, Ellipsis, ListEnd, Pencil, Trash2 } from "lucide-react";
 import type { ChatReplies, ChatRequest } from "../../../../packages/protocol/src";
@@ -71,7 +72,7 @@ export function MessageQueue({ id, queue, turnId }: { id: string; queue: Queue; 
               onClick={() => void act(item.id, "down")}/>
           </> : <>
             {item.steerable && <button disabled={locked || !!edit} onClick={() => void act(item.id, "steer")}>
-              <CornerDownRight size={14}/>{queue.pending === item.id ? "引导中…" : "引导"}
+              {queue.pending === item.id ? <Loading>引导中…</Loading> : <><CornerDownRight size={14}/>引导</>}
             </button>}
             <Icon size={14} label="删除排队消息" i={Trash2} disabled={locked || !!edit}
               onClick={() => void act(item.id, "remove")}/>

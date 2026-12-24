@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
@@ -380,7 +381,7 @@ function MentionPicker({
           <p role="status">
             {result?.note ??
               (!local && !result
-                ? "正在查找" + category + "…"
+                ? <Loading>正在查找{category}…</Loading>
                 : items.length
                   ? "最多展示 40 项，请缩小搜索范围"
                   : chat
@@ -609,7 +610,7 @@ export function useMentions({
             />
           ) : (
             <Sheet center title="引用预览" close={close}>
-              <p role="status">{error || "正在读取…"}</p>
+              <p role="status">{error || <Loading>正在读取…</Loading>}</p>
             </Sheet>
           ))}
       </>

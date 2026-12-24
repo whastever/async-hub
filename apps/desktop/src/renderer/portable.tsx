@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import "./portable.css";
 import { useEffect, useState } from "react";
 import { Archive, FolderKey, HardDriveDownload, Unplug } from "lucide-react";
@@ -134,7 +135,7 @@ function NewBackup({ close, done }: Flow) {
             disabled={!valid || busy}
             onClick={write}
           >
-            {busy ? "正在保护资料…" : "选择目录并备份"}
+            {busy ? <Loading>正在保护资料…</Loading> : "选择目录并备份"}
           </button>
         </>
       }
@@ -315,7 +316,7 @@ function ImportBackup({ close, done }: Flow) {
             }
             onClick={submit}
           >
-            {busy ? "处理中…" : preview ? "保护本机并应用" : "选择文件并演练"}
+            {busy ? <Loading>处理中…</Loading> : preview ? "保护本机并应用" : "选择文件并演练"}
           </button>
         </>
       }
@@ -474,7 +475,7 @@ export function TransferCenter({ close }: { close: () => void }) {
           </div>
         )}
         {error && <div className="warn">{error}</div>}
-        {info?.running && <p>备份或恢复正在进行，请稍后刷新。</p>}
+        {info?.running && <p><Loading>备份或恢复正在进行，请稍后刷新。</Loading></p>}
         <h3>周期计划</h3>
         {schedule ? (
           <>
