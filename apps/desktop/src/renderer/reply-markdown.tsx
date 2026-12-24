@@ -61,6 +61,13 @@ function Quote({ children }: { children?: ReactNode }) {
 
 /** 从 Markdown 的源码位置提取表格原文和代码围栏状态，禁用原始 HTML 与网络图片。 */
 const components: Components = {
+  /** 标出自带勾叉的列表项，供画布省去重复圆点。原文、复制内容和有序编号保持不变。 */
+  li: function ListItem({ node, children, ...props }) {
+    const first = node?.children[0];
+    const start = first?.type === "element" && first.tagName === "p" ? first.children[0] : first;
+    const icon = start?.type === "text" && ["✅", "❌", "☑", "✔"].some(symbol => start.value.startsWith(symbol));
+    return <li {...props} data-list-icon={icon || undefined}>{children}</li>;
+  },
   pre: function Code({ node, children }) {
     const { text, streaming } = useContext(Source);
     const code = node?.children[0];

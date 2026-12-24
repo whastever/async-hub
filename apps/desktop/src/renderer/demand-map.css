@@ -360,23 +360,13 @@
   text-align: left;
 }
 .orbit-board .dm-log {
-  padding: 10px 20px;
+  padding: 12px 20px 18px 27px;
   min-height: 88px;
   flex: 1 1 auto;
 }
 .orbit-board .dm-log > article {
   padding: 8px 0;
   border: none;
-}
-.orbit-board .dm-log > article > small {
-  font-size: 11px;
-}
-.orbit-board .dm-log .dm-quote[data-part="提问"] {
-  border-radius: 15px 15px 4px 15px;
-  color: var(--ink);
-}
-.orbit-board .dm-log .dm-quote[data-part="回复"] {
-  padding-left: 0;
 }
 .orbit-board .dm-compose {
   padding: 8px 16px 12px;

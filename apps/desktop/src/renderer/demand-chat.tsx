@@ -6,8 +6,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Ellipsis, FileSearch, LocateFixed } from "lucide-react";
-import { sameDestination, type ChatChoice, type ModelProvider } from "../../../../packages/protocol/src";
+import { ChevronDown, CircleCheck, Ellipsis, FileSearch, Link2, LocateFixed, Unlink } from "lucide-react";
+import { label, sameDestination, type ChatChoice, type DemandTurn, type ModelProvider } from "../../../../packages/protocol/src";
 import { Icon } from "./components";
 import { Answer, CopyButton } from "./chat-content";
 import { MessageInput, SendControl } from "./chat-input";
@@ -82,20 +82,35 @@ export function StreamingTurn({ job }: { job: Consultation }) {
   );
 }
 
-/** 复制按钮不触发画布定位，选中回复仍使用原来的轮次与原始正文。 */
+/** 提问和普通对话共用气泡。角色只供读屏和定位使用，复制时始终使用提问原文。 */
+export function DiscussionQuestion({ text, selected, select, room, turn }: MessageProps) {
+  return (
+    <div className="chat-question dm-question">
+      <CopyButton text={text} label="复制提问" />
+      <button className="dm-quote chat-bubble" data-part="提问" data-turn={turn} data-room={room}
+        aria-label={"提问 · " + text} aria-pressed={selected} data-selected={selected} onClick={select}>
+        {selected ? <mark>{text}</mark> : text}
+      </button>
+    </div>
+  );
+}
+
+type MessageProps = {
+  text: string;
+  selected: boolean;
+  select: () => void;
+  room: string;
+  turn: string;
+};
+
+/** 选中标记放在正文外，保留原话定位，也允许用键盘选中回复。 */
 export function DiscussionReply({
   text,
   selected,
   select,
   room,
   turn,
-}: {
-  text: string;
-  selected: boolean;
-  select: () => void;
-  room: string;
-  turn: string;
-}) {
+}: MessageProps) {
   return (
     <div
       className="dm-quote"
@@ -105,20 +120,53 @@ export function DiscussionReply({
       data-selected={selected}
       onClick={(e) => {
         if (
-          !(e.target as Element).closest("button,summary,dialog") &&
+          !(e.target as Element).closest("button,summary,dialog,a,input") &&
           window.getSelection()?.isCollapsed
         )
           select();
       }}
     >
-      <div className="chat-message-tools">
-        <button className="link" aria-pressed={selected} onClick={select}>
-          {selected ? <mark>回复</mark> : "回复"}
-        </button>
-        <CopyButton text={text} label="复制回复" />
-      </div>
+      <button className="dm-pick-reply" aria-label="选中回复" title={selected ? "已选中回复" : "选中回复"}
+        aria-pressed={selected} onClick={select}>
+        {selected ? <mark><CircleCheck size={15}/></mark> : <CircleCheck size={15}/>}
+      </button>
       <Answer text={text} />
     </div>
+  );
+}
+
+/** 将轮次、用量和来源收在消息尾部，来源失效等影响阅读的状态仍由上层直接展示。 */
+export function DiscussionTools({ message, ordinal, actions, children, detach }: {
+  message: DemandTurn;
+  ordinal: number;
+  actions?: ReactNode;
+  children?: ReactNode;
+  detach: () => void;
+}) {
+  const [expanded, expand] = useState(false);
+  const { answer, question, source, model, usage, archived, revision, time } = message;
+  return (
+    <>
+      <div className="chat-message-tools dm-turn-tools">
+        {answer && <CopyButton text={answer} label="复制回复" />}
+        {actions || <span className="dm-turn-origin">{model || (source ? "来自对话" : "本机记录")}</span>}
+        <button className="dm-turn-toggle" aria-label={`第 ${ordinal} 轮详情与更多操作`}
+          title="本轮详情与更多操作" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          {source && <Link2 size={13}/>}第 {ordinal} 轮<ChevronDown size={13}/>
+        </button>
+      </div>
+      {expanded && <div className="dm-turn-info">
+        <div>
+          <span>{model || (source ? "原对话 · " + source.thread.slice(0, 8) : "本机记录")}</span>
+          <span>修订 {revision}</span><time>{label(time)}</time>
+          {usage && <span>输入 {usage.input} · 输出 {usage.output} tokens · 费用待核实</span>}
+        </div>
+        {children}
+        {source && question && !archived && (
+          <button className="dm-detach" onClick={detach}><Unlink size={13}/>解除关联</button>
+        )}
+      </div>}
+    </>
   );
 }
 

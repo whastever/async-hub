@@ -950,40 +950,192 @@ dialog.modal:has(.demand) {
   font-size: var(--chat-compact-size);
   line-height: var(--chat-compact-line);
 }
-.dm-quote[data-part="提问"] {
+.dm-log .dm-turn {
+  container: turn / inline-size;
+  margin: 0;
+  border-radius: 0;
+}
+.dm-log .dm-turn + article {
+  margin-top: calc(14px * var(--chat-gap));
+}
+.dm-log .dm-turn-notice {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+.dm-log .chat-question {
+  margin: 0 0 calc(20px * var(--chat-gap)) auto;
+}
+.dm-log .dm-question {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(100%, 85% + 32px);
+}
+.dm-question > .icon {
+  opacity: 0;
+  width: 27px;
+  height: 27px;
+  transition: opacity 120ms;
+}
+.dm-question:is(:hover, :focus-within) > .icon {
+  opacity: 1;
+}
+.dm-log .chat-question .chat-bubble {
+  min-width: 0;
   width: fit-content;
-  max-width: 88%;
-  margin-left: auto;
-  padding: 10px 14px;
+  padding: 10px 16px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--fill) 76%, var(--tint));
+}
+.dm-log .chat-question .chat-bubble[data-selected="true"] {
   background: var(--tint);
+  outline: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
 }
-.dm-quote[data-part="回复"] {
+.dm-log .dm-quote mark {
+  background: none;
+  color: inherit;
+}
+/* 只在回复左侧的留白提示选中。代码块、引用和多行标题共用一条正文起始线。 */
+.dm-log .dm-quote[data-part="回复"] {
+  position: relative;
+  padding: 0;
   white-space: normal;
-  padding: 0 10px 6px;
-  color: var(--ink);
-  background: transparent;
+  background: none;
+  cursor: text;
 }
-.dm-quote[data-selected="true"] {
-  box-shadow: inset 3px 0 var(--accent);
+.dm-pick-reply {
+  position: absolute;
+  left: -24px;
+  top: 0;
+  width: 22px;
+  height: 1lh;
+  color: var(--sub);
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 120ms;
 }
-.dm-quote .chat-message-tools {
-  justify-content: space-between;
+.dm-pick-reply mark {
+  display: flex;
+}
+.dm-quote:hover > .dm-pick-reply,
+.dm-pick-reply:is(:focus-visible, [aria-pressed="true"]) {
+  opacity: 1;
+}
+.dm-pick-reply:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent);
+}
+.dm-pick-reply:focus-visible {
+  outline-width: 2px;
+  outline-offset: -1px;
 }
 .dm-log .chat-answer {
   user-select: text;
   cursor: text;
   line-height: var(--chat-compact-line);
 }
+.dm-log .chat-answer > :is(h1,h2,h3,h4,h5,h6) {
+  margin: calc(22px * var(--chat-gap)) 0 calc(9px * var(--chat-gap));
+  font-weight: 650;
+}
 .dm-log .chat-answer > :first-child {
   margin-top: 0;
+}
+.dm-log .chat-answer > :last-child {
+  margin-bottom: 0;
+}
+.dm-log .chat-answer :is(ol,ul) {
+  padding-inline-start: 1.55em;
+  margin-block: calc(10px * var(--chat-gap));
+}
+.dm-log .chat-answer li {
+  padding-inline-start: .18em;
+  margin-block: calc(5px * var(--chat-gap));
+}
+.dm-log .chat-answer ul > li[data-list-icon] {
+  list-style: none;
+}
+.dm-log .chat-answer ul > li[data-list-icon]::first-letter {
+  margin-inline-end: .4em;
+}
+.dm-log .chat-answer ul:not(:has(> li:not([data-list-icon]))) {
+  padding-inline-start: 0;
 }
 .dm-log .chat-code pre {
   white-space: pre;
   overflow-wrap: normal;
 }
-.dm-log .dm-stream {
-  color: var(--ink);
-  font-size: var(--chat-compact-size);
+.dm-log .dm-turn-tools {
+  gap: 6px;
+  margin-top: calc(12px * var(--chat-gap));
+  min-height: 27px;
+}
+.dm-turn-tools .dm-turn-origin {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin: 0;
+}
+.dm-log :is(.dm-turn-tools, .dm-turn-info) nav {
+  gap: 3px;
+}
+.dm-log :is(.dm-turn-tools nav, .dm-turn-info) button,
+.dm-turn-toggle {
+  padding: 5px 6px;
+  gap: 5px;
+  color: var(--sub);
+  line-height: 1.4;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.dm-log :is(.dm-turn-tools nav, .dm-turn-info) button:hover,
+.dm-turn-toggle:is(:hover, [aria-expanded=true]) {
+  background: var(--fill);
+  color: var(--accent);
+}
+.dm-turn-toggle {
+  flex: none;
+  margin-left: auto;
+}
+.dm-turn-toggle[aria-expanded=true] svg:last-child {
+  transform: rotate(180deg);
+}
+.dm-turn-info {
+  margin-top: 6px;
+  padding: 10px 12px;
+  background: var(--rail);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.dm-turn-info > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  line-height: 1.6;
+}
+.dm-turn-info > nav,
+.dm-turn-info > .dm-detach {
+  margin: 5px 0 0 -5px;
+}
+.dm-log .dm-turn-info .dm-detach:hover {
+  color: var(--orange);
+}
+/* 分屏收窄时保留按钮可访问名称，优先让常用操作在同一行显示。 */
+@container turn (max-width: 480px) {
+  .dm-turn-tools nav:has(button:nth-child(4)) button:not(:first-child) span {
+    display: none;
+  }
+}
+@container turn (max-width: 390px) {
+  .dm-turn-tools nav button:not(:first-child) span {
+    display: none;
+  }
+}
+@container turn (max-width: 275px) {
+  .dm-turn-tools nav button span {
+    display: none;
+  }
 }
 .dm-empty-chat {
   display: grid;
