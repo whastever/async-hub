@@ -207,7 +207,7 @@ dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
   color: var(--text);
   font-size: 12px;
 }
-.provider-editor input,
+.provider-editor input:not(:where(.find input)),
 .provider-grid .field .select select,
 .provider-editor .select select {
   height: 34px;
@@ -252,12 +252,10 @@ dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
   grid-column: 1 / -1;
   gap: 8px;
 }
-.model-search,
 .model-manual > div {
   position: relative;
   color: var(--sub);
 }
-.model-search > svg,
 .model-manual > div > :first-child {
   pointer-events: none;
   position: absolute;
@@ -265,7 +263,7 @@ dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
   top: 50%;
   transform: translateY(-50%);
 }
-.model-tools input {
+.model-manual input {
   padding-left: 32px;
 }
 .model-rows,
@@ -411,7 +409,7 @@ dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
   .model-tools {
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .model-search {
+  .model-tools .find {
     grid-row: 2;
     grid-column: 1 / -1;
   }
@@ -431,7 +429,7 @@ dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
   display: flex;
   gap: 8px;
 }
-.provider-icon-picker input {
+.provider-icon-picker .find {
   min-width: 0;
   flex: 1;
 }

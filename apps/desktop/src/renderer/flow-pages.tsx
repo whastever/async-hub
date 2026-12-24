@@ -713,7 +713,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
               <span>
                 <b>已存计划 · {index.count}</b>
               </span>
-              <input
+              <SearchInput
                 aria-label="搜索计划"
                 maxLength={180}
                 placeholder="搜索目标"
@@ -849,12 +849,9 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
       {page === 13 && (
         <>
           <div className="skill-head agent-toolbar">
-            <div>
-              <h2>
-                智能体管理 <small>{index.agents.length} 个智能体</small>
-              </h2>
-              <small>按职责、工具和技能选择执行者，配置随计划版本保存。</small>
-            </div>
+            <h2>
+              智能体管理 <small>{index.agents.length} 个智能体</small>
+            </h2>
             <div className="desk-actions">
               <SearchInput
                 aria-label="搜索智能体"
@@ -975,7 +972,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
             <span>
               <h3>运行与验收 · {index.count}</h3>
             </span>
-            <input
+            <SearchInput
               aria-label="搜索运行"
               maxLength={180}
               placeholder="计划、状态或结论"

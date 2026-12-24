@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
@@ -13,7 +14,6 @@ import {
   Pin,
   PinOff,
   Plus,
-  Search,
   SquarePen,
   Trash2,
   X,
@@ -471,8 +471,7 @@ export function ChatHistory({
         <kbd>{navigator.platform.includes("Mac") ? "⌘ N" : "Ctrl N"}</kbd>
       </button>
       <div className="chat-search">
-        <Search size={15} />
-        <input
+        <SearchInput
           type="search"
           aria-label="搜索对话"
           placeholder="搜索对话"

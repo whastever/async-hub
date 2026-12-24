@@ -34,7 +34,7 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.review-pane :is(input:not([type="checkbox"]), textarea) {
+.review-pane :is(input:not([type="checkbox"], :where(.find input)), textarea) {
   background: var(--paper);
   border: 1px solid var(--line);
   padding: 8px;
@@ -44,6 +44,7 @@
   border-radius: 8px;
   flex: 1;
 }
+.review-pane .find,
 .review-pane .select {
   flex: 1;
   max-width: 100%;

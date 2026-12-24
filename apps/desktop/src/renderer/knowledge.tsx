@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { NativeSelect } from "./native-select";
 import { useState, useEffect } from "react";
 import {
@@ -98,13 +99,13 @@ function Finder({
             </option>
           ))}
         </NativeSelect>
-        <input
+        <SearchInput
           aria-label="相对路径筛选"
           placeholder="相对路径"
           value={path}
           onChange={(e) => filter(e.target.value)}
         />
-        <input
+        <SearchInput
           aria-label="知识全文"
           placeholder="正文或文件名"
           value={query}

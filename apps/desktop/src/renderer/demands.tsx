@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import {Gallery} from "./demand-gallery";
 import {ChartColumn,Compass,Settings,FileText,Maximize2,Minimize2,X,ArrowLeft,ArrowUp,MessagesSquare,Play,SlidersHorizontal,Orbit,Network,ListChecks,Columns2,MessageCircle,RefreshCw,Undo2,Circle,CheckCircle2} from "lucide-react";
 import {MetricsPanel} from "./demand-metrics";
@@ -1422,7 +1423,7 @@ function Studio({
                 </NativeSelect>
                 讨论
               </label>
-              <input
+              <SearchInput
                 aria-label="查找位置"
                 placeholder="查找要求、任务或原话"
                 value={query}

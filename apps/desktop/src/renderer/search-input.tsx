@@ -1,12 +1,12 @@
-import type { ComponentPropsWithoutRef } from "react";
+import type { ComponentPropsWithRef } from "react";
 import { Search } from "lucide-react";
 
-/** 统一列表搜索的图标与输入框，筛选逻辑和可访问名称由各页面提供。 */
-export function SearchInput(props: ComponentPropsWithoutRef<"input">) {
+/** 复用搜索框样式，透传原生属性和引用，保留页面的聚焦、筛选和键盘交互。 */
+export function SearchInput(props: ComponentPropsWithRef<"input">) {
   return (
-    <div className="find">
-      <Search size={15} aria-hidden="true" />
+    <span className="find">
+      <Search size={15} pointerEvents="none" aria-hidden="true" />
       <input {...props} />
-    </div>
+    </span>
   );
 }

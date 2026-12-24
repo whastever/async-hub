@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   MessageSquare,
@@ -295,7 +296,7 @@ function MentionPicker({
       close={close}
     >
       <div className="mention-picker">
-        <input
+        <SearchInput
           ref={input}
           type="text"
           aria-label={chat ? "搜索对话和问答" : "搜索" + category}

@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import {TraceLink} from "./demand-trace";
 import {
   Center,
@@ -691,7 +692,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
 
         {view === "任务" && index && (
           <>
-            <input
+            <SearchInput
               aria-label="筛选评审任务"
               placeholder="搜索项目、目标、来源或状态"
               value={filter}

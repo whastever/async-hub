@@ -74,30 +74,20 @@ main.chat-page {
   margin-top: 8px;
 }
 .chat-search {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 0 10px;
-  color: var(--sub);
-  border-radius: 8px;
+  position: relative;
   margin: 2px 0 4px;
 }
 .chat-search input {
-  border: none;
-  background: none;
-  padding: 0;
-  height: 34px;
-  font-size: 13px;
-}
-.chat-search input:focus-visible {
-  outline: none;
+  padding-right: 34px;
 }
 .chat-search input::-webkit-search-cancel-button {
   display: none;
 }
-.chat-search:focus-within {
-  background: var(--fill);
-  box-shadow: 0 0 0 1px var(--line);
+.chat-search > .icon {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
 }
 .chat-category {
   color: var(--sub);
@@ -130,8 +120,7 @@ main.chat-page {
 .chat-entry:hover,
 .chat-history .chat-new:hover,
 .chat-archive:hover,
-.chat-menu button:hover,
-.chat-search:hover {
+.chat-menu button:hover {
   background: var(--fill);
 }
 .chat-entry.current,
@@ -556,13 +545,6 @@ main.chat-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-}
-.mention-picker input {
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--fill);
-  color: var(--ink);
 }
 .mention-picker [role="listbox"] {
   max-height: 45vh;

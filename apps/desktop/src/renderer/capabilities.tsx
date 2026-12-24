@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { NativeSelect } from "./native-select";
 import { useState } from "react";
 import {
@@ -334,7 +335,7 @@ export function Center(props: Props) {
       </details>
       <label>
         搜索技能
-        <input
+        <SearchInput
           value={q}
           onChange={(e) => search(e.target.value)}
           placeholder="名称、简介、来源或标识"

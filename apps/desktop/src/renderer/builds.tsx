@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { usePagination, useRowFocus } from "./pagination";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
@@ -10,7 +11,6 @@ import {
   RefreshCw,
   PenLine,
   Trash2,
-  Search,
   GitBranch,
   GitMerge,
   Workflow,
@@ -293,15 +293,12 @@ function useBuildFilters(state: Snapshot) {
   /** 提示当前页面可检索的字段。 */
   function searchBox(placeholder: string) {
     return (
-      <div className="find">
-        <Search size={15} />
-        <input
-          placeholder={placeholder}
-          aria-label="搜索构建"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
-      </div>
+      <SearchInput
+        placeholder={placeholder}
+        aria-label="搜索构建"
+        value={query}
+        onChange={(e) => search(e.target.value)}
+      />
     );
   }
   const environmentSelect = (

@@ -322,7 +322,7 @@ dialog.modal:has(.demand) {
 .demand textarea::placeholder {
   color: var(--hint);
 }
-.demand nav :is(.select, input:not([type="checkbox"])) {
+.demand nav :is(.select, input:not([type="checkbox"], :where(.find input))) {
   width: auto;
   max-width: 100%;
   height: 32px;
@@ -409,12 +409,9 @@ dialog.modal:has(.demand) {
 .dm-directory .dm-gallery nav {
   margin-bottom: 10px;
 }
-.dm-directory .dm-gallery nav label {
+.dm-directory .dm-gallery nav .find {
   order: 1;
   width: 100%;
-}
-.dm-directory .dm-gallery input {
-  flex: 1;
 }
 .dm-directory .dm-segments {
   margin-left: auto;
@@ -661,18 +658,12 @@ dialog.modal:has(.demand) {
 .dm-gallery nav {
   margin-bottom: 16px;
 }
-.dm-gallery nav label {
+.dm-gallery nav .find {
   margin-left: auto;
-  background: var(--rail);
-  border-radius: 8px;
-  padding-left: 10px;
-  color: var(--hint);
+  width: clamp(136px, 20cqw, 230px);
 }
-.demand .dm-gallery input:not([type="checkbox"]) {
-  width: clamp(92px, 20cqw, 192px);
-  padding: 0 4px;
-  border: 0;
-  background: none;
+.orbit-search .find {
+  flex: 1 1 min(220px, 100%);
 }
 .dm-segments {
   display: flex;

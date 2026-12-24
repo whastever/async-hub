@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useState } from "react";
 import {
   assetSize,
@@ -92,7 +93,7 @@ export function AssetViewer({ close }: { close: () => void }) {
           ))}
           <h3>依赖与引用 · {refs.length}</h3>
           <p>旧版仍被引用时需保留。仅快照可用于回看，再次执行前要修复引用。</p>
-          <input
+          <SearchInput
             aria-label="搜索资产引用"
             placeholder="按名称、版本、缺失、旧版筛选"
             value={query}

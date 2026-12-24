@@ -189,7 +189,8 @@ function Results({
   if (!rows) return <p>{error || "读取清单…"}</p>;
   return (
     <>
-      <input
+      <SearchInput
+        aria-label="筛选单号、项目、标题"
         placeholder="筛选单号、项目、标题"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -917,23 +918,20 @@ function App() {
         back();
       }}
     >
-      <label className="search">
-        <Search size={16} />
-        <input
-          ref={searchInput}
-          aria-label="搜索任务、动态"
-          maxLength={200}
-          placeholder={searching ? "任务名称、动态标题、单号" : "搜索任务、动态"}
-          value={searching ? query : ""}
-          onFocus={() => {
-            if (!stack.length) show("search");
-          }}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        {!searching && (
-          <kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
-        )}
-      </label>
+      <SearchInput
+        ref={searchInput}
+        aria-label="搜索任务、动态"
+        maxLength={200}
+        placeholder={searching ? "任务名称、动态标题、单号" : "搜索任务、动态"}
+        value={searching ? query : ""}
+        onFocus={() => {
+          if (!stack.length) show("search");
+        }}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      {!searching && (
+        <kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+      )}
       {searching && (
         <div className="search-dropdown">
           {(more.error || data.error) && (

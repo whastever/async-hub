@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Settings } from "lucide-react";
 import {
@@ -538,7 +539,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
                 }}
               >
                 <div>
-                  <input
+                  <SearchInput
                     autoFocus
                     type="search"
                     aria-label="搜索供应商图标"
