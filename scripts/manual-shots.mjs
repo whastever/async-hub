@@ -458,11 +458,16 @@ export async function guideChat({ p, call }) {
     }
     let body = "";
     for await (const chunk of req) body += chunk;
-    calls.push(JSON.parse(body));
+    const request = JSON.parse(body);
+    calls.push(request);
+    // 计划完成后还会单独请求追问建议，不能将整份计划作为建议返回。
+    const content = request.messages[0].content.includes("代用户")
+      ? "请列出两个端的验证步骤。"
+      : answer;
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.end(
       "data: " +
-        JSON.stringify({ choices: [{ delta: { content: answer } }] }) +
+        JSON.stringify({ choices: [{ delta: { content } }] }) +
         "\n\ndata: [DONE]\n\n",
     );
   });
@@ -500,6 +505,7 @@ export async function guideChat({ p, call }) {
     await shot(p, "chat-new");
     await button("发送消息").click();
     await button("转为任务草稿").waitFor();
+    await button("填入下一步建议").waitFor();
     await shot(p, "chat-plan", button("转为任务草稿"));
     await button("转为任务草稿").click();
     assert.equal(
@@ -511,7 +517,10 @@ export async function guideChat({ p, call }) {
     await button("保存任务草稿").waitFor({ state: "hidden" });
     const [saved] = await call({ op: "taskSeeds" });
     assert.equal(saved.original, answer);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].model, "demo-plan");
+    assert.match(calls[1].messages[0].content, /代用户.*追问/);
+    assert.equal(JSON.parse(calls[1].messages[1].content).answer, answer);
     assert.equal(calls[0].model, "demo-plan");
     assert.match(calls[0].messages[0].content, /计划模式/);
     assert.equal((await call({ op: "flowIndex" })).count, 0);
@@ -620,6 +629,7 @@ export async function guideCanvas({ p, menu, call }) {
     .locator(".canvas-inspector")
     .getByLabel("开始", { exact: true })
     .uncheck();
+  await button("适应画布").click();
   for (const [from, label] of [
     [a, "事实摘要 · 文字"],
     [b, "判断 · 文字"],

@@ -587,48 +587,204 @@ function mockCodex(t: TestContext) {
   return { state, messages };
 }
 
-test("Codex 认证绑定 · 目录、探测、生成按供应商选择，改绑后拦截旧会话和错号", async (t) => {
+/** 为两个账号准备独立的模拟认证目录，所有请求都经过真实供应商配置校验。 */
+async function accountBindingFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "orbit-auth-choice-"));
-  t.after(() => rmSync(dir, { recursive:true, force:true }));
-  const {call, db, engine, end} = fixture(t, join(dir, "hub.sqlite"));
-  const {state, messages} = mockCodex(t);
-  const [a,b]=["个人","工作"].map(name=>{
-    const id=randomUUID(),homeKey=randomUUID();
-    const root=join(db.codexRoot(),homeKey);
-    fs.mkdirSync(root,{recursive:true});
-    state.identities.set(root,id);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { call, db, engine, end } = fixture(t, join(dir, "hub.sqlite"));
+  const { state, messages } = mockCodex(t);
+  const [a, b] = ["个人", "工作"].map((name) => {
+    const id = randomUUID(),
+      homeKey = randomUUID();
+    const root = join(db.codexRoot(), homeKey);
+    fs.mkdirSync(root, { recursive: true });
+    state.identities.set(root, id);
     db.putCodexAccount({
-      id,name,homeKey,source:"managed",status:"已登录",plan:"plus",displayEmail:"***",
-      checkedAt:1,createdAt:1,identityKey:codexIdentity({userId:id,workspaceRouting:{chatgptAccountId:"demo"}}),
+      id,
+      name,
+      homeKey,
+      source: "managed",
+      status: "已登录",
+      plan: "plus",
+      displayEmail: "***",
+      checkedAt: 1,
+      createdAt: 1,
+      identityKey: codexIdentity({
+        userId: id,
+        workspaceRouting: { chatgptAccountId: "demo" },
+      }),
     });
-    return {id,root};
+    return { id, root };
   });
-  const data={...base,...local,codexAuthId:a.id,models:["first"]};
-  const providerId=await call({op:"chatSaveProvider",data});
-  const choice:ChatChoice={...local,providerId,codexAuthId:a.id,model:"first",mode:"chat",effort:"auto"};
-  assert.equal((await call({op:"chatProviders"}))[0].codexAuthName,"个人");
-  await assert.rejects(engine.handle({op:"codexAccounts",action:{kind:"remove",id:a.id}}),/供应商/);
-  await assert.rejects(call({op:"chatModels",data:{...local,id:providerId}}),/认证/);
-  assert(!request.safeParse({op:"chatSaveProvider",data:{...base,codexAuthId:a.id}}).success);
-  await call({op:"chatModels",data:{...local,codexAuthId:a.id}});
-  await call({op:"chatCodexEfforts",id:providerId});
-  await call({op:"chatTest",data:{...local,codexAuthId:a.id},model:"first"});
-  const id=await call({op:"chatSend",choice,input});
-  assert.equal((await end(id)).status,"已完成");
-  assert.deepEqual(new Set(state.roots),new Set([a.root]));
-  state.roots.length=0;
-  await call({op:"chatSaveProvider",data:{...data,id:providerId,codexAuthId:b.id}});
-  await assert.rejects(call({op:"chatSend",id,choice,input}),/模型配置已变化/);
-  const next={...choice,codexAuthId:b.id};
-  await assert.rejects(call({op:"chatSend",id,choice:next,input}),/请确认/);
-  await call({op:"chatSend",id,choice:next,input,confirmHistory:true});
-  assert.equal((await end(id)).status,"已完成");
-  assert.deepEqual(new Set(state.roots),new Set([b.root]));
-  state.identities.set(b.root,a.id);
-  const count=messages.filter(m=>m.method==="turn/start").length;
-  await call({op:"chatSend",id,choice:next,input});
-  assert.match((await end(id)).error??"",/认证已变化/);
-  assert.equal(messages.filter(m=>m.method==="turn/start").length,count);
+  const data = { ...base, ...local, codexAuthId: a.id, models: ["first"] };
+  const providerId = await call({ op: "chatSaveProvider", data });
+  const choice: ChatChoice = {
+    ...local,
+    providerId,
+    codexAuthId: a.id,
+    model: "first",
+    mode: "chat",
+    effort: "auto",
+  };
+  return {
+    call,
+    db,
+    engine,
+    end,
+    state,
+    messages,
+    a,
+    b,
+    data,
+    providerId,
+    choice,
+  };
+}
+
+test("Codex 认证绑定 · 未绑定原生线程时按供应商选择目录，确认改绑后可继续，错号不发送", async (t) => {
+  const {
+    call,
+    db,
+    engine,
+    end,
+    state,
+    messages,
+    a,
+    b,
+    data,
+    providerId,
+    choice,
+  } = await accountBindingFixture(t);
+  // 没有原生能力的旧会话只保存本地问答，可在明确确认后交给新接收方。
+  state.canDraw = false;
+  state.canSearch = false;
+  assert.equal((await call({ op: "chatProviders" }))[0].codexAuthName, "个人");
+  await assert.rejects(
+    engine.handle({
+      op: "codexAccounts",
+      action: { kind: "remove", id: a.id },
+    }),
+    /供应商/,
+  );
+  await assert.rejects(
+    call({ op: "chatModels", data: { ...local, id: providerId } }),
+    /认证/,
+  );
+  assert(
+    !request.safeParse({
+      op: "chatSaveProvider",
+      data: { ...base, codexAuthId: a.id },
+    }).success,
+  );
+  await call({ op: "chatModels", data: { ...local, codexAuthId: a.id } });
+  await call({ op: "chatCodexEfforts", id: providerId });
+  await call({
+    op: "chatTest",
+    data: { ...local, codexAuthId: a.id },
+    model: "first",
+  });
+  const id = await call({ op: "chatSend", choice, input });
+  assert.equal((await end(id)).status, "已完成");
+  assert.equal(db.latestNativeBinding(id), undefined);
+  assert.deepEqual(new Set(state.roots), new Set([a.root]));
+  state.roots.length = 0;
+  await call({
+    op: "chatSaveProvider",
+    data: { ...data, id: providerId, codexAuthId: b.id },
+  });
+  await assert.rejects(
+    call({ op: "chatSend", id, choice, input }),
+    /模型配置已变化/,
+  );
+  const next = { ...choice, codexAuthId: b.id };
+  await assert.rejects(
+    call({ op: "chatSend", id, choice: next, input }),
+    /请确认/,
+  );
+  assert.equal(
+    messages.some((m) => m.method === "thread/inject_items"),
+    false,
+  );
+  await call({ op: "chatSend", id, choice: next, input, confirmHistory: true });
+  assert.equal((await end(id)).status, "已完成");
+  assert.deepEqual(new Set(state.roots), new Set([b.root]));
+  const history = messages.filter((m) => m.method === "thread/inject_items");
+  assert.equal(history.length, 1);
+  assert.deepEqual(history[0].params.items, [
+    {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: input.text }],
+    },
+    {
+      type: "message",
+      role: "assistant",
+      content: [{ type: "output_text", text: "本机回复" }],
+    },
+  ]);
+  state.identities.set(b.root, a.id);
+  const count = messages.filter((m) => m.method === "turn/start").length;
+  await call({ op: "chatSend", id, choice: next, input });
+  assert.match((await end(id)).error ?? "", /认证已变化/);
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, count);
+});
+
+test("Codex 认证绑定 · 原生线程拒绝跨账号重放，切回原认证可原地重试", async (t) => {
+  const { call, db, end, state, messages, b, data, providerId, choice } =
+    await accountBindingFixture(t);
+  const id = await call({ op: "chatSend", choice, input });
+  const first = await end(id);
+  assert.equal(first.status, "已完成");
+  const binding = db.nativeBinding(id, first.id);
+  assert.ok(binding?.threadId);
+  state.roots.length = 0;
+  await call({
+    op: "chatSaveProvider",
+    data: { ...data, id: providerId, codexAuthId: b.id },
+  });
+  const next = { ...choice, codexAuthId: b.id };
+  await assert.rejects(
+    call({ op: "chatSend", id, choice: next, input }),
+    /请确认/,
+  );
+  // 确认历史接收方并不改变已绑定的原生线程。改绑不能向新账号发送原有问答。
+  const before = messages.length;
+  await call({ op: "chatSend", id, choice: next, input, confirmHistory: true });
+  const blocked = await end(id);
+  assert.equal(blocked.status, "失败");
+  assert.match(blocked.error ?? "", /原 Codex 账号或供应商已变化/);
+  assert.deepEqual(db.latestNativeBinding(id)?.binding, binding);
+  assert.equal(db.nativeBinding(id, blocked.id), undefined);
+  assert.deepEqual(
+    messages
+      .slice(before)
+      .filter((m) => /^(thread|turn)\//.test(m.method))
+      .map((m) => m.method),
+    [],
+  );
+
+  // 新账号可在另一条独立对话中正常生成。
+  const other = await call({ op: "chatSend", choice: next, input });
+  const second = await end(other);
+  assert.equal(second.status, "已完成", second.error);
+  const otherBinding = db.nativeBinding(other, second.id);
+  assert.ok(otherBinding?.threadId);
+  assert.notEqual(otherBinding.threadId, binding.threadId);
+  assert.deepEqual(new Set(state.roots), new Set([b.root]));
+
+  // 改回原账号后可重试，仍然续接第一次生成的线程。
+  await call({ op: "chatSaveProvider", data: { ...data, id: providerId } });
+  await call({
+    op: "chatSend",
+    id,
+    choice,
+    input,
+    retry: blocked.id,
+    confirmHistory: true,
+  });
+  const resumed = await end(id);
+  assert.equal(resumed.status, "已完成", resumed.error);
+  assert.equal(db.nativeBinding(id, resumed.id).threadId, binding.threadId);
 });
 
 test("对话本地 Codex 拒绝混用网关地址、路径、协议和密钥，保持原默认项", async (t) => {
