@@ -1,3 +1,4 @@
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import {
@@ -49,7 +50,7 @@ export function CodexAuthEditor({
   if (canLink === undefined)
     return (
       <Sheet title="添加服务" center close={close}>
-        正在读取认证…
+        <PageLoading variant="section" label="正在读取认证" />
       </Sheet>
     );
   return (
@@ -128,7 +129,7 @@ export function CodexAuthRow({
       )}
       <div className="line">
         <button className="btn" disabled={busy} onClick={verify}>
-          {busy ? "检查中…" : "测试认证"}
+          {busy ? <Loading>检查中…</Loading> : "测试认证"}
         </button>
         <button className="btn" disabled={busy} onClick={() => setEdit("edit")}>
           更新认证
@@ -301,7 +302,7 @@ function AccountEditor({
                 }
               >
                 {busy
-                  ? "处理中…"
+                  ? <Loading>处理中…</Loading>
                   : account
                     ? "保存备注"
                     : local

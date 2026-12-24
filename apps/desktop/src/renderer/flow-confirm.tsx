@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SavedGuides } from "./flow-skills";
 import { useState } from "react";
 import {
@@ -102,6 +103,7 @@ export function FlowConfirm({
             disabled={loading || !picked.length || !!issues.length}
             onClick={confirm}
           >
+            {loading && <Loading />}
             {renew ? "确认补充授权" : "确认授权并运行"}
           </button>
         </>

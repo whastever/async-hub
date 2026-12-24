@@ -1,6 +1,7 @@
 import { replyFile, replyWebUrl } from "./reply-actions";
 import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
+import { listLocalFonts } from "./local-fonts";
 import { release } from "node:os";
 import { LocalServices, scripts } from "./services";
 import { accelerator, redact } from "../../../../packages/protocol/src";
@@ -78,10 +79,11 @@ let win: BrowserWindow | null = null,
   worker: UtilityProcess | undefined;
 let quitting = false,
   online = false,
-  started = false,
   crashes = 0,
   hinted = false,
   focusRun: string | undefined;
+// 只让首屏快照等待当前引擎打开本机数据库，其他离线命令仍立即失败。
+let engineReady = Promise.resolve();
 let refreshTimer: NodeJS.Timeout | undefined;
 const jobs = new Map<
   string,
@@ -137,7 +139,7 @@ type WorkerResult<T extends Request> = T extends {op:"codexLogin"} ? Result<T> &
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
 function call<T extends Request>(
   command: T,
-  selectedPath?: string,
+  selectedPath?: string | string[],
 ): Promise<WorkerResult<T>> {
   if (quitting || !online || !worker)
     return Promise.reject(new Problem("引擎正在恢复，请稍后重试"));
@@ -419,6 +421,10 @@ function spawn() {
     serviceName: productName + " Engine",
   });
   worker = child;
+  let finishStartup!: () => void;
+  engineReady = new Promise<void>((resolve) => {
+    finishStartup = resolve;
+  });
   child.on("message", (m) => {
     if (child !== worker) return;
     if (quitting) {
@@ -428,6 +434,7 @@ function spawn() {
     switch (m.kind) {
       case "ready": {
         online = true;
+        finishStartup();
         void call({ op: "shortcutGet" })
           .then((value) => {
             if (!quitting) bindShortcut(value.key);
@@ -437,11 +444,6 @@ function spawn() {
           });
         emit("online");
         refresh();
-        const hidden =
-          process.argv.includes(bootArg) ||
-          (mac && app.getLoginItemSettings().wasOpenedAtLogin);
-        if (!started && !hidden) openWindow();
-        started = true;
         const stable = setTimeout(() => {
           if (child === worker) crashes = 0;
         }, 60000);
@@ -478,6 +480,7 @@ function spawn() {
   });
   child.on("exit", (code) => {
     if (child !== worker) return;
+    finishStartup();
     worker = undefined;
     online = false;
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
@@ -554,7 +557,10 @@ const releases = new Releases(
 );
 /** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
 async function perform(cmd: Request) {
-  if (cmd.op === "state") return { data: { ...(await call(cmd)), recent } };
+  if (cmd.op === "state") {
+    if (!online) await engineReady;
+    return { data: { ...(await call(cmd)), recent } };
+  }
   let reply: { data: unknown } | undefined;
   try {
     reply = await dispatch(cmd);
@@ -570,6 +576,7 @@ async function perform(cmd: Request) {
 }
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (cmd.op === "localFonts") return { data: await listLocalFonts() };
   if (cmd.op === "codexLogin") {
     // 引擎已校验官方域名和回调。授权链接只在主进程消费，不进入页面或最近操作。
     const result = await call(cmd);
@@ -675,6 +682,19 @@ async function dispatch(cmd: Request) {
         approved ? view.target : undefined,
       ),
     };
+  }
+  if (cmd.op === "chatFolderPick") {
+    if (!win) throw new Problem("请打开主窗口");
+    const target = win, source = worker;
+    const result = await dialog.showOpenDialog(target, {
+      title: cmd.single ? "重新选择项目源文件夹" : "添加项目源文件夹",
+      properties: cmd.single ? ["openDirectory"] : ["openDirectory", "multiSelections"],
+    });
+    if (result.canceled || !result.filePaths.length) return { data: [] };
+    if (win !== target || target.isDestroyed() || worker !== source)
+      throw new Problem("窗口或引擎已变化，请重新选择源文件夹");
+    // 只有原生对话框可提交路径，页面保存时只回传本次编辑取得的编号。
+    return { data: await call(cmd, result.filePaths) };
   }
   if (
     cmd.op === "knowledgeBind" ||
@@ -1102,6 +1122,11 @@ function launch() {
   powerMonitor.on("resume", () => worker?.postMessage({ kind: "resume" }));
   app.on("activate", () => openWindow());
   spawn();
+  // 手动启动时窗口与引擎并行准备。登录自启和引擎重启均不弹窗。
+  const hidden =
+    process.argv.includes(bootArg) ||
+    (mac && app.getLoginItemSettings().wasOpenedAtLogin);
+  if (!hidden) openWindow();
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {

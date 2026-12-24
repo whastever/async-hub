@@ -42,7 +42,8 @@ main.chat-page {
   background: var(--bg);
   font-size: 13px;
 }
-.chat-history button {
+/* 侧栏中的模态框使用通用按钮主题，保留主操作的文字对比度。 */
+.chat-history button:not(:where(dialog *)) {
   color: var(--text);
   border-radius: 8px;
 }
@@ -182,6 +183,11 @@ main.chat-page {
   font-weight: 520;
   padding-left: 4px;
 }
+.chat-project .project-toggle {width:20px;height:28px;flex:none}
+.chat-project .project-link {gap:5px}
+.chat-history .chat-project-all {color:var(--accent);font-size:12px;min-height:28px;padding:3px 9px;justify-content:flex-start}
+.chat-history .chat-project-all:hover{background:var(--fill)}
+.chat-project-name:hover{color:var(--accent)}
 .chat-project [aria-expanded="true"] svg:first-child {
   transform: rotate(90deg);
 }
@@ -199,7 +205,7 @@ main.chat-page {
     0 0 0 1px var(--line);
   background: var(--paper);
   padding: 5px;
-  width: 166px;
+  width: 216px;
   inset: auto;
   margin: 0;
   color: var(--ink);
@@ -246,6 +252,9 @@ main.chat-page {
 .chat-toolbar .select,
 .chat-project-name {
   max-width: 37%;
+}
+/* 下拉框由 select 自身截断长名称，外层要给焦点光晕留出空间。 */
+.chat-project-name {
   overflow: hidden;
   white-space: nowrap;
 }
@@ -381,7 +390,7 @@ main.chat-page {
   field-sizing: content;
   min-height: 57px;
   max-height: min(27vh, 235px);
-  font: 15px/1.6 var(--font);
+  font: var(--chat-input-size) / var(--chat-input-line) var(--chat-font);
 }
 .chat-composer textarea::placeholder {
   color: var(--hint);
@@ -425,7 +434,6 @@ main.chat-page {
 .chat-toolbar .select select:hover,
 .chat-plan:hover {
   background: var(--fill);
-  border-color: transparent;
 }
 .chat-controls .select > svg,
 .chat-toolbar .select > svg {
@@ -618,17 +626,30 @@ main.chat-page {
   background: var(--paper);
   box-shadow: var(--shadow);
 }
+/* 对话与讨论使用相同的排版偏好，不让字号改变工具栏或草稿文档。 */
+.chat-turn,
+.dm-log {
+  --reply-code-size: var(--chat-code-size);
+  --reply-spacing: var(--chat-gap);
+}
 .chat-turn {
-  font-size: 15px;
-  line-height: 1.72;
+  --reply-size: var(--chat-size);
+  font-size: var(--chat-size);
+  line-height: var(--chat-question-line);
   overflow-wrap: anywhere;
   user-select: text;
 }
+.dm-log {
+  --reply-size: var(--chat-compact-size);
+}
+:is(.chat-turn, .dm-log) :is(.chat-bubble, .chat-answer) {
+  font-family: var(--chat-font);
+}
 .chat-turn + .chat-turn {
-  margin-top: 29px;
+  margin-top: calc(29px * var(--chat-gap));
 }
 .chat-question {
-  margin: 0 0 13px auto;
+  margin: 0 0 calc(13px * var(--chat-gap)) auto;
   width: fit-content;
   max-width: 86%;
 }
@@ -684,13 +705,13 @@ main.chat-page {
   font-weight: 600;
 }
 .chat-answer h1 {
-  font-size: 21px;
+  font-size: calc(var(--reply-size, 15px) + 6px);
 }
 .chat-answer h2 {
-  font-size: 18px;
+  font-size: calc(var(--reply-size, 15px) + 3px);
 }
 .chat-answer h3 {
-  font-size: 16px;
+  font-size: calc(var(--reply-size, 15px) + 1px);
 }
 .chat-answer ol,
 .chat-answer ul {
@@ -708,8 +729,12 @@ main.chat-page {
   padding-left: 14px;
   color: var(--text);
 }
+/* 代码块的行框也采用代码字号，避免正文较大的行高撑开每一行。 */
+:is(.chat-turn, .dm-log) .chat-code pre,
 .chat-answer code {
-  font: 13px/1.65 var(--mono);
+  font: var(--reply-code-size, 13px) / 1.65 var(--mono);
+}
+.chat-answer code {
   background: var(--fill);
   padding: 2px 5px;
   border-radius: 5px;
@@ -749,7 +774,7 @@ main.chat-page {
 }
 .chat-table table {
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: calc(var(--reply-size, 15px) - 1px);
 }
 .chat-table :is(th, td) {
   padding: 6px 12px;
@@ -772,11 +797,6 @@ main.chat-page {
 .chat-duration { font-size:12px; font-variant-numeric:tabular-nums; color:var(--sub) }
 .chat-duration::before { content:"·"; margin-right:7px }
 .chat-generating svg, .chat-activity summary svg { flex:none }
-.chat-spinner { color:var(--accent) }
-@media (prefers-reduced-motion:no-preference) {
-  .chat-spinner { animation:chat-spin 1.3s linear infinite }
-}
-@keyframes chat-spin { to { transform:rotate(360deg) } }
 .chat-elapsed { font-variant-numeric:tabular-nums; font-size:12px }
 .chat-elapsed::before { content:"·"; margin-right:7px }
 /* 与完成后的统计条等高，避免切换时正文上下跳动。 */
@@ -907,18 +927,10 @@ main.chat-page {
   background:color-mix(in srgb,var(--paper) 90%,transparent);
   backdrop-filter:blur(10px);
 }
-@media (prefers-reduced-motion:no-preference) {
-  .chat-drawing::before { animation:chat-spin 8s linear infinite }
-}
 .chat-image-note, .chat-svg-source summary { color:var(--sub); font-size:13px }
 .chat-svg-source summary { cursor:pointer }
 .chat-adopt {
   margin-top: 9px;
-}
-@keyframes chat-wait {
-  to {
-    opacity: 0.28;
-  }
 }
 @container (max-width:660px) {
   .chat-intro h2 {
@@ -959,7 +971,7 @@ main.chat-page {
   top: calc(100% + 6px);
 }
 .chat-suggestions button,
-.chat-suggestions [role="status"] {
+.chat-suggestions > div {
   display: flex;
   justify-content: flex-start;
   width: 100%;
@@ -967,6 +979,9 @@ main.chat-page {
   border-radius: 8px;
   gap: 10px;
   color: var(--sub);
+}
+.chat-suggestions > div:has(> .orbit-page-loading) {
+  justify-content: center;
 }
 /* 九个分类在常规窗口中整组显示，低矮窗口仍可滚动选择。 */
 .chat-suggestions[aria-label="引用资料"] button {

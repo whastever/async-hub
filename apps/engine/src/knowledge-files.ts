@@ -270,6 +270,11 @@ export class KnowledgeFiles {
     this.roots.delete(id);
     this.db.dropRecord("kbSource", id);
   }
+  /** 项目被移除时立即释放该作用域内的本机授权，保留失效元数据供用户清理。 */
+  invalidateProject(project: string) {
+    for (const source of this.db.records<KnowledgeSource>("kbSource"))
+      if (source.project === project) this.roots.delete(source.id);
+  }
   /** 不在非当前项目的目录里搜索正文。 */
   private root(s: KnowledgeSource) {
     const b = this.roots.get(s.id);

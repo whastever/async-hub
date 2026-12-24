@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import {
   useEffect,
   useLayoutEffect,
@@ -5,11 +6,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Ellipsis, FileSearch, LocateFixed } from "lucide-react";
-import type { ChatChoice } from "../../../../packages/protocol/src";
-import { Icon, NativeSelect } from "./components";
+import { ChevronDown, CircleCheck, Ellipsis, FileSearch, Link2, LocateFixed, Unlink } from "lucide-react";
+import { label, sameDestination, type ChatChoice, type DemandTurn, type ModelProvider } from "../../../../packages/protocol/src";
+import { Icon } from "./components";
 import { Answer, CopyButton } from "./chat-content";
 import { MessageInput, SendControl } from "./chat-input";
+import { defaultModel, ModelSelect, usable } from "./model-settings";
 
 export type Consultation = {
   canvas: string;
@@ -73,26 +75,42 @@ export function StreamingTurn({ job }: { job: Consultation }) {
       </div>
       {text && <Answer text={text} streaming />}
       <div className="chat-generating" role="status">
+        <Loading size={18} />
         {text ? "正在生成回复…" : "正在等待模型回复…"}
       </div>
     </article>
   );
 }
 
-/** 复制按钮不触发画布定位，选中回复仍使用原来的轮次与原始正文。 */
+/** 提问和普通对话共用气泡。角色只供读屏和定位使用，复制时始终使用提问原文。 */
+export function DiscussionQuestion({ text, selected, select, room, turn }: MessageProps) {
+  return (
+    <div className="chat-question dm-question">
+      <CopyButton text={text} label="复制提问" />
+      <button className="dm-quote chat-bubble" data-part="提问" data-turn={turn} data-room={room}
+        aria-label={"提问 · " + text} aria-pressed={selected} data-selected={selected} onClick={select}>
+        {selected ? <mark>{text}</mark> : text}
+      </button>
+    </div>
+  );
+}
+
+type MessageProps = {
+  text: string;
+  selected: boolean;
+  select: () => void;
+  room: string;
+  turn: string;
+};
+
+/** 选中标记放在正文外，保留原话定位，也允许用键盘选中回复。 */
 export function DiscussionReply({
   text,
   selected,
   select,
   room,
   turn,
-}: {
-  text: string;
-  selected: boolean;
-  select: () => void;
-  room: string;
-  turn: string;
-}) {
+}: MessageProps) {
   return (
     <div
       className="dm-quote"
@@ -102,90 +120,107 @@ export function DiscussionReply({
       data-selected={selected}
       onClick={(e) => {
         if (
-          !(e.target as Element).closest("button,summary,dialog") &&
+          !(e.target as Element).closest("button,summary,dialog,a,input") &&
           window.getSelection()?.isCollapsed
         )
           select();
       }}
     >
-      <div className="chat-message-tools">
-        <button className="link" aria-pressed={selected} onClick={select}>
-          {selected ? <mark>回复</mark> : "回复"}
-        </button>
-        <CopyButton text={text} label="复制回复" />
-      </div>
+      <button className="dm-pick-reply" aria-label="选中回复" title={selected ? "已选中回复" : "选中回复"}
+        aria-pressed={selected} onClick={select}>
+        {selected ? <mark><CircleCheck size={15}/></mark> : <CircleCheck size={15}/>}
+      </button>
       <Answer text={text} />
     </div>
   );
 }
 
-/** 首页和节点讨论共用模型标识，重名时区分服务和账号。 */
-export function DiscussionModel({
-  models, model, choose, disabled, label = "咨询接收方",
-}: {
-  models: ChatChoice[];
-  model: string;
-  choose: (value: string) => void;
-  disabled: boolean;
-  label?: string;
+/** 将轮次、用量和来源收在消息尾部，来源失效等影响阅读的状态仍由上层直接展示。 */
+export function DiscussionTools({ message, ordinal, actions, children, detach }: {
+  message: DemandTurn;
+  ordinal: number;
+  actions?: ReactNode;
+  children?: ReactNode;
+  detach: () => void;
 }) {
-  const chosen = models.find(c => JSON.stringify(c) === model);
+  const [expanded, expand] = useState(false);
+  const { answer, question, source, model, usage, archived, revision, time } = message;
   return (
-    <NativeSelect
-      aria-label={label}
-      className="model-select"
-      value={model}
-      title={chosen ? chosen.model + " · " + chosen.host : "选择模型"}
-      disabled={!models.length || disabled}
-      onChange={e => choose(e.target.value)}
-    >
-      <option value="" disabled>{models.length ? "选择模型" : "暂无可用模型"}</option>
-      {models.map(c => (
-        <option key={JSON.stringify(c)} value={JSON.stringify(c)}>
-          {c.model}
-          {c.host === "codex://local" ? " · 本机 Codex"
-            : models.some(x => x !== c && x.model === c.model) ? " · " + c.host : ""}
-          {models.some(x => x !== c && x.host === c.host && x.model === c.model)
-            ? " · " + c.providerId.slice(0, 6) : ""}
-        </option>
-      ))}
-    </NativeSelect>
+    <>
+      <div className="chat-message-tools dm-turn-tools">
+        {answer && <CopyButton text={answer} label="复制回复" />}
+        {actions || <span className="dm-turn-origin">{model || (source ? "来自对话" : "本机记录")}</span>}
+        <button className="dm-turn-toggle" aria-label={`第 ${ordinal} 轮详情与更多操作`}
+          title="本轮详情与更多操作" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          {source && <Link2 size={13}/>}第 {ordinal} 轮<ChevronDown size={13}/>
+        </button>
+      </div>
+      {expanded && <div className="dm-turn-info">
+        <div>
+          <span>{model || (source ? "原对话 · " + source.thread.slice(0, 8) : "本机记录")}</span>
+          <span>修订 {revision}</span><time>{label(time)}</time>
+          {usage && <span>输入 {usage.input} · 输出 {usage.output} tokens · 费用待核实</span>}
+        </div>
+        {children}
+        {source && question && !archived && (
+          <button className="dm-detach" onClick={detach}><Unlink size={13}/>解除关联</button>
+        )}
+      </div>}
+    </>
   );
+}
+
+/** 对话菜单只展示引擎准入且仍匹配当前供应商、认证和协议的画布模型。 */
+export function discussionCatalog(providers: ModelProvider[], choices: ChatChoice[]) {
+  const project = providers.filter(p => p.allowProjects !== false);
+  const available = choices.filter(c => usable(project, c));
+  const preferred = defaultModel(project);
+  return {
+    providers: project.map(p => ({
+      ...p,
+      models: available.filter(c => c.providerId === p.id).map(c => c.model),
+    })).filter(p => p.models.length),
+    preferred: available.length === 1 ? available[0] : available.find(c =>
+      preferred && c.model === preferred.model && sameDestination(c, preferred)),
+  };
 }
 
 /** 复用聊天输入与发送控件，模型仅来自画布已验证的接收方，辅助操作不随回车触发。 */
 export function DiscussionComposer({
   text,
   update,
-  model,
-  models,
+  choice,
+  providers,
   choose,
   disabled,
   sending,
   stop,
   send,
   action,
+  editable,
   preview,
   locate,
   children,
 }: {
   text: string;
   update: (value: string) => void;
-  model: string;
-  models: ChatChoice[];
-  choose: (value: string) => void;
+  choice?: ChatChoice;
+  providers: ModelProvider[];
+  choose: (value: ChatChoice) => void;
   disabled: boolean;
   sending: boolean;
   stop?: () => void;
   send: () => void;
   action?: string;
+  editable: boolean;
   preview: () => void;
   locate: () => void;
   children: ReactNode;
 }) {
   const [menu, toggle] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const ready = Boolean(text.trim() && (action || model) && !disabled && !sending);
+  const target = usable(providers, choice);
+  const ready = Boolean(text.trim() && (action || target) && !disabled && !sending);
   // 生成结束后仅恢复闲置焦点，不打断其他面板的编辑。
   const last = useRef(sending);
   useLayoutEffect(() => {
@@ -205,7 +240,7 @@ export function DiscussionComposer({
           aria-label="讨论输入"
           ref={editor}
           maxLength={4000}
-          placeholder={sending ? "可以先写下下一条消息…" : "继续讨论，或输入「拆成空状态和筛选」…"}
+          placeholder={sending ? "可以先写下下一条消息…" : editable ? "继续讨论，或描述你想怎样调整画布…" : "继续讨论…"}
           value={text}
           onChange={(e) => update(e.target.value)}
           submit={() => {
@@ -228,7 +263,9 @@ export function DiscussionComposer({
           />
           <Icon i={LocateFixed} label="定位任务" onClick={locate} />
           <span className="flex" />
-          <DiscussionModel models={models} model={model} choose={choose} disabled={sending} />
+          {providers.length ? (
+            <ModelSelect label="咨询接收方" providers={providers} choice={choice} select={choose} disabled={sending} />
+          ) : <span>暂无可用模型</span>}
           <Icon
             i={FileSearch}
             label="预览本轮依据"
@@ -239,11 +276,12 @@ export function DiscussionComposer({
         </div>
       </div>
       <div className="chat-hint">
-        {action ? "Enter 本机"+action+" · 不发送给模型" : !models.length
+        {action ? "Enter 本机"+action+" · 不发送给模型" : !providers.length
           ? "暂无模型 · 输入文字后可在本机记录"
-          : !model
-            ? "选择模型后即可发送"
-            : "Enter 发送 · Shift Enter 换行"}
+          : !target
+            ? choice ? "原模型不可用，请重新选择讨论模型" : "选择模型后即可发送"
+            : (target.codexAuthName ? target.codexAuthName + " · " : "") +
+              (editable ? "可调整画布" : "仅讨论") + " · Enter 发送 · Shift Enter 换行"}
       </div>
       {menu && (
         <div

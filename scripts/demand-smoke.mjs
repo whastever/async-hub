@@ -155,18 +155,18 @@ try {
   await sheet.getByLabel("讨论输入").fill("任务私有草稿");
   await click("查找节点或原话");
   await sheet.getByLabel("讨论位置").selectOption({ index: 0 });
-  await sheet.getByText("提问 · 选 A", { exact: true }).click();
+  await click("提问 · 选 A");
   await click("记为决定");
   await sheet.getByLabel("关联问题").waitFor();
-  await sheet.getByText("提问 · 怎么推送", { exact: true }).click();
+  await click("提问 · 怎么推送");
   await sheet.locator(".dm-card").waitFor({ state: "hidden" });
-  await sheet.getByText("提问 · 选 A", { exact: true }).click();
+  await click("提问 · 选 A");
   await click("记为决定");
   await apply(4);
   await sheet.getByLabel("讨论输入").fill("聊偏了");
   await click("本机记录");
   await apply(5);
-  await sheet.getByText("提问 · 选 A", { exact: true }).click();
+  await click("提问 · 选 A");
   await click("从这里探索");
   await apply(6);
   await sheet.locator(".dm-log mark").filter({ hasText: "选 A" }).waitFor();
@@ -185,7 +185,7 @@ try {
       "任务私有草稿",
   );
   await sheet.getByLabel("讨论位置").selectOption({ index: 4 });
-  await sheet.getByText("提问 · 选 A", { exact: true }).click();
+  await click("提问 · 选 A");
   await page.waitForFunction(async () => {
     const [x] = await window.hub.call({ op: "demandIndex" });
     const b = await window.hub.call({ op: "demandRead", canvas: x.id });
@@ -213,7 +213,7 @@ try {
     .first()
     .click();
   await sheet.locator(".dm-log mark").filter({ hasText: "怎么推送" }).waitFor();
-  await sheet.getByText("提问 · 选 A", { exact: true }).click();
+  await click("提问 · 选 A");
   await click("恢复主线");
   await apply(9);
   const input = sheet.getByLabel("讨论输入");
@@ -273,7 +273,7 @@ try {
     ),
   );
   assert(inputs[1].includes("继续1"));
-  await sheet.getByText("提问 · 继续1", { exact: true }).click();
+  await click("提问 · 继续1");
   await click("记为决定");
   const question = sheet.getByLabel("关联问题");
   assert.match(await question.locator("option:checked").innerText(), /选 A/);
@@ -287,6 +287,7 @@ try {
     .waitFor();
   await click("拒绝");
   await click("关闭节点操作");
+  await click("第 1 轮详情与更多操作");
   await click("解除关联");
   await sheet
     .getByText(/保留原聊天/)
@@ -321,7 +322,7 @@ try {
   await goal.evaluate(el => {
     for (let i=0; i<2; i++) el.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
   });
-  await sheet.locator(".dm-log").getByText(/提问 · 我要搭个中转站/).waitFor();
+  await sheet.locator(".dm-log").getByRole("button", { name: "提问 · 我要搭个中转站", exact: true }).waitFor();
   await sheet.locator(".dm-log").getByText("已记录问题", {exact:true}).waitFor();
   assert.equal(await sheet.locator(".dm-card").count(), 0);
   assert.equal(inputs.length, 3);

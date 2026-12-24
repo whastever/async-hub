@@ -1,3 +1,4 @@
+import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { ToolPanel } from "./codex-tools";
 import { useState, useEffect } from "react";
@@ -150,7 +151,7 @@ export function PluginSettings({
             >
               {k}{" "}
               <span>
-                {data ? available.filter((x) => x.kind === k).length : "…"}
+                {data && available.filter((x) => x.kind === k).length}
               </span>
             </button>
           ))}
@@ -183,7 +184,7 @@ export function PluginSettings({
           </button>
         </div>
       ) : !data ? (
-        <p role="status">正在读取本机 Codex 目录…</p>
+        <PageLoading variant="section" label="正在读取本机 Codex 目录" />
       ) : !rows.length ? (
         <p role="status">
           {query

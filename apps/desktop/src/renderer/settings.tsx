@@ -1,8 +1,12 @@
 import { PluginSettings } from "./plugin-settings";
+import { AppearanceSettings } from "./appearance-settings";
 import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
+import { PageLoading } from "./loading";
+import { ResourceCenter } from "./resource-center";
 import {
+  useEffect,
   useLayoutEffect,
   useState,
   useRef,
@@ -19,18 +23,20 @@ import {
   Database,
   Download,
   FileSliders,
+  FolderOpen,
   Info,
   Monitor,
   Palette,
   Plus,
   Power,
   Puzzle,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import type { Prefs, Replies } from "../../../../packages/protocol/src";
+import { assetSize,type AssetList,type Prefs,type Replies } from "../../../../packages/protocol/src";
 import {
   Badge,
   KV,
@@ -38,6 +44,7 @@ import {
   Option,
   PageBody,
   Seg,
+  Sheet,
   Toggle,
   type ExitGuard,
 } from "./components";
@@ -49,7 +56,7 @@ import { ServiceList } from "./services";
 type SettingsProps = {
   prefs: Prefs;
   rights?: Replies["permission"];
-  change: (data: Partial<Prefs>) => void;
+  change: (data: Partial<Prefs>) => Promise<boolean>;
   openTray: () => void;
   importData: ChangeEventHandler<HTMLInputElement>;
   openExport: () => void;
@@ -105,9 +112,11 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
         icon={Bell}
         title="系统通知"
         hint={
-          "系统权限 · " +
-          (rights?.permission || "正在检查") +
-          "　任务详情可单独静音"
+          <>
+            系统权限 · {rights?.permission || (
+              <PageLoading variant="inline" label="正在检查系统权限" />
+            )}　任务详情可单独静音
+          </>
         }
       >
         <Toggle
@@ -164,14 +173,50 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
   );
 }
 
+/** 源文件夹、知识目录、引用关系使用同一入口，模型权限跳回原配置。 */
+function ResourceSettings({openSection}:SettingsProps){
+  return <ResourceCenter openModels={()=>openSection("models")}/>;
+}
 /** 文件选择器只在数据页挂载，导入预览和导出确认沿用原有流程。 */
 function DataSettings({ importData, openExport, rights }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
-  const [assets, showAssets] = useState(false),
-    [transfer, move] = useState(false),
-    [cleanup, clean] = useState(false);
+  const [assets,showAssets]=useState(false),[transfer,move]=useState(false),[cleanup,clean]=useState(false),[protection,protect]=useState(false);
+  const [info,show]=useState<AssetList>(),[attempt,reload]=useState(0),[error,fail]=useState("");
+  useEffect(()=>{
+    let live=true;show(undefined);fail("");
+    void window.hub.call({op:"assetList"}).then(x=>{if(live)show(x)},e=>{if(live)fail(e.message)});
+    return()=>{live=false};
+  },[attempt]);
+  const records=info?.rows.filter(x=>x.category==="chat"||x.name==="项目指令").reduce((n,x)=>n+x.bytes,0);
+  const copies=info?.rows.filter(x=>x.category==="files").reduce((n,x)=>n+x.bytes,0);
+  const folders=info?.rows.find(x=>x.name==="项目源文件夹绑定")?.count;
+  const unavailable = "统计失败";
+  /** 关闭备份或清理后重新统计，失败时不显示虚假零值。 */
+  function renew(){reload(n=>n+1)}
   return (
     <>
+      <div className="data-summary-head">
+        <button className="btn" onClick={renew}><RefreshCw size={14}/>重新统计</button>
+        <button className="btn" onClick={()=>showAssets(true)}>查看资产清单</button>
+      </div>
+      <div className="data-summary" aria-label="本机数据占用概览">
+        {!info && !error ? (
+          <PageLoading variant="section" label="正在统计本机数据占用" />
+        ) : (
+          <>
+            <div><strong>{records === undefined ? unavailable : assetSize(records)}</strong><small>项目与对话记录</small></div>
+            <div><strong>{copies === undefined ? unavailable : assetSize(copies)}</strong><small>对话附件副本</small></div>
+            <div><strong>{folders === undefined ? unavailable : folders + " 个"}</strong><small>目录绑定 · 不计原件</small></div>
+          </>
+        )}
+      </div>
+      {error?<div role="alert" className="data-summary-error"><span className="danger">{error}</span><button className="btn" onClick={renew}>重试统计</button></div>:
+        <p className="data-usage-note">按本机记录和附件编码体积估算，包含只读资料；不计索引、空闲页和磁盘原件。手写指令单列且不自动换机。</p>}
+      {assets&&<AssetViewer close={()=>{showAssets(false);renew()}}/>}
+      <SettingRow icon={Archive} title="加密备份与恢复" hint="正文与附件可分别勾选；换机恢复为只读资料，目录和权限需重新绑定">
+        <button className="btn primary" onClick={()=>move(true)}>管理备份与恢复</button>
+      </SettingRow>
+      {transfer&&<TransferCenter close={()=>{move(false);renew()}}/>}
       <SettingRow
         icon={FileSliders}
         title="任务配置"
@@ -193,45 +238,48 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
           </button>
         </div>
       </SettingRow>
-      <SettingRow
-        icon={Database}
-        title="资产与引用"
-        hint="核对容量、版本依赖、迁移保护和配置导出缺口"
-      >
-        <button className="btn" onClick={() => showAssets(true)}>
-          查看资产清单
-        </button>
-      </SettingRow>
-      {assets && <AssetViewer close={() => showAssets(false)} />}
-      <SettingRow
-        icon={Archive}
-        title="备份与恢复"
-        hint="加密换机包、周期计划、恢复演练、待绑定预设与旧资料"
-      >
-        <button className="btn" onClick={() => move(true)}>
-          管理备份与恢复
-        </button>
-      </SettingRow>
-      {transfer && <TransferCenter close={() => move(false)} />}
+
       <SettingRow
         icon={FileSliders}
         title="本机历史清理"
-        hint="按保留天数预览数量、体积和需要保留的关联"
+        hint="按保留天数预览可清理的历史和归档附件。保留文件夹绑定及磁盘原件"
       >
         <button className="btn" onClick={() => clean(true)}>
           预览清理
         </button>
       </SettingRow>
-      {cleanup && <Cleanup close={() => clean(false)} />}
+      {cleanup && <Cleanup close={()=>{clean(false);renew()}}/>}
       <SettingRow
         icon={ShieldCheck}
-        title="本机凭据保护"
-        hint="密钥只在请求时解密，无法从工作台读回"
+        title="本机保护"
+        hint={<>
+          {rights ? (rights.encrypted ? "凭据保护可用" : "凭据保护不可用") : (
+            <PageLoading variant="inline" label="正在检测本机凭据保护" />
+          )}
+          {info && <> · 同机保护副本 {info.migration.unknown ? "无法完整统计" : info.migration.count + " 份"}</>}
+          {error && " · 同机保护副本统计失败"}
+        </>}
       >
-        <Badge tone={rights?.encrypted ? "green" : "orange"}>
-          {rights?.encrypted ? "可用" : rights ? "不可用" : "检测中"}
-        </Badge>
+        <button className="btn" onClick={()=>protect(true)}>查看保护信息</button>
       </SettingRow>
+      {protection&&<Sheet center title="本机保护信息" close={()=>protect(false)} foot={<button className="btn" onClick={renew}>重新检查</button>}>
+        <h3>凭据保护</h3>
+        {rights ? (
+          <Badge tone={rights.encrypted ? "green" : "orange"}>
+            {rights.encrypted ? "可用" : "不可用"}
+          </Badge>
+        ) : (
+          <PageLoading variant="inline" label="正在检测本机凭据保护" />
+        )}
+        <p>密钥只在请求时解密，无法从工作台读回，换机包不携带原凭据。</p>
+        <h3>同机保护副本</h3>
+        {info&&!info.migration.unknown?<p>{info.migration.count} 份 · {assetSize(info.migration.bytes)}{info.migration.time&&" · 最近 "+new Date(info.migration.time).toLocaleString("zh-CN")}</p>:error || info?.migration.unknown ? (
+          <p>无法确认完整保护文件</p>
+        ) : (
+          <PageLoading variant="section" label="正在统计同机保护副本" />
+        )}
+        <p>迁移与清理前的本机保护副本可能含路径及敏感数据，仅供当前环境恢复。与加密换机包和任务配置 JSON 不同。</p>
+      </Sheet>}
     </>
   );
 }
@@ -273,7 +321,9 @@ export function About() {
 // 目录与正文共用模块定义，切页只挂载选中模块。
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
+  appearance: { title: "外观", icon: Palette, Page: AppearanceSettings },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
+  resources: { title: "资源管理", icon: FolderOpen, Page: ResourceSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "认证管理", icon: Blocks, Page: ServiceSettings },
   plugins: { title: "插件", icon: Puzzle, Page: PluginSettings },

@@ -1,3 +1,4 @@
+import { Loading, PageLoading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { openReviews } from "./reviews";
 import { BriefContext } from "./brief-context";
@@ -55,7 +56,7 @@ export function MrInspect({ row }: { row: PendingItem }) {
           分配评审
         </button>
         <button className="btn" disabled={loading} onClick={load}>
-          {loading ? "读取中…" : "读取 MR 详情"}
+          {loading ? <Loading>读取中…</Loading> : "读取 MR 详情"}
         </button>
         <button
           className="link"
@@ -287,7 +288,7 @@ export function CiInspect({
           分析原因
         </button>
       </div>
-      {loading && <p>正在读取 Jenkins…</p>}
+      {loading && <PageLoading variant="section" label="正在读取 Jenkins" />}
       {error && <p className="warn">{error}</p>}
       <div className="dev-table">
         <b>参数</b>

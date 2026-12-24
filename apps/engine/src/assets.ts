@@ -232,7 +232,7 @@ export class AssetCatalog {
     add("本机提醒与处理记录", undefined, "供本机诊断与统计", [
       "orbit_records WHERE kind IN ('activity','noticeTrail','ruleLog','reminder')",
     ]);
-    add(assetNames.chat, "chat", "项目、会话与轮次，附件另计", [
+    add(assetNames.chat, "chat", "项目、会话与轮次，附件和目录绑定另计", [
       "chat_projects",
       "chat_threads",
       "chat_turns",
@@ -242,11 +242,33 @@ export class AssetCatalog {
         "SELECT count(*) n,coalesce(sum(length(cast(f.value AS BLOB))),0) b FROM chat_turns t,json_each(t.data,'$.input.files') f",
       )
       .get()!;
-    rows.at(-1)!.bytes = Math.max(0, rows.at(-1)!.bytes - Number(files.b));
+    // 绑定随项目存储，容量单列并从对话中扣除。统计不访问用户的源目录。
+    const folders = this.sql
+      .prepare(
+        "SELECT count(*) n,coalesce(sum(length(cast(f.value AS BLOB))),0) b FROM chat_projects p,json_each(p.data,'$.folders') f",
+      )
+      .get()!;
+    const instructions = this.sql.prepare(
+      "SELECT count(*) n,coalesce(sum(length(cast(json_extract(data,'$.instructions') AS BLOB))),0) b FROM chat_projects WHERE json_extract(data,'$.instructions') IS NOT NULL",
+    ).get()!;
+    const chat = rows.at(-1)!;
+    chat.bytes = Math.max(0, chat.bytes - Number(files.b) - Number(folders.b) - Number(instructions.b));
+    rows.push({
+      name:"项目指令",note:"本机手写指令与修订，不随换机包迁移",
+      light:false,count:Number(instructions.n),bytes:Number(instructions.b),
+    });
+    add("知识与记忆记录", undefined, "只计本机记录，不含知识目录内的磁盘文件", ["orbit_records WHERE kind IN ('kbSource','kbMemory','kbBlocked')"]);
+    rows.push({
+      name: "项目源文件夹绑定",
+      note: "仅本机路径与绑定信息，换机需重选。磁盘原件不计入容量",
+      light: false,
+      count: Number(folders.n),
+      bytes: Number(folders.b),
+    });
     rows.push({
       name: assetNames.files,
       category: "files",
-      note: "按存储文本与编码后的图片估算",
+      note: "含手选的项目文件副本，按存储文本与编码后的文件估算",
       light: false,
       count: Number(files.n),
       bytes: Number(files.b),

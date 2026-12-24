@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { highlightMatch } from "./search-match";
 import React, {
@@ -57,6 +58,7 @@ import {
 // 统一为图标按钮提供可访问名称。
 function Icon({
   i: I,
+  loading = false,
   label,
   onClick,
   cls = "",
@@ -65,6 +67,7 @@ function Icon({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   i: LucideIcon;
+  loading?: boolean;
   label: string;
   cls?: string;
   size?: number;
@@ -77,7 +80,7 @@ function Icon({
       aria-label={label}
       {...rest}
     >
-      <I size={size} />
+      {loading ? <Loading size={size} /> : <I size={size} />}
       {children}
     </button>
   );
@@ -289,7 +292,7 @@ function Toggle({
     </Switch.Root>
   );
 }
-/** 分支和预设分组共用候选列表。输入原样交给表单，由调用方判断是否允许新值。 */
+/** 分支和分组保留原始输入。仅选择模式将搜索词留在浮层，选定后才通知表单。 */
 function SearchSelect({
   label,
   value,
@@ -298,6 +301,8 @@ function SearchSelect({
   onChange,
   maxLength,
   allowCustom = false,
+  selectionOnly = false,
+  emptyText,
 }: {
   label: string;
   value: string;
@@ -306,6 +311,8 @@ function SearchSelect({
   onChange: (value: string) => void;
   maxLength?: number;
   allowCustom?: boolean;
+  selectionOnly?: boolean;
+  emptyText?: ReactNode;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -314,13 +321,15 @@ function SearchSelect({
   const [query, setQuery] = useState<string | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const open = query !== null;
-  const matches = query
-    ? options.filter((o) => o.toLowerCase().includes(query))
+  const term = query?.toLowerCase();
+  const matches = term
+    ? options.filter((o) => o.toLowerCase().includes(term))
     : options;
   // 完整分支名也可能是其他分支的前缀，按回车时优先保留精确匹配。
   const selected = matches.indexOf(value);
   const active =
-    cursor ?? (query && !allowCustom && selected < 0 ? 0 : selected);
+    cursor ??
+    (term && !allowCustom && (selectionOnly || selected < 0) ? 0 : selected);
   const activeId = open && matches[active] ? id + "-" + active : undefined;
 
   useLayoutEffect(() => {
@@ -380,14 +389,18 @@ function SearchSelect({
         autoComplete="off"
         placeholder={placeholder}
         maxLength={maxLength}
-        value={value}
+        value={selectionOnly && open ? query : value}
+        title={selectionOnly && !open ? value : undefined}
+        onFocus={(event) => {
+          if (selectionOnly) event.currentTarget.select();
+        }}
         onClick={() => {
           if (!open) expand();
         }}
         onChange={(e) => {
           const next = e.target.value;
-          onChange(next);
-          setQuery(next.toLowerCase());
+          if (!selectionOnly) onChange(next);
+          setQuery(next);
           setCursor(null);
         }}
         onKeyDown={navigate}
@@ -416,7 +429,7 @@ function SearchSelect({
       >
         {open &&
           matches.map((option, i) => {
-            const start = query ? option.toLowerCase().indexOf(query) : -1;
+            const start = term ? option.toLowerCase().indexOf(term) : -1;
             return (
               <div
                 key={option}
@@ -442,8 +455,12 @@ function SearchSelect({
             );
           })}
         {open && !matches.length && (
-          <div className="select-empty" role="status">
-            {allowCustom ? "可直接输入新分组" : "没有匹配的分支或标签"}
+          <div
+            className="select-empty"
+            role={React.isValidElement(emptyText) ? undefined : "status"}
+          >
+            {emptyText ??
+              (allowCustom ? "可直接输入新分组" : "没有匹配的分支或标签")}
           </div>
         )}
       </div>
@@ -1264,7 +1281,7 @@ function Wizard({
             </>
           ) : (
             <p>
-              {pending ? "正在查询…" : "试查使用只读接口。"}
+              {pending ? <Loading>正在查询…</Loading> : "试查使用只读接口。"}
               首次正式检查建立基准，不发送通知。
             </p>
           )}

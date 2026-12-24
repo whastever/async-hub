@@ -12,7 +12,7 @@
   --hint: #788398;
   --accent: #435cec;
   --tint: #e8edff;
-  /* 复合输入框把光晕放到外壳上，内部无边框的文本区可单独关闭。 */
+  /* 复合输入框只在外框显示光晕，内部文本区可单独关闭。 */
   --field-focus-ring: 0 0 0 3px
     color-mix(in srgb, var(--accent) 11%, transparent);
   --good: #118567;
@@ -112,14 +112,15 @@ button:disabled {
 }
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+select:open {
   outline: 3px solid color-mix(in srgb, var(--accent) 44%, transparent);
   outline-offset: 1px;
 }
-/* 仅替换文本类控件的焦点提示，按钮、勾选框等仍保留键盘轮廓。 */
+/* 原生下拉框展开时焦点会移到选项。强制颜色下保留轮廓，避免阴影被系统隐藏。 */
 @media (forced-colors: none) {
   :root
-    :is(input, textarea):focus:not(
+    :is(input, textarea, select):is(:focus, :open):not(
       [type="checkbox"],
       [type="radio"],
       [type="range"],
@@ -412,7 +413,7 @@ kbd {
 .task-status.attention {
   --status-color: var(--orange);
 }
-.task-status > span {
+.task-status > span:not(.orbit-loading) {
   position: absolute;
   top: -3px;
   right: -4px;
@@ -464,8 +465,21 @@ kbd {
   font-weight: 650;
 }
 .content {
-  padding: 18px var(--gutter) 32px;
+  --content-inset: 18px;
+  padding: var(--content-inset) var(--gutter) 32px;
   animation: appear 0.2s ease-out;
+}
+/* 仅占位期间撑满剩余正文，保留顶栏、离线提示和构建筛选栏的位置。 */
+main:not(.chat-page) > .content:has(> .orbit-page-loading, > .ci > .orbit-page-loading) {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100% - var(--header-height));
+  padding-bottom: var(--content-inset);
+}
+.ci:has(> .orbit-page-loading) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
 }
 .btn {
   background: var(--paper);
@@ -709,6 +723,7 @@ kbd {
   min-width: 0;
 }
 .select > svg,
+.select > .orbit-page-loading,
 .search-select > button {
   color: var(--sub);
   position: absolute;
@@ -794,11 +809,6 @@ kbd {
 .select:hover select:enabled + svg,
 .search-select > button:hover svg {
   color: var(--accent);
-}
-.select select:is(:focus-visible, :open) {
-  outline: none;
-  border-color: color-mix(in srgb, var(--accent) 85%, var(--line));
-  box-shadow: var(--field-focus-ring);
 }
 .select select:open + svg,
 .search-select input[aria-expanded="true"] + button svg {
@@ -1388,6 +1398,10 @@ dialog.wide {
   overflow: auto;
   flex: 1;
   overscroll-behavior: contain;
+}
+.drawer .sheetbody:has(> .orbit-page-loading[data-variant="page"]) {
+  display: flex;
+  flex-direction: column;
 }
 .sheetfoot {
   flex-wrap: wrap;
@@ -2054,15 +2068,6 @@ dialog.wide {
   gap: 20px;
   z-index: 20;
 }
-.spin,
-.actions .checking svg {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(1turn);
-  }
-}
 @keyframes slide {
   from {
     transform: translateX(40px);
@@ -2109,7 +2114,7 @@ dialog.wide {
 }
 @media (max-height: 820px) {
   .content {
-    padding-top: 14px;
+    --content-inset: 14px;
   }
   .change {
     min-height: 74px;

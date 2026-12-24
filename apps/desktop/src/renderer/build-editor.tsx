@@ -1,3 +1,4 @@
+import { Loading, PageLoading } from "./loading";
 import { CiInspect } from "./inspectors";
 import { usePagination } from "./pagination";
 import { useEffect, useState } from "react";
@@ -207,7 +208,7 @@ export function RunDrawer({
           </button>
         </p>
       ) : inputs === undefined ? (
-        <p>正在读取参数…</p>
+        <PageLoading variant="section" label="正在读取构建参数" />
       ) : inputs === null ? (
         <p>本机未留存参数，暂无可展示的 Jenkins 参数。</p>
       ) : Object.keys(inputs.values).length ? (
@@ -257,7 +258,7 @@ export function RunDrawer({
       />
       {service && number && run.status !== "构建中" && (
         <button className="link" disabled={busy} onClick={() => void refresh()}>
-          {busy ? "正在读取…" : "刷新 Jenkins 回填"}
+          {busy ? <Loading>正在读取…</Loading> : "刷新 Jenkins 回填"}
         </button>
       )}
       <CiInspect run={run} presets={presets} inputs={inputs} />
@@ -499,9 +500,9 @@ export function BuildEditor({
                 }
               }}
             >
-              {!saving && <Play size={14} />}
+              {!busy && !saving && <Play size={14} />}
               {busy
-                ? "正在核验…"
+                ? <Loading>正在核验…</Loading>
                 : saving
                   ? "保存预设"
                   : review
@@ -565,7 +566,7 @@ export function BuildEditor({
           </button>
         </div>
       )}
-      {!rows && !spec && !error && <p>正在读取 Jenkins…</p>}
+      {!rows && !spec && !error && <PageLoading label="正在读取 Jenkins" />}
       {rows && <History target={target} rows={rows} />}
       {spec?.blocked && <div className="warn">{spec.blocked}</div>}
       {(merge || create || spec?.usesDefaultPassword) && (

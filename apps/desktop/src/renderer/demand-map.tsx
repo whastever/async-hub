@@ -1,10 +1,10 @@
+import { Loading } from "./loading";
 import { useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import {
   CheckCircle2,
   Circle,
   Clock3,
   Layers3,
-  LoaderCircle,
   LockKeyhole,
   MessagesSquare,
   Minus,
@@ -302,7 +302,7 @@ export function DemandMap({
             : paused
               ? PauseCircle
               : s.stage === "进行中"
-                ? LoaderCircle
+                ? Loading
                 : n.deps.some((id) => !states.get(id)?.passed)
                   ? LockKeyhole
                   : Circle;

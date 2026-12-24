@@ -56,7 +56,7 @@ export const archiveItem = z.strictObject({
   title: z.string().max(4000),
   time,
   body: z.string().max(16000000),
-  file: promptInput.shape.files.element.optional(),
+  file: promptInput.shape.files.element.refine(file => !file.folderId).optional(),
 });
 export type ArchiveItem = z.infer<typeof archiveItem>;
 const archive = z.array(archiveItem.refine((x) => !x.file));

@@ -1,3 +1,4 @@
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { defaultModel, ModelSelect, usable } from "./model-settings";
@@ -105,7 +106,7 @@ export function TelegramEditor({
             disabled={busy || !token.trim()}
             onClick={() => submit(!!pair)}
           >
-            {busy ? "正在验证…" : pair ? "验证并绑定" : "生成配对口令"}
+            {busy ? <Loading>正在验证…</Loading> : pair ? "验证并绑定" : "生成配对口令"}
           </button>
         </>
       }
@@ -209,7 +210,7 @@ function TelegramModel({
         </button>
       </p>
     );
-  if (!binding) return <p role="status">正在读取当前模型…</p>;
+  if (!binding) return <PageLoading variant="section" label="正在读取当前模型" />;
   const { providers, choice } = binding;
   return (
     <Field title="当前模型">

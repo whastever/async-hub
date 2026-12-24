@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useState } from "react";
 import { Check, ChevronDown, ChevronUp, Orbit, X } from "lucide-react";
@@ -121,12 +122,12 @@ export function ModelCatalog({
         <button className="btn" onClick={fetchModels}>
           {local
             ? fetching
-              ? "连接中…"
+              ? <Loading>连接中…</Loading>
               : found.length
                 ? "刷新模型"
                 : "连接并获取模型"
             : fetching
-              ? "获取中…"
+              ? <Loading>获取中…</Loading>
               : "获取模型"}
         </button>
       </div>

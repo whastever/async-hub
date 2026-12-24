@@ -56,14 +56,32 @@ try {
     assert(Math.abs(dx) <= 1 && Math.abs(dy) <= 1, JSON.stringify({ dx, dy }));
   }
   await resize(1440, 920);
-  const entry = page.getByRole("button", { name: "打开需求画布", exact: true });
-  if (!(await entry.isVisible()))
-    await page
-      .getByRole("button", { name: "研发工作区", exact: true })
-      .first()
-      .click();
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const section = nav.getByRole("group", { name: "研发与交付" });
+  const entry = section.getByRole("button", { name: "打开需求画布", exact: true });
+  // 研发工作区收起时，画布仍可直接进入，且只有自己的入口高亮。
+  await entry.waitFor();
+  assert.deepEqual(await section.locator(".nav-link").allTextContents(), [
+    "研发工作区", "需求画布", "智能体编排", "构建管理",
+  ]);
   await entry.click();
   await region.getByLabel("需求目标").waitFor();
+  assert.equal(await entry.getAttribute("aria-current"), "page");
+  assert.deepEqual(await section.locator(".selected").allTextContents(), ["需求画布"]);
+  if (process.env.CANVAS_SHOTS)
+    await section.screenshot({ path: "canvas-navigation.png", scale: "css" });
+  await section.getByRole("button", { name: "研发工作区", exact: true }).click();
+  await region.waitFor({ state: "hidden" });
+  const submenu = section.getByRole("group", { name: "研发工作区子菜单" });
+  assert.deepEqual(await submenu.getByRole("button").allTextContents(), [
+    "需求工作区", "个人待办", "多仓库",
+  ]);
+  assert.equal(await submenu.locator('[aria-current="page"]').innerText(), "需求工作区");
+  await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
+  await entry.click();
+  await region.getByLabel("需求目标").waitFor();
+  assert.equal(await entry.getAttribute("aria-current"), "page");
+  await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
   assert.equal(await page.locator("dialog[open]").count(), 0);
   await inspect("home");
   await checkPromptCenter();
@@ -156,6 +174,7 @@ try {
   await region.locator(".dm-rows .dm-result").click();
   assert.equal(await input.inputValue(), "保留原讨论");
   await resize(980, 720);
+  assert.equal(await entry.getAttribute("aria-current"), "page");
   await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
   // 等待主题颜色过渡完成后核对稳定态。
   await page.evaluate(() =>
@@ -194,7 +213,7 @@ try {
   assert.equal(await region.count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS 独立页面、示例、真实缩略图、清单、检索、讨论草稿和窄窗深色",
+    "PASS 画布一级导航、侧栏折叠、独立页面、示例、真实缩略图、清单、检索、讨论草稿和窄窗深色",
   );
 } finally {
   await app?.close();

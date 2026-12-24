@@ -209,7 +209,7 @@ export function Cleanup({ close }: { close: () => void }) {
                     onChange={(e) => agree(e.target.checked)}
                   />
                   我已核对范围，同意清理以上全部 {preview.count}{" "}
-                  条候选。应用内不能直接撤销。
+                  条候选。应用内不能直接撤销；源文件夹绑定和磁盘原件不受影响。
                 </label>
               </>
             )}

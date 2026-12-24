@@ -1,3 +1,4 @@
+import { PageLoading } from "./loading";
 import { useRef, useState, type KeyboardEvent } from "react";
 import {
   AtSign,
@@ -471,6 +472,7 @@ export function Composer({
           />
           <Icon
             i={Paperclip}
+            loading={loading}
             label="添加附件"
             title={local ? "添加文件，也可拖入或粘贴" : "添加文本或图片，也可拖入或粘贴"}
             disabled={loading || busy}
@@ -536,7 +538,7 @@ export function Composer({
             {target.codexAuthName && target.codexAuthName + " · "}
             {plan ? "计划模式 · " : ""}
             {waiting && !catalogError
-              ? "正在读取本机 Codex 推理强度…"
+              ? <PageLoading variant="inline" label="正在读取本机 Codex 推理强度" />
               : local
                 ? draft.tool
                   ? "工具定义和调用结果会发送给 OpenAI"
