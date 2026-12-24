@@ -256,8 +256,42 @@ export class ChatUpdates {
       id,
       started ? { frame: -1 } : { result: failed ? undefined : url },
     );
+    if (!started && !failed && url) this.removeDrawingEcho(url);
     this.operation("draw", id, started, failed ? { status: "failed" } : {});
     this.publishDrawings();
+  }
+
+  /** 成图可能晚于工具回显到达。只移除回显，保留独立的查看操作和同批其他截图。 */
+  private removeDrawingEcho(url: string) {
+    const images = this.turn.activityImages;
+    if (!images) return;
+    const index = images.indexOf(url);
+    if (index < 0) return;
+    let referenced = false;
+    for (const [key, line] of this.lines) {
+      const op = line.operation;
+      if (!op?.previewIndexes?.includes(index)) continue;
+      // 真实的 imageView 自带操作回执，工具单独返回的位图才会生成额外的查看行。
+      if (this.seenTools.has(key)) {
+        referenced = true;
+        continue;
+      }
+      op.previewIndexes = op.previewIndexes.filter((i) => i !== index);
+      if (!op.previewIndexes.length) {
+        this.characters -= line.text.length;
+        this.lines.delete(key);
+      }
+    }
+    if (referenced) return;
+    // 下一个 draw 操作会重建可见行和索引，图片版本随成图一起发布。
+    this.turn.activityImages = images.filter((_, i) => i !== index);
+    if (!this.turn.activityImages.length) delete this.turn.activityImages;
+    for (const { operation } of this.lines.values()) {
+      if (operation?.previewIndexes)
+        operation.previewIndexes = operation.previewIndexes.map((i) =>
+          i > index ? i - 1 : i,
+        );
+    }
   }
 
   /** 首张预览也能证明绘制已开始。乱序或迟到的中间帧不回退或重开卡片。 */
@@ -285,6 +319,9 @@ export class ChatUpdates {
     // 限制一轮过程图的总量。重复回执只复用既有副本，超限仍可阅读文字。
     let size = images.reduce((total, url) => total + url.length, 0);
     for (const url of urls) {
+      // Codex 会在另一个调用编号下再次返回同一成图，按本轮位图内容识别回显。
+      if (!this.seenTools.has(key) && this.turn.generatedImages?.includes(url))
+        continue;
       let index = images.indexOf(url);
       if (index < 0) {
         if (images.length >= 24 || size + url.length > 8 * 1024 * 1024)

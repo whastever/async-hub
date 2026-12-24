@@ -1673,8 +1673,11 @@ test("对话图片 本机仅发原始成图回执时可完成，无开始事件�
   assert.equal(turn.stats?.toolCalls, 1);
 });
 
-test("对话图片 仅当前轮关联的工具位图进入对应步骤，截图不持久化或作为成图回传", async (t) => {
-  const { provider, call, end, db } = fixture(t);
+test("对话图片 过程截图随本轮保存和分支，重启可读，不进入导出或下轮请求", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orbit-previews-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "orbit.sqlite");
+  const { provider, call, end, db, engine } = fixture(t, file);
   const { state, messages } = mockCodex(t);
   const choice = await provider(local);
   const method = "rawResponseItem/completed";
@@ -1740,15 +1743,127 @@ test("对话图片 仅当前轮关联的工具位图进入对应步骤，截图�
   );
   assert.equal(turn.generatedImages, undefined);
   assert.doesNotMatch(JSON.stringify(turn), /private|example.invalid|不应出现/);
-  assert.equal(db.chatTurns(id)[0].activityImages, undefined);
+  assert.deepEqual(db.chatTurns(id)[0].activityImages, [sampleUrl]);
+  const branch = await call({
+    op: "chatFork",
+    id,
+    turnId: turn.id,
+    before: false,
+  });
+  engine.close();
+  const next = fixture(t, file);
+  for (const thread of [id, branch]) {
+    const [stored] = (await next.call({ op: "chatRead", id: thread })).turns;
+    assert.deepEqual(stored.activityImages, [sampleUrl]);
+    assert.deepEqual(stored.operations, turn.operations);
+  }
   assert.doesNotMatch(
-    JSON.stringify(capturePortable(db, ["chat"], "1.0.0", 1)),
+    JSON.stringify(capturePortable(next.db, ["chat", "files"], "1.0.0", 1)),
     /iVBOR/,
   );
   state.events = [];
-  await call({ op: "chatSend", choice, input, id });
-  assert.equal((await end(id)).status, "已完成");
+  await next.call({ op: "chatSend", choice, input, id });
+  assert.equal((await next.end(id)).status, "已完成");
   assert.doesNotMatch(JSON.stringify(messages), /iVBOR/);
+  const http = await next.provider({ name: "独立网关" });
+  next.queue.push(answer());
+  await next.call({
+    op: "chatSend",
+    choice: http,
+    input,
+    id,
+    confirmHistory: true,
+  });
+  assert.equal((await next.end(id)).status, "已完成");
+  assert.doesNotMatch(JSON.stringify(next.seen[0].body), /iVBOR/);
+  await next.call({ op: "chatDelete", id: branch });
+  assert.deepEqual(next.db.chatTurns(branch), []);
+  assert.deepEqual(next.db.chatTurns(id)[0].activityImages, [sampleUrl]);
+});
+
+test("对话图片 原生成图和工具回显不论到达顺序只展示一次，保留独立的过程截图", async (t) => {
+  const { provider, call, end, db } = fixture(t);
+  const { state } = mockCodex(t);
+  const choice = await provider(local);
+  const other = "data:image/jpeg;base64,/9j/2Q==";
+  const draw = {
+    method: "item/completed",
+    params: {
+      item: {
+        type: "imageGeneration",
+        id: "draw",
+        status: "completed",
+        result: sampleBitmap,
+      },
+    },
+  };
+  // 真实 CLI 分别用生图条目和 exec 的返回图片报告同一张成图，二者编号不同。
+  function echo(call_id: string, ...images: string[]) {
+    const method = "rawResponseItem/completed";
+    const output = images.map((image_url) => ({
+      type: "input_image",
+      image_url,
+    }));
+    return [
+      {
+        method,
+        params: { item: { type: "custom_tool_call", name: "exec", call_id } },
+      },
+      {
+        method,
+        params: { item: { type: "custom_tool_call_output", call_id, output } },
+      },
+    ];
+  }
+  for (const early of [false, true]) {
+    const outputs = [
+      ...echo("copy", sampleUrl),
+      ...echo("mixed", sampleUrl, other),
+    ];
+    state.events = early ? [...outputs, draw] : [draw, ...outputs];
+    const id = await call({ op: "chatSend", choice, input });
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成");
+    assert.deepEqual(turn.generatedImages, [sampleUrl]);
+    assert.deepEqual(turn.activityImages, [other]);
+    const ops = Object.values(turn.operations!);
+    assert.deepEqual(
+      ops.map((op) => op.kind),
+      early ? ["view", "draw"] : ["draw", "view"],
+    );
+    assert.deepEqual(ops.find((op) => op.kind === "view")?.previewIndexes, [0]);
+    assert.equal(turn.stats?.toolCalls, 1);
+    assert.deepEqual(db.chatTurns(id)[0].activityImages, [other]);
+  }
+});
+
+test("对话图片 成图回显不留下空查看行，也不误删有独立回执的同图查看", async (t) => {
+  const { provider } = fixture(t);
+  const turn: ChatTurn = {
+    id: "turn",
+    time: 1000,
+    choice: await provider(local),
+    providerName: "模拟",
+    reply: "",
+    input,
+    status: "生成中",
+  };
+  const updates = new ChatUpdates(turn, () => {});
+  updates.imageStep("first", true);
+  updates.preview("echo", [sampleUrl]);
+  updates.imageStep("first", false, false, sampleUrl);
+  assert.equal(turn.activityImages, undefined);
+  assert.deepEqual(turn.activity, ["已生成图片"]);
+  const revision = turn.imageRevision;
+  updates.preview("late", [sampleUrl]);
+  assert.equal(turn.imageRevision, revision);
+  updates.operation("view", "real", false, { path: "test.png" });
+  updates.preview("real", [sampleUrl]);
+  updates.imageStep("second", false, false, sampleUrl);
+  assert.deepEqual(turn.activityImages, [sampleUrl]);
+  assert.deepEqual(turn.operations?.[1].previewIndexes, [0]);
+  assert.deepEqual(turn.generatedImages, [sampleUrl, sampleUrl]);
+  assert.equal(updates.finishStats(1000).toolCalls, 3);
 });
 
 test("对话图片 Responses 只返回图片时以真实成图完成，忽略重复定稿和迟到的预览", async (t) => {

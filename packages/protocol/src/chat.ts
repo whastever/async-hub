@@ -468,6 +468,7 @@ export type ChatTurn = {
   // 仅生成期间使用。按开画顺序排列，数字索引指向成图，字符串是真实预览帧，空位表示等待。
   imageSlots?: (number | string | null)[];
   imageRevision?: number;
+  // 本轮工具返回的位图，随操作索引保存在本机，仅供回看。
   activityImages?: string[];
   // 仅对实际收到的公开事件计时，阶段和正文使用同一个时间起点。
   progress?: {
