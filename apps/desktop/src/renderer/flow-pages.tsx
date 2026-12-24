@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { openReviews } from "./reviews";
 import { PlanStarter } from "./plan-starter";
 import { TemplatePage } from "./template-page";
@@ -318,6 +319,7 @@ export function FlowLinks({
         </button>
       </div>
       {error && <p className="warn">{error}</p>}
+      {busy && !error && <Loading>读取本机运行记录…</Loading>}
       {rows.map((x) => (
         <RunRow run={x} go={go} key={x.id} />
       ))}
@@ -494,7 +496,7 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
         .catch((e) => fail(reason(e)));
     else plan({ plan: seedPlan(dev, space?.id) });
   }, [page, target, space, opened, index, dev]);
-  if (!index) return <div className="note">{error || "读取本机计划…"}</div>;
+  if (!index) return <div className="note">{error || <Loading>读取本机计划…</Loading>}</div>;
   if (page === 14 && run)
     return (
       <RunView

@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useState, useEffect } from "react";
 import {
   label,
@@ -77,7 +78,7 @@ export function DeliveryCard({ space, dev }: { space: string; dev: DevProps }) {
   const { value: x, error } = useDelivery(dev.state, space, id || undefined);
   if (!x)
     return (
-      <p className={error ? "warn" : "note"}>{error || "整理本机交付清单…"}</p>
+      <p className={error ? "warn" : "note"}>{error || <Loading>整理本机交付清单…</Loading>}</p>
     );
   const entry = x.reports.find((r) => r.id === x.compared);
   return (

@@ -1,8 +1,9 @@
+import { Loading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { DraftPreview } from "./draft-preview";
 import { Answer } from "./chat-content";
 import { createPortal } from "react-dom";
-import { LoaderCircle, CheckCircle2, Pencil, ArrowRight, ChevronRight } from "lucide-react";
+import { CheckCircle2, Pencil, ArrowRight, ChevronRight } from "lucide-react";
 import { useEffect, useState, useRef } from "react";
 import {
   discussionAction,
@@ -364,7 +365,7 @@ export function DiscussionPanel(p: Props) {
       )}
       {!d && generating ? (
         <div className="draft-wait" role="status">
-          <LoaderCircle size={22}/>
+          <Loading size={42} />
           <h3>正在生成需求草稿</h3>
           <span>{generating.choice.model} 正在整理 {generating.parts.length} 轮讨论</span>
           <small>无需操作，完成后会自动显示草稿供你审阅。</small>
@@ -379,7 +380,7 @@ export function DiscussionPanel(p: Props) {
             {modelPicker}
           </>}
           <nav className="draft-next">
-            {dock && <small role="status">{preparing?"正在核对接收方，尚未发送…":!p.selection.parts.length?"请至少选择一轮讨论":!choice?"请选择提炼模型":"下一步核对内容，确认后才会发送"}</small>}
+            {dock && <small role="status">{preparing?<Loading>正在核对接收方，尚未发送…</Loading>:!p.selection.parts.length?"请至少选择一轮讨论":!choice?"请选择提炼模型":"下一步核对内容，确认后才会发送"}</small>}
             <button
               className="btn primary"
               disabled={blocked || !choice || !p.selection.parts.length}
@@ -396,7 +397,7 @@ export function DiscussionPanel(p: Props) {
                 })
               }
             >
-              {preparing ? "准备预览中…" : "预览所选讨论 · "+p.selection.parts.length+" 轮"}
+              {preparing ? <Loading>准备预览中…</Loading> : "预览所选讨论 · "+p.selection.parts.length+" 轮"}
             </button>
             {!dock && manual}
           </nav>
@@ -424,7 +425,7 @@ export function DiscussionPanel(p: Props) {
               </nav>
             </article>
           )}
-          {busy && !preparing && !card && <small role="status">正在读取或保存草稿…</small>}
+          {busy && !preparing && !card && <small role="status"><Loading>正在读取或保存草稿…</Loading></small>}
           {dock && !card && menu.some(m=>m.status!=="已放弃") && <h3>已保存的草稿</h3>}
           {(!dock || !card) && menu.map((m) =>
             m.status === "已放弃" ? null : (
@@ -468,7 +469,7 @@ export function DiscussionPanel(p: Props) {
       ) : (
         <>
           {dock && d.status==="编辑中" && <small className="draft-help" role="status">
-            {preparing?"正在准备本轮预览…":generating?"正在等待模型回复…":d.proposals?.some(x=>x.state==="待核对")?"请先逐条核对修改建议，再预览变更。":d.canvas?"核对草稿后，点击「预览更新」查看差异。":"可直接编辑或继续讨论。核对后点击「预览建立需求」。"}
+            {preparing?<Loading>正在准备本轮预览…</Loading>:generating?<Loading>正在等待模型回复…</Loading>:d.proposals?.some(x=>x.state==="待核对")?"请先逐条核对修改建议，再预览变更。":d.canvas?"核对草稿后，点击「预览更新」查看差异。":"可直接编辑或继续讨论。核对后点击「预览建立需求」。"}
           </small>}
           {dock && <nav className="draft-meta">
             <button className="link" onClick={()=>void run(()=>open())} disabled={busy} aria-label="返回草稿列表" title="返回草稿列表">
@@ -611,7 +612,7 @@ export function DiscussionPanel(p: Props) {
               <article className="draft-review" ref={review}>
                 <DraftPreview data={card.data}/>
                 <nav>
-                  {generating ? <span className="draft-progress" role="status">正在讨论草稿…</span> : <>
+                  {generating ? <span className="draft-progress" role="status"><Loading>正在讨论草稿…</Loading></span> : <>
                   <button
                     className="btn primary"
                     disabled={message.trim() !== card.args.follow.message}
@@ -644,7 +645,7 @@ export function DiscussionPanel(p: Props) {
               ))}
             </details>
             <nav className="draft-footer" hidden={!!dock && (!!card || d.status!=="编辑中")}>
-              {dock && <small><CheckCircle2 size={15}/> {busy?"处理中…":d.status==="编辑中"?"草稿已保存":d.status} · r{d.revision}</small>}
+              {dock && <small>{busy ? <Loading /> : <CheckCircle2 size={15}/>} {busy?"处理中…":d.status==="编辑中"?"草稿已保存":d.status} · r{d.revision}</small>}
               <button
                 className="btn primary"
                 disabled={p.canvas !== d.canvas || d.proposals?.some(x=>x.state==="待核对")}

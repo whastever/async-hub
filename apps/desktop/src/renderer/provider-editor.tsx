@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Settings } from "lucide-react";
@@ -443,7 +444,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
             )}
             {notice && (
               <div role="status">
-                {notice}
+                {busy === "probe" ? <Loading>{notice}</Loading> : notice}
                 {busy === "probe" && (
                   <button
                     className="link"
@@ -472,7 +473,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
             disabled={!!busy || !dirty || (local && !form.models.length)}
             onClick={() => run("save")}
           >
-            {busy === "save" ? "保存中…" : "保存供应商"}
+            {busy === "save" ? <Loading>保存中…</Loading> : "保存供应商"}
           </button>
         </>
       )}
@@ -702,6 +703,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
                 <Field title="Codex 认证">
                   <NativeSelect
                     aria-label="Codex 认证"
+                    loading={!accounts}
                     value={form.codexAuthId ?? ""}
                     disabled={!accounts?.length}
                     onChange={(e) => patch({ codexAuthId: e.target.value })}

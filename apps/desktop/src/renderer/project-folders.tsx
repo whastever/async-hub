@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -238,7 +239,7 @@ export function ProjectEditor({
             </p>
           </>
         ) : (
-          !error && <p>正在检查文件夹…</p>
+          !error && <p><Loading>正在检查文件夹…</Loading></p>
         )}
         {error && (
           <p role="alert" className="danger">
@@ -319,7 +320,7 @@ export function ProjectResources() {
           {error}
         </p>
       ) : !projects ? (
-        <p>正在检查文件夹…</p>
+        <p><Loading>正在检查文件夹…</Loading></p>
       ) : !rows.length ? (
         <p>
           {term

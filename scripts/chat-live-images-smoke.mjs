@@ -67,6 +67,8 @@ try {
     ".chat-turn-images .chat-reply-image img[data-loaded]",
   );
   await cards.nth(1).waitFor();
+  assert.equal(await cards.locator(".orbit-loading").count(), 2);
+  await page.locator(".chat-generating .orbit-loading").waitFor();
   await page.screenshot({ path: "test-results/drawing.png", scale: "css" });
   const partial = {
     type: "response.image_generation_call.partial_image",

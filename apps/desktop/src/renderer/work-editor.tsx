@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useState } from "react";
 import {
@@ -308,7 +309,7 @@ export function WorkEditor({
               {pasted && !checked
                 ? "请输入不含账号和凭据的原单地址"
                 : pasted && matched?.url !== pasted
-                  ? "正在本机匹配原单…"
+                  ? <Loading>正在本机匹配原单…</Loading>
                   : "没有匹配的关联。清单外的原单，可先用上方「资料与原单」保存地址。"}
             </p>
           )}

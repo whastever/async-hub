@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import {Gallery} from "./demand-gallery";
 import {ChartColumn,Compass,Settings,FileText,Maximize2,Minimize2,X,ArrowLeft,ArrowUp,MessagesSquare,Play,SlidersHorizontal,Orbit,Network,ListChecks,Columns2,MessageCircle,RefreshCw,Undo2,Circle,CheckCircle2} from "lucide-react";
@@ -39,7 +40,7 @@ import { MessageInput } from "./chat-input";
 import { defaultModel } from "./model-settings";
 import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
 import {DemandMap, dropAction, needsReview, trail} from "./demand-map";
-import {ChevronRight,History,Search,Ellipsis,Clock3,LoaderCircle,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
+import {ChevronRight,History,Search,Ellipsis,Clock3,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
 import "./demands.css";
 import "./demand-map.css";
 const { call } = window.hub;
@@ -1052,7 +1053,7 @@ function Studio({
           </strong></nav>
           <span className="flex"/>
           <button className="dm-quiet" aria-label="查看任务进度" aria-expanded={tray==="进度"} onClick={()=>displayTray(tray==="进度"?undefined:"进度")}>
-            <LoaderCircle size={15}/>{executing.length+consulting.length} 项进行中
+            <Loading size={18} />{executing.length+consulting.length} 项进行中
             <Clock3 size={15}/>{review.length} 项待确认
           </button>
           <button className="icon" title="查找节点或原话" aria-label="查找节点或原话" onClick={()=>{displayTray(tray==="定位"?undefined:"定位");requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>('[aria-label="查找位置"]')?.focus())}}><Search size={16}/></button>

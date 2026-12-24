@@ -1433,11 +1433,7 @@ dialog.modal:has(.demand) {
   justify-items:center;
   font-size:14px;
 }
-.draft-wait svg { color:var(--accent); margin-bottom:6px }
-@media (prefers-reduced-motion:no-preference) {
-  .draft-wait svg { animation:draft-rotate 1s linear infinite }
-}
-@keyframes draft-rotate { to { transform:rotate(360deg) } }
+.draft-wait .orbit-loading { margin-bottom:6px }
 .chat-demand .draft-review {
   border:0;
   border-radius:0;

@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import {
   MentionPreview,
   mentionIcon,
@@ -28,8 +29,6 @@ import {
   GitBranch,
   Pencil,
   RefreshCw,
-  LoaderCircle,
-  Clock3,
   Layers,
   ImageIcon,
 } from "lucide-react";
@@ -128,7 +127,7 @@ function TurnImages({ turn }: { turn: ChatTurn }) {
               <ImageIcon size={36} strokeWidth={1.4} />
             )}
             <span>
-              <LoaderCircle size={15} className="chat-spinner" />
+              <Loading size={18} />
               正在生成图片{slots.length > 1 && " " + (index + 1)}
             </span>
           </div>
@@ -185,11 +184,7 @@ const Activity = memo(function Activity({
     </>
   ) : (
     <>
-      {!writing ? (
-        <LoaderCircle size={15} className="chat-spinner" />
-      ) : (
-        <Clock3 size={14} />
-      )}
+      <Loading size={18} />
       <span>{label}</span>
       <TurnTime
         start={progress?.since ?? turn.time}

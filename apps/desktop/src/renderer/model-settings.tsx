@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useEffect, useState } from "react";
 import { Circle, PenLine, Plus } from "lucide-react";
 import {
@@ -189,7 +190,7 @@ function Connection({
         disabled={busy}
         onClick={check}
       >
-        {busy ? "检查中…" : "检查连接"}
+        {busy ? <Loading>检查中…</Loading> : "检查连接"}
       </button>
       <ProviderAction
         provider={p}
@@ -277,7 +278,7 @@ export function useModelSettings(guard: ExitGuard) {
     add: data ? (
       <ProviderAction guard={guard} refresh={refresh} />
     ) : (
-      !error && <Badge>加载中</Badge>
+      !error && <Badge><Loading>加载中</Loading></Badge>
     ),
     list: (
       <>

@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { SearchInput } from "./search-input";
 import { openDemands } from "./demands";
 import { DeliveryCard } from "./delivery";
@@ -185,7 +186,7 @@ function RepoList({
             })
           }
         >
-          <RefreshCw size={14} />
+          {loading ? <Loading /> : <RefreshCw size={14} />}
           检查关联仓库
         </button>
       </div>
@@ -274,7 +275,7 @@ export function ReposPage(props: DevProps) {
             })
           }
         >
-          <Plus size={14} />
+          {busy ? <Loading /> : <Plus size={14} />}
           {busy ? "检查中…" : "选择目录"}
         </button>
       </div>
@@ -476,7 +477,7 @@ export function WorkspacePage({
                     禅道原单
                   </button>
                   <button className="btn" disabled={loading} onClick={sync}>
-                    {loading ? "同步中…" : "同步需求与任务"}
+                    {loading ? <Loading>同步中…</Loading> : "同步需求与任务"}
                   </button>
                 </>
               )}

@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import {
   useEffect,
   useLayoutEffect,
@@ -73,6 +74,7 @@ export function StreamingTurn({ job }: { job: Consultation }) {
       </div>
       {text && <Answer text={text} streaming />}
       <div className="chat-generating" role="status">
+        <Loading size={18} />
         {text ? "正在生成回复…" : "正在等待模型回复…"}
       </div>
     </article>

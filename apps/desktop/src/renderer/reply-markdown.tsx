@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { Source, ReplyState } from "./reply-state";
 import {
   memo,
@@ -96,7 +97,7 @@ const components: Components = {
   blockquote: Quote,
   img: ({ src, alt }) =>
     src === "streamdown:incomplete-image" ? (
-      <span className="reply-placeholder">正在接收图片…</span>
+      <span className="reply-placeholder"><Loading>正在接收图片…</Loading></span>
     ) : (
       <ReplyImage key={src} src={src} alt={alt || "图片"} />
     ),
@@ -192,7 +193,7 @@ function Content({
     if (table) return table;
   }
   if (tail && /^\s*<svg[\s>]/i.test(text) && !/<\/svg>\s*$/i.test(text))
-    return <div className="reply-placeholder">正在接收图形…</div>;
+    return <div className="reply-placeholder"><Loading>正在接收图形…</Loading></div>;
   return <Parsed text={tail ? previewMarkdown(text) : text} />;
 }
 

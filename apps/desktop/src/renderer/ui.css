@@ -2058,15 +2058,6 @@ dialog.wide {
   gap: 20px;
   z-index: 20;
 }
-.spin,
-.actions .checking svg {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(1turn);
-  }
-}
 @keyframes slide {
   from {
     transform: translateX(40px);
