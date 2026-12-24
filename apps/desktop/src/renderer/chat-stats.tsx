@@ -267,12 +267,17 @@ function StatsPopover({
     function dismiss(event: KeyboardEvent) {
       if (event.key === "Escape") hide();
     }
+    /** 仅滚动触发按钮的祖先时关闭。对话自动跟随不会移动输入栏里的上下文按钮。 */
+    function dismissOnScroll(event: Event) {
+      if (event.target instanceof Node && event.target.contains(trigger.current))
+        hide();
+    }
     window.addEventListener("keydown", dismiss);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", dismissOnScroll, true);
     window.addEventListener("resize", hide);
     return () => {
       window.removeEventListener("keydown", dismiss);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", dismissOnScroll, true);
       window.removeEventListener("resize", hide);
     };
   }, [open]);
