@@ -28,8 +28,8 @@ const hints: Record<Category, string> = {
   drafts: "含计划输入、草稿、简报与跟进备注",
   history: "检查、构建、画布、决定、分支与报告摘要",
   evidence: "执行记录、画布成果版本和验收引用",
-  chat: "项目、会话和画布本机人工问答，受控引用仅留定位",
-  files: "文本和位图附件原本，可能含敏感资料",
+  chat: "项目、会话和画布本机人工问答，恢复只读；不含本机指令、记忆或目录授权",
+  files: "对话附件副本，独立选择；不恢复原目录授权，可能含敏感资料",
 };
 /** 统一显示本机时间，保持换机清单的时间和执行记录可对照。 */
 function local(time: number) {
@@ -333,7 +333,7 @@ function ImportBackup({ close, done }: Flow) {
             </p>
             <p className="note">
               {preview.selected.map((c) => assetNames[c]).join("、")}
-              。本次预览至 {local(preview.expires)} 有效。
+              。本次预览至 {local(preview.expires)} 有效。换机后的对话正文与附件仅供查阅，须本人重新建项目和绑定源文件夹；原机指令、记忆、权限不会自动迁移。
             </p>
             <Seg
               list={actions}
