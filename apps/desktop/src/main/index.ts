@@ -78,10 +78,11 @@ let win: BrowserWindow | null = null,
   worker: UtilityProcess | undefined;
 let quitting = false,
   online = false,
-  started = false,
   crashes = 0,
   hinted = false,
   focusRun: string | undefined;
+// 只让首屏快照等待当前引擎打开本机数据库，其他离线命令仍立即失败。
+let engineReady = Promise.resolve();
 let refreshTimer: NodeJS.Timeout | undefined;
 const jobs = new Map<
   string,
@@ -419,6 +420,10 @@ function spawn() {
     serviceName: productName + " Engine",
   });
   worker = child;
+  let finishStartup!: () => void;
+  engineReady = new Promise<void>((resolve) => {
+    finishStartup = resolve;
+  });
   child.on("message", (m) => {
     if (child !== worker) return;
     if (quitting) {
@@ -428,6 +433,7 @@ function spawn() {
     switch (m.kind) {
       case "ready": {
         online = true;
+        finishStartup();
         void call({ op: "shortcutGet" })
           .then((value) => {
             if (!quitting) bindShortcut(value.key);
@@ -437,11 +443,6 @@ function spawn() {
           });
         emit("online");
         refresh();
-        const hidden =
-          process.argv.includes(bootArg) ||
-          (mac && app.getLoginItemSettings().wasOpenedAtLogin);
-        if (!started && !hidden) openWindow();
-        started = true;
         const stable = setTimeout(() => {
           if (child === worker) crashes = 0;
         }, 60000);
@@ -478,6 +479,7 @@ function spawn() {
   });
   child.on("exit", (code) => {
     if (child !== worker) return;
+    finishStartup();
     worker = undefined;
     online = false;
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
@@ -554,7 +556,10 @@ const releases = new Releases(
 );
 /** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
 async function perform(cmd: Request) {
-  if (cmd.op === "state") return { data: { ...(await call(cmd)), recent } };
+  if (cmd.op === "state") {
+    if (!online) await engineReady;
+    return { data: { ...(await call(cmd)), recent } };
+  }
   let reply: { data: unknown } | undefined;
   try {
     reply = await dispatch(cmd);
@@ -1115,6 +1120,11 @@ function launch() {
   powerMonitor.on("resume", () => worker?.postMessage({ kind: "resume" }));
   app.on("activate", () => openWindow());
   spawn();
+  // 手动启动时窗口与引擎并行准备。登录自启和引擎重启均不弹窗。
+  const hidden =
+    process.argv.includes(bootArg) ||
+    (mac && app.getLoginItemSettings().wasOpenedAtLogin);
+  if (!hidden) openWindow();
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
