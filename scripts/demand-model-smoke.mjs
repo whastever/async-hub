@@ -39,10 +39,7 @@ try {
   const send = region.getByRole("button", { name: "发送消息" });
   /** 关闭重进才刷新供应商。使用同一窗口检验各节点草稿的独立性。 */
   async function open() {
-    const entry = page.getByRole("button", { name: "打开需求画布", exact: true });
-    if (!(await entry.isVisible()))
-      await page.getByRole("button", { name: "研发工作区", exact: true }).first().click();
-    await entry.click();
+    await page.getByRole("button", { name: "打开需求画布", exact: true }).click();
     await home.waitFor();
   }
   /** 与对话相同的供应商标记、分组、模型别名及 Esc 取消选择。 */

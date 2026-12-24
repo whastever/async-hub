@@ -20,6 +20,7 @@ import {
   PanelLeftOpen,
   Pin,
   Settings,
+  Waypoints,
   Workflow,
   type LucideIcon,
 } from "lucide-react";
@@ -31,7 +32,7 @@ import "./sidebar.css";
 const devGroup = {
   label: "研发工作区",
   icon: FolderKanban,
-  children: [7, 17, 8, 9],
+  children: [7, 8, 9],
 };
 const flowGroup = {
   label: "智能体编排",
@@ -58,12 +59,12 @@ export const pages: Page[] = [
   { label: "运行与验收", icon: ClipboardCheck, parent: flowGroup },
   { label: "子流程库", icon: Layers3, parent: flowGroup },
   { label: "技能管理", icon: Blocks, parent: flowGroup },
-  { label: "需求画布", icon: Network, parent: devGroup },
+  { label: "需求画布", icon: Waypoints },
 ];
 // 只调整导航陈列，不改页面编号；通知、命令面板与历史记录沿用原跳转。
 const navSections = [
   { label: "日常工作", entries: [0, 3, 10] },
-  { label: "研发与交付", entries: [7, 12, 5] },
+  { label: "研发与交付", entries: [7, 17, 12, 5] },
   { label: "监控与自动化", entries: [1, 2, 11] },
 ];
 // 窄窗口临时使用图标栏，恢复宽度后沿用用户手动选择。
@@ -195,7 +196,7 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
           <button
             className="nav-link"
             title={thin && children ? undefined : label}
-            aria-label={label}
+            aria-label={id === 17 ? "打开需求画布" : label}
             aria-description={
               id === 0 && unread ? unread + " 条未读" : undefined
             }
@@ -260,7 +261,6 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
                 return (
                   <button
                     key={child}
-                    aria-label={child === 17 ? "打开需求画布" : undefined}
                     aria-current={page === child ? "page" : undefined}
                     onClick={() => navigate(child)}
                   >
