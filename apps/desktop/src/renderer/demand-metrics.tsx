@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { useEffect, useState } from "react";
 import type { DemandMetric } from "../../../../packages/protocol/src";
@@ -34,7 +34,7 @@ export function MetricsPanel({ open }: { open: (x: DemandMetric) => void }) {
     return () => { active = false; };
   }, []);
   if (error) return <p role="alert">{error}</p>;
-  if (!rows) return <p role="status"><Loading>正在读取统计…</Loading></p>;
+  if (!rows) return <PageLoading label="正在读取运行统计" />;
   const index = new Map<string, DemandMetric[]>();
   for (const row of rows.filter((x) => x.group === group)) {
     const keys =

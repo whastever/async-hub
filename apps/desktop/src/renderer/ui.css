@@ -466,8 +466,21 @@ kbd {
   font-weight: 650;
 }
 .content {
-  padding: 18px var(--gutter) 32px;
+  --content-inset: 18px;
+  padding: var(--content-inset) var(--gutter) 32px;
   animation: appear 0.2s ease-out;
+}
+/* 仅占位期间撑满剩余正文，保留顶栏、离线提示和构建筛选栏的位置。 */
+main:not(.chat-page) > .content:has(> .orbit-page-loading, > .ci > .orbit-page-loading) {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100% - var(--header-height));
+  padding-bottom: var(--content-inset);
+}
+.ci:has(> .orbit-page-loading) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
 }
 .btn {
   background: var(--paper);
@@ -1392,6 +1405,10 @@ dialog.wide {
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.drawer .sheetbody:has(> .orbit-page-loading[data-variant="page"]) {
+  display: flex;
+  flex-direction: column;
+}
 .sheetfoot {
   flex-wrap: wrap;
   border: 0;
@@ -2104,7 +2121,7 @@ dialog.wide {
 }
 @media (max-height: 820px) {
   .content {
-    padding-top: 14px;
+    --content-inset: 14px;
   }
   .change {
     min-height: 74px;

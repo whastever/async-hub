@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { openReviews } from "./reviews";
 import { BriefContext } from "./brief-context";
@@ -288,7 +288,7 @@ export function CiInspect({
           分析原因
         </button>
       </div>
-      {loading && <p><Loading>正在读取 Jenkins…</Loading></p>}
+      {loading && <PageLoading variant="section" label="正在读取 Jenkins" />}
       {error && <p className="warn">{error}</p>}
       <div className="dev-table">
         <b>参数</b>

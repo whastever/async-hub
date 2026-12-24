@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useState } from "react";
 import {
   label,
@@ -69,7 +69,7 @@ export function SignReview({
     <div className="flow-box sign-review">
       <b>签收前复查</b>
       {error && <p role="alert">{error}</p>}
-      {!view && !error && <p><Loading>正在核对本机范围…</Loading></p>}
+      {!view && !error && <PageLoading variant="section" label="正在核对本机范围" />}
       {view && (
         <>
           {view.drift.length ? (
