@@ -14,12 +14,12 @@ dialog.picture-view {
 .picture-view[open] {
   display: flex;
   flex-direction: column;
-  padding: 12px 18px 16px;
-  gap: 12px;
+  padding: 11px 16px 16px;
+  gap: 14px;
 }
 dialog.picture-view::backdrop {
-  background: color-mix(in srgb, var(--soft) 78%, transparent);
-  backdrop-filter: blur(5px) saturate(0.65);
+  background: color-mix(in srgb, var(--soft) 74%, #90909044);
+  backdrop-filter: blur(3px) saturate(0.5);
 }
 .picture-header,
 .picture-pill,
@@ -36,20 +36,15 @@ dialog.picture-view::backdrop {
 .picture-header[data-mac="true"] {
   padding-left: 80px;
 }
-.picture-heading {
-  flex: 1;
-  text-align: center;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
+.picture-header .picture-menu:first-child {
+  margin-right: auto;
 }
-.picture-heading span {
-  margin-left: 12px;
+.picture-header .picture-open > button:first-child {
+  padding-right: 0;
+}
+.picture-header .picture-open > button[aria-label] {
+  padding-left: 3px;
   color: var(--sub);
-  font-weight: 400;
-  font-size: 12px;
 }
 .picture-pill,
 .picture-dropdown,
@@ -129,7 +124,7 @@ dialog.picture-view::backdrop {
   flex: none;
   position: relative;
   margin: auto;
-  border-radius: 12px;
+  border-radius: 15px;
   box-shadow:
     0 2px 9px #09143624,
     0 0 0 1px #1925430d;
@@ -179,15 +174,32 @@ dialog.picture-view::backdrop {
 }
 .picture-footer {
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
 .picture-footer .picture-pill {
   padding: 5px;
   border-radius: 14px;
   box-shadow: 0 3px 10px #10193912;
 }
+.picture-footer .picture-tools {
+  z-index: 1;
+  border-radius: 12px;
+  border-color: var(--line);
+  box-shadow: 0 3px 12px #10193915;
+}
 .picture-footer .picture-tools button {
-  border-radius: 9px;
+  border-radius: 8px;
+  padding-inline: 8px;
+}
+.picture-view .picture-tools button.picture-grip {
+  cursor: grab;
+  touch-action: none;
+  color: var(--sub);
+  min-width: 18px;
+  padding: 2px;
+}
+.picture-tools .picture-grip:active {
+  cursor: grabbing;
 }
 .picture-tools span {
   height: 18px;
@@ -196,20 +208,29 @@ dialog.picture-view::backdrop {
 }
 .picture-footer .picture-options {
   padding-left: 12px;
+  white-space: nowrap;
+  width: max-content;
   gap: 10px;
   font-weight: 400;
 }
-.picture-options input {
+.picture-view .picture-options input {
+  width: 220px;
+  height: 31px;
   accent-color: var(--accent);
   background: var(--fill);
   border: 1px solid var(--line);
   padding: 4px 6px;
   border-radius: 6px;
 }
-.picture-options input[type="number"] {
+.picture-view .picture-options input[type="range"] {
+  width: 164px;
+  height: 26px;
+  margin: 0;
+}
+.picture-view .picture-options input[type="number"] {
   width: 77px;
 }
-.picture-options input[type="color"] {
+.picture-view .picture-options input[type="color"] {
   width: 28px;
   height: 26px;
   padding: 1px;
@@ -224,11 +245,38 @@ dialog.picture-view::backdrop {
   background: var(--text);
 }
 .picture-footer .picture-draft {
-  width: min(710px, 86vw);
-  padding: 10px 12px 10px 18px;
-  border-radius: 21px;
-  gap: 12px;
-  align-items: flex-end;
+  display: flex;
+  flex-direction: column;
+  width: min(738px, 86vw);
+  padding: 13px 12px 8px;
+  border-radius: 24px;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--line) 78%, var(--sub));
+  gap: 7px;
+  box-shadow: 0 4px 16px #1019390c;
+}
+.picture-draft .chat-controls .select select {
+  height: 30px;
+}
+.picture-draft .picture-attach {
+  padding: 5px 4px;
+  font-weight: 400;
+}
+.picture-hint {
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.picture-attach svg {
+  color: var(--ink);
+}
+.picture-draft .picture-attach:enabled:hover {
+  color: var(--accent);
+}
+.picture-draft .chat-controls .chat-send {
+  width: 29px;
+  height: 29px;
 }
 .picture-draft textarea {
   flex: 1;
@@ -239,9 +287,9 @@ dialog.picture-view::backdrop {
   background: none;
   outline: none;
   field-sizing: content;
-  min-height: 44px;
+  min-height: 36px;
   max-height: 90px;
-  padding: 2px 0;
+  padding: 2px 1px;
 }
 .picture-draft textarea::placeholder {
   color: var(--hint);
@@ -257,8 +305,13 @@ dialog.picture-view::backdrop {
   .picture-footer {
     gap: 6px;
   }
+  .picture-footer .picture-draft {
+    padding: 8px 12px;
+    gap: 4px;
+    border-radius: 19px;
+  }
   .picture-draft textarea {
-    min-height: 30px;
+    min-height: 26px;
     max-height: 56px;
   }
 }

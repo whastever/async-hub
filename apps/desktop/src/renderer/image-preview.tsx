@@ -6,19 +6,14 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
-  ChevronDown,
-  Download,
   Eraser,
-  ExternalLink,
-  Images,
   Lock,
-  Maximize2,
   MessageSquarePlus,
-  Minus,
   PenLine,
   Plus,
   Redo2,
@@ -26,11 +21,15 @@ import {
   Undo2,
   Unlock,
   X,
-  ArrowUp,
-  RotateCcw,
   Blend,
 } from "lucide-react";
 import type { ChatFile } from "../../../../packages/protocol/src";
+import { MessageInput, SendControl } from "./chat-input";
+import {
+  PictureHeader,
+  PictureTools,
+  type PictureMenu,
+} from "./image-controls";
 import { Sheet } from "./components";
 import {
   addComment,
@@ -47,7 +46,15 @@ import "./image-preview.css";
 export const ImageDraft = createContext<
   | {
       files: ChatFile[];
-      apply: (image: ChatFile, note: string, original?: ChatFile) => void;
+      controls: (report: (message: string) => void) => ReactNode;
+      canSend: (original?: ChatFile) => boolean;
+      stop?: () => void;
+      apply: (
+        image: ChatFile,
+        note: string,
+        original?: ChatFile,
+        sendNow?: boolean,
+      ) => void;
     }
   | undefined
 >(undefined);
@@ -146,7 +153,7 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
   const [space, measure] = useState({ width: 1, height: 1 });
   const [zoom, setZoom] = useState<number>();
   const [tool, select] = useState<Tool>();
-  const [menu, show] = useState<"图像" | "缩放">();
+  const [menu, show] = useState<PictureMenu>();
   const [brush, setBrush] = useState(6);
   const [eraser, setEraser] = useState(32);
   const [color, paint] = useState("#ed4141");
@@ -326,7 +333,7 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
     }
   }
 
-  /** 捕获结束时提交当前笔划，指针离开图像也不会丢失释放事件。 */
+  /** 抬笔立即提交，捕获被中断时也保留笔迹，避免紧接着的 Esc 漏掉未保存状态。 */
   function finish(e: PointerEvent<HTMLDivElement>) {
     const active = gesture.current;
     if (active?.id !== e.pointerId) return;
@@ -356,8 +363,31 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
     return (frame ?? copy()).toDataURL("image/png").split(",")[1];
   }
 
+  /** 仅在用户点击复制时写入位图，不复制文件路径或原始 SVG。 */
+  async function copyImage() {
+    show(undefined);
+    wait(true);
+    try {
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        (frame ?? copy()).toBlob(
+          (value) => (value ? resolve(value) : reject()),
+          "image/png",
+        );
+      });
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+      report("已复制图像");
+    } catch {
+      report("无法复制图像，请下载 PNG");
+    } finally {
+      wait(false);
+    }
+  }
+
   /** 仅把重新编码的 PNG 交给原生保存框，取消时不标为已保存。 */
   async function save(open = false) {
+    show(undefined);
     wait(true);
     report("");
     try {
@@ -383,11 +413,11 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
   }
 
   /** 原样引用不转码，编辑后只交回新的 PNG 副本，不在预览内直接发送。 */
-  function apply() {
+  function apply(sendNow = false) {
     try {
       const item: ChatFile =
         file && !frame
-          ? file
+          ? { name: file.name, type: file.type, data: file.data }
           : {
               name: file
                 ? file.name.replace(/\.[^.]+$/, "").slice(0, 240) + "-编辑.png"
@@ -396,7 +426,7 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
               data: png(),
             };
       if (choose) return choose(item);
-      draft!.apply(item, note.trim(), original);
+      draft!.apply(item, note.trim(), original, sendNow);
       close();
     } catch (e) {
       report((e as Error).message);
@@ -405,7 +435,7 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
 
   /** 仅在存在未保存的内容时拦截关闭，防止误触丢失编辑。 */
   function requestClose() {
-    if (busy) return;
+    if (busy || gesture.current) return;
     if ((frame && frame !== saved) || note.trim() || comment.trim())
       confirm(true);
     else close();
@@ -424,8 +454,12 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
   const ready = !!source && !busy;
   const pending = !!comment.trim();
   const width = tool === "擦除" ? eraser : brush;
-  const zoomLabel =
-    zoom === undefined ? "适应窗口" : Math.round(zoom * 100) + "%";
+  const canSend =
+    ready && !pending && !!draft?.canSend(original) && !!note.trim();
+  /** 只有当前图和预览框中可见的文字可直接提交，其他材料回主输入框核对。 */
+  function submit() {
+    if (canSend) apply(true);
+  }
   return createPortal(
     <dialog
       ref={modal}
@@ -460,114 +494,29 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
         if (e.key === "0") magnify();
       }}
     >
-      <div
-        className="picture-header"
-        data-mac={navigator.platform.includes("Mac")}
-      >
-        <div className="picture-pill picture-menu">
-          <button
-            aria-expanded={menu === "图像"}
-            onClick={() => show(menu === "图像" ? undefined : "图像")}
-          >
-            <Images size={16} />
-            图像
-            <ChevronDown size={13} />
-          </button>
-          {menu === "图像" && (
-            <div className="picture-dropdown">
-              <strong>{name}</strong>
-              {source && (
-                <span>
-                  输出尺寸　{size.width} × {size.height} px
-                </span>
-              )}
-              <button
-                disabled={!frame || busy || pending}
-                onClick={() => {
-                  restore(0);
-                  switchTool();
-                  show(undefined);
-                  magnify();
-                }}
-              >
-                <RotateCcw size={15} />
-                恢复原图
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="picture-heading">
-          {name}
-          {source && (
-            <span>
-              {size.width} × {size.height}
-            </span>
-          )}
-        </div>
-        <div className="picture-pill picture-menu">
-          <button
-            aria-label="缩小图片"
-            disabled={!ready}
-            onClick={() => magnify(scale / 1.25)}
-          >
-            <Minus size={15} />
-          </button>
-          <button
-            aria-expanded={menu === "缩放"}
-            disabled={!ready}
-            onClick={() => show(menu === "缩放" ? undefined : "缩放")}
-          >
-            {zoomLabel}
-            <ChevronDown size={13} />
-          </button>
-          <button
-            aria-label="放大图片"
-            disabled={!ready}
-            onClick={() => magnify(scale * 1.25)}
-          >
-            <Plus size={15} />
-          </button>
-          {menu === "缩放" && (
-            <div className="picture-dropdown">
-              <button onClick={() => magnify()}>
-                <Maximize2 size={15} />
-                适应窗口
-              </button>
-              {[0.5, 1, 1.5, 2, 4].map((n) => (
-                <button key={n} onClick={() => magnify(n)}>
-                  {n * 100}%{n === 1 ? " · 实际大小" : ""}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="picture-pill">
-          <button
-            title="另存 PNG 并用默认应用打开"
-            disabled={!ready || pending}
-            onClick={() => void save(true)}
-          >
-            <ExternalLink size={15} />
-            打开
-          </button>
-          <button
-            aria-label="下载 PNG"
-            title="下载 PNG"
-            disabled={!ready || pending}
-            onClick={() => void save()}
-          >
-            <Download size={16} />
-          </button>
-        </div>
-        <button
-          className="picture-pill"
-          aria-label="关闭"
-          disabled={busy}
-          onClick={requestClose}
-        >
-          <X size={17} />
-        </button>
-      </div>
+      <PictureHeader
+        {...{
+          menu,
+          show,
+          name,
+          ready,
+          busy,
+          pending,
+          zoom,
+          scale,
+          magnify,
+          save,
+        }}
+        size={source && size}
+        modified={!!frame}
+        close={requestClose}
+        copy={copyImage}
+        reset={() => {
+          restore(0);
+          switchTool();
+          magnify();
+        }}
+      />
       <div
         ref={viewport}
         className="picture-area"
@@ -591,6 +540,7 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
           }}
           onPointerDown={begin}
           onPointerMove={move}
+          onPointerUp={finish}
           onLostPointerCapture={finish}
           onDoubleClick={() => {
             if (!tool)
@@ -718,7 +668,7 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
               </button>
             </div>
           )}
-          <div className="picture-pill picture-tools">
+          <PictureTools>
             {tools.map(([label, Icon]) => (
               <button
                 key={label}
@@ -730,53 +680,79 @@ export function ImagePreview({ src, name, close, file, choose, error }: Props) {
                 {label}
               </button>
             ))}
-            <span />
-            <button
-              aria-label="撤销"
-              title="撤销"
-              disabled={!index || busy}
-              onClick={() => restore(index - 1)}
-            >
-              <Undo2 size={16} />
-            </button>
-            <button
-              aria-label="重做"
-              title="重做"
-              disabled={index === history.length - 1 || busy}
-              onClick={() => restore(index + 1)}
-            >
-              <Redo2 size={16} />
-            </button>
-          </div>
+            {history.length > 1 && (
+              <>
+                <span />
+                <button
+                  aria-label="撤销"
+                  title="撤销"
+                  disabled={!index || busy}
+                  onClick={() => restore(index - 1)}
+                >
+                  <Undo2 size={16} />
+                </button>
+                <button
+                  aria-label="重做"
+                  title="重做"
+                  disabled={index === history.length - 1 || busy}
+                  onClick={() => restore(index + 1)}
+                >
+                  <Redo2 size={16} />
+                </button>
+              </>
+            )}
+          </PictureTools>
           {choose ? (
             <button
               className="picture-primary"
               disabled={!ready || pending}
-              onClick={apply}
+              onClick={() => apply()}
             >
               <Check size={15} />
               加入引用
             </button>
           ) : (
             draft && (
-              <div className="picture-pill picture-draft">
-                <textarea
+              <div className="picture-draft">
+                <MessageInput
                   rows={1}
                   aria-label="图片说明"
                   placeholder="和 Orbit 一起工作"
                   value={note}
+                  maxLength={100000}
                   onChange={(e) => describe(e.target.value)}
+                  submit={submit}
                 />
-                <button
-                  className="picture-primary"
-                  disabled={
-                    !ready || pending || !!(original && !frame && !note.trim())
-                  }
-                  onClick={apply}
-                >
-                  {original ? "更新草稿" : "加入草稿"}
-                  <ArrowUp size={15} />
-                </button>
+                <div className="chat-controls">
+                  <button
+                    className="picture-attach"
+                    disabled={
+                      !ready ||
+                      pending ||
+                      !!(original && !frame && !note.trim())
+                    }
+                    onClick={() => apply()}
+                  >
+                    <Plus size={18} />
+                    {original ? "更新草稿" : "加入草稿"}
+                  </button>
+                  <span className="flex picture-hint">
+                    {note.trim() &&
+                      !draft.canSend(original) &&
+                      "请回到草稿核对后发送"}
+                  </span>
+                  {draft.controls(report)}
+                  {draft.stop && canSend && (
+                    <button className="chat-enqueue" onClick={submit}>
+                      排队
+                    </button>
+                  )}
+                  <SendControl
+                    stop={draft.stop}
+                    send={submit}
+                    disabled={!canSend}
+                  />
+                </div>
               </div>
             )
           )}
