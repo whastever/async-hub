@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { highlightMatch } from "./search-match";
 import { DemandCenter, openDemands } from "./demands";
 import { TraceButton } from "./notice-trail";
@@ -105,9 +105,6 @@ import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import { Sidebar, pages } from "./sidebar";
 import type { ChatSession } from "./chat";
-
-// Markdown 和对话组件按需加载，不增加工作台首屏的渲染开销。
-const ChatPage = React.lazy(() => import("./chat"));
 
 const { call } = window.hub;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -391,6 +388,25 @@ function Desktop({
   const [rights, rightsSet] = useState<Replies["permission"]>();
   // 切换到设置和其他模块时保留各会话草稿，仅驻留当前窗口。
   const chat = useRef<ChatSession>({ drafts: new Map() });
+  // 首次进入才读取对话分包。就绪后直接挂载，避免本地文件已读完仍停在 Suspense 占位页。
+  const [ChatPage, setChatPage] = useState<
+    typeof import("./chat").default | "failed"
+  >();
+  useEffect(() => {
+    if (page !== 3 || ChatPage) return;
+    let active = true;
+    void import("./chat").then(
+      ({ default: Page }) => {
+        if (active) setChatPage(() => Page);
+      },
+      () => {
+        if (active) setChatPage("failed");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [page, ChatPage]);
   // 仅注册离开确认，未保存的表单与密钥仍只属于供应商编辑区。
   const confirmModelExit = useRef<((next: () => void) => void) | null>(null);
   const [settingsSection, setSettingsSection] =
@@ -1686,15 +1702,26 @@ function Desktop({
                 sync={sync}
               />
             )}
-            {page === 3 && (
-              <React.Suspense fallback={<p><Loading>正在打开对话…</Loading></p>}>
+            {page === 3 &&
+              (ChatPage === "failed" ? (
+                <div className="warn" role="alert">
+                  对话页面加载失败
+                  <button
+                    className="link"
+                    onClick={() => setChatPage(undefined)}
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : ChatPage ? (
                 <ChatPage
                   key={navigation}
                   session={chat.current}
                   settings={() => go(4, "models")}
                 />
-              </React.Suspense>
-            )}
+              ) : (
+                <PageLoading label="正在打开对话" />
+              ))}
             {page === 4 && (
               <SettingsPage
                 section={settingsSection}

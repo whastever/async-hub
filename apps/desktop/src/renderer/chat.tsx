@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import {discussionAction, requestsCanvas} from "../../../../packages/protocol/src/discussion";
 import { ChatDemandDock, openDemands } from "./demands";
 import { openReviews } from "./reviews";
@@ -622,7 +622,7 @@ export default function ChatPage({ session, settings }: Props) {
             <Icon label="不再提示整理" i={X} size={14} onClick={()=>hideHint(old=>new Set(old).add(thread.id))}/>
           </div>}
         {!ready || (active && !thread) ? (
-          <p className="chat-placeholder"><Loading>正在读取对话…</Loading></p>
+          <PageLoading label="正在读取对话" />
         ) : archive && !thread ? (
           <div className="chat-placeholder">
             <p>从列表中选择已归档的对话</p>

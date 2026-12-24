@@ -38,3 +38,29 @@
   gap: 5px;
   vertical-align: middle;
 }
+/* 在可用正文内居中，历史栏和工具行不计入等待区域。 */
+.orbit-page-loading {
+  display: grid;
+  place-items: center;
+  margin: auto;
+}
+.orbit-page-loading[data-variant="section"] {
+  margin-block: 0;
+  min-block-size: 4.5rem;
+}
+.orbit-page-loading[data-variant="inline"] {
+  display: inline-grid;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  vertical-align: middle;
+}
+.orbit-page-loading[role="status"] {
+  animation: orbit-loading-in 120ms ease-out;
+}
+@keyframes orbit-loading-in {
+  from {
+    opacity: 0;
+  }
+}
