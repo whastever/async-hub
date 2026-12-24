@@ -2,7 +2,7 @@ import { PluginSettings } from "./plugin-settings";
 import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
-import { ProjectResources } from "./project-folders";
+import { ResourceCenter } from "./resource-center";
 import {
   useLayoutEffect,
   useState,
@@ -166,6 +166,10 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
   );
 }
 
+/** 源文件夹、知识目录、引用关系使用同一入口，模型权限跳回原配置。 */
+function ResourceSettings({openSection}:SettingsProps){
+  return <ResourceCenter openModels={()=>openSection("models")}/>;
+}
 /** 文件选择器只在数据页挂载，导入预览和导出确认沿用原有流程。 */
 function DataSettings({ importData, openExport, rights }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
@@ -276,7 +280,7 @@ export function About() {
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
-  resources: { title: "资源管理", icon: FolderOpen, Page: ProjectResources },
+  resources: { title: "资源管理", icon: FolderOpen, Page: ResourceSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "认证管理", icon: Blocks, Page: ServiceSettings },
   plugins: { title: "插件", icon: Puzzle, Page: PluginSettings },
