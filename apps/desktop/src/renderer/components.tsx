@@ -12,11 +12,18 @@ import type { LucideIcon } from "lucide-react";
 import * as Switch from "@radix-ui/react-switch";
 import { cva } from "class-variance-authority";
 import orbitMark from "./orbit.svg";
+import codexMark from "./service-icons/codex.svg";
+import dingtalkMark from "./service-icons/dingtalk.png";
+import jenkinsMark from "./service-icons/jenkins.svg";
+import telegramMark from "./service-icons/telegram.svg";
 import {
   label,
   next,
   frequencies,
   jenkins,
+  telegram,
+  codexService,
+  serviceNames,
   week,
   scopes,
   selectedScopes,
@@ -46,7 +53,6 @@ import {
   CheckCircle2,
   Info,
   CalendarClock,
-  Workflow,
 } from "lucide-react";
 // 统一为图标按钮提供可访问名称。
 function Icon({
@@ -76,10 +82,27 @@ function Icon({
     </button>
   );
 }
-// 服务通过轮廓和色彩区分。
+// 编号与协议中的服务顺序一致。DWS 使用其所关联的钉钉标识。
+const serviceImages: Partial<Record<number, string>> = {
+  2: dingtalkMark,
+  [jenkins]: jenkinsMark,
+  [telegram]: telegramMark,
+  [codexService]: codexMark,
+};
+/** 复用本地品牌标识，纵向图稿在正方形内等比居中。 */
 function Mark({ s = 0, size = 25 }) {
-  if (s === jenkins)
-    return <Workflow size={size} color="var(--teal)" aria-label="Jenkins" />;
+  const src = serviceImages[s];
+  if (src)
+    return (
+      <img
+        className="service-mark"
+        src={src}
+        width={size}
+        height={size}
+        alt={serviceNames[s]}
+        draggable={false}
+      />
+    );
   return s === 0 ? (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-label="GitLab">
       <path
@@ -100,6 +123,46 @@ function Mark({ s = 0, size = 25 }) {
     </svg>
   );
 }
+/** 下拉项和当前值共用图标位置，任务向导只列出可创建任务的来源。 */
+export function ServiceTypeField({
+  value,
+  change,
+  taskOnly = false,
+}: {
+  value: number;
+  change?: (s: number) => void;
+  taskOnly?: boolean;
+}) {
+  const options = taskOnly ? sources : serviceNames;
+  return (
+    <Field title="服务类型">
+      <div className="auth-control">
+        <span className="service-current" aria-hidden="true">
+          <Mark s={value} size={19} />
+        </span>
+        {change ? (
+          <NativeSelect
+            className="service-type"
+            aria-label="服务类型"
+            value={value}
+            onChange={(e) => change(Number(e.target.value))}
+          >
+            {options.map((name, i) => (
+              <option key={i} value={i}>
+                <span aria-hidden="true">
+                  <Mark s={i} size={19} />
+                </span>
+                {name}
+              </option>
+            ))}
+          </NativeSelect>
+        ) : (
+          <div className="auth-fixed">{serviceNames[value]}</div>
+        )}
+      </div>
+    </Field>
+  );
+}
 /** 标识由相邻的 Orbit 字标或按钮名称提供读屏文本，避免重复朗读。 */
 function Logo({ size = 28 }: { size?: number }) {
   return (
@@ -109,7 +172,7 @@ function Logo({ size = 28 }: { size?: number }) {
 /** 用原生折叠控件保留键盘操作和独立展开状态。刷新快照时只更新摘要和详情。 */
 function ServiceRow({
   id,
-  icon,
+  service,
   name,
   account,
   usage,
@@ -118,7 +181,7 @@ function ServiceRow({
   children,
 }: {
   id: string;
-  icon: ReactNode;
+  service: number;
   name: string;
   account: string;
   usage: ReactNode;
@@ -133,7 +196,7 @@ function ServiceRow({
       >
         <summary id={"service-" + id} className="service-grid">
           <span className="service-name">
-            {icon}
+            <Mark s={service} />
             <b title={name}>{name}</b>
           </span>
           <span className="service-account" title={account}>
@@ -446,6 +509,7 @@ export type ExitGuard = React.RefObject<((next: () => void) => void) | null>;
 /** 抽屉允许点击遮罩关闭，居中弹窗保留遮罩保护。所有关闭请求统一检查草稿。 */
 function Sheet({
   title,
+  heading,
   close,
   children,
   foot,
@@ -456,6 +520,8 @@ function Sheet({
   exitGuard,
 }: {
   title: string;
+  /** 自定义标题区仍以纯文本 title 作为弹窗的无障碍名称。 */
+  heading?: ReactNode;
   close: () => void;
   back?: (() => void) | null;
   children: ReactNode;
@@ -503,7 +569,7 @@ function Sheet({
       <div className="sheet">
         <div className="sheethead">
           {back && <Icon i={ArrowLeft} label="返回" onClick={back} />}
-          <h2>{title}</h2>
+          {heading ?? <h2>{title}</h2>}
           <Icon i={X} label="关闭" onClick={requestClose} />
         </div>
         <PageBody className="sheetbody">{children}</PageBody>

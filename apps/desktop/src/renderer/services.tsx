@@ -9,7 +9,7 @@ import {
   type Task,
 } from "../../../../packages/protocol/src";
 import { DwsCard } from "./auth";
-import { Badge, Empty, Icon, KV, Mark, ServiceRow } from "./components";
+import { Badge, Empty, Icon, KV, ServiceRow } from "./components";
 import { usePagination, useRowFocus } from "./pagination";
 import { TelegramCard } from "./telegram";
 import { CodexAuthRow } from "./codex-account-settings";
@@ -84,7 +84,7 @@ export function ServiceList({
           <ServiceRow
             key={c.id}
             id={c.id}
-            icon={<Mark s={c.s} />}
+            service={c.s}
             name={c.name}
             account="—"
             usage={active.filter((t) => t.conn === c.id).length + " 个关联任务"}
@@ -143,7 +143,7 @@ export function ServiceList({
             <ServiceRow
               key={a.id}
               id={a.id}
-              icon={<Mark s={a.s} />}
+              service={a.s}
               name={refs.length === 1 ? refs[0].name : a.name}
               account={a.user}
               usage={
