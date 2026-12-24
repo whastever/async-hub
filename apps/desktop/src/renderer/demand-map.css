@@ -382,6 +382,22 @@
   padding: 8px 16px 12px;
   overflow: visible;
 }
+/* 分屏右栏还需容纳定位和预览。先收窄供应商标签，为模型名和箭头留出空间。 */
+.orbit-board .dm-composer .chat-controls {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+.orbit-board .dm-composer .model-select {
+  max-width: 100%;
+}
+.orbit-board .dm-composer .model-select select[data-provider] {
+  gap: 5px;
+  padding-inline: 4px 21px;
+}
+.orbit-board .dm-composer .model-select select[data-provider]::before {
+  flex-shrink: 1;
+  padding-inline: 4px;
+}
 .orbit-board .orbit-chips {
   flex-wrap: nowrap;
   overflow: auto;

@@ -7,7 +7,7 @@ import {PatternPanel} from "./demand-pattern";
 import {TrialPanel} from "./demand-trial";
 import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
-  demandIntent,mergeDemandDelta,
+  demandIntent,mergeDemandDelta,sameDestination,
   demandKinds,
   flowTools,
   type Recipe,
@@ -35,9 +35,9 @@ import { discussionSteps,PlanPanel } from "./demand-plan";
 import { CoveragePanel } from "./demand-coverage";
 import { visibleTasks } from "./demand-filter";
 import {DiscussionPanel, DraftSteps} from "./discussion";
-import { DiscussionComposer, DiscussionModel, DiscussionReply, StreamingTurn, type Consultation } from "./demand-chat";
+import { DiscussionComposer, discussionCatalog, DiscussionReply, StreamingTurn, type Consultation } from "./demand-chat";
 import { MessageInput } from "./chat-input";
-import { defaultModel } from "./model-settings";
+import { ModelSelect, usable } from "./model-settings";
 import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
 import {DemandMap, dropAction, needsReview, trail} from "./demand-map";
 import {ChevronRight,History,Search,Ellipsis,Clock3,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
@@ -61,13 +61,12 @@ type Draft = {
   question: string;
   answer: string;
   reading: ReadingDraft;
-  model: string;
+  model?: ChatChoice;
   omit: string[];
 };
 const blank: Draft = {
   question: "",
   answer: "",
-  model: "",
   reading: blankReading,
   omit: [],
 };
@@ -188,14 +187,15 @@ function Studio({
   }
   const intent = demandIntent(entry.text ?? "");
   const [enabled,enable]=useState<boolean>(),[stopping,confirmStop]=useState(false);
-  const [initialModel, selectInitialModel] = useState("");
+  // 首页临时改选只随首问进入根讨论，其他节点仍按各自草稿和可用默认项选择。
+  const [initialModel, selectInitialModel] = useState<ChatChoice>();
+  const [{providers: discussions, preferred}, setCatalog] = useState(() => discussionCatalog([], []));
   // 只允许本次首页提交触发一次首问。重新打开、切换节点和同步画布都不能重发。
   const firstTurn = useRef<{canvas: string; draft: Draft} | undefined>(undefined);
   const creating = useRef(false);
   useEffect(()=>{void call({op:"demandMode"}).then(enable,()=>enable(false))},[]);
   const [index, list] = useState<DemandReplies["demandIndex"]>([]),
     [kb, knowledge] = useState<KnowledgeReplies["knowledgeIndex"]>(),
-    [discussions,recipients]=useState<ChatChoice[]>([]),
     [models, choices] = useState<ChatChoice[]>([]),
     [recipes, templates] = useState<Recipe[]>([]);
   const [goal, target] = useState(
@@ -445,12 +445,9 @@ function Studio({
       knowledge(k);
       templates(r);
       choices(l.choices);
-      recipients(l.discussions);
-      const preferred = defaultModel(providers.filter(p => p.allowProjects !== false));
-      const selected = l.discussions.length === 1 ? l.discussions[0] : l.discussions.find(c =>
-        c.providerId === preferred?.providerId && c.host === preferred.host &&
-        c.protocol === preferred.protocol && c.model === preferred.model);
-      selectInitialModel(selected ? JSON.stringify(selected) : "");
+      const catalog = discussionCatalog(providers, l.discussions);
+      setCatalog(catalog);
+      selectInitialModel(catalog.preferred);
       if(entry.canvas) await open(entry.canvas);
       if(entry.trace){
         const x=entry.trace;
@@ -476,9 +473,9 @@ function Studio({
   const [streams, setStreams] = useState<Consultation[]>([]);
   const inRoom = streams.find(job=>job.canvas===v?.id&&job.room===room?.id);
   const consulting = v?.rooms.filter(r=>v.pending.includes(r.id)||streams.some(job=>job.canvas===v.id&&job.room===r.id))??[];
-  const recipient = discussions.find((choice) => JSON.stringify(choice) === draft.model)
-    ?? (!draft.model && discussions.length === 1 ? discussions[0] : undefined);
-  const model = recipient ? JSON.stringify(recipient) : "";
+  // 保留失效的选择供菜单提示重选，不能将待发草稿自动转给其他账号。
+  const model = draft.model ?? preferred;
+  const recipient = usable(discussions, model) ? model : undefined;
   /** 普通发送由引擎核对实际材料，手动预览和拆解咨询始终展示确认卡。 */
   function consult(mode: "发送" | "预览" | "拆解") {
     if (!v || !room || !recipient || !draft.question.trim() || busy || card || inRoom || v.pending.includes(room.id)) return;
@@ -510,7 +507,8 @@ function Studio({
   /** 草稿地址固定在发起时的房间，异步附件读取也按原房间写回。 */
   function write(d: Partial<Draft>) {
     if (!room) return;
-    drafts.set(room.id, { ...(drafts.get(room.id) ?? blank), ...d });
+    const previous = drafts.get(room.id) ?? blank;
+    drafts.set(room.id, { ...previous, model: previous.model ?? preferred, ...d });
     previewNo.current++;
     if (card?.request.action.kind === "咨询" && !busy) show(undefined);
     refreshDraft((x) => x + 1);
@@ -575,7 +573,7 @@ function Studio({
     const sending = accept && a.kind === "咨询";
     if(!sending)lock(true);
     // 发送后留出下一条输入，失败时仅在没有新输入的情况下恢复原稿。
-    const nextDraft = sending ? { ...blank, model: JSON.stringify(a.choice) } : undefined;
+    const nextDraft = sending ? { ...blank, model: a.choice } : undefined;
     if (sending && nextDraft) {
       approved.current.delete(a.room);
       drafts.set(a.room, nextDraft);
@@ -698,8 +696,9 @@ function Studio({
     return (project?.name ?? "资料项目失效") + " · " + key.slice(0, 8);
   }
   const directStart = !entry.thread && !entry.plan && !existing && !dock;
+  const initialTarget = usable(discussions, initialModel);
   const canCreate = !!enabled && !busy && !card && (existing ? !!selected.length : !!goal.trim())
-    && (!directStart || (!!kb && (!discussions.length || !!initialModel)));
+    && (!directStart || (!!kb && (!discussions.length || !!initialTarget)));
   /** 首页只建立本人输入的目标。提交成功后再发起咨询，发送失败时沿用已建立的根节点。 */
   async function startDiscussion() {
     if (creating.current || !directStart || !canCreate) return;
@@ -1182,8 +1181,8 @@ function Studio({
               )}
               <nav>
               {!existing&&<button className="dm-quiet" aria-expanded={expanded} onClick={()=>expand(!expanded)}><SlidersHorizontal size={15}/>{project?projectLabel(project):scope?"已补充范围":"范围与资料"}</button>}
-              {directStart && !!discussions.length && <DiscussionModel
-                label="首轮讨论模型" models={discussions} model={initialModel} choose={selectInitialModel} disabled={busy}
+              {directStart && !!discussions.length && <ModelSelect
+                label="首轮讨论模型" providers={discussions} choice={initialModel} select={selectInitialModel} disabled={busy}
               />}
               <button className="btn primary" disabled={!canCreate} onClick={create}>
                 {directStart ? (kb && !discussions.length ? "建立画布" : "发送") : existing ? "预览关联" : "预览建立"} <ArrowUp size={16}/>
@@ -1192,7 +1191,8 @@ function Studio({
               {!entry.thread&&!entry.plan&&<>
                 <div>
                 {kb && <small className="dm-start-hint">
-                  {!discussions.length ? "暂无可用模型 · 仅在本机建立画布" : !initialModel ? "选择模型后即可发送" : "Enter 发送并建立画布 · Shift Enter 换行"}
+                  {initialTarget?.codexAuthName && initialTarget.codexAuthName + " · "}
+                  {!discussions.length ? "暂无可用模型 · 仅在本机建立画布" : !initialTarget ? "选择模型后即可发送" : "Enter 发送并建立画布 · Shift Enter 换行"}
                 </small>}
                 <nav className="dm-shortcuts">
                 <button className="dm-quiet" aria-expanded={!!threads} onClick={()=>void run(pickThread)}><MessagesSquare size={16}/>从对话整理</button>
@@ -1734,8 +1734,8 @@ function Studio({
                     key={room.id}
                     text={draft.question}
                     update={(question) => write({ question })}
-                    model={model}
-                    models={discussions}
+                    choice={model}
+                    providers={discussions}
                     choose={(model) => {
                       approved.current.delete(room.id);
                       write({ model, omit: [] });
@@ -1757,7 +1757,8 @@ function Studio({
                         识别操作
                       </button>
                       <button className="btn" data-discussion-action
-                        disabled={busy || !draft.question.trim() || !models.some(m=>JSON.stringify(m)===model)}
+                        disabled={busy || !draft.question.trim() || !recipient ||
+                          !models.some(m => m.model === recipient.model && sameDestination(m, recipient))}
                         onClick={() => consult("拆解")}>预览拆解咨询</button>
                     </nav>
                     <textarea aria-label="人工答复" placeholder="补充人工答复，仅本机记录使用"

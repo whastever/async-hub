@@ -7,10 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { Ellipsis, FileSearch, LocateFixed } from "lucide-react";
-import type { ChatChoice } from "../../../../packages/protocol/src";
-import { Icon, NativeSelect } from "./components";
+import { sameDestination, type ChatChoice, type ModelProvider } from "../../../../packages/protocol/src";
+import { Icon } from "./components";
 import { Answer, CopyButton } from "./chat-content";
 import { MessageInput, SendControl } from "./chat-input";
+import { defaultModel, ModelSelect, usable } from "./model-settings";
 
 export type Consultation = {
   canvas: string;
@@ -121,46 +122,27 @@ export function DiscussionReply({
   );
 }
 
-/** 首页和节点讨论共用模型标识，重名时区分服务和账号。 */
-export function DiscussionModel({
-  models, model, choose, disabled, label = "咨询接收方",
-}: {
-  models: ChatChoice[];
-  model: string;
-  choose: (value: string) => void;
-  disabled: boolean;
-  label?: string;
-}) {
-  const chosen = models.find(c => JSON.stringify(c) === model);
-  return (
-    <NativeSelect
-      aria-label={label}
-      className="model-select"
-      value={model}
-      title={chosen ? chosen.model + " · " + chosen.host : "选择模型"}
-      disabled={!models.length || disabled}
-      onChange={e => choose(e.target.value)}
-    >
-      <option value="" disabled>{models.length ? "选择模型" : "暂无可用模型"}</option>
-      {models.map(c => (
-        <option key={JSON.stringify(c)} value={JSON.stringify(c)}>
-          {c.model}
-          {c.host === "codex://local" ? " · 本机 Codex"
-            : models.some(x => x !== c && x.model === c.model) ? " · " + c.host : ""}
-          {models.some(x => x !== c && x.host === c.host && x.model === c.model)
-            ? " · " + c.providerId.slice(0, 6) : ""}
-        </option>
-      ))}
-    </NativeSelect>
-  );
+/** 对话菜单只展示引擎准入且仍匹配当前供应商、认证和协议的画布模型。 */
+export function discussionCatalog(providers: ModelProvider[], choices: ChatChoice[]) {
+  const project = providers.filter(p => p.allowProjects !== false);
+  const available = choices.filter(c => usable(project, c));
+  const preferred = defaultModel(project);
+  return {
+    providers: project.map(p => ({
+      ...p,
+      models: available.filter(c => c.providerId === p.id).map(c => c.model),
+    })).filter(p => p.models.length),
+    preferred: available.length === 1 ? available[0] : available.find(c =>
+      preferred && c.model === preferred.model && sameDestination(c, preferred)),
+  };
 }
 
 /** 复用聊天输入与发送控件，模型仅来自画布已验证的接收方，辅助操作不随回车触发。 */
 export function DiscussionComposer({
   text,
   update,
-  model,
-  models,
+  choice,
+  providers,
   choose,
   disabled,
   sending,
@@ -173,9 +155,9 @@ export function DiscussionComposer({
 }: {
   text: string;
   update: (value: string) => void;
-  model: string;
-  models: ChatChoice[];
-  choose: (value: string) => void;
+  choice?: ChatChoice;
+  providers: ModelProvider[];
+  choose: (value: ChatChoice) => void;
   disabled: boolean;
   sending: boolean;
   stop?: () => void;
@@ -187,7 +169,8 @@ export function DiscussionComposer({
 }) {
   const [menu, toggle] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const ready = Boolean(text.trim() && (action || model) && !disabled && !sending);
+  const target = usable(providers, choice);
+  const ready = Boolean(text.trim() && (action || target) && !disabled && !sending);
   // 生成结束后仅恢复闲置焦点，不打断其他面板的编辑。
   const last = useRef(sending);
   useLayoutEffect(() => {
@@ -230,7 +213,9 @@ export function DiscussionComposer({
           />
           <Icon i={LocateFixed} label="定位任务" onClick={locate} />
           <span className="flex" />
-          <DiscussionModel models={models} model={model} choose={choose} disabled={sending} />
+          {providers.length ? (
+            <ModelSelect label="咨询接收方" providers={providers} choice={choice} select={choose} disabled={sending} />
+          ) : <span>暂无可用模型</span>}
           <Icon
             i={FileSearch}
             label="预览本轮依据"
@@ -241,11 +226,12 @@ export function DiscussionComposer({
         </div>
       </div>
       <div className="chat-hint">
-        {action ? "Enter 本机"+action+" · 不发送给模型" : !models.length
+        {action ? "Enter 本机"+action+" · 不发送给模型" : !providers.length
           ? "暂无模型 · 输入文字后可在本机记录"
-          : !model
-            ? "选择模型后即可发送"
-            : "Enter 发送 · Shift Enter 换行"}
+          : !target
+            ? choice ? "原模型不可用，请重新选择讨论模型" : "选择模型后即可发送"
+            : (target.codexAuthName ? target.codexAuthName + " · " : "") +
+              "Enter 发送 · Shift Enter 换行"}
       </div>
       {menu && (
         <div
