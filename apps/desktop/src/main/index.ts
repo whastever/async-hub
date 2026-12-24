@@ -1,6 +1,7 @@
 import { replyFile, replyWebUrl } from "./reply-actions";
 import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
+import { listLocalFonts } from "./local-fonts";
 import { release } from "node:os";
 import { LocalServices, scripts } from "./services";
 import { accelerator, redact } from "../../../../packages/protocol/src";
@@ -575,6 +576,7 @@ async function perform(cmd: Request) {
 }
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (cmd.op === "localFonts") return { data: await listLocalFonts() };
   if (cmd.op === "codexLogin") {
     // 引擎已校验官方域名和回调。授权链接只在主进程消费，不进入页面或最近操作。
     const result = await call(cmd);
