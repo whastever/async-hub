@@ -279,6 +279,7 @@ dialog.picture-view::backdrop {
   height: 29px;
 }
 .picture-draft textarea {
+  --field-focus-ring: none;
   flex: 1;
   resize: none;
   font: 400 14px/1.5 var(--font);
@@ -294,8 +295,9 @@ dialog.picture-view::backdrop {
 .picture-draft textarea::placeholder {
   color: var(--hint);
 }
-.picture-draft:focus-within {
+.picture-draft:has(> textarea:focus) {
   border-color: var(--accent);
+  box-shadow: var(--field-focus-ring), 0 4px 16px #1019390c;
 }
 @media (max-height: 720px) {
   .picture-view[open] {
