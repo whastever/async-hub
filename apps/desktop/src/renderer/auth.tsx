@@ -73,11 +73,12 @@ export function AuthEditor({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [checked, setVerified] = useState<Authentication>();
-  // 原生弹窗打开时会重置焦点，等 Sheet 显示后再定位到名称框。
+  // 切回令牌表单时 Sheet 会重新打开。等待弹窗显示后再聚焦，保留同一表单内切换类型的键盘操作。
   const nameInput = useRef<HTMLInputElement>(null);
+  const tokenForm = s === 0 || s === 1 || isJenkins;
   useLayoutEffect(() => {
-    nameInput.current?.focus();
-  }, []);
+    if (tokenForm) nameInput.current?.focus();
+  }, [tokenForm]);
   /** 修改任意参数后先前的测试结果作废。 */
   function invalidate() {
     setVerified(undefined);

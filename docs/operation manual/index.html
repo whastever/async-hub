@@ -1500,7 +1500,7 @@ pnpm dev</code></pre></div>
 <p>以上地址仅演示格式，请替换成真实部署的安装根地址。需要自定义端口或子目录时一并保留。不要填浏览器中的 MR 详情、登录页、接口地址、查询参数或含账号密码的 URL。HTTPS 的主机名或 IP 应与证书匹配。HTTP 仅允许内网或回环 IP，凭据会明文传输，优先使用可信 HTTPS。</p>
 <ol>
 <li>左下角「设置 → 认证管理 → 添加服务」。选择服务类型，填写可辨认的服务名称、内网服务根地址和访问令牌。</li>
-<li>点「测试认证」，对照返回的实际账号，不能只凭自己填写的名称判断。错误账号先取消，不要带入任务。</li>
+<li>点左下角「测试认证」，在按钮上方核对返回的账号。账号不对时请取消。修改表单后需要重新测试，切换服务类型或修改根地址后需重新填入令牌。</li>
 <li>点「保存服务」，保存会重新验证。展开服务行，检查同名连接已经创建。仅测试认证不会留下可用的任务连接。</li>
 <li>若从新建任务向导点「添加服务」，这里只能添加 GitLab 或禅道，保存后回到向导核对自动选中的连接。</li>
 </ol>
@@ -1664,7 +1664,7 @@ pnpm dev</code></pre></div>
 <ol>
 <li>在 Jenkins 的个人安全设置中为对应账号准备 API Token。确认能查看目标 Job。能登录的账号未必有构建权限。</li>
 <li>进「设置 → 认证管理 → 添加服务」，服务类型选「Jenkins」。给服务起能区分站点的名字。根地址例如 <code>https://ci.example.test/jenkins</code>，保留安装路径，去掉 Job 和构建编号。优先使用 HTTPS。</li>
-<li>填「Jenkins 用户名」和「API Token」。不要使用账号登录密码。点「测试认证」，核对显示的身份，再点「保存服务」。保存时还会校验一次。</li>
+<li>填「Jenkins 用户名」和「API Token」。不要使用账号登录密码。点左下角「测试认证」，在按钮上方核对显示的身份，再点「保存服务」。保存时还会校验一次。</li>
 <li>只换令牌时展开该行更新认证。换根地址另建服务。换账号或删除前处理原账号的收藏、关联预设和仍在跟踪的记录。删除本机服务不会撤销服务器令牌。</li>
 </ol>
 <p><button type="button" class="figure" aria-label="放大截图　添加 Jenkins 的字段与测试认证入口"><img src="images/jenkins.png" alt="添加 Jenkins 的字段与测试认证入口" width="1440" height="940" loading="lazy" decoding="async"/><span><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-zoom-in" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" x2="16.65" y1="21" y2="16.65"></line><line x1="11" x2="11" y1="8" y2="14"></line><line x1="8" x2="14" y1="11" y2="11"></line></svg>添加 Jenkins 的字段与测试认证入口</span></button></p>

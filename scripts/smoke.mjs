@@ -290,13 +290,27 @@ async function connect(zen) {
   await click("添加服务");
   const dlg = page.getByRole("dialog", { name: "添加服务" });
   const type = dlg.getByRole("combobox", { name: "服务类型" });
+  // 服务列表和选项的标识均来自本地资源，切换类型后不能沿用旧密钥。
+  const serviceName = dlg.getByLabel("服务名称");
+  assert.ok(await serviceName.evaluate((el) => document.activeElement === el));
+  assert.deepEqual(await type.locator("option").allTextContents(), [
+    "GitLab", "禅道", "本机 DWS", "Jenkins", "Telegram Bot", "Codex · ChatGPT",
+  ]);
+  assert.equal(await type.locator("option :is(svg,img)").count(), 6);
+  await type.locator("img").evaluateAll((images) => Promise.all(images.map((img) => img.decode())));
+  await dlg.getByLabel("访问令牌").fill("temporary-local");
   if (zen) await type.selectOption({ label: "禅道" });
   else {
     await type.selectOption({ label: "Jenkins" });
     await dlg.getByLabel("Jenkins 用户名").waitFor();
+    assert.equal(await dlg.getByLabel("API Token").inputValue(), "");
+    await type.selectOption({ label: "Telegram Bot" });
+    await dlg.getByLabel("Bot Token").waitFor();
     await type.selectOption({ label: "GitLab" });
+    assert.ok(await serviceName.evaluate((el) => document.activeElement === el));
   }
-  await dlg.getByLabel("服务名称").fill(name);
+  assert.equal(await dlg.getByLabel("访问令牌").inputValue(), "");
+  await serviceName.fill(name);
   const address = dlg.getByLabel("内网服务根地址");
   assert.equal(
     await address.getAttribute("placeholder"),
