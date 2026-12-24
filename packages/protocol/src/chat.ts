@@ -336,10 +336,13 @@ const file = z
     // 通用文件使用选中时的字节副本，既不接受路径也不持有原文件的持续访问权。
     data: z.string().max(snapshotBytes),
     mention: mention.optional(),
+    // 已确认的项目文件只保留绑定编号和副本，随本轮引用校验所属项目。
+    folderId: id.optional(),
     // 独立标签与旧版正文引用共用本轮序号。旧版必须继续校验原标记。
     chip: z.literal(true).optional(),
     slot: z.int().positive().optional(),
   })
+  .refine((f) => !f.folderId || (!!f.slot && !f.mention))
   .refine((f) => !f.chip || !!f.slot)
   .refine((f) =>
     f.type === "text"
@@ -408,6 +411,10 @@ export const promptInput = z
   });
 export type PromptInput = z.infer<typeof promptInput>;
 export type ChatProject = { id: string; name: string; pinned: boolean };
+// 绝对路径仅在用户管理本机目录时展示，普通对话列表只返回项目摘要。
+export type ChatFolder = { id: string; name: string; path: string; available: boolean };
+export type FolderProject = ChatProject & { folders: ChatFolder[] };
+export type FolderHit = { ticket: string; title: string; hint: string };
 export type ChatThread = {
   id: string;
   title: string;
@@ -589,11 +596,25 @@ export const chatRequests = [
     // 只有同轮且版本相同才省略图片，切换会话后第一次读取仍可获得完整快照。
     knownImages: z.strictObject({ turnId: id, revision: z.int().nonnegative() }).optional(),
   }),
+  z.strictObject({ op: z.literal("chatFolders"), projectId: id.optional() }),
+  z.strictObject({
+    op: z.literal("chatFolderPick"), draft: id, projectId: id.optional(),
+    single: z.boolean(),
+  }),
+  z.strictObject({ op: z.literal("chatFolderDiscard"), draft: id }),
+  z.strictObject({
+    op: z.literal("chatFolderFiles"), projectId: id, query: z.string().max(160),
+  }),
+  z.strictObject({ op: z.literal("chatFolderRead"), projectId: id, ticket: id }),
   z.strictObject({
     op: z.literal("chatProject"),
     id: id.optional(),
     name,
     pinned: z.boolean(),
+    // 旧客户端和置顶、改名操作省略此项，保持现有目录不变。
+    folders: z.strictObject({
+      draft: id, previous: z.array(id), selected: z.array(id),
+    }).optional(),
   }),
   z.strictObject({ op: z.literal("chatRemoveProject"), id }),
   z.strictObject({ op: z.literal("chatArchiveProject"), id }),
@@ -671,6 +692,11 @@ export type ChatReplies = {
   chatProgress: ChatProgress | null;
   chatSend: string;
   chatFork: string;
+  chatFolders: FolderProject[];
+  chatFolderPick: ChatFolder[];
+  chatFolderDiscard: void;
+  chatFolderFiles: { items: FolderHit[]; note?: string };
+  chatFolderRead: { name: string; folderId: string; bytes: Uint8Array<ArrayBuffer> };
   chatProject: string;
   chatSaveProvider: string;
 };

@@ -14,6 +14,7 @@ import { ChatUpdates } from "../apps/engine/src/chat-updates";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { capturePortable } from "../apps/engine/src/portable-history";
+import { validatePortable } from "../apps/engine/src/portable-data";
 import { describeAction } from "../apps/desktop/src/main/recent";
 import { codexIdentity } from "../apps/engine/src/codex";
 import {
@@ -22,6 +23,7 @@ import {
   modelHost,
   request,
   type ChatChoice,
+  type CleanupPreview,
   type ChatTurn,
   type ChatRequest,
   type ProviderInput,
@@ -60,8 +62,8 @@ function fixture(t: TestContext, file = ":memory:") {
   const engine = new Engine(db, host);
   t.after(() => engine.close());
   /** 通过共享协议入口调用，不绕过与真实引擎相同的运行时校验。 */
-  async function call<T extends ChatRequest>(command: T): Promise<Result<T>> {
-    return (await engine.handle(command)) as Result<T>;
+  async function call<T extends ChatRequest>(command: T, paths?: string[]): Promise<Result<T>> {
+    return (await engine.handle(command, paths)) as Result<T>;
   }
   /** 每个模拟请求都必须显式关闭自动跳转。 */
   const seen: {
@@ -3706,6 +3708,351 @@ test("阶段3 A07 A09 A23 Codex 技能快照、独立核验、参数和账号漂
     ),
   );
 });
+
+/** 临时项目含同名文件和项目外材料，不读取本机开发目录。 */
+function projectFixture(t: TestContext) {
+  const root = fs.realpathSync(mkdtempSync(join(tmpdir(), "orbit-sources-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = join(root, "前端"),
+    second = join(root, "设计稿");
+  fs.mkdirSync(join(first, "src"), { recursive: true });
+  fs.mkdirSync(second);
+  fs.writeFileSync(join(first, "src", "示例.ts"), "选中版本");
+  fs.writeFileSync(join(second, "示例.ts"), "另一个版本");
+  const f = fixture(t, join(root, "temp.sqlite"));
+  const draft = randomUUID();
+  /** 通过引擎的原生选择通道一次添加多个目录。 */
+  async function create() {
+    const folders = await f.call(
+      { op: "chatFolderPick", draft, single: false },
+      [first, second],
+    );
+    const selected = folders.map((x) => x.id);
+    const projectId = await f.call({
+      op: "chatProject",
+      name: "合成项目",
+      pinned: false,
+      folders: { draft, previous: [], selected },
+    });
+    return { projectId, selected };
+  }
+  return { ...f, first, second, draft, root, create };
+}
+
+test("对话源文件夹 · 草稿、项目绑定、置顶、改名与撤销只接受原生选择", async (t) => {
+  const { call, first, draft, create } = projectFixture(t);
+  const pick = { op: "chatFolderPick" as const, draft, single: false };
+  assert(!request.safeParse({ ...pick, path: first }).success);
+  assert(
+    !request.safeParse({
+      op: "chatFolderRead",
+      projectId: randomUUID(),
+      ticket: randomUUID(),
+      path: first,
+    }).success,
+  );
+  await assert.rejects(call(pick), /系统选择器/);
+  const [one, two] = await call(pick, [first, first]);
+  assert.deepEqual(await call({ op: "chatFolders" }), []);
+  const save = {
+    op: "chatProject" as const,
+    name: "拒绝",
+    pinned: false,
+    folders: { draft, previous: [], selected: [one.id, two.id] },
+  };
+  await assert.rejects(call(save), /重复/);
+  await call({ op: "chatFolderDiscard", draft });
+  await assert.rejects(call(save), /选择已失效/);
+  assert.deepEqual(await call({ op: "chatFolders" }), []);
+  const { projectId, selected } = await create();
+  const other = await call({
+    op: "chatProject",
+    name: "旧项目",
+    pinned: false,
+  });
+  await assert.rejects(
+    call({ ...save, id: other, folders: { draft, previous: [], selected } }),
+    /选择已失效/,
+  );
+  await call({
+    op: "chatProject",
+    id: projectId,
+    name: "新名称",
+    pinned: true,
+  });
+  const [current] = await call({ op: "chatFolders", projectId });
+  assert.equal(current.name, "新名称");
+  assert(current.pinned);
+  assert.deepEqual(
+    current.folders.map((x) => x.id),
+    selected,
+  );
+  const [same] = await call({ ...pick, projectId, single: true }, [first]);
+  assert.equal(same.id, selected[0]);
+  assert.deepEqual(
+    (await call({ op: "chatFolders", projectId: other }))[0].folders,
+    [],
+  );
+  assert.deepEqual((await call({ op: "chatList" })).projects[0], {
+    id: projectId,
+    name: "新名称",
+    pinned: true,
+  });
+  assert.equal(describeAction(pick, current.folders, false), undefined);
+});
+
+test("对话源文件夹 · 只列相对路径，拒绝越界、链接、旧候选、跨项目和同路径替换", async (t) => {
+  const { root, call, first, second, create } = projectFixture(t);
+  const outside = join(root, "外部.txt");
+  fs.writeFileSync(outside, "不应读取");
+  for (const dir of [".git", "node_modules", "dist"]) {
+    fs.mkdirSync(join(first, dir));
+    fs.writeFileSync(join(first, dir, "隐藏"), "不应读取");
+  }
+  fs.symlinkSync(outside, join(first, "软链接"));
+  fs.symlinkSync(root, join(first, "循环"), "dir");
+  fs.writeFileSync(join(first, ".env"), "不应读取");
+  const { projectId, selected } = await create();
+  const other = await call({ op: "chatProject", name: "其他", pinned: false });
+  const query = { op: "chatFolderFiles" as const, projectId, query: "" };
+  const { items } = await call(query);
+  assert.deepEqual(
+    items.map((x) => x.title),
+    ["示例.ts", "示例.ts"],
+  );
+  assert(!JSON.stringify(items).includes(root));
+  assert.doesNotMatch(JSON.stringify(items), /版本/);
+  const preview = {
+    op: "chatFolderRead" as const,
+    projectId,
+    ticket: items[0].ticket,
+  };
+  await assert.rejects(call({ ...preview, projectId: other }), /不可读/);
+  assert.equal(
+    new TextDecoder().decode((await call(preview)).bytes),
+    "选中版本",
+  );
+  const result = await call({ ...query, query: "SRC/示例" });
+  assert.equal(result.items.length, 1);
+  await assert.rejects(call(preview), /失效/);
+  const target = join(first, "src", "示例.ts");
+  fs.unlinkSync(target);
+  fs.linkSync(outside, target);
+  preview.ticket = result.items[0].ticket;
+  await assert.rejects(call(preview), /含链接/);
+  fs.unlinkSync(target);
+  fs.symlinkSync(outside, target);
+  await assert.rejects(call(preview), /含链接/);
+  fs.renameSync(first, first + "-旧");
+  fs.mkdirSync(first);
+  fs.writeFileSync(join(first, "别的文件"), "不应读取");
+  await assert.rejects(call(preview), /被替换/);
+  const { items: valid, note } = await call(query);
+  assert.match(note!, /1 个源文件夹不可用/);
+  assert.equal(valid.length, 1);
+  assert.equal(
+    (await call({ ...preview, ticket: valid[0].ticket })).folderId,
+    selected[1],
+  );
+  const draft = randomUUID();
+  const [newRoot] = await call(
+    { op: "chatFolderPick", projectId, draft, single: true },
+    [first],
+  );
+  const update = {
+    op: "chatProject" as const,
+    id: projectId,
+    name: "合成项目",
+    pinned: false,
+    folders: { draft, previous: selected, selected: [newRoot.id, selected[1]] },
+  };
+  await call(update);
+  await assert.rejects(call(update), /已变化/);
+  assert((await call(query)).items.some((x) => x.title === "别的文件"));
+  assert.equal(fs.readFileSync(join(second, "示例.ts"), "utf8"), "另一个版本");
+});
+
+test("对话源文件夹 · 发送确认副本，换机隔离路径，解绑后拒绝旧草稿，删除项目保留记录", async (t) => {
+  const { db, call, first, root, create, engine, queue, provider, end, seen } =
+    projectFixture(t);
+  const { projectId, selected } = await create();
+  const choice = await provider();
+  const { items } = await call({
+    op: "chatFolderFiles",
+    projectId,
+    query: "src/",
+  });
+  const preview = {
+    op: "chatFolderRead" as const,
+    projectId,
+    ticket: items[0].ticket,
+  };
+  const { bytes, folderId, name } = await call(preview);
+  const file = {
+    type: "text" as const,
+    data: new TextDecoder().decode(bytes),
+    folderId,
+    name,
+    slot: 1,
+    chip: true as const,
+  };
+  const send = {
+    op: "chatSend" as const,
+    projectId,
+    choice,
+    input: { text: "请阅读", files: [file] },
+  };
+  await assert.rejects(
+    call({ ...send, projectId: undefined }),
+    /不属于当前项目/,
+  );
+  const source = join(first, "src", "示例.ts");
+  fs.writeFileSync(source, "磁盘新版");
+  queue.push(answer());
+  const thread = await call(send);
+  assert.equal((await end(thread)).status, "已完成");
+  const sent = JSON.stringify(seen);
+  assert.match(sent, /选中版本/);
+  assert.doesNotMatch(sent, /磁盘新版|另一个版本/);
+  const bindings = db.assets
+    .read(db)
+    .rows.find((row) => row.name === "项目源文件夹绑定");
+  assert.equal(bindings?.count, 2);
+  assert(bindings.bytes > 0 && !bindings.light && !bindings.category);
+  const messages = JSON.stringify(capturePortable(db, ["chat"], "1.0.0", 1));
+  const copies = JSON.stringify(capturePortable(db, ["files"], "1.0.0", 2));
+  assert.doesNotMatch(messages, /选中版本/);
+  assert.match(copies, /选中版本/);
+  const forged = JSON.parse(copies);
+  forged.data.files[0].file.folderId = folderId;
+  assert.throws(() => validatePortable(forged), /不兼容/);
+  for (const value of [
+    sent,
+    messages,
+    copies,
+    JSON.stringify([engine.export(), db.assets.read(db)]),
+  ]) {
+    assert(!value.includes(root));
+    assert(!value.includes(folderId));
+  }
+  await call({
+    op: "chatProject",
+    id: projectId,
+    name: "合成项目",
+    pinned: false,
+    folders: { draft: randomUUID(), previous: selected, selected: [] },
+  });
+  await assert.rejects(call(preview), /不可读/);
+  await assert.rejects(call(send), /已解绑/);
+  await call({ op: "chatRemoveProject", id: projectId });
+  assert.equal(db.chatThread(thread).projectId, undefined);
+  assert.equal(db.chatTurns(thread)[0].input.files[0].data, "选中版本");
+  assert.equal(fs.readFileSync(source, "utf8"), "磁盘新版");
+  assert.equal(seen.length, 1);
+});
+
+test("对话源文件夹 · 本地 Codex 只接收所选副本，撤销后禁止沿用旧线程", async (t) => {
+  const { call, root, create, provider, end } = projectFixture(t);
+  const { messages } = mockCodex(t);
+  const choice = await provider({ ...local, models: ["first"] });
+  const { projectId, selected } = await create();
+  const { items } = await call({
+    op: "chatFolderFiles",
+    projectId,
+    query: "src/",
+  });
+  const { name, bytes, folderId } = await call({
+    op: "chatFolderRead",
+    projectId,
+    ticket: items[0].ticket,
+  });
+  const id = await call({
+    op: "chatSend",
+    projectId,
+    choice,
+    input: {
+      text: "分析",
+      files: [
+        {
+          type: "text",
+          data: new TextDecoder().decode(bytes),
+          name,
+          folderId,
+          chip: true,
+          slot: 1,
+        },
+      ],
+    },
+  });
+  assert.equal((await end(id)).status, "已完成");
+  const events = JSON.stringify(messages);
+  assert.match(events, /选中版本/);
+  assert.doesNotMatch(events, /另一个版本|项目资料/);
+  assert(!events.includes(root) && !events.includes(folderId));
+  await call({
+    op: "chatProject",
+    id: projectId,
+    name: "合成项目",
+    pinned: false,
+    folders: {
+      draft: randomUUID(),
+      previous: selected,
+      selected: [selected[1]],
+    },
+  });
+  await call({ op: "chatSend", id, choice, input });
+  assert.match((await end(id)).error!, /引用已变化或失效/);
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+});
+
+test("对话源文件夹 · 历史清理只移除符合条件的归档副本，保留绑定与原件", async (t) => {
+  const { db, call, first, create, queue, provider, end } = projectFixture(t);
+  const { projectId, selected } = await create();
+  const choice = await provider();
+  queue.push(answer());
+  const thread = await call({
+    op: "chatSend",
+    projectId,
+    choice,
+    input: {
+      text: "清理样本",
+      files: [
+        {
+          type: "text",
+          data: "选中版本",
+          name: "示例.ts",
+          folderId: selected[0],
+          slot: 1,
+          chip: true,
+        },
+      ],
+    },
+  });
+  const turn = await end(thread);
+  await call({ op: "chatArchiveProject", id: projectId });
+  const now = turn.time + 60 * 86400000;
+  const preview = db.retention.handle(
+    { op: "cleanupInspect", kind: "attachments", days: 30 },
+    db,
+    now,
+  ) as CleanupPreview;
+  assert.equal(preview.count, 1);
+  db.retention.handle(
+    { op: "cleanupApply", ticket: preview.ticket },
+    db,
+    now + 1,
+  );
+  assert.equal(db.chatTurns(thread)[0].input.files.length, 0);
+  assert.equal(
+    fs.readFileSync(join(first, "src", "示例.ts"), "utf8"),
+    "选中版本",
+  );
+  assert.equal(
+    (await call({ op: "chatFolders", projectId }))[0].folders.length,
+    2,
+  );
+});
+
 test("对话 @ 引用按项目检索，发送所选片段，变更、伪造和撤权会阻止发送", async (t) => {
   const { call, provider, queue, end, seen, db } = fixture(t);
   const choice = await provider();

@@ -194,7 +194,8 @@ export function capturePortable(
             "附件 · " + file.name,
             turn.time,
             "所属轮次 " + turn.id.slice(0, 8),
-            file,
+            // 换机只保留主动选入的附件副本，不携带原机目录的绑定编号。
+            file.folderId ? { ...file, folderId: undefined } : file,
           );
     }
   }
