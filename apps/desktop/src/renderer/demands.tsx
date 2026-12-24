@@ -1,4 +1,5 @@
 import { Loading } from "./loading";
+import { BookmarkPlus, FilePlus2, GitBranch, GitMerge, PackageCheck, PencilLine } from "lucide-react";
 import { SearchInput } from "./search-input";
 import {Gallery} from "./demand-gallery";
 import {ChartColumn,Compass,Settings,FileText,Maximize2,Minimize2,X,ArrowLeft,ArrowUp,MessagesSquare,Play,SlidersHorizontal,Orbit,Network,ListChecks,Columns2,MessageCircle,RefreshCw,Undo2,Circle,CheckCircle2} from "lucide-react";
@@ -35,7 +36,7 @@ import { discussionSteps,PlanPanel } from "./demand-plan";
 import { CoveragePanel } from "./demand-coverage";
 import { visibleTasks } from "./demand-filter";
 import {DiscussionPanel, DraftSteps} from "./discussion";
-import { DiscussionComposer, discussionCatalog, DiscussionReply, StreamingTurn, type Consultation } from "./demand-chat";
+import { DiscussionComposer, discussionCatalog, DiscussionQuestion, DiscussionReply, DiscussionTools, StreamingTurn, type Consultation } from "./demand-chat";
 import { MessageInput } from "./chat-input";
 import { ModelSelect, usable } from "./model-settings";
 import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
@@ -1578,142 +1579,56 @@ function Studio({
                         </button>
                       ) : null;
                     return (
-                      <article key={id}>
-                        <small>
-                          第 {i + 1} 轮 · r{x.revision} ·{" "}
-                          {x.model ?? x.source?.thread.slice(0, 8) ?? "本机"}{" "}
-                          {room.path && !room.path.active.includes(id)
-                            ? "仅历史 · "
-                            : ""}{" "}
-                          {x.usage &&
-                            "讨论 " +
-                              x.usage.input +
-                              " / " +
-                              x.usage.output +
-                              " tokens · 费用待核实"}{" "}
-                          {x.archived ? "归档只读" : ""} {x.gap}
-                        </small>
-                        {x.source && x.question && !x.archived && (
-                          <button
-                            className="link"
-                            onClick={() =>
-                              preview({
-                                kind: "解除关联",
-                                room: room.id,
-                                turn: id,
-                              })
-                            }
-                          >
-                            解除关联
-                          </button>
-                        )}
+                      <article key={id} className="dm-turn" aria-label={`第 ${i + 1} 轮`}>
+                        {(x.archived || x.gap || (room.path && !room.path.active.includes(id))) &&
+                          <small className="dm-turn-notice">
+                            {[room.path && !room.path.active.includes(id) && "仅历史", x.archived && "归档只读", x.gap].filter(Boolean).join(" · ")}
+                          </small>}
                         {(["提问", "回复"] as const).map((part) => {
-                          const content =
-                            part === "提问" ? x.question : x.answer;
+                          const content = part === "提问" ? x.question : x.answer;
                           if (!content) return null;
-                          const selected = pos.turn === id && pos.part === part;
-                          /** 选中任意一侧原话时保持当前讨论的任务归属。 */
-                          const selectPart = () => move({
-                            turn: id, part, focus: room.node, view: "分屏", fold: [],
-                          });
-                          if (part === "回复") return (
-                            <DiscussionReply key={part} text={content} room={room.id}
-                              turn={id} selected={selected} select={selectPart} />
-                          );
-                          const body = "提问 · " + content;
-                          return (
-                            <button className="dm-quote chat-bubble" data-part={part}
-                              data-room={room.id} data-turn={id} key={part} onClick={selectPart}>
-                              {selected ? <mark>{body}</mark> : body}
-                            </button>
-                          );
+                          const Message = part === "提问" ? DiscussionQuestion : DiscussionReply;
+                          return <Message key={part} text={content} room={room.id} turn={id}
+                            selected={pos.turn === id && pos.part === part}
+                            select={() => move({ turn: id, part, focus: room.node, view: "分屏", fold: [] })} />;
                         })}
-                        {pos.turn === id && x.question && !x.archived && (
-                          <nav>
-                            <button
-                              className="link"
-                              onClick={() => restore(id)}
-                            >
-                              恢复主线
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() => decision(id, pos.part ?? "提问")}
-                            >
-                              记为决定
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "探索",
-                                  room: room.id,
-                                  turn: id,
-                                  name: "从第 " + (i + 1) + " 轮继续",
-                                  before: false,
-                                })
-                              }
-                            >
-                              从这里探索
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "探索",
-                                  room: room.id,
-                                  turn: id,
-                                  name: "重问第 " + (i + 1) + " 轮",
-                                  before: true,
-                                })
-                              }
-                            >
-                              编辑本轮提问
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "成果",
-                                  room: room.id,
-                                  turn: id,
-                                  part: pos.part ?? "提问",
-                                  name: "第 " + (i + 1) + " 轮成果",
-                                })
-                              }
-                            >
-                              整理成果
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "另建",
-                                  room: room.id,
-                                  turn: id,
-                                  name: "待讨论任务",
-                                })
-                              }
-                            >
-                              另建草稿
-                            </button>
-                            {room.fork && x.room === room.id && (
-                              <button
-                                className="link"
-                                onClick={() =>
-                                  preview({
-                                    kind: "采纳",
-                                    room: room.id,
-                                    turn: id,
-                                    part: pos.part ?? "提问",
-                                  })
-                                }
-                              >
-                                比较并采纳
+                        <DiscussionTools message={x} ordinal={i + 1}
+                          detach={() => preview({ kind: "解除关联", room: room.id, turn: id })}
+                          actions={pos.turn === id && x.question && !x.archived && (
+                            <nav aria-label={`选中${pos.part ?? "提问"}的操作`}>
+                              <button onClick={() => decision(id, pos.part ?? "提问")} aria-label="记为决定" title="记为决定">
+                                <BookmarkPlus size={14}/><span>记为决定</span>
                               </button>
-                            )}
-                          </nav>
-                        )}
+                              <button aria-label="从这里探索" title="从这里探索" onClick={() => preview({
+                                kind: "探索", room: room.id, turn: id,
+                                name: "从第 " + (i + 1) + " 轮继续", before: false,
+                              })}><GitBranch size={14}/><span>从这里探索</span></button>
+                              <button aria-label="恢复主线" title="恢复主线" onClick={() => restore(id)}>
+                                <History size={14}/><span>恢复主线</span>
+                              </button>
+                              {room.fork && x.room === room.id && (
+                                <button aria-label="比较并采纳" title="比较并采纳" onClick={() => preview({
+                                  kind: "采纳", room: room.id, turn: id, part: pos.part ?? "提问",
+                                })}><GitMerge size={14}/><span>比较并采纳</span></button>
+                              )}
+                            </nav>
+                          )}>
+                          {pos.turn === id && x.question && !x.archived && (
+                            <nav aria-label="更多原话操作">
+                              <button onClick={() => preview({
+                                kind: "探索", room: room.id, turn: id,
+                                name: "重问第 " + (i + 1) + " 轮", before: true,
+                              })}><PencilLine size={14}/>编辑本轮提问</button>
+                              <button onClick={() => preview({
+                                kind: "成果", room: room.id, turn: id, part: pos.part ?? "提问",
+                                name: "第 " + (i + 1) + " 轮成果",
+                              })}><PackageCheck size={14}/>整理成果</button>
+                              <button onClick={() => preview({
+                                kind: "另建", room: room.id, turn: id, name: "待讨论任务",
+                              })}><FilePlus2 size={14}/>另建草稿</button>
+                            </nav>
+                          )}
+                        </DiscussionTools>
                       </article>
                     );
                   })}

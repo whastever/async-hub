@@ -897,7 +897,8 @@ async function verifyLocations(saved, step) {
         '"] mark',
     );
     await mark.waitFor();
-    assert.equal(await mark.innerText(), "提问 · 选 SSE");
+    assert.equal(await mark.innerText(), "选 SSE");
+    assert.equal(await mark.locator("..").getAttribute("aria-label"), "提问 · 选 SSE");
   };
   await find();
   await app.close();
