@@ -1014,9 +1014,12 @@ export class Engine {
       throw new Problem("请先在常用构建中取消此账号的任务收藏");
   }
   /** 只处理约定的业务操作，所有跨进程输入须再次校验。 */
-  async handle(input: Request, selectedPath?: string): Promise<unknown> {
+  async handle(input: Request, selectedPath?: string | string[]): Promise<unknown> {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
+    if (m.op === "chatFolderPick")
+      return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
+    if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
     switch (m.op) {
       case "patchBranches":
     case "patchCombine":
@@ -1130,6 +1133,10 @@ export class Engine {
       case "chatHistoryStats":
       case "chatRead":
       case "chatProgress":
+      case "chatFolders":
+      case "chatFolderDiscard":
+      case "chatFolderFiles":
+      case "chatFolderRead":
       case "chatProject":
       case "chatRemoveProject":
       case "chatArchiveProject":

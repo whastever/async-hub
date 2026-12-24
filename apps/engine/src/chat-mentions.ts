@@ -333,6 +333,12 @@ export class ChatMentions {
     files: ChatFile[],
     allowProjects?: boolean,
   ) {
+    // 项目文件沿用确认时的副本。只复查绑定，避免发送时重新读取或替换成磁盘上的新内容。
+    if (files.some(f => f.folderId)) {
+      const roots = this.db.chatProjects().find(p => p.id === project)?.folders;
+      if (allowProjects === false || files.some(f => f.folderId && !roots?.some(r => r.id === f.folderId)))
+        throw new Problem("项目文件已解绑或不属于当前项目，请移除引用后重新选择");
+    }
     for (const file of files) {
       const ref = file.mention;
       if (!ref) continue;

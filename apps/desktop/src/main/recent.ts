@@ -267,6 +267,11 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatHistoryStats":
     case "chatRead":
     case "chatProgress":
+    case "chatFolders":
+    case "chatFolderPick":
+    case "chatFolderDiscard":
+    case "chatFolderFiles":
+    case "chatFolderRead":
     case "chatProject":
     case "chatRemoveProject":
     case "chatArchiveProject":

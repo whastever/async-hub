@@ -137,7 +137,7 @@ type WorkerResult<T extends Request> = T extends {op:"codexLogin"} ? Result<T> &
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
 function call<T extends Request>(
   command: T,
-  selectedPath?: string,
+  selectedPath?: string | string[],
 ): Promise<WorkerResult<T>> {
   if (quitting || !online || !worker)
     return Promise.reject(new Problem("引擎正在恢复，请稍后重试"));
@@ -675,6 +675,19 @@ async function dispatch(cmd: Request) {
         approved ? view.target : undefined,
       ),
     };
+  }
+  if (cmd.op === "chatFolderPick") {
+    if (!win) throw new Problem("请打开主窗口");
+    const target = win, source = worker;
+    const result = await dialog.showOpenDialog(target, {
+      title: cmd.single ? "重新选择项目源文件夹" : "添加项目源文件夹",
+      properties: cmd.single ? ["openDirectory"] : ["openDirectory", "multiSelections"],
+    });
+    if (result.canceled || !result.filePaths.length) return { data: [] };
+    if (win !== target || target.isDestroyed() || worker !== source)
+      throw new Problem("窗口或引擎已变化，请重新选择源文件夹");
+    // 只有原生对话框可提交路径，页面保存时只回传本次编辑取得的编号。
+    return { data: await call(cmd, result.filePaths) };
   }
   if (
     cmd.op === "knowledgeBind" ||

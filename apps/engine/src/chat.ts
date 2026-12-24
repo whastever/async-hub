@@ -25,6 +25,7 @@ import type { Store, StoredProvider } from "./store";
 import type { Host } from "./engine";
 import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } from "./model-api";
 import { ChatMentions } from "./chat-mentions";
+import { ProjectFolders } from "./project-folders";
 import { Knowledge } from "./knowledge";
 import { historyStats } from "./codex-history-stats";
 import { ChatUpdates } from "./chat-updates";
@@ -101,6 +102,7 @@ export class Chat {
     private accounts = new CodexAccounts(db, now),
   ) {
     this.mentions = new ChatMentions(db, knowledge);
+    this.folders = new ProjectFolders(db);
     // 仅旧配置复用常驻进程，显式绑定的认证在实际使用时才开短连接。
     const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex" && !p.codexAuthId);
     if (local) void this.efforts(local).catch(() => {});
@@ -128,6 +130,7 @@ export class Chat {
     this.catalogs.clear();
   }
   private readonly mentions: ChatMentions;
+  private readonly folders: ProjectFolders;
 
   /** 窗口只可知道密钥是否存在。 */
   private providers(): ModelProvider[] {
@@ -727,7 +730,7 @@ export class Chat {
       const access = await this.access(provider, auth === "none");
       signal.throwIfAborted();
       // HTTP 在获取凭据后复核。本地 Codex 还要等待线程就绪，交给适配器在发送前复核。
-      const recheck = protocol === "codex" || turn.input.files.some((file) => file.mention)
+      const recheck = protocol === "codex" || turn.input.files.some((file) => file.mention || file.folderId)
         ? () => this.mentions.check(
             this.db.chatThread(id).projectId,
             [...retained, ...turn.input.files],
@@ -892,7 +895,7 @@ export class Chat {
   }
 
   /** 所有操作均使用主进程和引擎双重校验后的业务字段。 */
-  handle(m: ChatRequest) {
+  handle(m: ChatRequest, selectedFolders: string[] = []) {
     switch (m.op) {
       case "chatToolDecision": {
         const job = this.jobs.get(m.id),
@@ -967,7 +970,7 @@ export class Chat {
       case "chatList":
         return {
           threads: this.db.chatThreads(),
-          projects: this.db.chatProjects(),
+          projects: this.db.chatProjects().map(({ id, name, pinned }) => ({ id, name, pinned })),
           running: [...this.jobs.keys()],
         };
       case "chatMentions":
@@ -1010,16 +1013,18 @@ export class Chat {
           .map((t) => t.id === pending?.id ? pending : t);
         return { thread, turns, queue: this.queueView(m.id, job), review: job?.review, revision: job?.revision };
       }
-      case "chatProject": {
-        if (m.id) this.project(m.id);
-        if (
-          this.db.chatProjects().some((p) => p.id !== m.id && p.name === m.name)
-        )
-          throw new Problem("项目名称已存在");
-        const id = m.id ?? randomUUID();
-        this.db.putChatProject({ id, name: m.name, pinned: m.pinned });
-        return id;
-      }
+      case "chatFolders":
+        return this.folders.list(m.projectId);
+      case "chatFolderPick":
+        return this.folders.pick(m, selectedFolders);
+      case "chatFolderDiscard":
+        return this.folders.discard(m.draft);
+      case "chatFolderFiles":
+        return this.folders.search(m.projectId, m.query);
+      case "chatFolderRead":
+        return this.folders.read(m.projectId, m.ticket);
+      case "chatProject":
+        return this.folders.save(m);
       case "chatRemoveProject":
         return this.db.removeChatProject(m.id);
       case "chatArchiveProject":

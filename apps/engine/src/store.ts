@@ -49,6 +49,9 @@ import {
   type ChatTurn,
 } from "../../../packages/protocol/src";
 
+// 仅引擎持有目录身份，旧版项目没有 folders 字段，按空列表读取。
+export type ProjectRoot = { id: string; path: string; identity: string };
+export type StoredChatProject = ChatProject & { folders?: ProjectRoot[] };
 export type Secured = Authentication & { cipher: string };
 export type StoredProvider = Omit<ModelProvider, "hasKey"> & {
   cipher?: string;
@@ -378,14 +381,14 @@ export class Store {
   removeChatProvider(id: string) {
     this.write(sql`DELETE FROM chat_providers WHERE id=${id}`);
   }
-  /** 读取本地分组，不解析任何文件系统目录。 */
+  /** 读取项目及本机绑定元数据，不遍历目录。 */
   chatProjects() {
-    return this.rows<ChatProject>(
+    return this.rows<StoredChatProject>(
       sql`SELECT data FROM chat_projects ORDER BY json_extract(data,'$.pinned') DESC,rowid DESC`,
     );
   }
-  /** 保存项目名称与置顶状态。 */
-  putChatProject(project: ChatProject) {
+  /** 项目和已确认的源文件夹共用一条记录，保存、删除时不会遗留独立授权。 */
+  putChatProject(project: StoredChatProject) {
     this.write(
       sql`INSERT INTO chat_projects VALUES(${project.id},${JSON.stringify(project)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
     );
