@@ -1668,6 +1668,143 @@ dialog.wide {
 .field .select select {
   height: 38px;
 }
+/* 令牌认证弹窗将接入条件放在标题下，验证结果和操作保留在可见底栏。 */
+.auth-heading {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 12px;
+}
+.auth-heading > svg {
+  padding: 9px;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--tint);
+}
+.auth-heading p {
+  margin: 3px 0 0;
+  font-size: 12px;
+}
+.sheethead:has(> .auth-heading) {
+  align-items: flex-start;
+  padding-top: 22px;
+  padding-bottom: 0;
+  border: none;
+}
+.sheetbody:has(> .auth-form) {
+  padding: 22px 24px;
+}
+.auth-form {
+  display: grid;
+  gap: 18px;
+}
+.auth-identity {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 14px;
+}
+.auth-form :is(.field, p, .warn) {
+  min-width: 0;
+  margin: 0;
+}
+.auth-form .field > label:first-child {
+  margin-bottom: 7px;
+}
+.auth-form input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent);
+}
+.auth-form code {
+  margin-left: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font: 12px var(--mono);
+  background: var(--fill);
+  color: var(--text);
+}
+.auth-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.auth-control > svg,
+.service-current {
+  position: absolute;
+  z-index: 1;
+  left: 12px;
+  pointer-events: none;
+}
+.auth-control > svg {
+  color: var(--sub);
+}
+.service-mark {
+  flex: none;
+  object-fit: contain;
+}
+.service-current,
+.service-type option > span {
+  display: flex;
+  flex: none;
+}
+/* 预留最长服务名和选中勾的空间，扣除浮层边框与内边距后对齐当前值。 */
+.service-type select::picker(select) {
+  min-width: max(anchor-size(width), 196px);
+}
+.service-type option {
+  padding-left: 5px;
+  gap: 8px;
+  white-space: nowrap;
+}
+.auth-control input,
+.auth-control .select select,
+.auth-fixed {
+  height: 39px;
+  padding-left: 38px;
+  font-size: 14px;
+}
+.auth-fixed {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+.auth-fixed,
+.auth-control input:read-only {
+  color: var(--text);
+  background: var(--fill);
+}
+.auth-form small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.auth-feedback {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-basis: 100%;
+  max-height: 18vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.btn.auth-test {
+  margin-right: auto;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--line));
+}
+.btn.auth-test:enabled:hover {
+  background: var(--tint);
+}
+@media (max-width: 480px) {
+  .auth-identity {
+    grid-template-columns: 1fr;
+  }
+}
 .days {
   display: flex;
   gap: 9px;
