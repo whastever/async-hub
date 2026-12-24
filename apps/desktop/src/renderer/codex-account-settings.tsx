@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import {
@@ -50,7 +50,7 @@ export function CodexAuthEditor({
   if (canLink === undefined)
     return (
       <Sheet title="添加服务" center close={close}>
-        <Loading>正在读取认证…</Loading>
+        <PageLoading variant="section" label="正在读取认证" />
       </Sheet>
     );
   return (

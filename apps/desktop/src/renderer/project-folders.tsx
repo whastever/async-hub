@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -239,7 +239,7 @@ export function ProjectEditor({
             </p>
           </>
         ) : (
-          !error && <p><Loading>正在检查文件夹…</Loading></p>
+          !error && <PageLoading variant="section" label="正在检查文件夹" />
         )}
         {error && (
           <p role="alert" className="danger">
@@ -291,7 +291,7 @@ export function ProjectResources() {
     <div className="project-resources">
       <div className="project-resource-head">
         <strong>项目源文件夹</strong>
-        <span>{folders.length} 个绑定</span>
+        {projects && <span>{folders.length} 个绑定</span>}
         {!!missing && <span className="root-alert">{missing} 个不可用</span>}
         <Icon
           i={RefreshCw}
@@ -320,7 +320,7 @@ export function ProjectResources() {
           {error}
         </p>
       ) : !projects ? (
-        <p><Loading>正在检查文件夹…</Loading></p>
+        <PageLoading variant="section" label="正在检查文件夹" />
       ) : !rows.length ? (
         <p>
           {term

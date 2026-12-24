@@ -312,7 +312,7 @@ function SearchSelect({
   maxLength?: number;
   allowCustom?: boolean;
   selectionOnly?: boolean;
-  emptyText?: string;
+  emptyText?: ReactNode;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -455,7 +455,10 @@ function SearchSelect({
             );
           })}
         {open && !matches.length && (
-          <div className="select-empty" role="status">
+          <div
+            className="select-empty"
+            role={React.isValidElement(emptyText) ? undefined : "status"}
+          >
             {emptyText ??
               (allowCustom ? "可直接输入新分组" : "没有匹配的分支或标签")}
           </div>

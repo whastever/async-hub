@@ -709,11 +709,9 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
                     onChange={(e) => patch({ codexAuthId: e.target.value })}
                   >
                     <option value="" disabled>
-                      {!accounts
-                        ? "读取中…"
-                        : accounts.length
-                          ? "请选择认证"
-                          : "请先到认证管理添加 Codex"}
+                      {!accounts || accounts.length
+                        ? "请选择认证"
+                        : "请先到认证管理添加 Codex"}
                     </option>
                     {accounts?.map((a) => (
                       <option

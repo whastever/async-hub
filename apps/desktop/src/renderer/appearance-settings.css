@@ -67,6 +67,10 @@
 .appearance-font-note {
   grid-column: 2;
 }
+/* 筛选后无候选时，等待读取的提示只在展开的列表里出现。 */
+.appearance-font:has(.select-empty) .appearance-font-note > .orbit-page-loading {
+  visibility: hidden;
+}
 .appearance-font-note,
 .appearance-status {
   font-size: 12px;

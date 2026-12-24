@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useState } from "react";
 import { Circle, PenLine, Plus } from "lucide-react";
 import {
@@ -278,7 +278,7 @@ export function useModelSettings(guard: ExitGuard) {
     add: data ? (
       <ProviderAction guard={guard} refresh={refresh} />
     ) : (
-      !error && <Badge><Loading>加载中</Loading></Badge>
+      !error && <PageLoading variant="inline" label="正在读取模型供应商" />
     ),
     list: (
       <>
@@ -308,7 +308,7 @@ export function useModelSettings(guard: ExitGuard) {
         }
       />
     ) : (
-      <Badge>未配置</Badge>
+      data && <Badge>未配置</Badge>
     ),
   };
 }

@@ -8,7 +8,7 @@ import {
   type Prefs,
 } from "../../../../packages/protocol/src";
 import { SearchSelect, Seg } from "./components";
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { chatTypography, readChatAppearance } from "./chat-typography";
 import "./chat.css";
 import "./reply.css";
@@ -74,15 +74,19 @@ function FontPicker({
         value={match ?? (typeof font === "object" ? font.local : "")}
         options={options}
         placeholder="搜索字体"
-        emptyText={fonts ? "没有匹配的字体" : "正在读取本机字体…"}
+        emptyText={
+          fonts ? "没有匹配的字体" : (
+            <PageLoading variant="inline" label="正在读取本机字体" />
+          )
+        }
         onChange={(name) => {
           const selected = choices.get(name);
           if (selected) choose(selected);
         }}
       />
-      <div className="appearance-font-note" role="status">
+      <div className="appearance-font-note" role={fonts ? "status" : undefined}>
         {!fonts ? (
-          <Loading>正在读取本机字体…</Loading>
+          <PageLoading variant="inline" label="正在读取本机字体" />
         ) : !fonts.length ? (
           <>
             未能读取本机字体{" "}
