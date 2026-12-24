@@ -12,6 +12,9 @@
   --hint: #788398;
   --accent: #435cec;
   --tint: #e8edff;
+  /* 复合输入框把光晕放到外壳上，内部无边框的文本区可单独关闭。 */
+  --field-focus-ring: 0 0 0 3px
+    color-mix(in srgb, var(--accent) 11%, transparent);
   --good: #118567;
   --mint: #e5f7f1;
   --orange: #cb5a25;
@@ -112,6 +115,21 @@ input:focus-visible,
 select:focus-visible {
   outline: 3px solid color-mix(in srgb, var(--accent) 44%, transparent);
   outline-offset: 1px;
+}
+/* 仅替换文本类控件的焦点提示，按钮、勾选框等仍保留键盘轮廓。 */
+@media (forced-colors: none) {
+  :root
+    :is(input, textarea):focus:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="color"],
+      [type="file"]
+    ) {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: var(--field-focus-ring);
+  }
 }
 button:active:not(:disabled) {
   opacity: 0.78;
@@ -777,10 +795,10 @@ kbd {
 .search-select > button:hover svg {
   color: var(--accent);
 }
-.select :is(input:focus, select:focus-visible, select:open) {
+.select select:is(:focus-visible, :open) {
   outline: none;
   border-color: color-mix(in srgb, var(--accent) 85%, var(--line));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: var(--field-focus-ring);
 }
 .select select:open + svg,
 .search-select input[aria-expanded="true"] + button svg {
@@ -1703,11 +1721,6 @@ dialog.wide {
 }
 .auth-form .field > label:first-child {
   margin-bottom: 7px;
-}
-.auth-form input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent);
 }
 .auth-form code {
   margin-left: 4px;
