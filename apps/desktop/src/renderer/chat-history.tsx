@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -524,7 +524,7 @@ export function ChatHistory({
             {term
               ? result?.term === term
                 ? "未找到匹配的对话"
-                : <Loading>正在搜索…</Loading>
+                : <PageLoading variant="section" label="正在搜索对话" />
               : archive
                 ? "暂无归档对话"
                 : "暂无对话"}

@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
@@ -377,16 +377,16 @@ function MentionPicker({
             更换目录
           </button>
         )}
-        {(result?.note || !items.length || (local && items.length === 40)) && (
+        {!local && !result ? (
+          <PageLoading variant="section" label={"正在查找" + category} />
+        ) : (result?.note || !items.length || (local && items.length === 40)) && (
           <p role="status">
             {result?.note ??
-              (!local && !result
-                ? <Loading>正在查找{category}…</Loading>
-                : items.length
-                  ? "最多展示 40 项，请缩小搜索范围"
-                  : chat
-                    ? "当前分组没有匹配的已完成问答"
-                    : "没有匹配的" + (local ? "文件" : category))}
+              (items.length
+                ? "最多展示 40 项，请缩小搜索范围"
+                : chat
+                  ? "当前分组没有匹配的已完成问答"
+                  : "没有匹配的" + (local ? "文件" : category))}
           </p>
         )}
       </div>
@@ -610,7 +610,11 @@ export function useMentions({
             />
           ) : (
             <Sheet center title="引用预览" close={close}>
-              <p role="status">{error || <Loading>正在读取…</Loading>}</p>
+              {error ? (
+                <p role="alert">{error}</p>
+              ) : (
+                <PageLoading variant="section" label="正在读取引用预览" />
+              )}
             </Sheet>
           ))}
       </>
