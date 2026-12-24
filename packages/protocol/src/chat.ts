@@ -298,6 +298,7 @@ const mentionSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("对话"), thread: id, turn: id }),
   z.strictObject({ kind: z.literal("知识"), ref: fileRef }),
   z.strictObject({ kind: z.literal("记忆"), id }),
+  z.strictObject({ kind: z.literal("项目指令"), id }),
   z.strictObject({ kind: z.literal("画布"), id }),
   z.strictObject({ kind: z.literal("子任务"), id, node: id }),
   z.strictObject({ kind: z.literal("需求"), id }),
@@ -308,7 +309,7 @@ const mentionSource = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("Bug"), key: digest }),
 ]);
-export const mentionCategories=["对话","画布","任务","Bug","需求","知识","记忆"] as const;
+export const mentionCategories=["对话","画布","任务","Bug","需求","知识","记忆","项目指令"] as const;
 export type MentionCategory=typeof mentionCategories[number];
 export type MentionSource = z.infer<typeof mentionSource>;
 export type MentionHit = { source: MentionSource; title: string; hint: string };
@@ -413,7 +414,43 @@ export type PromptInput = z.infer<typeof promptInput>;
 export type ChatProject = { id: string; name: string; pinned: boolean };
 // 绝对路径仅在用户管理本机目录时展示，普通对话列表只返回项目摘要。
 export type ChatFolder = { id: string; name: string; path: string; available: boolean };
-export type FolderProject = ChatProject & { folders: ChatFolder[] };
+export type FolderProject = ChatProject & { folders: ChatFolder[]; primaryFolderId: string | null };
+// 指令只保存在本机项目，版本用于使旧的显式引用失效。
+export type ProjectInstructions = { text: string; revision: number };
+export type ChatProjectDetail = {
+  project: FolderProject;
+  instructions: ProjectInstructions;
+  scope: string;
+  knowledgeCount: number;
+  memoryCount: number;
+  threadCount: number;
+  archivedCount: number;
+  pinnedCount: number;
+  archiveStamp: string;
+  removeStamp: string;
+};
+export type ChatThreadMeta = {
+  id: string;
+  turns: number;
+  attachments: number;
+  status?: ChatTurn["status"];
+  queued: number;
+};
+// 已发送副本仍保留。状态只描述能否在当前权限下再次选择或发送。
+export type ChatResourceReference = {
+  thread: string;
+  title: string;
+  project?: string;
+  kind: string;
+  name: string;
+  uses: number;
+  status: "可重新选择" | "发送前校验" | "需重新选择";
+  reason: string;
+};
+export type ChatResources = {
+  references: ChatResourceReference[];
+  providers: { id: string; name: string; allowed: boolean; reason: string }[];
+};
 export type FolderHit = { ticket: string; title: string; hint: string };
 export type ChatThread = {
   id: string;
@@ -588,7 +625,11 @@ export const chatRequests = [
     op: z.literal("chatSearch"),
     limit: z.number().int().min(1).max(10).optional(),
     query: z.string().trim().min(1).max(200),
+    projectId: id.optional(),
   }),
+  z.strictObject({ op: z.literal("chatProjectDetail"), id }),
+  z.strictObject({ op: z.literal("chatSaveProjectInstructions"), id, revision: z.int().nonnegative(), text: z.string().max(20000).refine(t => !t.includes("\u0000")) }),
+  z.strictObject({ op: z.literal("chatResourceIndex") }),
   z.strictObject({ op: z.literal("chatRead"), id }),
   z.strictObject({ op: z.literal("chatHistoryStats"), id }),
   z.strictObject({
@@ -614,10 +655,11 @@ export const chatRequests = [
     // 旧客户端和置顶、改名操作省略此项，保持现有目录不变。
     folders: z.strictObject({
       draft: id, previous: z.array(id), selected: z.array(id),
+      primary: id.nullable().optional(), previousPrimary: id.nullable().optional(),
     }).optional(),
   }),
-  z.strictObject({ op: z.literal("chatRemoveProject"), id }),
-  z.strictObject({ op: z.literal("chatArchiveProject"), id }),
+  z.strictObject({ op: z.literal("chatRemoveProject"), id, stamp:digest.optional() }),
+  z.strictObject({ op: z.literal("chatArchiveProject"), id, stamp:digest.optional() }),
   z.strictObject({
     op: z.literal("chatUpdate"),
     id,
@@ -628,7 +670,9 @@ export const chatRequests = [
       projectId: id.nullable().optional(),
     }),
   }),
-  z.strictObject({ op: z.literal("chatDelete"), id }),
+  z.strictObject({ op: z.literal("chatDelete"), id,
+    expected:z.strictObject({title:name,turns:z.int().nonnegative(),attachments:z.int().nonnegative(),branches:z.int().nonnegative()}).optional(),
+  }),
   z.strictObject({
     op: z.literal("chatFork"),
     id,
@@ -673,7 +717,11 @@ export type ChatReplies = {
     threads: ChatThread[];
     projects: ChatProject[];
     running: string[];
+    meta: ChatThreadMeta[];
   };
+  chatProjectDetail: ChatProjectDetail;
+  chatSaveProjectInstructions: ProjectInstructions;
+  chatResourceIndex: ChatResources;
   chatSearch: string[];
   chatRead: {
     thread: ChatThread;

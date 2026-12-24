@@ -261,6 +261,9 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatRemoveProvider":
     case "chatDefault":
     case "chatList":
+    case "chatProjectDetail":
+    case "chatSaveProjectInstructions":
+    case "chatResourceIndex":
     case "chatMentions":
     case "chatMentionRead":
     case "chatSearch":

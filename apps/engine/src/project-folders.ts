@@ -47,7 +47,7 @@ function selectedRoot(path: string): ProjectRoot {
 }
 
 /** 只检查目录本身，打开资源管理时不枚举子目录和文件。 */
-function available(root: ProjectRoot) {
+export function projectRootAvailable(root: ProjectRoot) {
   try {
     return identity(root.path) === root.identity;
   } catch {
@@ -61,8 +61,14 @@ function describe(root: ProjectRoot): ChatFolder {
     id: root.id,
     path: root.path,
     name: basename(root.path) || root.path,
-    available: available(root),
+    available: projectRootAvailable(root),
   };
+}
+
+/** 旧项目沿用首个绑定，显式未指定则保留空状态。不检查或扩大授权。 */
+function primaryFolderId(project: StoredChatProject) {
+  if (project.primaryFolderId === undefined) return project.folders?.[0]?.id ?? null;
+  return project.folders?.some(f => f.id === project.primaryFolderId) ? project.primaryFolderId : null;
 }
 
 /** 只读普通单链接文件。打开后核对文件描述符和实际路径，读取量不随并发追加增长。 */
@@ -137,11 +143,12 @@ export class ProjectFolders {
   /** 仅用户打开项目编辑器或资源页时核对目录状态。 */
   list(id?: string): FolderProject[] {
     return (id ? [this.project(id)] : this.db.chatProjects()).map(
-      ({ id, name, pinned, folders }) => ({
-        id,
-        name,
-        pinned,
-        folders: (folders ?? []).map(describe),
+      (project) => ({
+        id: project.id,
+        name: project.name,
+        pinned: project.pinned,
+        folders: (project.folders ?? []).map(describe),
+        primaryFolderId: primaryFolderId(project),
       }),
     );
   }
@@ -191,7 +198,7 @@ export class ProjectFolders {
       if (!root) {
         if (this.draft?.id === change.draft && this.draft.projectId === m.id)
           root = this.draft.roots.get(id);
-        if (!root || !available(root))
+        if (!root || !projectRootAvailable(root))
           throw new Problem("选择已失效，请重新添加文件夹");
       }
       if (identities.has(root.identity) || paths.has(root.path))
@@ -208,11 +215,29 @@ export class ProjectFolders {
     if (this.db.chatProjects().some((p) => p.id !== m.id && p.name === m.name))
       throw new Problem("项目名称已存在");
     const folders = this.resolve(m, current?.folders ?? []);
+    const previousPrimary = current ? primaryFolderId(current) : null;
+    const change = m.folders;
+    if (change?.previousPrimary !== undefined && change.previousPrimary !== previousPrimary)
+      throw new Problem("主目录已变化，请重新打开项目");
+    // 仅用户选择或首次绑定可设为主目录。删除主目录不自动选择其他目录。
+    let primary = change?.primary !== undefined
+      ? change.primary
+      : !current?.folders?.length && folders.length
+        ? folders[0].id
+        : previousPrimary && folders.some(f => f.id === previousPrimary) ? previousPrimary : null;
+    if (primary) {
+      const root = folders.find(f => f.id === primary);
+      if (!root) throw new Problem("主目录必须属于当前项目");
+      if (primary !== previousPrimary && !projectRootAvailable(root))
+        throw new Problem("主目录不可用，请重新绑定");
+    }
     const project: StoredChatProject = {
+      ...current,
       id: m.id ?? randomUUID(),
       name: m.name,
       pinned: m.pinned,
-      ...(folders.length ? { folders } : {}),
+      folders: folders.length ? folders : undefined,
+      primaryFolderId: primary,
     };
     this.db.putChatProject(project);
     if (m.folders) this.discard(m.folders.draft);
@@ -221,7 +246,9 @@ export class ProjectFolders {
 
   /** 仅在打开「项目文件」后按相对路径检索，沿用其他引用最多展示 40 条的规则。 */
   async search(id: string, query: string) {
-    const roots = this.project(id).folders ?? [];
+    const project = this.project(id);
+    const primary = primaryFolderId(project);
+    const roots = [...(project.folders ?? [])].sort((a,b) => Number(b.id === primary) - Number(a.id === primary));
     const matches = new Map<string, Match>();
     this.matches = matches;
     const items: FolderHit[] = [];
@@ -231,7 +258,7 @@ export class ProjectFolders {
       skipped = false,
       more = false;
     for (const [i, root] of roots.entries()) {
-      if (!available(root)) {
+      if (!projectRootAvailable(root)) {
         missing++;
         continue;
       }
@@ -241,7 +268,7 @@ export class ProjectFolders {
         const prefix = pending.pop()!;
         const dir = join(root.path, prefix);
         try {
-          if ((await realpath(dir)) !== dir || !available(root)) throw Error();
+          if ((await realpath(dir)) !== dir || !projectRootAvailable(root)) throw Error();
           for await (const entry of await opendir(dir)) {
             if (matches !== this.matches) return { items: [] };
             if (
@@ -293,7 +320,7 @@ export class ProjectFolders {
       const folder = this.project(id).folders?.find(
         (x) => x.id === match.folderId,
       );
-      if (!folder || !available(folder)) throw new Problem(unavailable);
+      if (!folder || !projectRootAvailable(folder)) throw new Problem(unavailable);
       return folder;
     };
     const bytes = await snapshot(join(root().path, match.relative));
