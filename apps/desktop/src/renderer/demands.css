@@ -314,10 +314,6 @@ dialog.modal:has(.demand) {
   border-radius: 10px;
   line-height: 1.65;
 }
-.demand textarea:focus {
-  outline: 2px solid var(--tint);
-  border-color: var(--accent);
-}
 .demand textarea::placeholder {
   color: var(--hint);
 }
@@ -522,13 +518,12 @@ dialog.modal:has(.demand) {
     0 10px 32px #314ba011,
     0 2px 5px #26335a08;
 }
-.dm-prompt:focus-within {
+.dm-prompt:has(> textarea:focus) {
   border-color: var(--accent);
-  box-shadow:
-    0 0 0 3px var(--tint),
-    0 12px 34px #30499912;
+  box-shadow: var(--field-focus-ring), 0 12px 34px #30499912;
 }
 .dm-prompt textarea[aria-label="需求目标"] {
+  --field-focus-ring: none;
   border: 0;
   outline: 0;
   resize: none;
@@ -1394,10 +1389,22 @@ dialog.modal:has(.demand) {
   border-radius:18px;
   background:var(--paper);
 }
-.draft-adjust:focus-within { border-color:var(--accent) }
+.draft-adjust:has(textarea:focus) {
+  border-color: var(--accent);
+  box-shadow: var(--field-focus-ring);
+}
 .draft-adjust nav, .draft-adjust .draft-mode { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 .draft-adjust nav:first-child, .draft-adjust label:not(.draft-mode) { width:100%; justify-content:space-between }
-.draft-adjust textarea { width:100%; padding:4px 0; resize:vertical; border:0; background:transparent; min-height:54px; outline:0 }
+.draft-adjust textarea {
+  --field-focus-ring: none;
+  width: 100%;
+  padding: 4px 0;
+  resize: vertical;
+  border: 0;
+  background: transparent;
+  min-height: 54px;
+  outline: 0;
+}
 .draft-adjust .draft-mode { order:2; color:var(--sub); margin-right:auto }
 .draft-adjust nav:not(:first-child) { order:3 }
 

@@ -361,14 +361,15 @@ main.chat-page {
     border-color 0.16s,
     box-shadow 0.16s;
 }
-.chat-composer:focus-within {
-  border-color: color-mix(in srgb, var(--ink) 33%, var(--paper));
-  box-shadow: 0 6px 24px #141e4212;
-}
 .chat-composer[data-plan="true"] {
   border-color: color-mix(in srgb, var(--accent) 58%, var(--line));
 }
+.chat-composer:has(> textarea:focus) {
+  border-color: var(--accent);
+  box-shadow: var(--field-focus-ring), 0 6px 24px #141e4212;
+}
 .chat-composer textarea {
+  --field-focus-ring: none;
   display: block;
   resize: none;
   border: 0;
