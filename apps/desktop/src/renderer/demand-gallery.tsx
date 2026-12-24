@@ -1,5 +1,6 @@
+import { SearchInput } from "./search-input";
 import { useState } from "react";
-import { LayoutGrid, List, ChevronRight, Search, Network } from "lucide-react";
+import { LayoutGrid, List, ChevronRight, Network } from "lucide-react";
 import type { DemandReplies } from "../../../../packages/protocol/src";
 
 type Row = DemandReplies["demandIndex"][number];
@@ -131,18 +132,15 @@ export function Gallery({
       <nav>
         <h3>最近画布</h3>
         <small>{rows.length}</small>
-        <label>
-          <Search size={15} />
-          <input
-            aria-label="搜索需求"
-            placeholder="搜索需求"
-            value={query}
-            onChange={(e) => {
-              search(e.target.value);
-              more(9);
-            }}
-          />
-        </label>
+        <SearchInput
+          aria-label="搜索需求"
+          placeholder="搜索需求"
+          value={query}
+          onChange={(e) => {
+            search(e.target.value);
+            more(9);
+          }}
+        />
         <div className="dm-segments">
           {[LayoutGrid, List].map((Icon, i) => (
             <button

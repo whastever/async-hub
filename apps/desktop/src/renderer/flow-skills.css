@@ -3,7 +3,6 @@
 .skill-pick-top,
 .skill-choice,
 .skill-attach button,
-.skill-search,
 .skill-nav {
   display: flex;
   align-items: center;
@@ -14,7 +13,8 @@
 .skill-head {
   flex-wrap: wrap;
 }
-.skill-head h2 {
+.skill-head h2,
+.flow-page .agent-toolbar > h2 {
   margin: 0;
 }
 .skill-head h2 small {
@@ -51,23 +51,8 @@
   padding: 14px;
   background: var(--rail);
 }
-.skill-search {
-  border-radius: 9px;
-  padding: 0 10px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  color: var(--sub);
+.skill-library > aside > .find {
   margin-bottom: 12px;
-  gap: 0;
-}
-.skill-search:focus-within {
-  border-color: var(--accent);
-}
-.skill-library .skill-search input:not([type="checkbox"]) {
-  flex: 1;
-  border: none;
-  background: transparent;
-  outline: none;
 }
 .skill-nav {
   width: 100%;
@@ -365,7 +350,7 @@
   color: var(--accent);
   background: var(--tint);
 }
-@container workspace (max-width: 860px) {
+@container workspace (max-width: 740px) {
   .agent-toolbar .desk-actions {
     flex-basis: 100%;
   }

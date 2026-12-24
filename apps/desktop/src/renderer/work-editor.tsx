@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useState } from "react";
 import {
   linkKinds,
@@ -273,7 +274,7 @@ export function WorkEditor({
               </option>
             ))}
           </NativeSelect>
-          <input
+          <SearchInput
             aria-label="搜索关联"
             placeholder="名称、分支、单号或原单地址"
             value={filter}

@@ -112,8 +112,11 @@
 .dev-row svg {
   vertical-align: middle;
 }
-.dev-row input {
+.dev-row input:not(:where(.find input)) {
   max-width: 46%;
+}
+.dev-row > .find {
+  width: min(240px, 100%);
 }
 /* 日期与预览按钮并排时，给规则说明保留可读宽度。 */
 .desk-form .dev-row > input[type="date"] {
@@ -242,9 +245,22 @@
   color: var(--accent);
 }
 /* 搜索框占用筛选栏剩余空间，空间不足时与筛选器分行。 */
-.dev-page > .desk-actions > input:not([type]) {
+.dev-page > .desk-actions > .find {
   flex: 1 1 min(16em, 100%);
   min-width: 0;
+}
+/* 快捷键浮在输入框末尾，点击提示时仍由输入框获得焦点。 */
+.global-search > kbd {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+@media (max-width: 1090px) {
+  .global-search > kbd {
+    display: none;
+  }
 }
 /* 列表锚定在输入框下方，窄窗口也为右侧工具和侧栏留出空间。 */
 .search-dropdown {

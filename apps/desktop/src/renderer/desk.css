@@ -111,7 +111,7 @@
   align-items: center;
 }
 .desk-form textarea,
-.desk-form input:not([type="checkbox"]),
+.desk-form input:not([type="checkbox"], :where(.find input)),
 .health input[type="time"] {
   border: 1px solid var(--line);
   background: var(--paper);

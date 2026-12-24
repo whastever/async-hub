@@ -758,14 +758,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
   opacity: 0.05;
   pointer-events: none;
 }
-.agent-menu > input {
-  background: var(--fill);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 9px 10px;
-  font: 13px var(--font);
-}
 .agent-menu > div {
   max-height: min(41vh, 380px);
   overflow: auto;

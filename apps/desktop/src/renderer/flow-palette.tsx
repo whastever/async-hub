@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState } from "react";
 import { Bot, ChevronDown, GripVertical } from "lucide-react";
 import {
@@ -88,7 +89,7 @@ export function AgentPalette({
       </button>
       {open && (
         <div className={"agent-menu" + (dragging ? " dragging" : "")}>
-          <input
+          <SearchInput
             aria-label="查找可用智能体"
             value={query}
             placeholder="按智能体、工具或技能查找"

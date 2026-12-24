@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { ToolPanel } from "./codex-tools";
 import { useState, useEffect } from "react";
 import {
@@ -8,7 +9,6 @@ import {
   Puzzle,
   Plus,
   RefreshCw,
-  Search,
 } from "lucide-react";
 import {
   codexEnabled,
@@ -155,16 +155,13 @@ export function PluginSettings({
             </button>
           ))}
         </div>
-        <div className="find">
-          <Search size={15} />
-          <input
-            type="search"
-            placeholder={"搜索" + kind}
-            aria-label={"搜索" + kind}
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-        </div>
+        <SearchInput
+          type="search"
+          placeholder={"搜索" + kind}
+          aria-label={"搜索" + kind}
+          value={query}
+          onChange={(e) => search(e.target.value)}
+        />
       </div>
       <p>
         {kind === "应用" || kind === "MCP"

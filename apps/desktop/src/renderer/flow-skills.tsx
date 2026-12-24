@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { Development } from "./development";
 import { openReviews } from "./reviews";
 import { useState, useRef } from "react";
@@ -7,7 +8,6 @@ import {
   ChevronRight,
   FileUp,
   Plus,
-  Search,
   Workflow,
   Bot,
   Link2,
@@ -92,7 +92,7 @@ export function SkillPicker({
         </small>
       </div>
       {book.length > 8 && (
-        <input
+        <SearchInput
           aria-label={"搜索" + title}
           placeholder="搜索名称或能力"
           value={q}
@@ -537,18 +537,15 @@ export function SkillPage({
       )}
       <div className="skill-library">
         <aside>
-          <label className="skill-search">
-            <Search size={15} />
-            <input
-              aria-label="搜索技能"
-              placeholder="搜索技能或工具"
-              value={q}
-              onChange={(e) => {
-                filter(e.target.value);
-                view(undefined);
-              }}
-            />
-          </label>
+          <SearchInput
+            aria-label="搜索技能"
+            placeholder="搜索技能或工具"
+            value={q}
+            onChange={(e) => {
+              filter(e.target.value);
+              view(undefined);
+            }}
+          />
           {list.map((x) => (
             <button
               className="skill-nav"

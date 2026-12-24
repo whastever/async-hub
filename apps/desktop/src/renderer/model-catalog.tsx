@@ -1,5 +1,6 @@
+import { SearchInput } from "./search-input";
 import { useState } from "react";
-import { Check, ChevronDown, ChevronUp, Orbit, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Orbit, X } from "lucide-react";
 import {
   chatProtocols,
   enabledModels,
@@ -143,16 +144,13 @@ export function ModelCatalog({
             </option>
           </NativeSelect>
         </div>
-        <div className="model-search">
-          <Search size={15} />
-          <input
-            type="search"
-            aria-label="搜索模型名称"
-            placeholder="搜索模型名称"
-            value={search}
-            onChange={(e) => filter(e.target.value)}
-          />
-        </div>
+        <SearchInput
+          type="search"
+          aria-label="搜索模型名称"
+          placeholder="搜索模型名称"
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+        />
         <button
           className="btn"
           disabled={!visible.length}

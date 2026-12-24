@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { openDemands } from "./demands";
 import { DeliveryCard } from "./delivery";
 import { ActionRow } from "./daily";
@@ -236,7 +237,7 @@ export function ReposPage(props: DevProps) {
   return (
     <div className="dev-page">
       <div className="desk-actions">
-        <input
+        <SearchInput
           aria-label="搜索仓库"
           value={q}
           placeholder="仓库或分支"
@@ -338,7 +339,7 @@ export function WorkspacePage({
   return (
     <div className="dev-page">
       <div className="desk-actions">
-        <input
+        <SearchInput
           aria-label="筛选需求"
           value={q}
           onChange={(e) => setFilter({ ...filter, q: e.target.value })}
@@ -600,7 +601,7 @@ export function WorkspacePage({
                 <b>项目资料与对话</b>
                 <small>本机整理 · {label(x.updated)}</small>
               </span>
-              <input
+              <SearchInput
                 aria-label="查找资料"
                 placeholder="分类、标题或地址"
                 value={docs}

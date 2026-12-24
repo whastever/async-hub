@@ -7,6 +7,9 @@
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
+.portable .line > .find {
+  flex: 1;
+}
 .portable h3,
 .portable p {
   margin: 0;

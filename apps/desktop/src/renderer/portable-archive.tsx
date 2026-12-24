@@ -1,3 +1,4 @@
+import { SearchInput } from "./search-input";
 import { useEffect, useState } from "react";
 import {
   archiveGroups,
@@ -88,8 +89,7 @@ export function ArchiveBrowser({ close }: { close: () => void }) {
               </option>
             ))}
           </NativeSelect>
-          <input
-            className="flex"
+          <SearchInput
             aria-label="搜索资料标题"
             placeholder="按标题搜索"
             value={query}

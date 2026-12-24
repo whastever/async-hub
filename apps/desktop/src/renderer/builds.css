@@ -21,9 +21,6 @@
   min-width: min(100%, 12rem);
   max-width: none;
 }
-.ci-tools .find input {
-  max-width: 100%;
-}
 .ci-caption,
 .ci small,
 .ci p,
