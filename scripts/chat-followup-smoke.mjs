@@ -72,7 +72,7 @@ try {
         protocol: "responses",
         enabled: true,
         host: "http://127.0.0.1:" + port + "/v1",
-        models: ["demo"],
+        models: ["demo", "demo-2"],
       },
     });
   }, server.address().port);
@@ -81,10 +81,15 @@ try {
     return page.getByRole("button", { name, exact: true });
   }
   const box = page.getByLabel("输入消息", { exact: true });
+  const model = page.getByLabel("对话模型", { exact: true });
+  const meter = button("上下文窗口");
+  const context = page.locator(".chat-context");
   const preview = button("填入下一步建议");
   const live = page.getByRole("status").filter({ hasText: progress });
   const question = "检查对话框";
   await button("对话").click();
+  await model.waitFor();
+  assert.equal(await context.count(), 0, "没有用量时不应占用输入栏空间");
   await box.fill(question);
   await box.press("Enter");
   await page.locator(".chat-generating").filter({hasText:"思考中"}).waitFor();
@@ -153,7 +158,6 @@ try {
   assert.equal(await answer.evaluate((el) => el.offsetTop), answerOffset);
   const stats = button("本轮统计");
   const panel = page.getByRole("tooltip");
-  const meter = button("上下文窗口");
   await meter.hover();
   await panel.waitFor();
   assert.match(await panel.innerText(), /已用 76%/);
@@ -161,7 +165,13 @@ try {
   await page.screenshot({ path: "test-results/chat-context.png", scale: "css" });
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
+  await model.selectOption({ label: "demo-2" });
+  assert.equal(await context.count(), 0, "切换模型后不应沿用原模型的上下文");
+  await model.selectOption({ label: "demo" });
+  await meter.waitFor();
   await stats.hover();
+  // 切回时圆环可能在原指针下重新出现，等跨越浮层间隙的延迟收起完成。
+  await context.getByRole("tooltip").waitFor({ state: "hidden" });
   await panel.waitFor();
   assert.match(await stats.innerText(), /97.3K/);
   assert.match(await panel.innerText(), /输入\s*97K\s*输出\s*338/);
@@ -201,11 +211,7 @@ try {
   assert.equal(await box.inputValue(), "保留我的草稿");
   assert.ok(await box.evaluate((el) => el !== document.activeElement));
   await button("新建对话").click();
-  await meter.focus();
-  await panel.waitFor();
-  assert.doesNotMatch(await panel.innerText(), /128,000/);
-  await page.keyboard.press("Escape");
-  await panel.waitFor({ state: "hidden" });
+  assert.equal(await context.count(), 0, "新对话不应保留上个会话的上下文入口");
   assert.equal(await preview.count(), 0);
   assert.equal(await box.inputValue(), "");
   await page.locator(".chat-link").filter({ hasText: question }).click();
@@ -266,10 +272,8 @@ try {
   assert.equal(await box.inputValue(), question);
   assert.equal(count, 2);
   assert.equal(supplements, 0);
-  finish("下一步：请检查会话切换。");
-  await button("停止生成").waitFor({ state: "hidden" });
+  // 第二轮生成期间，仍可查看第一轮的用量，滚动对话区也应保持浮层。
   await meter.focus();
-  // 回复结束时对话区可能仍在跟随滚动，固定输入栏的用量浮层应保持可读。
   const transcript = page.locator(".chat-transcript");
   /** 在真实滚动事件派发后检查浮层，不依赖自动跟随的精确帧数。 */
   async function scrollTranscript() {
@@ -287,10 +291,11 @@ try {
   assert.ok(await meter.evaluate((el) => el === document.activeElement));
   assert.ok(await panel.isVisible(), "对话区滚动不应关闭仍有焦点的上下文窗口");
   await panel.waitFor();
-  assert.match(await panel.innerText(), /未取得上下文用量/);
-  assert.doesNotMatch(await panel.innerText(), /128,000|76%/);
+  assert.match(await panel.innerText(), /已用 76%/);
   await scrollTranscript();
-  await box.focus();
+  finish("下一步：请检查会话切换。");
+  await button("停止生成").waitFor({ state: "hidden" });
+  assert.equal(await context.count(), 0, "最新回复没有用量时应移除旧入口和浮层");
   await panel.waitFor({ state: "hidden" });
   const unknown = page.locator(".chat-stats-trigger").last();
   await unknown.hover();
@@ -411,8 +416,13 @@ try {
   await live.waitFor();
   await attachment.waitFor();
   assert.equal(await box.inputValue(), "暂存带附件的草稿");
-  finish("已检查。\n下一步：请复测。");
+  finish("已检查。\n下一步：请复测。", { input_tokens: 0, output_tokens: 0 });
   await button("停止生成").waitFor({ state: "hidden" });
+  await meter.focus();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /已用约 0 Token/);
+  assert.match(await panel.innerText(), /模型未返回窗口上限/);
+  assert.doesNotMatch(await panel.innerText(), /%|128,000/);
   assert.equal(count, 5);
   assert.equal(supplements, 1);
   assert.deepEqual(errors, []);
