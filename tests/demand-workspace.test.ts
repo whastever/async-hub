@@ -375,7 +375,7 @@ test("6A A78 161 节点与多页历史按锚点读取", async (t) => {
   );
 });
 /** 两个独立收件地址均为本机临时网关，只有测试持有合成包。 */
-async function endpoint(t: TestContext, f: ReturnType<typeof fixture>, model="gpt-4o") {
+async function endpoint(t: TestContext, f: ReturnType<typeof fixture>, model="gpt-4o", answer?: (system: string) => string) {
   const received: string[] = [];
   let release!: () => void, signal!: () => void;
   const waiting = new Promise<void>((ok) => (release = ok)),
@@ -383,7 +383,8 @@ async function endpoint(t: TestContext, f: ReturnType<typeof fixture>, model="gp
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const c of req) body += c;
-    received.push(JSON.parse(body).messages[1].content);
+    const { messages } = JSON.parse(body);
+    received.push(messages[1].content);
     if (body.includes("SLOW_ROUND")) {
       signal();
       await waiting;
@@ -395,7 +396,7 @@ async function endpoint(t: TestContext, f: ReturnType<typeof fixture>, model="gp
         choices: [
           {
             index: 0,
-            message: { content: "合成回答，记为决定" },
+            message: { content: answer?.(messages[0].content) ?? "合成回答，记为决定" },
             finish_reason: body.includes("TRUNCATE") ? "length" : "stop",
           },
         ],
@@ -440,6 +441,132 @@ async function endpoint(t: TestContext, f: ReturnType<typeof fixture>, model="gp
   }
   return { received, ask, release, receivedFirst };
 }
+/** 用固定的合成模型响应验证结构契约。响应与提问措辞无关，每次只回显该轮标识。 */
+async function canvasEndpoint(t: TestContext, f: ReturnType<typeof fixture>) {
+  let output: string | object;
+  const net = await endpoint(t, f, "gpt-4o", system => {
+    const canvas = system.split("本轮 canvas 值为 ")[1]?.split("。")[0];
+    return typeof output === "string" ? output : JSON.stringify({ canvas, ...output });
+  });
+  /** 显式选择目标讨论并指定本次合成输出。 */
+  function ask(question: string, response: object | string, room: string = f.canvas) {
+    output = response;
+    return { ...net.ask(room, question), purpose: "画布" as const };
+  }
+  return { ...net, ask };
+}
+test("对话改图 · 连续指代、拆解、编辑与排序都和原话同笔提交，可撤销且不带其他节点私聊", async t => {
+  const f = fixture(t), net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  const first = await f.apply(net.ask("咱们从阅读和推送两边入手，阅读再细化一下，直接放图上", { changes: [
+    { op: "add", parent: 0, key: -1, name: "阅读" },
+    { op: "add", parent: -1, name: "未读提醒", goal: "提示未读" },
+    { op: "add", parent: 0, name: "推送" },
+  ] }));
+  const board = await f.read();
+  const [, read, badge, push] = board.nodes;
+  assert.equal(first.revision, 2);
+  assert.equal(board.nodes.length, 4);
+  assert.equal(badge.parent, read.id);
+  assert.equal(board.messages[0].canvas?.kind, "已调整");
+  assert.equal(board.changes?.[1].source?.turn, first.turn);
+  assert.doesNotMatch(board.messages[0].answer, /"canvas"/);
+  await f.apply(net.ask("最后那个放前面吧", { changes: [{ op: "order", node: 3, before: 1 }] }));
+  assert.match(net.received[1], /阅读再细化/);
+  assert.match(net.received[1], /未读提醒/);
+  assert.equal((await f.read()).nodes[1].id, push.id);
+  await f.note("PRIVATE_SIBLING", "", push.id);
+  await f.apply(net.ask("这里的提醒用角标，名字也跟着改", { changes: [
+    { op: "edit", node: 3, name: "未读角标", check: "有未读才显示" },
+  ] }, read.id));
+  assert.doesNotMatch(net.received.at(-1)!, /PRIVATE_SIBLING/);
+  assert.match(net.received.at(-1)!, /当前节点 .*阅读/);
+  const updated = (await f.read(read.id)).nodes[3];
+  assert.equal(updated.name, "未读角标");
+  assert.equal(updated.goal, "提示未读");
+  assert.equal(updated.check, "有未读才显示");
+  await f.apply({ kind: "撤销" });
+  assert.equal((await f.read(read.id)).nodes[3].name, "未读提醒");
+  assert.equal((await f.read(read.id)).rooms.find(r => r.id === read.id)?.turns.length, 0);
+});
+test("对话改图 · 迁移、覆盖目标和删除等待采纳，执行只定位，旧提案不可重放", async t => {
+  const f = fixture(t), net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({ kind: "拆解", parent: f.canvas, names: ["甲", "乙"], chain: false });
+  /** 只使用引擎回传的建议和当前有效原话进入正式预览。 */
+  async function propose(change: object) {
+    await f.apply(net.ask("按我上次说的调整", { changes: [change] }));
+    const turn = (await f.read()).messages.at(-1)!;
+    assert.equal(turn.canvas?.kind, "待确认");
+    return { kind: "改计划" as const, changes: turn.canvas.changes, source: { room: turn.room, turn: turn.id } };
+  }
+  const move = await propose({ op: "edit", node: 2, parent: 1 });
+  assert.equal((await f.read()).nodes[2].parent, f.canvas);
+  await assert.rejects(f.preview({ ...move, changes: [{ op:"删除", node:(await f.read()).nodes[2].id, why:"替换提案" }] }), /建议不一致/);
+  assert.match((await f.preview(move)).data.summary.join(" "), /移到「甲」/);
+  await f.apply(move);
+  const [, a, b] = (await f.read()).nodes;
+  assert.equal(b.parent, a.id);
+  const root = await propose({ op: "edit", node: 0, goal: "站内信" });
+  assert.equal((await f.read()).nodes[0].goal, start.goal);
+  await f.apply(root);
+  assert.equal((await f.read()).nodes[0].goal, "站内信");
+  const remove = await propose({ op: "delete", node: 2 });
+  const { msg } = await f.preview(remove);
+  await f.call({ ...msg, accept: false });
+  assert.equal((await f.read()).nodes.length, 3);
+  await f.apply(net.ask("请开始这个工作", { task: 1 }));
+  const task = await f.read();
+  assert.deepEqual(task.messages.at(-1)?.canvas, { kind: "任务", node: a.id });
+  assert.equal(task.work?.attempts.length ?? 0, 0);
+  await assert.rejects(f.preview(remove), /新修订/);
+  await f.apply(await propose({ op: "delete", node: 2 }));
+  assert.equal((await f.read()).nodes.length, 2);
+});
+test("对话改图 · 普通回答、只讨论、探索、错误引用、重复、成环及越权操作均不改图", async t => {
+  const f = fixture(t), net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({kind:"拆解", parent: f.canvas, names: ["保留"], chain:false});
+  const add = { op: "add", name: "额外", parent: 0 };
+  const example = { changes: [add] };
+  const plain = await f.apply(net.ask("拆成甲和乙", "你想先讨论怎样划分吗？"));
+  await f.apply({ ...net.ask("仅仅讨论", example), purpose: "讨论" });
+  await f.apply(net.ask("举个例子", "例如 " + JSON.stringify(example)));
+  for (const bad of [
+    '{ "canvas": ', { ...example, canvas: "旧轮次" }, { ...example, tool: "shell" },
+    { changes: [add, { ...add, parent: 30 }] }, { changes: [add, add] },
+    { changes: [add, { op: "edit", node: 1, parent: 1 }] },
+    { changes: [add, { op: "edit", node: 1, agent: "run" }] },
+    { changes: [{ op: "delete", node: 0 }] }, { task: 0, changes: [add] },
+  ]) {
+    await f.apply(net.ask("不合法", bad));
+    assert.match((await f.read()).messages.at(-1)!.answer, /画布未修改/);
+  }
+  await f.apply({ ...net.ask("不要发送结构", { changes: [{ ...add, parent: 1 }] }), omit: ["当前结构"] });
+  assert.doesNotMatch(net.received.at(-1)!, /当前结构 \[/);
+  assert.equal((await f.read()).nodes.length, 2);
+  const fork = await f.apply({kind:"探索", room:f.canvas, turn:plain.turn!, name:"另一种方案", before:false});
+  await assert.rejects(f.preview(net.ask("探索内", example, fork.room)), /探索仅供讨论/);
+  const mini = await endpoint(t, f, "gpt-4o-mini");
+  await assert.rejects(f.preview({ ...mini.ask(f.canvas, "仅咨询模型"), purpose: "画布" }), /容量验证/);
+});
+test("对话改图 · 迟到操作不跨修订，附带资料的提案不直接落图", async t => {
+  const f = fixture(t), net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({kind:"拆解",parent:f.canvas,names:["旁边"],chain:false});
+  const changes = [{ op: "add", parent: 0, name: "新内容" }];
+  const { msg } = await f.preview(net.ask("SLOW_ROUND", { changes }));
+  const late = assert.rejects(f.call(msg), /画布已变化/);
+  await net.receivedFirst;
+  try {
+    await f.note("别处的新消息", "", (await f.read()).nodes[1].id);
+  } finally { net.release(); }
+  await late;
+  await f.apply({ ...net.ask("按材料补全", { changes }), files: [{ name: "要求.txt", text: "补全", required: true }] });
+  const board = await f.read();
+  assert.equal(board.messages.at(-1)?.canvas?.kind, "待确认");
+  assert.equal(board.nodes.length, 2);
+});
 test("画布续聊仅同一接收方、历史与材料可沿用确认", async (t) => {
   const f = fixture(t), a = await endpoint(t, f), b = await endpoint(t, f);
   await f.apply(start);
