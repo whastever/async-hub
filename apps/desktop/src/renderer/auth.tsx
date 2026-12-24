@@ -591,11 +591,7 @@ function DwsEditor({
               }}
             >
               <option value="">
-                {loading
-                  ? "正在读取本机 DWS…"
-                  : accounts.length
-                    ? "选择组织与账号"
-                    : "暂无可选账号"}
+                {loading || accounts.length ? "选择组织与账号" : "暂无可选账号"}
               </option>
               {accounts.map((a) => (
                 <option key={a.profile} value={a.profile}>

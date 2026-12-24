@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import type { ComponentPropsWithoutRef } from "react";
 import { ChevronDown } from "lucide-react";
 
@@ -10,8 +10,12 @@ export function NativeSelect({
 }: ComponentPropsWithoutRef<"select"> & { loading?: boolean }) {
   return (
     <span className={"select " + className}>
-      <select {...props} />
-      {loading ? <Loading /> : <ChevronDown size={14} aria-hidden="true" />}
+      <select aria-busy={loading || undefined} {...props} />
+      {loading ? (
+        <PageLoading variant="inline" label={"正在读取" + (props["aria-label"] ?? "选项")} />
+      ) : (
+        <ChevronDown size={14} aria-hidden="true" />
+      )}
     </span>
   );
 }

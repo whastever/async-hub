@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { defaultModel, ModelSelect, usable } from "./model-settings";
@@ -210,7 +210,7 @@ function TelegramModel({
         </button>
       </p>
     );
-  if (!binding) return <p role="status"><Loading>正在读取当前模型…</Loading></p>;
+  if (!binding) return <PageLoading variant="section" label="正在读取当前模型" />;
   const { providers, choice } = binding;
   return (
     <Field title="当前模型">

@@ -712,7 +712,7 @@ kbd {
   min-width: 0;
 }
 .select > svg,
-.select > .orbit-loading,
+.select > .orbit-page-loading,
 .search-select > button {
   color: var(--sub);
   position: absolute;

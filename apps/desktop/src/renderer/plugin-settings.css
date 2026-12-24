@@ -45,6 +45,10 @@
 .plugin-tools .seg button {
   padding-inline: clamp(6px, 1vw, 14px);
 }
+.plugin-tools .seg span {
+  display: inline-block;
+  min-width: 1ch;
+}
 .plugin-tools .find {
   flex: 1 1 11rem;
   max-width: 24rem;
