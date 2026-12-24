@@ -248,8 +248,16 @@ export class AssetCatalog {
         "SELECT count(*) n,coalesce(sum(length(cast(f.value AS BLOB))),0) b FROM chat_projects p,json_each(p.data,'$.folders') f",
       )
       .get()!;
+    const instructions = this.sql.prepare(
+      "SELECT count(*) n,coalesce(sum(length(cast(json_extract(data,'$.instructions') AS BLOB))),0) b FROM chat_projects WHERE json_extract(data,'$.instructions') IS NOT NULL",
+    ).get()!;
     const chat = rows.at(-1)!;
-    chat.bytes = Math.max(0, chat.bytes - Number(files.b) - Number(folders.b));
+    chat.bytes = Math.max(0, chat.bytes - Number(files.b) - Number(folders.b) - Number(instructions.b));
+    rows.push({
+      name:"项目指令",note:"本机手写指令与修订，不随换机包迁移",
+      light:false,count:Number(instructions.n),bytes:Number(instructions.b),
+    });
+    add("知识与记忆记录", undefined, "只计本机记录，不含知识目录内的磁盘文件", ["orbit_records WHERE kind IN ('kbSource','kbMemory','kbBlocked')"]);
     rows.push({
       name: "项目源文件夹绑定",
       note: "仅本机路径与绑定信息，换机需重选。磁盘原件不计入容量",

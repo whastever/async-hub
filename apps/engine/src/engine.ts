@@ -1127,6 +1127,9 @@ export class Engine {
       case "chatRemoveProvider":
       case "chatDefault":
       case "chatList":
+      case "chatProjectDetail":
+      case "chatSaveProjectInstructions":
+      case "chatResourceIndex":
       case "chatMentions":
       case "chatMentionRead":
       case "chatSearch":
@@ -1138,7 +1141,6 @@ export class Engine {
       case "chatFolderFiles":
       case "chatFolderRead":
       case "chatProject":
-      case "chatRemoveProject":
       case "chatArchiveProject":
       case "chatUpdate":
       case "chatDelete":
@@ -1147,6 +1149,11 @@ export class Engine {
       case "chatQueue":
       case "chatStop":
         return this.chat.handle(m);
+      case "chatRemoveProject": {
+        const result=await this.chat.handle(m);
+        this.reviews.invalidateReading();
+        return result;
+      }
       case "ciCatalog":
         return this.workspace.cacheJobs(
           m,

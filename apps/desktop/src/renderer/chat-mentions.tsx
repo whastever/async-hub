@@ -44,6 +44,7 @@ const categories: Record<Category, [LucideIcon, string]> = {
   需求: [ScrollText, "需求工作区"],
   知识: [BookOpen, "项目知识片段"],
   记忆: [Brain, "已确认的个人或项目记忆"],
+  项目指令: [ScrollText, "预览并引用本项目手写指令"],
 };
 /** 引用标签沿用分类菜单图标，画布子任务归入任务。 */
 export function mentionIcon(file: ChatFile) {
@@ -497,7 +498,7 @@ export function useMentions({
       },
     });
     for (const category of ["项目文件", "目录", ...mentionCategories] as const) {
-      if (category === "项目文件" && !projectId) continue;
+      if ((category === "项目文件" || category === "项目指令") && !projectId) continue;
       const [icon, hint] = categories[category];
       options.push({
         label: category,

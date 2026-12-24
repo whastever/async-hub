@@ -45,13 +45,15 @@ import {
   type ModelProvider,
   type ChatChoice,
   type ChatProject,
+  type ProjectInstructions,
+  type ChatThreadMeta,
   type ChatThread,
   type ChatTurn,
 } from "../../../packages/protocol/src";
 
 // 仅引擎持有目录身份，旧版项目没有 folders 字段，按空列表读取。
 export type ProjectRoot = { id: string; path: string; identity: string };
-export type StoredChatProject = ChatProject & { folders?: ProjectRoot[] };
+export type StoredChatProject = ChatProject & { folders?: ProjectRoot[]; primaryFolderId?: string | null; instructions?: ProjectInstructions };
 export type Secured = Authentication & { cipher: string };
 export type StoredProvider = Omit<ModelProvider, "hasKey"> & {
   cipher?: string;
@@ -409,13 +411,37 @@ export class Store {
     );
   }
   /** 按字面值检索本地标题、提问和回答。排除附件数据与配置字段。 */
-  searchChats(query: string, limit?: number) {
+  searchChats(query: string, limit?: number, project?: string) {
     const { stmt, args } = this.compile(sql`
-      SELECT id FROM chat_threads WHERE instr(lower(json_extract(data,'$.title')),lower(${query}))
+      SELECT id FROM chat_threads WHERE (${project ?? null} IS NULL OR json_extract(data,'$.projectId')=${project ?? null})
+      AND (instr(lower(json_extract(data,'$.title')),lower(${query}))
       OR id IN (SELECT thread FROM chat_turns WHERE instr(lower(json_extract(data,'$.input.text')),lower(${query}))
-        OR instr(lower(json_extract(data,'$.reply')),lower(${query})))
+        OR instr(lower(json_extract(data,'$.reply')),lower(${query}))))
       ORDER BY json_extract(data,'$.updated') DESC,rowid DESC LIMIT ${limit ?? -1}`);
     return stmt.all(...args).map((row) => String(row.id));
+  }
+  /** 列表只返回轮次数、附件数和最后状态，不加载消息正文或附件副本。 */
+  chatThreadMeta(): Omit<ChatThreadMeta, "queued">[] {
+    const {stmt,args}=this.compile(sql`
+      SELECT a.thread,a.turns,a.attachments,json_extract(t.data,'$.status') status
+      FROM (SELECT thread, count(*) turns, coalesce(sum(json_array_length(data,'$.input.files')),0) attachments,
+        max(rowid) last FROM chat_turns GROUP BY thread) a JOIN chat_turns t ON t.rowid=a.last`);
+    return stmt.all(...args).map(row => ({
+      id: String(row.thread), turns: Number(row.turns), attachments: Number(row.attachments),
+      status: String(row.status) as ChatTurn["status"],
+    }));
+  }
+  /** 历史引用治理只提取存在的来源编号、显示名称和版本，不返回文件数据。 */
+  chatReferenceRows() {
+    const {stmt,args}=this.compile(sql`
+      SELECT t.thread, json_extract(f.value,'$.name') name,
+        json_extract(f.value,'$.folderId') folderId,
+        json_extract(f.value,'$.mention.source') source,
+        json_extract(f.value,'$.mention.version') version, count(*) uses
+      FROM chat_turns t,json_each(t.data,'$.input.files') f
+      WHERE json_extract(f.value,'$.folderId') IS NOT NULL OR json_extract(f.value,'$.mention') IS NOT NULL
+      GROUP BY t.thread,name,folderId,source,version ORDER BY max(t.rowid) DESC`);
+    return stmt.all(...args);
   }
   /** 只返回当前分组已完成的问答索引，不把附件或工具材料带入候选。 */
   mentionTurns(project: string | undefined, query: string) {
