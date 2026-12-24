@@ -1,0 +1,40 @@
+/* 在 React 模块解析前就能绘制。首份偏好到达前跟随系统配色。 */
+.orbit-start {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  background: var(--bg, #fdfdfe);
+  -webkit-app-region: drag;
+}
+@media (prefers-color-scheme: dark) {
+  .orbit-start {
+    background: var(--bg, #151824);
+  }
+}
+.orbit-start button {
+  -webkit-app-region: no-drag;
+}
+.orbit-start p {
+  max-width: min(440px, 80vw);
+  text-align: center;
+}
+.orbit-loading {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background: center / contain no-repeat url("./orbit-loading.svg");
+}
+.orbit-start > .orbit-loading {
+  width: 92px;
+  height: 92px;
+}
+.orbit-loading-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
+}

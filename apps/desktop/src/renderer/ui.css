@@ -414,7 +414,7 @@ kbd {
 .task-status.attention {
   --status-color: var(--orange);
 }
-.task-status > span {
+.task-status > span:not(.orbit-loading) {
   position: absolute;
   top: -3px;
   right: -4px;
@@ -712,6 +712,7 @@ kbd {
   min-width: 0;
 }
 .select > svg,
+.select > .orbit-loading,
 .search-select > button {
   color: var(--sub);
   position: absolute;

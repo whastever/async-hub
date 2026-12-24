@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { highlightMatch } from "./search-match";
 import React, {
@@ -57,6 +58,7 @@ import {
 // 统一为图标按钮提供可访问名称。
 function Icon({
   i: I,
+  loading = false,
   label,
   onClick,
   cls = "",
@@ -65,6 +67,7 @@ function Icon({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   i: LucideIcon;
+  loading?: boolean;
   label: string;
   cls?: string;
   size?: number;
@@ -77,7 +80,7 @@ function Icon({
       aria-label={label}
       {...rest}
     >
-      <I size={size} />
+      {loading ? <Loading size={size} /> : <I size={size} />}
       {children}
     </button>
   );
@@ -1264,7 +1267,7 @@ function Wizard({
             </>
           ) : (
             <p>
-              {pending ? "正在查询…" : "试查使用只读接口。"}
+              {pending ? <Loading>正在查询…</Loading> : "试查使用只读接口。"}
               首次正式检查建立基准，不发送通知。
             </p>
           )}

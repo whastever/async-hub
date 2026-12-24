@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { highlightMatch } from "./search-match";
 import { DemandCenter, openDemands } from "./demands";
 import { TraceButton } from "./notice-trail";
@@ -83,7 +84,6 @@ import {
   scopeSummary,
   week,
   backup,
-  prefs,
   type Backup,
   type ImportPlan,
   type Snapshot,
@@ -110,23 +110,6 @@ const ChatPage = React.lazy(() => import("./chat"));
 
 const { call } = window.hub;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const initial: Snapshot = {
-  tasks: [],
-  items: [],
-  pendingItems: [],
-  logs: [],
-  conns: [],
-  auths: [],
-  builds: [],
-  buildPresets: [],
-  buildFavorites: [],
-  telegramBots: [],
-  dwsAuths: [],
-  dwsMessages: [],
-  dwsStatus: {},
-  dwsReadFailures: [],
-  prefs,
-};
 type Panel = {
   kind:
     | "follow"
@@ -186,7 +169,7 @@ function Results({
       .includes(query.trim().toLowerCase()),
   );
   const results = usePagination(matches.length, query);
-  if (!rows) return <p>{error || "读取清单…"}</p>;
+  if (!rows) return <p>{error || <Loading>读取清单…</Loading>}</p>;
   return (
     <>
       <SearchInput
@@ -281,12 +264,97 @@ function SearchResult({
     </div>
   );
 }
-/** 桌面状态仅来自引擎。导航和弹层在窗口内保留，关闭窗口不影响定时任务。 */
+/** 未收到首份快照时不挂载工作台，避免把未初始化的数据展示为空清单。 */
 function App() {
+  const [state, set] = useState<Snapshot>();
+  const [now, setNow] = useState(Date.now);
+  const [offline, setOffline] = useState("");
+  // 通知可能在首屏就绪前到达，保留最近一次定位，待页面监听器装好后再交付。
+  const [destination, route] = useState<{ id?: string }>();
+  const syncVersion = useRef(0);
+
+  /** 只接纳最新请求的结果，迟到的错误也不能盖住已恢复的页面。 */
+  async function sync() {
+    const version = ++syncVersion.current;
+    try {
+      const value = await call({ op: "state" });
+      if (version !== syncVersion.current) return;
+      set(value);
+      setNow(Date.now());
+      setOffline("");
+    } catch (e) {
+      if (version === syncVersion.current) setOffline(reason(e));
+    }
+  }
+  React.useLayoutEffect(() => {
+    const off = window.hub.listen((event) => {
+      if (event.kind === "chat" || event.kind === "chatProgress") return;
+      if (event.kind === "offline") {
+        ++syncVersion.current;
+        setOffline("引擎离线，正在尝试恢复");
+        return;
+      }
+      if (event.kind === "navigate") route(event);
+      void sync();
+    });
+    void sync();
+    const tick = setInterval(() => setNow(Date.now()), 15000);
+    return () => {
+      ++syncVersion.current;
+      clearInterval(tick);
+      off();
+    };
+  }, []);
+
+  if (!state) {
+    if (!offline)
+      return (
+        <div className="orbit-start" role="status" aria-label="正在启动 Orbit">
+          <Loading size={92} />
+        </div>
+      );
+    return (
+      <div className="orbit-start">
+        <strong>暂时无法打开工作台</strong>
+        <p role="alert">{offline}</p>
+        <button
+          className="btn primary"
+          onClick={() => {
+            setOffline("");
+            void sync();
+          }}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+  return (
+    <Desktop
+      state={state}
+      now={now}
+      offline={offline}
+      destination={destination}
+      sync={sync}
+    />
+  );
+}
+
+/** 后台刷新和引擎重连时保留已挂载的页面、导航和草稿。 */
+function Desktop({
+  state,
+  now,
+  offline,
+  destination,
+  sync,
+}: {
+  state: Snapshot;
+  now: number;
+  offline: string;
+  destination?: { id?: string };
+  sync: () => Promise<void>;
+}) {
   const [editor, editing] = useState<Editor>();
-  const [state, set] = useState(initial),
-    [now, setNow] = useState(Date.now),
-    [offline, setOffline] = useState("正在连接任务引擎…");
   const {
     tasks,
     items,
@@ -408,20 +476,6 @@ function App() {
       ? active.length + " 个任务正常"
       : "已启用 " + enabled.length + " / " + active.length;
   }
-  const syncVersion = useRef(0);
-  /** 刷新来自进程重启、窗口重开和引擎数据提交。 */
-  async function sync() {
-    try {
-      const version = ++syncVersion.current;
-      const value = await call({ op: "state" });
-      if (version !== syncVersion.current) return;
-      set(value);
-      setNow(Date.now());
-      setOffline("");
-    } catch (e) {
-      setOffline(reason(e));
-    }
-  }
   useEffect(() => {
     /** 需求详情只负责定位原运行，所有审批仍由原页面处理。 */
     function openBoundRun(e:Event){
@@ -430,42 +484,30 @@ function App() {
       if(mode==="智能体")openReviews({source:"direct",id});
     }
     window.addEventListener("orbit-demand-run",openBoundRun);
-    const off = window.hub.listen((e) => {
-      if (e.kind === "chat" || e.kind === "chatProgress") return;
-      if (e.kind === "offline") {
-        setOffline("引擎离线，正在尝试恢复");
-        return;
-      }
-      if (e.kind === "navigate") {
-        if (e.id?.startsWith("review:"))
-          openReviews({ source: "direct", id: e.id.slice(7) });
-        else if (e.id === "desk:palette") {
-          if (!document.querySelector("dialog[open]")) openSearch();
-        } else if (e.id?.startsWith("desk:digest:")) {
-          setStack([{ kind: "log", id: e.id.slice("desk:digest:".length) }]);
-        } else if (e.id?.startsWith("desk:rule:")) {
-          go(11, undefined, e.id.slice("desk:rule:".length));
-        } else if (e.id === "desk:todos" || e.id?.startsWith("desk:todos:")) {
-          go(8);
-        } else if (e.id?.startsWith("desk:")) {
-          go(0);
-        } else if (e.id?.startsWith("ci:")) {
-          go(6, undefined, e.id.slice(3));
-        } else if (e.id?.startsWith("dws:")) {
-          go(0, 2, e.id.slice(4));
-        } else setStack([{ kind: "log", id: e.id }]);
-      }
-      void sync();
-    });
-    void sync();
-    const tick = setInterval(() => setNow(Date.now()), 15000);
-    return () => {
-      clearInterval(tick);
-      window.removeEventListener("orbit-demand-run",openBoundRun);
-      off();
-    };
+    return () => window.removeEventListener("orbit-demand-run",openBoundRun);
   }, []);
   useEffect(() => {
+    if (!destination) return;
+    const { id } = destination;
+    if (id?.startsWith("review:"))
+      openReviews({ source: "direct", id: id.slice(7) });
+    else if (id === "desk:palette") {
+      if (!document.querySelector("dialog[open]")) openSearch();
+    } else if (id?.startsWith("desk:digest:")) {
+      setStack([{ kind: "log", id: id.slice("desk:digest:".length) }]);
+    } else if (id?.startsWith("desk:rule:")) {
+      go(11, undefined, id.slice("desk:rule:".length));
+    } else if (id === "desk:todos" || id?.startsWith("desk:todos:")) {
+      go(8);
+    } else if (id?.startsWith("desk:")) {
+      go(0);
+    } else if (id?.startsWith("ci:")) {
+      go(6, undefined, id.slice(3));
+    } else if (id?.startsWith("dws:")) {
+      go(0, 2, id.slice(4));
+    } else setStack([{ kind: "log", id }]);
+  }, [destination]);
+  React.useLayoutEffect(() => {
     document.documentElement.dataset.theme = ["auto", "light", "dark"][mode];
   }, [mode]);
   useEffect(() => {
@@ -646,7 +688,7 @@ function App() {
       : !bound(t)
         ? "待绑定"
         : busy.has(t.id)
-          ? "检查中"
+          ? <Loading>检查中</Loading>
           : !t.on
             ? "已暂停"
             : pause
@@ -950,7 +992,7 @@ function App() {
             <span>{q ? "搜索结果" : "快捷入口"}</span>
             <span>
               {more.pending || found.pending
-                ? "搜索中…"
+                ? <Loading>搜索中…</Loading>
                 : searchCount === searchLimit
                   ? "仅显示前 10 项"
                   : `共 ${searchCount} 项`}
@@ -1077,7 +1119,7 @@ function App() {
                 {page === 0 && (
                   <Icon
                     i={RefreshCw}
-                    cls={busy.size ? "checking" : ""}
+                    loading={!!busy.size}
                     label={busy.size ? "检查中" : "全部检查"}
                     onClick={all}
                     disabled={!active.some((t) => t.on) || !!busy.size}
@@ -1139,7 +1181,7 @@ function App() {
                 ) : needsAttention || offline ? (
                   <TriangleAlert size={18} />
                 ) : busy.size ? (
-                  <RefreshCw size={18} className="spin" />
+                  <Loading size={18} />
                 ) : !enabled.length ? (
                   <PauseCircle size={18} />
                 ) : (
@@ -1636,7 +1678,7 @@ function App() {
               />
             )}
             {page === 3 && (
-              <React.Suspense fallback={<p>正在打开对话…</p>}>
+              <React.Suspense fallback={<p><Loading>正在打开对话…</Loading></p>}>
                 <ChatPage
                   key={navigation}
                   session={chat.current}
