@@ -282,7 +282,7 @@ dialog.picture-view::backdrop {
   --field-focus-ring: none;
   flex: 1;
   resize: none;
-  font: 400 14px/1.5 var(--font);
+  font: 400 var(--chat-compact-input-size) / var(--chat-picture-line) var(--chat-font);
   color: var(--ink);
   border: none;
   background: none;
