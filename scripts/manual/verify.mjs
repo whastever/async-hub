@@ -104,11 +104,25 @@ export async function checkReader({ app }) {
     await shot(p, "reader-example");
     await p.locator("article[data-current] .figure").first().click();
     await p.waitForSelector("#viewer[open]");
+    await p.locator("#original").evaluate((img) => img.decode());
     const percent = await p.locator("#scale").textContent();
-    await p.locator("#plus").click();
-    assert.notEqual(await p.locator("#scale").textContent(), percent);
-    await p.locator("#fit").click();
-    assert.equal(await p.locator("#scale").textContent(), percent);
+    // 连续适配不能受放大时滚动条占位影响，工具栏和快捷键均应还原初始倍率。
+    for (const key of [false, true]) {
+      await p.locator("#plus").click();
+      assert.notEqual(await p.locator("#scale").textContent(), percent);
+      if (key) await p.keyboard.press("0");
+      else await p.locator("#fit").click();
+      assert.equal(await p.locator("#scale").textContent(), percent);
+      assert(
+        await p
+          .locator("#stage")
+          .evaluate(
+            (el) =>
+              el.scrollWidth <= el.clientWidth &&
+              el.scrollHeight <= el.clientHeight,
+          ),
+      );
+    }
     await p.keyboard.press("Escape");
     await p.keyboard.press("/");
     await p.locator("#query").fill("验证版本缺少证据");
@@ -149,7 +163,11 @@ export async function checkReader({ app }) {
         configurable: true,
       });
     });
-    await p.locator("article[data-current] .copy").click();
+    const copy = p
+      .locator("article[data-current] .sample-tools")
+      .filter({ has: p.locator('a[download="SKILL.md"]') })
+      .locator(".copy");
+    await copy.click();
     assert.equal(
       await p.evaluate(() => window.copied),
       decodeURIComponent(data.split(",")[1]),
@@ -160,14 +178,16 @@ export async function checkReader({ app }) {
         configurable: true,
       }),
     );
-    await p.locator("article[data-current] .copy").click();
+    await copy.click();
     assert.equal(
       await p.evaluate(() => getSelection().toString()),
       decodeURIComponent(data.split(",")[1]),
     );
     await p.locator('article[data-current] a[rel="next"]').click();
     const json = await p
-      .locator('article[data-current] a[download$=".json"]')
+      .locator(
+        'article[id="16-planning"][data-current] a[download="16-planning.json"]',
+      )
       .getAttribute("href");
     assert.equal(
       JSON.parse(decodeURIComponent(json.split(",")[1]))[0].id,
