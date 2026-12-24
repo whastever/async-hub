@@ -359,8 +359,8 @@ try {
   await button("对话").click();
   assert.equal(await field("输入消息").inputValue(), "未发送的草稿");
   await button("新建项目").click();
-  await page.getByRole("textbox", { name: "新建项目" }).fill("工作台");
-  await button("确定").click();
+  await page.getByRole("textbox", { name: "项目名称" }).fill("工作台");
+  await button("创建项目").click();
   await page.getByText("在 工作台 中开始对话").waitFor();
   await button("计划").click();
   await send("设计开发步骤");

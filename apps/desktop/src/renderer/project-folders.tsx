@@ -1,0 +1,372 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import type {
+  ChatFolder,
+  FolderProject,
+} from "../../../../packages/protocol/src";
+import { Icon, Sheet } from "./components";
+import { usePagination } from "./pagination";
+import { SearchInput } from "./search-input";
+import "./project-folders.css";
+
+const { call } = window.hub;
+
+/** 项目菜单和资源页共用编辑器。选择、替换、移除都暂存在这一次编辑中。 */
+export function ProjectEditor({
+  projectId,
+  close,
+  done,
+}: {
+  projectId?: string;
+  close: () => void;
+  done: (id: string) => void;
+}) {
+  const [draft] = useState(() => crypto.randomUUID());
+  const [project, setProject] = useState<FolderProject>();
+  const [name, rename] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [folders, setFolders] = useState<ChatFolder[]>([]);
+  const [busy, wait] = useState(false);
+  const [error, fail] = useState("");
+  const ready = !projectId || !!project;
+  const changed =
+    name !== (project?.name ?? "") ||
+    folders.length !== (project?.folders.length ?? 0) ||
+    folders.some((f, i) => f.id !== project?.folders[i]?.id);
+  const canSave = ready && !busy && !!name.trim() && changed;
+
+  useEffect(() => {
+    let active = true;
+    // 等 Sheet 打开原生对话框后再聚焦，否则浏览器会将焦点交给关闭按钮。
+    if (!projectId) nameInput.current?.focus();
+    if (projectId)
+      void call({ op: "chatFolders", projectId }).then(
+        ([current]) => {
+          if (!active) return;
+          setProject(current);
+          rename(current.name);
+          setFolders(current.folders);
+        },
+        (e) => {
+          if (active) fail(e.message);
+        },
+      );
+    return () => {
+      active = false;
+      // 引擎若已重启，暂存授权随原进程一起销毁。
+      void call({ op: "chatFolderDiscard", draft }).catch(() => {});
+    };
+  }, [projectId, draft]);
+
+  /** 只接受系统选择器返回的目录。重绑保留原位置，取消或重复选择不丢失其他编辑。 */
+  async function pick(replace?: string) {
+    if (busy) return;
+    wait(true);
+    fail("");
+    try {
+      const picked = await call({
+        op: "chatFolderPick",
+        draft,
+        projectId,
+        single: !!replace,
+      });
+      if (!picked.length) return;
+      const paths = new Set(
+        folders.filter((f) => f.id !== replace).map((f) => f.path),
+      );
+      const additions = picked.filter((f) => {
+        if (paths.has(f.path)) return false;
+        paths.add(f.path);
+        return true;
+      });
+      if (additions.length !== picked.length) fail("已跳过重复的文件夹");
+      if (!additions.length) return;
+      setFolders(
+        replace
+          ? folders.map((f) => (f.id === replace ? additions[0] : f))
+          : [...folders, ...additions],
+      );
+      if (!projectId && !name.trim()) rename(additions[0].name.slice(0, 100));
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+
+  /** 只提交目录编号。失败时保留项目名、未保存的新增项及原始绑定。 */
+  async function save() {
+    if (!canSave) return;
+    wait(true);
+    fail("");
+    try {
+      const id = await call({
+        op: "chatProject",
+        id: projectId,
+        name: name.trim(),
+        pinned: project?.pinned ?? false,
+        folders: {
+          draft,
+          previous: project?.folders.map((f) => f.id) ?? [],
+          selected: folders.map((f) => f.id),
+        },
+      });
+      done(id);
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <Sheet
+      center
+      title={projectId ? "管理源文件夹" : "创建项目"}
+      close={() => {
+        if (!busy) close();
+      }}
+      dirty={changed && !busy}
+      foot={
+        <>
+          <button className="btn" disabled={busy} onClick={close}>
+            取消
+          </button>
+          <button className="btn primary" disabled={!canSave} onClick={save}>
+            {projectId ? "保存更改" : "创建项目"}
+          </button>
+        </>
+      }
+    >
+      <div className="project-editor">
+        {ready ? (
+          <>
+            <label>
+              项目名称
+              <span className="project-name-input">
+                <Folder size={16} aria-hidden="true" />
+                <input
+                  ref={nameInput}
+                  placeholder="输入名称，或添加文件夹自动命名"
+                  maxLength={100}
+                  disabled={busy}
+                  value={name}
+                  onChange={(e) => rename(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (!e.nativeEvent.isComposing && e.key === "Enter")
+                      void save();
+                  }}
+                />
+              </span>
+            </label>
+            <div>
+              <div className="project-source-label">
+                源文件夹
+                {folders.length ? (
+                  <button
+                    className="link"
+                    onClick={() => pick()}
+                    disabled={busy}
+                  >
+                    <FolderPlus size={15} /> 添加文件夹
+                  </button>
+                ) : (
+                  <small>可选</small>
+                )}
+              </div>
+              {folders.length ? (
+                <ul className="project-roots">
+                  {folders.map((f) => (
+                    <li key={f.id}>
+                      {f.available ? (
+                        <FolderOpen size={17} />
+                      ) : (
+                        <AlertCircle size={17} className="root-alert" />
+                      )}
+                      <span>
+                        <b>{f.name}</b>
+                        {!f.available && (
+                          <small className="root-alert">不可用</small>
+                        )}
+                        <small title={f.path}>{f.path}</small>
+                      </span>
+                      <button
+                        className="link"
+                        disabled={busy}
+                        aria-label={"重新绑定 " + f.name}
+                        onClick={() => pick(f.id)}
+                      >
+                        重新绑定
+                      </button>
+                      <Icon
+                        i={X}
+                        size={15}
+                        label={"移除 " + f.name}
+                        disabled={busy}
+                        onClick={() => {
+                          setFolders(folders.filter((x) => x.id !== f.id));
+                          fail("");
+                        }}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="project-add">
+                  在此电脑上添加文件夹
+                  <button
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => pick()}
+                  >
+                    <FolderPlus size={16} /> 添加
+                  </button>
+                </div>
+              )}
+            </div>
+            <p>
+              {projectId
+                ? "移除或重新绑定后，旧引用需要重新选择。原文件和已发送的副本会保留。"
+                : "在项目对话中用 @ 选择文件并预览。只有确认发送的内容会交给模型。"}
+            </p>
+          </>
+        ) : (
+          !error && <p>正在检查文件夹…</p>
+        )}
+        {error && (
+          <p role="alert" className="danger">
+            {error}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+/** 按项目展示目录可用性。只在资源页加载，搜索与分页不重复访问磁盘。 */
+export function ProjectResources() {
+  const [projects, setProjects] = useState<FolderProject[]>();
+  const [error, fail] = useState("");
+  const [refresh, reload] = useState(0);
+  const [query, search] = useState("");
+  const [editing, edit] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    fail("");
+    void call({ op: "chatFolders" }).then(
+      (data) => {
+        if (active) setProjects(data);
+      },
+      (e) => {
+        if (active) fail(e.message);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [refresh]);
+  const term = query.trim().toLowerCase();
+  const rows =
+    projects?.filter(
+      (p) =>
+        p.name.toLowerCase().includes(term) ||
+        p.folders.some(
+          (f) =>
+            f.path.toLowerCase().includes(term) ||
+            (!f.available && "不可用".includes(term)),
+        ),
+    ) ?? [];
+  const pages = usePagination(rows.length, term);
+  const folders = projects?.flatMap((p) => p.folders) ?? [];
+  const missing = folders.filter((f) => !f.available).length;
+  return (
+    <div className="project-resources">
+      <div className="project-resource-head">
+        <strong>项目源文件夹</strong>
+        <span>{folders.length} 个绑定</span>
+        {!!missing && <span className="root-alert">{missing} 个不可用</span>}
+        <Icon
+          i={RefreshCw}
+          label="重新检查文件夹"
+          onClick={() => reload((n) => n + 1)}
+        />
+      </div>
+      <p>
+        目录绑定保存在本机。用 @
+        选择项目文件，发送前可预览。移除绑定不会删除原文件。
+      </p>
+      <div className="project-resource-actions">
+        <SearchInput
+          type="search"
+          value={query}
+          aria-label="搜索项目或文件夹"
+          placeholder="搜索项目、路径或不可用的文件夹"
+          onChange={(e) => search(e.target.value)}
+        />
+        <button className="btn" onClick={() => edit("")}>
+          <FolderPlus size={16} /> 新建项目
+        </button>
+      </div>
+      {error ? (
+        <p role="alert" className="danger">
+          {error}
+        </p>
+      ) : !projects ? (
+        <p>正在检查文件夹…</p>
+      ) : !rows.length ? (
+        <p>
+          {term
+            ? "未找到匹配的项目"
+            : "还没有项目。新建项目后可在这里管理源文件夹。"}
+        </p>
+      ) : (
+        pages.slice(rows).map((p) => (
+          <button
+            className="project-resource-row"
+            key={p.id}
+            aria-label={"管理源文件夹 " + p.name}
+            onClick={() => edit(p.id)}
+          >
+            <Folder size={17} />
+            <span>
+              <b>{p.name}</b>
+              {p.folders.length ? (
+                p.folders.map((f) => (
+                  <small key={f.id} title={f.path}>
+                    {!f.available && (
+                      <strong className="root-alert">不可用 · </strong>
+                    )}
+                    {f.path}
+                  </small>
+                ))
+              ) : (
+                <small>未绑定文件夹</small>
+              )}
+            </span>
+            {p.folders.length ? "管理" : "添加"}
+            <ChevronRight size={15} />
+          </button>
+        ))
+      )}
+      {pages.bar}
+      {editing !== undefined && (
+        <ProjectEditor
+          projectId={editing || undefined}
+          close={() => edit(undefined)}
+          done={() => {
+            edit(undefined);
+            search("");
+            reload((n) => n + 1);
+          }}
+        />
+      )}
+    </div>
+  );
+}
