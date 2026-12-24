@@ -1,0 +1,139 @@
+/* 创建与编辑使用同一紧凑表单，长路径只在目录行内换行。 */
+.modal:has(.project-editor) {
+  width: min(94vw, 512px);
+}
+.modal:has(.project-editor) .sheethead {
+  padding: 16px 18px 0 20px;
+  border: 0;
+}
+.modal:has(.project-editor) .sheetbody {
+  padding: 18px 20px 0;
+}
+.modal:has(.project-editor) .sheetfoot {
+  border: 0;
+  padding: 16px 20px 18px;
+}
+.project-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.project-editor label,
+.project-source-label {
+  font-weight: 550;
+}
+.project-name-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-top: 7px;
+}
+.project-name-input svg {
+  position: absolute;
+  left: 13px;
+  pointer-events: none;
+  color: var(--sub);
+}
+.project-name-input input {
+  padding-left: 40px;
+  font-weight: 400;
+}
+.project-source-label,
+.project-resource-head,
+.project-resource-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.project-source-label {
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+.project-source-label small,
+.project-resource-head span {
+  color: var(--sub);
+  font-weight: 400;
+  font-size: 12px;
+}
+.project-add,
+.project-roots {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.project-add {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  min-height: 108px;
+  font-size: 13px;
+  color: var(--text);
+}
+.project-add .btn {
+  height: 28px;
+  border-radius: 18px;
+  padding-inline: 12px;
+  background: var(--fill);
+}
+.project-roots li,
+.project-resource-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 10px 11px 14px;
+  color: var(--text);
+}
+.project-roots li + li,
+.project-resource-row {
+  border-top: 1px solid var(--soft);
+}
+.project-roots li > span,
+.project-resource-row > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.project-roots small,
+.project-resource-row small {
+  display: block;
+  margin-top: 2px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.project-roots small.root-alert {
+  display: inline;
+  margin-left: 8px;
+}
+.project-editor .root-alert,
+.project-resources .root-alert {
+  color: var(--orange);
+}
+.project-resources {
+  padding-block: 18px;
+}
+.project-resource-head {
+  margin-bottom: 4px;
+}
+.project-resource-head .icon {
+  margin-left: auto;
+}
+.project-resource-actions {
+  margin-block: 18px 12px;
+}
+.project-resource-actions .find {
+  flex: 1;
+}
+.project-resource-row {
+  width: 100%;
+  padding: 15px 6px;
+  font-size: 13px;
+}
+.project-resource-row:hover {
+  background: var(--fill);
+}
+.project-resource-row b {
+  font-size: 14px;
+  color: var(--ink);
+}

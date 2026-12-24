@@ -495,8 +495,8 @@ export async function guideChat({ p, call }) {
     await shot(p, "models");
     await button("对话").click();
     await button("新建项目").click();
-    await p.getByRole("textbox", { name: "新建项目" }).fill("5635 双端退款");
-    await button("确定").click();
+    await p.getByRole("textbox", { name: "项目名称" }).fill("5635 双端退款");
+    await button("创建项目").click();
     await p.getByText("在 5635 双端退款 中开始对话").waitFor();
     await button("计划").click();
     await field("输入消息").fill(

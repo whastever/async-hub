@@ -42,7 +42,8 @@ main.chat-page {
   background: var(--bg);
   font-size: 13px;
 }
-.chat-history button {
+/* 侧栏中的模态框使用通用按钮主题，保留主操作的文字对比度。 */
+.chat-history button:not(:where(dialog *)) {
   color: var(--text);
   border-radius: 8px;
 }

@@ -2,6 +2,7 @@ import { PluginSettings } from "./plugin-settings";
 import { Cleanup } from "./cleanup";
 import { TransferCenter } from "./portable";
 import { AssetViewer } from "./assets";
+import { ProjectResources } from "./project-folders";
 import {
   useLayoutEffect,
   useState,
@@ -19,6 +20,7 @@ import {
   Database,
   Download,
   FileSliders,
+  FolderOpen,
   Info,
   Monitor,
   Palette,
@@ -196,7 +198,7 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
       <SettingRow
         icon={Database}
         title="资产与引用"
-        hint="核对容量、版本依赖、迁移保护和配置导出缺口"
+        hint="查看本机记录和附件副本占用的空间。源文件夹中的原文件不计入容量"
       >
         <button className="btn" onClick={() => showAssets(true)}>
           查看资产清单
@@ -206,7 +208,7 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
       <SettingRow
         icon={Archive}
         title="备份与恢复"
-        hint="加密换机包、周期计划、恢复演练、待绑定预设与旧资料"
+        hint="加密换机包可单独选入对话与附件。源文件夹绑定不迁移，同机保护副本可能含路径"
       >
         <button className="btn" onClick={() => move(true)}>
           管理备份与恢复
@@ -216,7 +218,7 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
       <SettingRow
         icon={FileSliders}
         title="本机历史清理"
-        hint="按保留天数预览数量、体积和需要保留的关联"
+        hint="按保留天数预览可清理的历史和归档附件。保留文件夹绑定及磁盘原件"
       >
         <button className="btn" onClick={() => clean(true)}>
           预览清理
@@ -274,6 +276,7 @@ export function About() {
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
+  resources: { title: "资源管理", icon: FolderOpen, Page: ProjectResources },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "认证管理", icon: Blocks, Page: ServiceSettings },
   plugins: { title: "插件", icon: Puzzle, Page: PluginSettings },

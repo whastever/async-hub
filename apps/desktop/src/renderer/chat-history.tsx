@@ -25,6 +25,7 @@ import {
   type ChatReplies,
 } from "../../../../packages/protocol/src";
 import { Field, Icon, NativeSelect, Sheet } from "./components";
+import { ProjectEditor } from "./project-folders";
 
 const { call } = window.hub;
 
@@ -73,7 +74,7 @@ type Dialog = {
   submit: (value: string) => Promise<unknown>;
 };
 
-/** 新建、重命名、移动和破坏性操作统一使用带键盘支持的确认框。 */
+/** 重命名、移动和破坏性操作统一使用带键盘支持的确认框。 */
 function Edit({
   dialog,
   projects,
@@ -192,6 +193,7 @@ export function ChatHistory({
 }: Props) {
   const { threads, projects, running } = list;
   const [dialog, edit] = useState<Dialog>();
+  const [editing, editProject] = useState<ChatProject | "new">();
   const [collapsed, collapse] = useState<string[]>([]);
   const [query, search] = useState("");
   const [result, setResult] = useState<{
@@ -346,18 +348,9 @@ export function ChatHistory({
     );
   }
 
-  /** 两个项目入口都在新建后把当前输入区切换到目标分组。 */
+  /** 两个新建入口共用支持本机源文件夹的编辑器。 */
   function createProject() {
-    edit({
-      title: "新建项目",
-      initial: "",
-      detail: "项目只在本机分组，不读取目录，也不共享不同对话的消息。",
-      submit: async (name) => {
-        const id = await call({ op: "chatProject", name, pinned: false });
-        search("");
-        start(id);
-      },
-    });
+    editProject("new");
   }
 
   /** 折叠不影响检索，搜索时自动展开命中项目。 */
@@ -397,6 +390,10 @@ export function ChatHistory({
             }}
           />
           <More label={"管理项目 " + p.name}>
+            <button onClick={() => editProject(p)}>
+              <FolderInput size={15} />
+              管理源文件夹
+            </button>
             <button
               onClick={() =>
                 change(call({ op: "chatProject", ...p, pinned: !p.pinned }))
@@ -441,7 +438,7 @@ export function ChatHistory({
                   detail:
                     "将删除分组「" +
                     p.name +
-                    "」，其中的对话和归档记录会保留。",
+                    "」及其文件夹绑定。保留原文件、对话和归档记录。",
                   submit: () => call({ op: "chatRemoveProject", id: p.id }),
                 })
               }
@@ -547,6 +544,20 @@ export function ChatHistory({
         {archive ? "返回全部对话" : "已归档的对话"}
         <span>{threads.filter((t) => t.archived).length || ""}</span>
       </button>
+      {editing && (
+        <ProjectEditor
+          projectId={editing === "new" ? undefined : editing.id}
+          close={() => editProject(undefined)}
+          done={(id) => {
+            if (editing === "new") {
+              search("");
+              start(id);
+            }
+            editProject(undefined);
+            refresh();
+          }}
+        />
+      )}
       {dialog && (
         <Edit
           dialog={dialog}
