@@ -175,7 +175,7 @@ try {
   await page.evaluate(() => window.hub.call({ op: "pref", data: { mode: 2 } }));
   await button("设置").click();
   await button("资源管理").click();
-  await page.getByText("1 个不可用", { exact: true }).waitFor();
+  await page.locator(".project-resource-head").getByText("1 个不可用", { exact: true }).waitFor();
   await capture(".settings-panel", "resources");
   const search = page.getByLabel("搜索项目或文件夹");
   await search.fill("无匹配");

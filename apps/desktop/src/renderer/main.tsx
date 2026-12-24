@@ -507,17 +507,20 @@ function App() {
     if (index === 7 && target)
       setWorkFilterState({ id: target, q: "", docs: "" });
     if (index === 3 && target) {
+      chat.current.projectView = undefined;
       chat.current.project = view === 2 ? target : undefined;
       chat.current.active = view === 2 ? undefined : target;
       chat.current.archive =
         view !== 2 && data.threads.some((t) => t.id === target && t.archived);
     }
     if (index === 3 && view === 3) {
+      chat.current.projectView = undefined;
       chat.current.active = undefined;
       chat.current.archive = false;
       chat.current.project = undefined;
     }
     if (index === 3 && view === 1) {
+      chat.current.projectView = undefined;
       chat.current.archive = true;
       chat.current.active = undefined;
     }

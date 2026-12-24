@@ -30,6 +30,7 @@ import {
 import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
+import { ChatProjectPage,initialProjectView,type ProjectViewState } from "./chat-project";
 import { MessageQueue } from "./chat-queue";
 import { ChatModelControls, Composer, type ChatDraft } from "./chat-composer";
 import { questionText } from "./chat-mentions";
@@ -45,10 +46,14 @@ export type ChatSession = {
   active?: string;
   project?: string;
   archive?: boolean;
+  projectView?: string;
+  projectViews?: Map<string,ProjectViewState>;
 };
 type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
 type Props = { session: ChatSession; settings: () => void };
 const blank: ChatDraft = { text: "", files: [] };
+/** 既按会话也按当前项目隔离草稿。移动会话时旧项目的未发引用不会带入新归属。 */
+function conversationDraftKey(id:string,project?:string|null){return "thread:"+id+":"+(project??"")}
 
 /** 重进页面先显示可用目录，后台刷新。令牌、账号与错误都不进入缓存。 */
 function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
@@ -128,13 +133,14 @@ export default function ChatPage({ session, settings }: Props) {
   const [list, setList] = useState<ChatReplies["chatList"]>({
     projects: [],
     threads: [],
-    running: [],
+    running: [],meta: [],
   });
   const [configured, setProviders] = useState<ModelProvider[]>([]);
   const [read, setRead] = useState<ChatReplies["chatRead"]>();
   const [ready, setReady] = useState(false);
   const [active, setActive] = useState(session.active);
   const [project, setProject] = useState(session.project);
+  const [projectView,setProjectView]=useState(session.projectView);
   const [archive, setArchive] = useState(!!session.archive);
   const [dockThread, dock] = useState<string>();
   const [composerHost, mountComposer] = useState<HTMLDivElement | null>(null);
@@ -158,19 +164,19 @@ export default function ChatPage({ session, settings }: Props) {
   }, [last?.id, last?.imageRevision]);
   const running = last?.status === "生成中";
   const suggestion = useMemo(() => followUp(last), [last]);
-  const key = active ?? "new:" + (project ?? "");
-  const draft = session.drafts.get(key) ?? blank;
+  // 索引是当前归属的依据，移动时旧正文不会把另一项目的草稿带入新项目。
+  const inProject=active?(selected?selected.projectId??undefined:thread?.projectId??undefined):project;
+  const key=active?conversationDraftKey(active,inProject):"new:"+(project??"");
+  const draft=session.drafts.get(key)??blank;
+  const viewedProject=list.projects.find(p=>p.id===projectView);
   // 项目对话仅显示获准使用的供应商，旧选择失效后必须由用户重选。
-  const inProject = active
-    ? (thread?.projectId ?? selected?.projectId)
-    : project;
   const providers = inProject
     ? configured.filter((p) => p.allowProjects !== false)
     : configured;
   const [hiddenHints,hideHint]=useState<Set<string>>(()=>new Set());
   const saved = draft.choice ?? thread?.choice ?? defaultModel(providers);
   const local =
-    !archive && (!active || thread) && saved?.protocol === "codex"
+    !projectView && !archive && (!active || thread) && saved?.protocol === "codex"
       ? usable(providers, saved)
       : undefined;
   const { catalog, reload } = useCodexCatalog(session, local);
@@ -200,11 +206,16 @@ export default function ChatPage({ session, settings }: Props) {
 
   /** 切换会话时清理上一条错误提示和旧正文，保留会话各自的草稿。 */
   const select = useCallback(
-    (id?: string, projectId?: string, archived = false) => {
+    (id?: string, projectId?: string, archived = false, detail?:string) => {
       if (id !== active || archived) dock(undefined);
+      // 在 React 尚未提交新选择时让旧通知失效，尤其是恢复归档后的同一会话。
+      if (id !== session.active || archived !== !!session.archive || projectId !== session.project || detail !== session.projectView)
+        latest.current++;
       session.archive = archived;
       session.project = projectId;
       session.active = id;
+      session.projectView=detail;
+      setProjectView(detail);
       setArchive(archived);
       setProject(projectId);
       setActive(id);
@@ -215,38 +226,33 @@ export default function ChatPage({ session, settings }: Props) {
     [active, session],
   );
 
-  /** 从输入区指定项目时带上草稿，若两边都有未发送内容则保留各自草稿。 */
-  function assignProject(id?: string) {
-    const destination = "new:" + (id ?? "");
-    const saved = session.drafts.get(destination);
-    if (
-      (draft.text || draft.files.length) &&
-      !saved?.text &&
-      !saved?.files.length
-    ) {
-      session.drafts.set(destination, draft);
-      session.drafts.delete(key);
-    }
-    select(undefined, id);
+  /** 切换项目只改变当前输入区，不拷贝另一个项目未发送的草稿。 */
+  function assignProject(id?:string){
+    select(undefined,id);
+  }
+  /** 点项目名称时不创建对话，不自动读取文件或调用模型。 */
+  function openProject(id:string){
+    select(undefined,id,false,id);
   }
 
-  /** 归档或删除选中项时回到列表，移除项目时保留该项目的新对话草稿。 */
+  /** 归档或删除选中项时回到列表；移除项目时不将旧草稿移入独立对话。 */
   const refresh = useCallback(async () => {
+    if (session.active !== active || !!session.archive !== archive || session.project !== project) return;
     const ticket = ++latest.current;
     try {
       const next = await call({ op: "chatList" });
       if (ticket !== latest.current) return;
       setList(next);
-      if (project && !next.projects.some((p) => p.id === project)) {
-        const old = session.drafts.get("new:" + project);
-        if (old && !session.drafts.has("new:")) session.drafts.set("new:", old);
-        session.project = undefined;
-        setProject(undefined);
+      if(project&&!next.projects.some(p=>p.id===project)){
+        // 删除分组不把旧项目未发资料移入无项目草稿。
+        session.project=undefined;setProject(undefined);
+        if(session.projectView===project){session.projectView=undefined;setProjectView(undefined)}
+        session.projectViews?.delete(project);
       }
       if (active) {
         const target = next.threads.find((t) => t.id === active);
         if (!target || target.archived !== archive) {
-          if (!target) session.drafts.delete(active);
+          if(!target) for(const draftKey of session.drafts.keys()) if(draftKey.startsWith("thread:"+active+":"))session.drafts.delete(draftKey);
           select(undefined, undefined, archive);
           return;
         }
@@ -378,7 +384,7 @@ export default function ChatPage({ session, settings }: Props) {
         turnId: turn.id,
         before: edit,
       });
-      if (edit) session.drafts.set(id, {
+      if (edit) session.drafts.set(conversationDraftKey(id,inProject), {
         ...turn.input,
         text: questionText(turn.input),
         files: turn.input.files.map(file => file.slot ? { ...file, chip: true } : file),
@@ -421,9 +427,9 @@ export default function ChatPage({ session, settings }: Props) {
         if (draft.recall) session.drafts.set(key, draft.recall.original);
         else session.drafts.delete(key);
       }
-      if (running) {
-        // 入队后保留用户当前会话，不因上一条提交返回而跳转。
-        renderDraft(n => n + 1);
+      if(running||session.active!==active||session.project!==project||session.projectView){
+        // 入队或提交期间已切换页面，不将返回结果强制带进另一项目。
+        renderDraft(n=>n+1);
         return;
       }
       select(sent);
@@ -530,7 +536,7 @@ export default function ChatPage({ session, settings }: Props) {
     if (!active) return;
     try {
       await call({ op: "chatUpdate", id: active, data: { archived: false } });
-      select(active);
+      if (session.active === active || (!session.active && session.archive)) select(active);
     } catch (e) {
       report((e as Error).message);
     }
@@ -542,8 +548,10 @@ export default function ChatPage({ session, settings }: Props) {
         <ChatHistory
           list={list}
           active={active}
+          activeProject={projectView}
           archive={archive}
           open={open}
+          openProject={openProject}
           start={(id) => select(undefined, id)}
           showArchive={(v) => select(undefined, undefined, v)}
           refresh={refresh}
@@ -569,15 +577,11 @@ export default function ChatPage({ session, settings }: Props) {
             </button>
           )}
           <strong>
-            {selected?.title ?? (archive ? "已归档的对话" : "新对话")}
+            {projectView?"项目详情":selected?.title??(archive?"已归档的对话":"新对话")}
           </strong>
-          {group && active && (
-            <span className="chat-project-name">
-              <Folder size={14} />
-              {group.name}
-            </span>
-          )}
-          {!active && !archive && !!list.projects.length && (
+          {!projectView&&group&&active&&<button className="chat-project-name" title={"返回项目 "+group.name} aria-label={"返回项目 "+group.name}
+            onClick={()=>openProject(group.id)}><Folder size={14}/>{group.name}</button>}
+          {!projectView && !active && !archive && !!list.projects.length && (
             <NativeSelect
               aria-label="对话项目"
               value={project ?? ""}
@@ -591,7 +595,7 @@ export default function ChatPage({ session, settings }: Props) {
               ))}
             </NativeSelect>
           )}
-          {!docked && <>
+          {!projectView && !docked && <>
             {!archive && !!sourceTurns.length && <button className="link"
               title="仅在本机整理当前对话最近的完整问答，不含附件。要指定范围请点「整理为需求」"
               disabled={busy||running} onClick={()=>void buildCanvas()}>
@@ -615,7 +619,11 @@ export default function ChatPage({ session, settings }: Props) {
             <button className="link" disabled={busy||running||!sourceTurns.length} onClick={()=>void buildCanvas()}>用最近 {sourceTurns.length} 轮完整问答在本机生成画布</button>
             <Icon label="不再提示整理" i={X} size={14} onClick={()=>hideHint(old=>new Set(old).add(thread.id))}/>
           </div>}
-        {!ready || (active && !thread) ? (
+        {projectView ? viewedProject ? <ChatProjectPage key={viewedProject.id} project={viewedProject}
+          list={list} initial={session.projectViews?.get(viewedProject.id)??initialProjectView}
+          save={value=>{session.projectViews??=new Map();session.projectViews.set(viewedProject.id,value)}}
+          start={()=>select(undefined,viewedProject.id)} open={open} refresh={refresh} report={report}/>
+          :<p className="chat-placeholder">正在读取项目…</p> : !ready || (active && !thread) ? (
           <p className="chat-placeholder">正在读取对话…</p>
         ) : archive && !thread ? (
           <div className="chat-placeholder">

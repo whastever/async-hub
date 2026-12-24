@@ -12,7 +12,7 @@ import type {
   ChatFolder,
   FolderProject,
 } from "../../../../packages/protocol/src";
-import { Icon, Sheet } from "./components";
+import { Icon, NativeSelect, Sheet } from "./components";
 import { usePagination } from "./pagination";
 import { SearchInput } from "./search-input";
 import "./project-folders.css";
@@ -24,23 +24,27 @@ export function ProjectEditor({
   projectId,
   close,
   done,
+  embedded = false,
 }: {
   projectId?: string;
   close: () => void;
   done: (id: string) => void;
+  embedded?: boolean;
 }) {
   const [draft] = useState(() => crypto.randomUUID());
   const [project, setProject] = useState<FolderProject>();
   const [name, rename] = useState("");
   const nameInput = useRef<HTMLInputElement>(null);
   const [folders, setFolders] = useState<ChatFolder[]>([]);
+  const [primary, setPrimary] = useState<string | null>(null);
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const ready = !projectId || !!project;
   const changed =
     name !== (project?.name ?? "") ||
     folders.length !== (project?.folders.length ?? 0) ||
-    folders.some((f, i) => f.id !== project?.folders[i]?.id);
+    folders.some((f, i) => f.id !== project?.folders[i]?.id) ||
+    primary !== (project?.primaryFolderId ?? null);
   const canSave = ready && !busy && !!name.trim() && changed;
 
   useEffect(() => {
@@ -54,6 +58,7 @@ export function ProjectEditor({
           setProject(current);
           rename(current.name);
           setFolders(current.folders);
+          setPrimary(current.primaryFolderId);
         },
         (e) => {
           if (active) fail(e.message);
@@ -94,6 +99,8 @@ export function ProjectEditor({
           ? folders.map((f) => (f.id === replace ? additions[0] : f))
           : [...folders, ...additions],
       );
+      if (replace && primary === replace) setPrimary(additions[0].id);
+      else if (!folders.length && !primary) setPrimary(additions[0].id);
       if (!projectId && !name.trim()) rename(additions[0].name.slice(0, 100));
     } catch (e) {
       fail((e as Error).message);
@@ -117,6 +124,8 @@ export function ProjectEditor({
           draft,
           previous: project?.folders.map((f) => f.id) ?? [],
           selected: folders.map((f) => f.id),
+          primary,
+          previousPrimary: project?.primaryFolderId ?? null,
         },
       });
       done(id);
@@ -126,28 +135,21 @@ export function ProjectEditor({
       wait(false);
     }
   }
-  return (
-    <Sheet
-      center
-      title={projectId ? "管理源文件夹" : "创建项目"}
-      close={() => {
-        if (!busy) close();
-      }}
-      dirty={changed && !busy}
-      foot={
+  const foot = (
+    <>
+      <button className="btn" disabled={busy} onClick={close}>
+        {embedded ? "取消更改" : "取消"}
+      </button>
+      <button className="btn primary" disabled={!canSave} onClick={save}>
+        {projectId ? "保存更改" : "创建项目"}
+      </button>
+    </>
+  );
+  const body = (
+    <div className="project-editor">
+      {ready ? (
         <>
-          <button className="btn" disabled={busy} onClick={close}>
-            取消
-          </button>
-          <button className="btn primary" disabled={!canSave} onClick={save}>
-            {projectId ? "保存更改" : "创建项目"}
-          </button>
-        </>
-      }
-    >
-      <div className="project-editor">
-        {ready ? (
-          <>
+          {!embedded && (
             <label>
               项目名称
               <span className="project-name-input">
@@ -166,86 +168,126 @@ export function ProjectEditor({
                 />
               </span>
             </label>
-            <div>
-              <div className="project-source-label">
-                源文件夹
-                {folders.length ? (
-                  <button
-                    className="link"
-                    onClick={() => pick()}
-                    disabled={busy}
-                  >
-                    <FolderPlus size={15} /> 添加文件夹
-                  </button>
-                ) : (
-                  <small>可选</small>
-                )}
-              </div>
+          )}
+          <div>
+            <div className="project-source-label">
+              源文件夹
               {folders.length ? (
-                <ul className="project-roots">
-                  {folders.map((f) => (
-                    <li key={f.id}>
-                      {f.available ? (
-                        <FolderOpen size={17} />
-                      ) : (
-                        <AlertCircle size={17} className="root-alert" />
+                <button className="link" onClick={() => pick()} disabled={busy}>
+                  <FolderPlus size={15} /> 添加文件夹
+                </button>
+              ) : (
+                <small>可选</small>
+              )}
+            </div>
+            {folders.length ? (
+              <ul className="project-roots">
+                {folders.map((f) => (
+                  <li key={f.id}>
+                    {f.available ? (
+                      <FolderOpen size={17} />
+                    ) : (
+                      <AlertCircle size={17} className="root-alert" />
+                    )}
+                    <span>
+                      <b>{f.name}</b>
+                      {primary === f.id && (
+                        <small className="root-primary">主目录</small>
                       )}
-                      <span>
-                        <b>{f.name}</b>
-                        {!f.available && (
-                          <small className="root-alert">不可用</small>
-                        )}
-                        <small title={f.path}>{f.path}</small>
-                      </span>
+                      {!f.available && (
+                        <small className="root-alert">不可用</small>
+                      )}
+                      <small title={f.path}>{f.path}</small>
+                    </span>
+                    {primary !== f.id && f.available && (
                       <button
                         className="link"
                         disabled={busy}
-                        aria-label={"重新绑定 " + f.name}
-                        onClick={() => pick(f.id)}
+                        aria-label={"设为主目录 " + f.name}
+                        onClick={() => setPrimary(f.id)}
                       >
-                        重新绑定
+                        设为主目录
                       </button>
-                      <Icon
-                        i={X}
-                        size={15}
-                        label={"移除 " + f.name}
-                        disabled={busy}
-                        onClick={() => {
-                          setFolders(folders.filter((x) => x.id !== f.id));
-                          fail("");
-                        }}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="project-add">
-                  在此电脑上添加文件夹
-                  <button
-                    className="btn"
-                    disabled={busy}
-                    onClick={() => pick()}
-                  >
-                    <FolderPlus size={16} /> 添加
-                  </button>
-                </div>
+                    )}
+                    <button
+                      className="link"
+                      disabled={busy}
+                      aria-label={"重新绑定 " + f.name}
+                      onClick={() => pick(f.id)}
+                    >
+                      重新绑定
+                    </button>
+                    <Icon
+                      i={X}
+                      size={15}
+                      label={"移除 " + f.name}
+                      disabled={busy}
+                      onClick={() => {
+                        setFolders(folders.filter((x) => x.id !== f.id));
+                        if (primary === f.id) setPrimary(null);
+                        fail("");
+                      }}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="project-add">
+                在此电脑上添加文件夹
+                <button className="btn" disabled={busy} onClick={() => pick()}>
+                  <FolderPlus size={16} /> 添加
+                </button>
+              </div>
+            )}
+          </div>
+          {!!folders.length && (
+            <p className="project-primary-note">
+              {primary
+                ? "主目录只影响 @ 文件排序，不扩大授权。"
+                : "当前未指定主目录。可以另选，也可以保持未指定。"}
+              {primary && (
+                <button
+                  className="link"
+                  disabled={busy}
+                  onClick={() => setPrimary(null)}
+                >
+                  暂不指定主目录
+                </button>
               )}
-            </div>
-            <p>
-              {projectId
-                ? "移除或重新绑定后，旧引用需要重新选择。原文件和已发送的副本会保留。"
-                : "在项目对话中用 @ 选择文件并预览。只有确认发送的内容会交给模型。"}
             </p>
-          </>
-        ) : (
-          !error && <p>正在检查文件夹…</p>
-        )}
-        {error && (
-          <p role="alert" className="danger">
-            {error}
+          )}
+          <p>
+            {projectId
+              ? "移除或重新绑定后，旧引用需要重新选择。原文件和已发送的副本会保留。"
+              : "在项目对话中用 @ 选择文件并预览。只有确认发送的内容会交给模型。"}
           </p>
-        )}
-      </div>
+        </>
+      ) : (
+        !error && <p>正在检查文件夹…</p>
+      )}
+      {error && (
+        <p role="alert" className="danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+  return embedded ? (
+    <div className="project-editor-inline">
+      {body}
+      {changed && <div className="project-inline-actions">{foot}</div>}
+    </div>
+  ) : (
+    <Sheet
+      center
+      title={projectId ? "管理源文件夹" : "创建项目"}
+      close={() => {
+        if (!busy) close();
+      }}
+      dirty={changed && !busy}
+      foot={foot}
+    >
+      {body}
     </Sheet>
   );
 }
@@ -256,10 +298,12 @@ export function ProjectResources() {
   const [error, fail] = useState("");
   const [refresh, reload] = useState(0);
   const [query, search] = useState("");
+  const [status, setStatus] = useState("all");
   const [editing, edit] = useState<string>();
   useEffect(() => {
     let active = true;
     fail("");
+    setProjects(undefined);
     void call({ op: "chatFolders" }).then(
       (data) => {
         if (active) setProjects(data);
@@ -274,23 +318,39 @@ export function ProjectResources() {
   }, [refresh]);
   const term = query.trim().toLowerCase();
   const rows =
-    projects?.filter(
-      (p) =>
-        p.name.toLowerCase().includes(term) ||
-        p.folders.some(
-          (f) =>
-            f.path.toLowerCase().includes(term) ||
-            (!f.available && "不可用".includes(term)),
-        ),
-    ) ?? [];
-  const pages = usePagination(rows.length, term);
+    projects
+      ?.filter(
+        (p) =>
+          (status === "all" ||
+            (status === "missing" && p.folders.some((f) => !f.available)) ||
+            (status === "available" &&
+              !!p.folders.length &&
+              p.folders.every((f) => f.available)) ||
+            (status === "empty" && !p.folders.length)) &&
+          (p.name.toLowerCase().includes(term) ||
+            p.folders.some(
+              (f) =>
+                f.name.toLowerCase().includes(term) ||
+                f.path.toLowerCase().includes(term) ||
+                (!f.available && "不可用".includes(term)),
+            )),
+      )
+      .sort((a, b) => {
+        /** 先处理失效绑定，其次正常绑定，最后仅分组项目。 */
+        const rank = (p: FolderProject) =>
+          p.folders.some((f) => !f.available) ? 0 : p.folders.length ? 1 : 2;
+        return rank(a) - rank(b);
+      }) ?? [];
+  const pages = usePagination(rows.length, term + status);
   const folders = projects?.flatMap((p) => p.folders) ?? [];
   const missing = folders.filter((f) => !f.available).length;
   return (
     <div className="project-resources">
       <div className="project-resource-head">
-        <strong>项目源文件夹</strong>
-        <span>{folders.length} 个绑定</span>
+        <strong>
+          {projects ? projects.length + " 个项目" : "项目源文件夹"}
+        </strong>
+        {projects && <span>{folders.length} 个绑定</span>}
         {!!missing && <span className="root-alert">{missing} 个不可用</span>}
         <Icon
           i={RefreshCw}
@@ -310,6 +370,16 @@ export function ProjectResources() {
           placeholder="搜索项目、路径或不可用的文件夹"
           onChange={(e) => search(e.target.value)}
         />
+        <NativeSelect
+          aria-label="源文件夹状态"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
+          <option value="all">全部状态</option>
+          <option value="missing">不可用</option>
+          <option value="available">全部可用</option>
+          <option value="empty">未绑定</option>
+        </NativeSelect>
         <button className="btn" onClick={() => edit("")}>
           <FolderPlus size={16} /> 新建项目
         </button>
@@ -322,7 +392,7 @@ export function ProjectResources() {
         <p>正在检查文件夹…</p>
       ) : !rows.length ? (
         <p>
-          {term
+          {term || status !== "all"
             ? "未找到匹配的项目"
             : "还没有项目。新建项目后可在这里管理源文件夹。"}
         </p>
@@ -344,11 +414,28 @@ export function ProjectResources() {
                       <strong className="root-alert">不可用 · </strong>
                     )}
                     {f.path}
+                    {p.primaryFolderId === f.id && " · 主目录"}
                   </small>
                 ))
               ) : (
                 <small>未绑定文件夹</small>
               )}
+            </span>
+            <span
+              className={
+                "project-root-state " +
+                (p.folders.some((f) => !f.available)
+                  ? "root-alert"
+                  : p.folders.length
+                    ? "root-available"
+                    : "")
+              }
+            >
+              {p.folders.some((f) => !f.available)
+                ? p.folders.filter((f) => !f.available).length + " 个不可用"
+                : p.folders.length
+                  ? p.folders.length + " 个可用"
+                  : "未绑定"}
             </span>
             {p.folders.length ? "管理" : "添加"}
             <ChevronRight size={15} />
