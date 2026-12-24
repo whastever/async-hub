@@ -49,7 +49,6 @@ main.chat-page {
 .chat-groups {
   flex: 1;
   overflow: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .chat-new,
@@ -313,7 +312,6 @@ main.chat-page {
   color: var(--sub);
   max-height: min(26vh, 220px);
   overflow: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
   font-size: 13px;
 }
@@ -383,7 +381,6 @@ main.chat-page {
   min-height: 57px;
   max-height: min(27vh, 235px);
   font: 15px/1.6 var(--font);
-  scrollbar-width: thin;
 }
 .chat-composer textarea::placeholder {
   color: var(--hint);
@@ -608,7 +605,6 @@ main.chat-page {
   min-height: 0;
   flex: 1;
   overflow: auto;
-  scrollbar-width: thin;
   overflow-anchor: none;
   padding: 10px 0 24px;
 }
@@ -734,7 +730,6 @@ main.chat-page {
   margin: 0;
   overflow: auto;
   padding: 13px 16px;
-  scrollbar-width: thin;
 }
 .chat-code pre code {
   padding: 0;
@@ -954,7 +949,6 @@ main.chat-page {
   border-radius: 14px;
   box-shadow: var(--float);
   overflow: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
   padding: 6px;
   font-size: 13px;

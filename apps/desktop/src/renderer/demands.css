@@ -237,7 +237,6 @@ dialog.modal:has(.demand) {
   padding: 0 var(--gutter) 16px;
 }
 .demand {
-  scrollbar-width: thin;
   line-height: 1.55;
   scroll-padding-top: 70px;
 }
@@ -455,7 +454,6 @@ dialog.modal:has(.demand) {
     contain: size;
     min-height: 340px;
     overflow: auto;
-    scrollbar-width: thin;
     border-top: 0;
     border-right: 1px solid var(--line);
   }
@@ -1490,20 +1488,3 @@ dialog.modal:has(.demand) {
 .draft-panel .chat-code pre code { white-space:pre }
 .draft-panel .draft-scope { padding:6px 0 }
 .draft-panel .draft-scope p { margin:0 }
-.chat-workspace:has(.chat-demand) .chat-transcript,
-.chat-demand :is(.demand,.chat-table,.chat-code pre,textarea) {
-  scrollbar-width:auto;
-  scrollbar-color:auto;
-}
-:is(.chat-workspace:has(.chat-demand) .chat-transcript,.chat-demand .demand,.chat-demand .chat-table,.chat-demand .chat-code pre,.chat-demand textarea)::-webkit-scrollbar {
-  width:5px;
-  height:5px;
-  background:transparent;
-}
-:is(.chat-workspace:has(.chat-demand) .chat-transcript,.chat-demand .demand,.chat-demand .chat-table,.chat-demand .chat-code pre,.chat-demand textarea)::-webkit-scrollbar-thumb {
-  background:transparent;
-  border-radius:8px;
-}
-:is(.chat-workspace:has(.chat-demand) .chat-transcript,.chat-demand .demand,.chat-demand .chat-table,.chat-demand .chat-code pre,.chat-demand textarea):hover::-webkit-scrollbar-thumb {
-  background:color-mix(in srgb,var(--sub) 32%,transparent);
-}

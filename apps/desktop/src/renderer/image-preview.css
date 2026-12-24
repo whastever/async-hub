@@ -118,7 +118,6 @@ dialog.picture-view::backdrop {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .picture-view .chat-image-large {
   flex: none;

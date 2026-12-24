@@ -274,7 +274,6 @@ dialog.wide:has(.provider-editor) > .sheet > .sheetbody {
 .model-rows {
   overflow: auto;
   max-height: 470px;
-  scrollbar-width: thin;
 }
 .model-rows > p {
   padding: 20px 12px;
