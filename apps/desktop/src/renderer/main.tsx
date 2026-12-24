@@ -102,6 +102,7 @@ import { Messages } from "./messages";
 import { About, SettingsPage, type SettingsSection } from "./settings";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
+import "./scrollbars.css";
 import { Sidebar, pages } from "./sidebar";
 import type { ChatSession } from "./chat";
 

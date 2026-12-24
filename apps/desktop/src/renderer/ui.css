@@ -263,7 +263,6 @@ main {
   flex: 1;
   overflow: auto;
   min-width: 0;
-  scrollbar-width: thin;
   scroll-padding-top: 67px;
 }
 header {
@@ -595,7 +594,6 @@ kbd {
 .workbench > .content {
   grid-area: 2 / 1;
   overflow: auto;
-  scrollbar-width: thin;
   container: workbench / inline-size;
 }
 .workbench > .page-slot {
@@ -812,8 +810,6 @@ kbd {
   scroll-padding-block: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--sub) 36%, transparent) transparent;
   border-radius: 13px;
   border: 1px solid var(--line);
   color: var(--text);
@@ -1172,7 +1168,6 @@ input:where([type="checkbox"]) {
 }
 #recent-body {
   overflow: auto;
-  scrollbar-width: thin;
   container: recent / inline-size;
 }
 .activity-panel .desk-alerts .between {
@@ -1375,7 +1370,6 @@ dialog.wide {
   overflow: auto;
   flex: 1;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .sheetfoot {
   flex-wrap: wrap;
@@ -1985,7 +1979,6 @@ dialog.wide {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   scroll-padding-block: 10px;
   padding: 0 var(--settings-gutter) 8px;
 }
@@ -2210,7 +2203,6 @@ main:has(> .page-slot:not(:empty), > .content > .settings) > header {
 .content:has(+ .page-slot:not(:empty)) {
   flex: 1;
   overflow: auto;
-  scrollbar-width: thin;
   padding-bottom: 12px;
 }
 .page-slot:empty {

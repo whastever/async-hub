@@ -294,7 +294,6 @@
 }
 .search-results {
   overflow: auto;
-  scrollbar-width: thin;
   scrollbar-gutter: stable;
   flex: 1;
   overscroll-behavior: contain;

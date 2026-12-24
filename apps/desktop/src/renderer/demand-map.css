@@ -298,7 +298,6 @@
   flex: 1;
   flex-wrap: nowrap;
   overflow: auto;
-  scrollbar-width: thin;
 }
 .orbit-board .dm-rail-title nav span {
   display: flex;
@@ -386,7 +385,6 @@
   flex-wrap: nowrap;
   overflow: auto;
   margin-bottom: 9px;
-  scrollbar-width: thin;
   gap: 6px;
 }
 .orbit-chips button,

@@ -136,7 +136,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
 .flow-board > .canvas-inspector {
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
   align-content: start;
   min-width: 0;
@@ -164,7 +163,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
 .connection-info .dev-choices {
   max-height: 185px;
   overflow: auto;
-  scrollbar-width: thin;
 }
 .inspector-tabs {
   display: grid;
@@ -594,7 +592,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
   top: 62px;
   max-height: calc(100% - 130px);
   overflow: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .tree-menu {
@@ -761,7 +758,6 @@ dialog.modal:has(.flow-plan.is-canvas) > .sheet > .sheetbody {
 .agent-menu > div {
   max-height: min(41vh, 380px);
   overflow: auto;
-  scrollbar-width: thin;
 }
 .agent-menu > div button {
   width: 100%;
