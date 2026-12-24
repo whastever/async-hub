@@ -167,7 +167,8 @@ function Results({
       .includes(query.trim().toLowerCase()),
   );
   const results = usePagination(matches.length, query);
-  if (!rows) return <p>{error || <Loading>读取清单…</Loading>}</p>;
+  if (!rows)
+    return error ? <p role="alert">{error}</p> : <PageLoading label="正在读取任务清单" />;
   return (
     <>
       <SearchInput
@@ -1017,7 +1018,7 @@ function Desktop({
             <span>{q ? "搜索结果" : "快捷入口"}</span>
             <span>
               {more.pending || found.pending
-                ? <Loading>搜索中…</Loading>
+                ? <PageLoading variant="inline" label="正在搜索" />
                 : searchCount === searchLimit
                   ? "仅显示前 10 项"
                   : `共 ${searchCount} 项`}

@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { Loading, PageLoading } from "./loading";
 import { NativeSelect } from "./native-select";
 import { DraftPreview } from "./draft-preview";
 import { Answer } from "./chat-content";
@@ -425,7 +425,7 @@ export function DiscussionPanel(p: Props) {
               </nav>
             </article>
           )}
-          {busy && !preparing && !card && <small role="status"><Loading>正在读取或保存草稿…</Loading></small>}
+          {busy && !preparing && !card && <PageLoading variant="section" label="正在读取或保存草稿" />}
           {dock && !card && menu.some(m=>m.status!=="已放弃") && <h3>已保存的草稿</h3>}
           {(!dock || !card) && menu.map((m) =>
             m.status === "已放弃" ? null : (

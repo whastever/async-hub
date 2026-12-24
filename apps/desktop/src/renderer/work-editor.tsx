@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useState } from "react";
 import {
@@ -304,15 +304,16 @@ export function WorkEditor({
               </span>
             </label>
           ))}
-          {!rows.length && (
-            <p className="note">
-              {pasted && !checked
-                ? "请输入不含账号和凭据的原单地址"
-                : pasted && matched?.url !== pasted
-                  ? <Loading>正在本机匹配原单…</Loading>
+          {!rows.length &&
+            (pasted && checked && matched?.url !== pasted ? (
+              <PageLoading variant="section" label="正在本机匹配原单" />
+            ) : (
+              <p className="note">
+                {pasted && !checked
+                  ? "请输入不含账号和凭据的原单地址"
                   : "没有匹配的关联。清单外的原单，可先用上方「资料与原单」保存地址。"}
-            </p>
-          )}
+              </p>
+            ))}
         </div>
         {error && (
           <div role="alert" className="warn">

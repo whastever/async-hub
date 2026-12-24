@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { usePagination, useRowFocus } from "./pagination";
 import { useState, useEffect, useRef, type ReactNode } from "react";
@@ -379,12 +379,15 @@ export function BuildTasks({
   const [catalog, setCatalog] = useState<{ key: string; views: JobView[] }>();
   // 本地星标操作不改变远端目录的刷新结果。
   const [catalogError, setCatalogError] = useState("");
-  const [loading, load] = useState(false);
+  const [fetching, load] = useState(false);
   const active = instances.find((a) => a.id === server) ?? instances[0];
   const authId = active?.id,
     user = active?.user;
   const key = JSON.stringify([authId, user, folder]);
   const views = catalog?.key === key ? catalog.views : [];
+  // 进入新目录的首帧尚未执行读取，不能把未返回的结果显示为零个任务。
+  const loading =
+    fetching || (!!authId && !!user && catalog?.key !== key && !catalogError);
   const groups = [...new Set(presets.map((p) => p.group))];
   useEffect(() => {
     if (tab !== 1 || !authId || !user) return;
@@ -597,7 +600,7 @@ export function BuildTasks({
           {tab === 1 && active && (
             <Icon
               i={RefreshCw}
-              loading={loading}
+              loading={loading && visible.length > 0}
               disabled={loading}
               label="刷新 Jenkins 任务"
               onClick={() => reload(rev + 1)}
@@ -810,11 +813,9 @@ export function BuildTasks({
                     </button>
                   ))}
                 </div>
-                <small>
-                  {loading
-                    ? "正在读取…"
-                    : `${visible.length} 个分组 · ${jobCount} 个任务`}
-                </small>
+                {(!loading || visible.length > 0) && (
+                  <small>{visible.length} 个分组 · {jobCount} 个任务</small>
+                )}
               </div>
               {visible.length > 0 ? (
                 <NativeViews
@@ -878,10 +879,7 @@ export function BuildTasks({
                 !catalogError &&
                 !error &&
                 (loading ? (
-                  <div className="empty" role="status">
-                    <Loading size={36} />
-                    正在读取 Jenkins…
-                  </div>
+                  <PageLoading label="正在读取 Jenkins 任务" />
                 ) : (
                   <Empty title="当前目录没有匹配的任务" />
                 ))

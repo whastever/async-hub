@@ -1,4 +1,5 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
+import { pages } from "./sidebar";
 import { openReviews } from "./reviews";
 import { PlanStarter } from "./plan-starter";
 import { TemplatePage } from "./template-page";
@@ -300,7 +301,7 @@ export function FlowLinks({
     <section className="dev-card flow-links">
       <div className="dev-row">
         <span>
-          <b>任务编排与历史报告 · {index?.count ?? 0} 次</b>
+          <b>任务编排与历史报告{index && " · " + index.count + " 次"}</b>
         </span>
         <button
           className="btn"
@@ -319,7 +320,9 @@ export function FlowLinks({
         </button>
       </div>
       {error && <p className="warn">{error}</p>}
-      {busy && !error && <Loading>读取本机运行记录…</Loading>}
+      {busy && !error && (
+        <PageLoading variant="section" label="正在读取本机运行记录" />
+      )}
       {rows.map((x) => (
         <RunRow run={x} go={go} key={x.id} />
       ))}
@@ -496,7 +499,12 @@ export function FlowPage({ page, ...dev }: DevProps & { page: number }) {
         .catch((e) => fail(reason(e)));
     else plan({ plan: seedPlan(dev, space?.id) });
   }, [page, target, space, opened, index, dev]);
-  if (!index) return <div className="note">{error || <Loading>读取本机计划…</Loading>}</div>;
+  if (!index)
+    return error ? (
+      <div className="note" role="alert">{error}</div>
+    ) : (
+      <PageLoading label={"正在读取" + pages[page].label} />
+    );
   if (page === 14 && run)
     return (
       <RunView
