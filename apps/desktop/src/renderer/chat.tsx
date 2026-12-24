@@ -149,6 +149,13 @@ export default function ChatPage({ session, settings }: Props) {
   const turns = thread ? read!.turns : [];
   const historyStats = useHistoryStats(thread?.id, turns);
   const last = turns.at(-1);
+  // 图片版本跟随已提交到界面的轮次，不能用通知顺序推测上一批已成功绘制。
+  const knownImages = useRef<{ turnId: string; revision: number }>(undefined);
+  useEffect(() => {
+    knownImages.current = last?.imageRevision
+      ? { turnId: last.id, revision: last.imageRevision }
+      : undefined;
+  }, [last?.id, last?.imageRevision]);
   const running = last?.status === "生成中";
   const suggestion = useMemo(() => followUp(last), [last]);
   const key = active ?? "new:" + (project ?? "");
@@ -296,7 +303,7 @@ export default function ChatPage({ session, settings }: Props) {
     const off = window.hub.listen((e) => {
       if (e.kind === "chat" || e.kind === "online") void refresh();
       if (e.kind !== "chatProgress" || !active || e.id !== active) return;
-      void call({ op: "chatProgress", id: active })
+      void call({ op: "chatProgress", id: active, knownImages: knownImages.current })
         .then((delta) => {
           if (!delta) return;
           setRead((prior) => {
@@ -314,7 +321,14 @@ export default function ChatPage({ session, settings }: Props) {
               revision: delta.revision,
               turns: [
                 ...prior.turns.slice(0, -1),
-                { ...last, reply: delta.reply, activity: delta.activity, operations: delta.operations, toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration, progress: delta.progress },
+                {
+                  ...last, reply: delta.reply, activity: delta.activity, operations: delta.operations,
+                  toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration, progress: delta.progress,
+                  ...(delta.imageRevision !== last.imageRevision && {
+                    imageRevision: delta.imageRevision, imageSlots: delta.imageSlots,
+                    generatedImages: delta.generatedImages, activityImages: delta.activityImages,
+                  }),
+                },
               ],
             };
           });

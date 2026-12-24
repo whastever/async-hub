@@ -1,3 +1,4 @@
+import { inlineBitmap } from "./chat-images";
 import {
   Problem,
   modelId,
@@ -328,6 +329,23 @@ function responseActivity(
   row: Record<string, unknown>,
   json: boolean,
 ) {
+  // 不更改供应商请求参数。仅在服务返回真实图片帧时替换等待占位。
+  if (
+    row.type === "response.image_generation_call.in_progress" &&
+    typeof row.item_id === "string"
+  ) {
+    updates.imageStep(row.item_id, true);
+    return;
+  }
+  if (
+    row.type === "response.image_generation_call.partial_image" &&
+    typeof row.item_id === "string" &&
+    typeof row.partial_image_index === "number"
+  ) {
+    const url = inlineBitmap(row.partial_image_b64);
+    if (url) updates.partialImage(row.item_id, row.partial_image_index, url);
+    return;
+  }
   if (row.type === "response.reasoning_summary_text.delta")
     updates.summary(row.item_id, row.summary_index, row.delta, true);
   if (row.type === "response.reasoning_summary_text.done")
@@ -338,7 +356,8 @@ function responseActivity(
       updates.summary(row.item_id, row.summary_index, part.text);
   }
   const output =
-    row.type === "response.output_item.done" || row.type === "response.output_item.added"
+    row.type === "response.output_item.done" ||
+    row.type === "response.output_item.added"
       ? [row.item]
       : json || row.type === "response.completed"
         ? object(json ? row : row.response).output
@@ -347,13 +366,33 @@ function responseActivity(
   for (const item of output) {
     const { type, id, summary } = object(item);
     const started = row.type === "response.output_item.added";
-    const kind = type === "web_search_call" ? "search"
-      : type === "file_search_call" ? "fileSearch"
-      : type === "image_generation_call" ? "draw"
-      : type === "code_interpreter_call" ? "code"
-      : type === "mcp_call" ? "tool" : undefined;
+    const kind =
+      type === "web_search_call"
+        ? "search"
+        : type === "file_search_call"
+          ? "fileSearch"
+          : type === "image_generation_call"
+            ? "draw"
+            : type === "code_interpreter_call"
+              ? "code"
+              : type === "mcp_call"
+                ? "tool"
+                : undefined;
     if (kind && typeof id === "string") {
-      updates.operation(kind, id, started, object(item));
+      if (kind === "draw") {
+        const { result, status } = object(item);
+        const url = !started && (status === "completed" || status === undefined)
+          ? inlineBitmap(result)
+          : undefined;
+        const failed =
+          status === "failed" ||
+          status === "incomplete" ||
+          status === "cancelled";
+        // 有些网关的条目完成帧只有元数据，成图要到整轮定稿才提供。
+        if (!url && !failed && row.type === "response.output_item.done")
+          continue;
+        updates.imageStep(id, started, !started && (!url || failed), url);
+      } else updates.operation(kind, id, started, object(item));
       continue;
     }
     if (started || type !== "reasoning" || !Array.isArray(summary)) continue;
@@ -545,7 +584,7 @@ async function generateHttp(
     }
     break;
   }
-  if (!received) throw new Problem(invalid);
+  if (!received && !updates?.hasImages) throw new Problem(invalid);
   if (!complete) throw new Problem(incomplete);
   return { streaming };
 }

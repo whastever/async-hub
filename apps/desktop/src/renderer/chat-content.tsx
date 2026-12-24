@@ -31,6 +31,7 @@ import {
   LoaderCircle,
   Clock3,
   Layers,
+  ImageIcon,
 } from "lucide-react";
 import { Answer } from "./reply-markdown";
 import { CopyButton, ReplyImage } from "./reply-tools";
@@ -104,6 +105,39 @@ function TurnTime({ start, title }: { start: number; title: string }) {
   );
 }
 
+/** 已完成图片立即可预览。待生成位置只显示服务发来的真实中间帧，不模拟完成度。 */
+function TurnImages({ turn }: { turn: ChatTurn }) {
+  const ready = turn.generatedImages ?? [];
+  const slots =
+    turn.imageSlots ?? (turn.imageGeneration ? [null] : ready.map((_, i) => i));
+  if (!slots.length) return null;
+  return (
+    <div className="chat-turn-images">
+      {slots.map((slot, index) =>
+        typeof slot === "number" ? (
+          <ReplyImage
+            key={index}
+            src={ready[slot]}
+            alt={`生成图片 ${index + 1}`}
+          />
+        ) : (
+          <div className="chat-drawing" key={index} role="status">
+            {slot ? (
+              <img src={slot} alt="生成中的预览" />
+            ) : (
+              <ImageIcon size={36} strokeWidth={1.4} />
+            )}
+            <span>
+              <LoaderCircle size={15} className="chat-spinner" />
+              正在生成图片{slots.length > 1 && " " + (index + 1)}
+            </span>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** 只展示公开事件。生成期间允许主动收起，进入终态时自动折叠并停止计时。 */
 const Activity = memo(function Activity({
   turn,
@@ -168,7 +202,13 @@ const Activity = memo(function Activity({
       )}
     </>
   );
-  if (running && !lines.length)
+  // 只有绘图卡片时不提供空的折叠区。
+  if (
+    running &&
+    (!lines.length ||
+      (turn.imageGeneration &&
+        lines.every((_, i) => turn.operations?.[i]?.kind === "draw")))
+  )
     return (
       <div className="chat-generating" role="status">
         {header}
@@ -415,7 +455,7 @@ export function Timeline({
               </div>
               <Activity turn={t} recovered={history?.get(t.id)} />
               {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
-              {t.generatedImages?.map((src,i) => <ReplyImage key={i} src={src} alt={`生成图片 ${i+1}`}/>)}
+              <TurnImages turn={t} />
               {t.status !== "生成中" && (
                 <>
                   {t.status !== "已完成" && (

@@ -1,3 +1,4 @@
+import { toolBitmaps } from "./chat-images";
 import { z } from "zod";
 import {
   Problem,
@@ -15,6 +16,8 @@ export type ToolAccess = {
   requireIdentity?: boolean;
   /** 受控任务在最后一次异步发现之后仍须持有本次授权。 */
   recheck?: () => void;
+  /** 仅桌面对话接收已批准工具的图片，传给模型的文本保持不变。 */
+  preview?: (urls: string[]) => void;
   approve?: (
     tool: CodexTool,
     args: string,
@@ -377,6 +380,7 @@ export async function invoke(
     throw new Problem(
       "工具返回错误或结果无法核实，请先核对目标服务，避免重复执行",
     );
+  access.preview?.(toolBitmaps(reply.data.content, "mcp"));
   const lines = reply.data.content.flatMap((item) => {
     const text = z
       .object({ type: z.literal("text"), text: z.string() })

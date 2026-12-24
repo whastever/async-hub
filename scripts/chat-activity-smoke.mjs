@@ -80,8 +80,12 @@ try {
   updates.operation("command", "c7", false, {
     command: "node scripts/check.mjs",
   });
-  for (const file of turn.input.files)
-    updates.operation("view", file.name, false, { path: "/demo/" + file.name });
+  // 第一张来自本轮附件，第二张模拟引擎在回看时附加的工具截图。
+  const screenshot = turn.input.files.pop();
+  const [file] = turn.input.files;
+  updates.operation("view", file.name, false, { path: "/demo/" + file.name });
+  updates.operation("view", "tool", false, { path: "/demo/check.png" });
+  updates.preview("tool", ["data:image/png;base64," + screenshot.data]);
   updates.step("comment-2", "接下来核对测试结果。");
   updates.operation("command", "c3", false, {
     command: "pnpm test:demo",
@@ -124,7 +128,7 @@ try {
   assert.equal(await page.locator(".chat-operation-row:visible").count(), 9);
   const thumbs = page.locator(".chat-operation img[data-loaded]");
   await thumbs.nth(1).waitFor();
-  await thumbs.first().click();
+  await page.getByRole("button", {name:"放大查看 过程图片 1"}).click();
   await page.locator(".chat-image-large").waitFor();
   await page.keyboard.press("Escape");
   await page.locator(".chat-image-large").waitFor({ state: "hidden" });
