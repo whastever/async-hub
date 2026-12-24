@@ -1,7 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelegramEditor } from "./telegram";
 import { CodexAuthEditor } from "./codex-account-settings";
-import { Info, Plus, Terminal, Trash2 } from "lucide-react";
+import {
+  Activity,
+  CircleAlert,
+  CircleCheck,
+  Globe,
+  Info,
+  KeyRound,
+  PlugZap,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import {
   Badge,
   ServiceRow,
@@ -9,7 +20,7 @@ import {
   Field,
   KV,
   NativeSelect,
-  Select,
+  ServiceTypeField,
   Sheet,
   Option,
   Toggle,
@@ -19,13 +30,11 @@ import {
   codexService,
   telegram,
   serviceCredential,
-  serviceNames,
   dwsState,
   type DwsAccount,
   type DwsAuth,
   type DwsOptions,
   type DwsStatus,
-  providers,
   type Authentication,
   type Connection,
 } from "../../../../packages/protocol/src";
@@ -64,6 +73,11 @@ export function AuthEditor({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [checked, setVerified] = useState<Authentication>();
+  // 原生弹窗打开时会重置焦点，等 Sheet 显示后再定位到名称框。
+  const nameInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    nameInput.current?.focus();
+  }, []);
   /** 修改任意参数后先前的测试结果作废。 */
   function invalidate() {
     setVerified(undefined);
@@ -137,15 +151,48 @@ export function AuthEditor({
     return (
       <DwsEditor close={close} done={onStandaloneSaved} change={changeSource} />
     );
+  const title = create ? "添加服务" : edit ? "更新认证" : "添加认证";
   return (
     <Sheet
       center
-      title={create ? "添加服务" : edit ? "更新认证" : "添加认证"}
+      title={title}
+      heading={
+        <div className="auth-heading">
+          <PlugZap size={40} aria-hidden="true" />
+          <div>
+            <h2>{title}</h2>
+            <p>
+              {isJenkins
+                ? "仅验证 Jenkins 身份。保存后可在「构建管理」浏览任务和手动提交构建。"
+                : "请先接入公司内网或 VPN，并使用只读访问令牌。"}
+            </p>
+          </div>
+        </div>
+      }
       close={() => {
         if (!busy) close();
       }}
       foot={
         <>
+          {error ? (
+            <div className="auth-feedback danger" role="alert">
+              <CircleAlert size={16} aria-hidden="true" />
+              {error}
+            </div>
+          ) : checked ? (
+            <div className="auth-feedback positive" role="status">
+              <CircleCheck size={16} aria-hidden="true" />
+              {isJenkins ? "已验证身份" : "已验证读取权限"} · {checked.user}
+            </div>
+          ) : null}
+          <button
+            className="btn auth-test"
+            disabled={busy}
+            onClick={() => send(false)}
+          >
+            <Activity size={16} aria-hidden="true" />
+            {busy ? "正在验证…" : "测试认证"}
+          </button>
           <button className="btn" disabled={busy} onClick={close}>
             取消
           </button>
@@ -159,60 +206,49 @@ export function AuthEditor({
         </>
       }
     >
-      <div className="note">
-        <Info size={16} className="shrink-0" />
-        <span>
-          {isJenkins
-            ? "此处仅验证 Jenkins 身份。保存后可在「构建管理」浏览任务和手动提交构建。"
-            : "请先接入公司内网或 VPN。仅使用只读访问令牌。"}
-          密钥由系统保护，不随配置导出。
-        </span>
-      </div>
-      <fieldset disabled={busy} onChange={invalidate}>
-        {!edit && !fixed ? (
-          <Field title="服务类型">
-            <Select
-              label="服务类型"
-              options={onStandaloneSaved ? [...serviceNames] : [...providers]}
-              v={s}
-              set={changeSource}
+      <fieldset className="auth-form" disabled={busy} onChange={invalidate}>
+        <div className="auth-identity">
+          <ServiceTypeField
+            value={s}
+            change={edit || fixed ? undefined : changeSource}
+            taskOnly={!onStandaloneSaved}
+          />
+          <Field title={create ? "服务名称" : "认证名称"}>
+            <input
+              aria-label={create ? "服务名称" : "认证名称"}
+              ref={nameInput}
+              maxLength={64}
+              placeholder={
+                isJenkins ? "研发 Jenkins" : s ? "禅道项目管理" : "研发 GitLab"
+              }
+              value={name}
+              onChange={(e) => setName(e.target.value)}
             />
           </Field>
-        ) : (
-          <Field title="服务类型">{serviceNames[s]}</Field>
-        )}
-        <Field title={create ? "服务名称" : "认证名称"}>
-          <input
-            aria-label={create ? "服务名称" : "认证名称"}
-            autoFocus
-            maxLength={64}
-            placeholder={
-              isJenkins ? "研发 Jenkins" : s ? "禅道项目管理" : "研发 GitLab"
-            }
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
+        </div>
         <Field title="内网服务根地址">
-          <input
-            aria-label="内网服务根地址"
-            aria-describedby="connection-address-hint"
-            placeholder={
-              isJenkins
-                ? "https://ci.corp.example/jenkins"
-                : s
-                  ? "https://zentao.corp.example"
-                  : "http://192.168.1.10:8080"
-            }
-            readOnly={!!edit}
-            value={host}
-            onChange={(e) => {
-              setHost(e.target.value);
-              setToken("");
-            }}
-          />
-          <small id="connection-address-hint" className="muted mt-2 block">
-            支持 HTTPS 和私有 IP 的 HTTP 地址。HTTP 会明文传输令牌。
+          <div className="auth-control">
+            <Globe size={16} aria-hidden="true" />
+            <input
+              aria-label="内网服务根地址"
+              aria-describedby="connection-address-hint"
+              placeholder={
+                isJenkins
+                  ? "https://ci.corp.example/jenkins"
+                  : s
+                    ? "https://zentao.corp.example"
+                    : "http://192.168.1.10:8080"
+              }
+              readOnly={!!edit}
+              value={host}
+              onChange={(e) => {
+                setHost(e.target.value);
+                setToken("");
+              }}
+            />
+          </div>
+          <small id="connection-address-hint">
+            建议使用 HTTPS。私有 IP 可用 HTTP，但令牌会明文传输。
           </small>
         </Field>
         {isJenkins && (
@@ -232,27 +268,41 @@ export function AuthEditor({
         )}
         <Field
           title={
-            isJenkins
-              ? "API Token"
-              : s
-                ? "禅道 REST v1 令牌"
-                : "GitLab 访问令牌 · read_api"
+            isJenkins ? (
+              "API Token"
+            ) : s ? (
+              "禅道 REST v1 令牌"
+            ) : (
+              <>
+                GitLab 访问令牌 <code id="auth-scope">read_api</code>
+              </>
+            )
           }
         >
-          <input
-            aria-label={isJenkins ? "API Token" : "访问令牌"}
-            type="password"
-            autoComplete="new-password"
-            value={token}
-            placeholder={
-              edit
-                ? "输入新令牌，原令牌不会回显"
-                : isJenkins
-                  ? "输入 API Token，请勿使用登录密码"
-                  : "输入只读访问令牌"
-            }
-            onChange={(e) => setToken(e.target.value)}
-          />
+          <div className="auth-control">
+            <KeyRound size={16} aria-hidden="true" />
+            <input
+              aria-label={isJenkins ? "API Token" : "访问令牌"}
+              aria-describedby={
+                s === 0 ? "auth-scope auth-token-hint" : "auth-token-hint"
+              }
+              type="password"
+              autoComplete="new-password"
+              value={token}
+              placeholder={
+                edit
+                  ? "输入新令牌，原令牌不会回显"
+                  : isJenkins
+                    ? "输入 API Token，请勿使用登录密码"
+                    : "输入只读访问令牌"
+              }
+              onChange={(e) => setToken(e.target.value)}
+            />
+          </div>
+          <small id="auth-token-hint">
+            <ShieldCheck size={14} aria-hidden="true" />
+            令牌由系统保护，不随配置导出。
+          </small>
         </Field>
         {edit && isJenkins && (
           <p>当前账号为 {edit.user}，更换服务地址请另建服务。</p>
@@ -271,21 +321,6 @@ export function AuthEditor({
               个连接。更换服务地址请另建认证。
             </p>
           ))}
-        <div className="line">
-          <button className="btn" onClick={() => send(false)}>
-            {busy ? "正在验证…" : "测试认证"}
-          </button>
-          {checked && (
-            <span className="positive">
-              {isJenkins ? "已验证身份" : "已验证读取权限"} · {checked.user}
-            </span>
-          )}
-        </div>
-        {error && (
-          <p role="alert" className="danger">
-            {error}
-          </p>
-        )}
       </fieldset>
     </Sheet>
   );
@@ -356,23 +391,20 @@ export function Connect({
         }
       >
         <fieldset disabled={busy} onChange={() => setError("")}>
-          <Field title="服务类型">
-            {edit ? (
-              providers[s]
-            ) : (
-              <Select
-                label="服务类型"
-                options={[...providers]}
-                v={s}
-                set={(i) => {
-                  if (i === s) return;
-                  setSource(i);
-                  choose("");
-                  setError("");
-                }}
-              />
-            )}
-          </Field>
+          <ServiceTypeField
+            value={s}
+            taskOnly
+            change={
+              edit
+                ? undefined
+                : (i) => {
+                    if (i === s) return;
+                    setSource(i);
+                    choose("");
+                    setError("");
+                  }
+            }
+          />
           <Field title="连接名称">
             <input
               aria-label="连接名称"
@@ -543,14 +575,7 @@ function DwsEditor({
         引用本机钉钉 CLI 的登录账号。令牌由 DWS 管理，不会复制到 Orbit。
       </div>
       <fieldset disabled={saving}>
-        <Field title="服务类型">
-          <Select
-            label="服务类型"
-            options={[...serviceNames]}
-            v={2}
-            set={change}
-          />
-        </Field>
+        <ServiceTypeField value={2} change={change} />
         <Field title="组织与账号">
           <div className="line">
             <NativeSelect
@@ -681,7 +706,7 @@ export function DwsCard({
   return (
     <ServiceRow
       id={auth.id}
-      icon={<Terminal size={24} />}
+      service={2}
       name={auth.name}
       account={auth.user}
       usage={

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Terminal, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import {
   codexService,
   serviceNames,
@@ -15,7 +15,7 @@ import {
   ServiceRow,
   KV,
   Icon,
-  Select,
+  ServiceTypeField,
 } from "./components";
 import "./codex-account-settings.css";
 
@@ -95,7 +95,7 @@ export function CodexAuthRow({
     <ServiceRow
       id={a.id}
       name={a.name}
-      icon={<Terminal size={17} />}
+      service={codexService}
       account={a.displayEmail}
       usage={refs.length + " 个模型供应商"}
       status={
@@ -336,14 +336,7 @@ function AccountEditor({
         ) : (
           <>
             {changeSource && (
-              <Field title="服务类型">
-                <Select
-                  label="服务类型"
-                  options={[...serviceNames]}
-                  v={codexService}
-                  set={changeSource}
-                />
-              </Field>
+              <ServiceTypeField value={codexService} change={changeSource} />
             )}
             {!account && (
               <Seg
