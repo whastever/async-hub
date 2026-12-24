@@ -130,8 +130,8 @@ async function run(days = 1) {
       await label("搜索任务、动态").click();
       await page.getByPlaceholder("任务名称、动态标题、单号").fill("!42");
       await page
-        .locator(".search-results .dev-hit")
-        .filter({ hasText: "!42" })
+        .locator(".search-results .search-open strong")
+        .filter({ hasText: "供价反馈 !42" })
         .waitFor();
       await page.keyboard.press("Escape");
       await btn("跟进").click();
@@ -329,6 +329,12 @@ async function run(days = 1) {
       assert.equal(seeds[0].thread, plan);
       assert.equal(seeds[0].criteria, "");
       await text("研发助手").click();
+      await btn("转为编排计划").click();
+      // 模拟回复未分段，需先核对未归类原文并保存处理说明才能转计划。
+      await page.getByText(/原文第 1 行起未归类/).waitFor();
+      await label("处理说明").fill("已核对原文，仅保留手工填写的目标与输入");
+      await btn("保存任务草稿").click();
+      await btn("保存任务草稿").waitFor({ state: "hidden" });
       await btn("转为编排计划").click();
       await label("任务目标").waitFor();
       assert.equal(await label("任务目标").inputValue(), seeds[0].goal);
@@ -570,11 +576,14 @@ async function run(days = 1) {
       await text("依赖与验收覆盖检查通过").waitFor();
       await btn("保存并预览授权").click();
       await btn("确认授权并运行").click();
-      const read = () =>
-        page.evaluate(async () => {
-          const x = await window.hub.call({ op: "flowIndex" });
-          return window.hub.call({ op: "flowRead", id: x.runs[0].id });
-        });
+      // 原运行的更新时间也会因重规划而变化，按父运行锁定本次要核对的报告。
+      const read = (parent) =>
+        page.evaluate(async (parent) => {
+          const { runs } = await window.hub.call({ op: "flowIndex" });
+          const run = runs.find((item) => item.parent === parent);
+          if (!run) throw Error("未找到对应的双端检查运行");
+          return window.hub.call({ op: "flowRead", id: run.id });
+        }, parent);
       /** 独立核对各端的实际输入，未通过组合验证时不允许冒充签收。 */
       async function side(name, sha, required) {
         await page
@@ -630,7 +639,7 @@ async function run(days = 1) {
       await label("理由与补验要求").fill("确认两端实测");
       await btn("确认签收").click();
       await btn("提取子流程").waitFor();
-      const after = await read();
+      const after = await read(before.id);
       assert.equal(after.report.grade, "通过");
       assert.equal(after.steps.find((x) => x.id === "S.web").reused, before.id);
       assert.equal(
@@ -639,6 +648,8 @@ async function run(days = 1) {
       );
       await btn("回放与比较").click();
       await page.getByText(/原结论 通过.*回放 通过/).waitFor();
+      assert.equal(await label("比较基准").inputValue(), "");
+      await label("比较基准").selectOption({ value: before.id });
       await page
         .getByText(/相对 v1 的变化/)
         .first()
