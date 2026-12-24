@@ -1,3 +1,4 @@
+import { imageUrl, inlineBitmap, toolBitmaps } from "./chat-images";
 import {
   invoke,
   toolSource,
@@ -162,25 +163,8 @@ async function activeServers(client: Client) {
     .map(([name]) => name);
 }
 
-/** 只接收协议返回的位图数据，不读取 savedPath 或回复中的链接。 */
-function imageUrl(data: string) {
-  const bytes = Buffer.from(data, "base64");
-  const mime =
-    bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
-      ? "png"
-      : bytes.subarray(0, 3).toString("hex") === "ffd8ff"
-        ? "jpeg"
-        : bytes.toString("latin1", 0, 4) === "RIFF" &&
-            bytes.toString("latin1", 8, 12) === "WEBP"
-          ? "webp"
-          : "";
-  if (!mime || bytes.toString("base64") !== data)
-    throw new Problem("Codex 返回的图片格式无效");
-  return "data:image/" + mime + ";base64," + data;
-}
-
 /** 按请求累计响应大小，不能让常驻进程把多轮正常消息累计到上限。 */
-async function* frames(stream: Readable, budget: { bytes: number }) {
+async function* frames(stream: Readable, budget: { bytes: number; rawBytes: number }) {
   let line = "";
   for await (const chunk of stream.setEncoding("utf8")) {
     line += chunk;
@@ -188,10 +172,22 @@ async function* frames(stream: Readable, budget: { bytes: number }) {
     while ((end = line.indexOf("\n")) >= 0) {
       const raw = line.slice(0, end);
       line = line.slice(end + 1);
-      budget.bytes += Buffer.byteLength(raw) + 1;
-      if (budget.bytes > 16 * 1024 * 1024)
+      const size = Buffer.byteLength(raw) + 1;
+      if (size > 16 * 1024 * 1024)
         throw new Problem("Codex 响应过大，请缩短对话");
-      if (raw.trim()) yield frame.parse(JSON.parse(raw));
+      if (!raw.trim()) continue;
+      const message = frame.parse(JSON.parse(raw));
+      // 原始通知可能重复携带整份输入与输出。单独限额，超出后仅忽略可选预览。
+      if (message.method === "rawResponse/completed" && message.id == null) continue;
+      if (message.method === "rawResponseItem/completed" && message.id == null) {
+        budget.rawBytes += size;
+        if (budget.rawBytes > 16 * 1024 * 1024) continue;
+      } else {
+        budget.bytes += size;
+        if (budget.bytes > 16 * 1024 * 1024)
+          throw new Problem("Codex 响应过大，请缩短对话");
+      }
+      yield message;
     }
     if (line.length > 16 * 1024 * 1024)
       throw new Problem("Codex 响应过大，请缩短对话");
@@ -241,7 +237,7 @@ function connect(file: string, discovery: boolean, extraArgs: string[], env?: No
       stdio: ["pipe", "pipe", "ignore"],
     },
   );
-  const budget = { bytes: 0 };
+  const budget = { bytes: 0, rawBytes: 0 };
   const connection = {
     child,
     budget,
@@ -399,7 +395,7 @@ async function withCodex<T>(
     ? isolatedConnection(file, expected.root, discovery, extraArgs)
     : lease?.connection ?? connect(file, discovery, extraArgs);
   const { child, stream } = connection;
-  connection.budget.bytes = 0;
+  connection.budget.bytes = connection.budget.rawBytes = 0;
   const reused = connection.initialized;
   let submitted = false;
   let reusable = false;
@@ -434,11 +430,17 @@ async function withCodex<T>(
       throw new Problem(incompatible);
     return event.value;
   }
-  /** 每个进程只有一个在途请求，跳过与它无关的状态通知。 */
-  async function call(method: string, params: object, completedTurn?: string) {
+  /** 常规请求由当前调用读取回执。图片读取仅发出请求，由生成循环按编号分流，避免吞掉正文。 */
+  function request(method: string, params: object) {
     signal.throwIfAborted();
     const id = ++connection.sequence;
     child.stdin.write(JSON.stringify({ method, id, params }) + "\n");
+    return id;
+  }
+
+  /** 生成开始前或结束后允许等待单独的请求回执。 */
+  async function call(method: string, params: object, completedTurn?: string) {
+    const id = request(method, params);
     for (;;) {
       const msg = await next();
       if (msg.method && msg.id != null) throw new Problem(incompatible);
@@ -499,6 +501,7 @@ async function withCodex<T>(
     const value = await work({
       call,
       next,
+      readImage: params => request("thread/images/read", params),
       loaded: connection.loaded,
       steer: (threadId, turn, text, done) => {
         signal.throwIfAborted();
@@ -597,6 +600,7 @@ export type Client = {
     params: object,
     completedTurn?: string,
   ) => Promise<unknown>;
+  readImage: (params: {threadId:string;turnId:string;itemId:string;index:0}) => number;
   next: () => Promise<z.infer<typeof frame>>;
 };
 
@@ -634,6 +638,8 @@ async function start(
       allowProviderModelFallback: false,
       ephemeral: !persist,
       useSearchMcp: draw ? false : undefined,
+      // 仅桌面原生对话订阅可选图片回执。其他任务保持原有隔离范围。
+      experimentalRawEvents: draw || undefined,
       isolatedDynamicTools: !draw,
       dynamicTools: draw && !attachments ? undefined : dynamicTools,
       environments: [],
@@ -1055,8 +1061,27 @@ export async function generateWithCodex(
         threadId = await start(client, choice.model, guidance, tool, nativeChat, reader, persist);
         checkpoint(threadId);
       }
-      // 引用形式的结果延迟到 turn/completed 后读取，避免 RPC 消耗同轮流式通知。
-      const images = new Map<string, string | null>();
+      // 图片可能由条目、原始完成事件或独立读取返回。所有定位与去重只在本轮生效。
+      const readyImages = new Set<string>();
+      const deferredImages = new Set<string>();
+      const imageRequests = new Map<number, string>();
+      /** 仅发布一次已校验的成图，不把引用或原始字段交给界面。 */
+      function publishImage(id: string, url: string) {
+        if (readyImages.has(id)) return;
+        readyImages.add(id);
+        deferredImages.delete(id);
+        updates?.imageStep(id, false, false, url);
+      }
+      /** 早读失败时保留条目，等持久化后再按原方式补读一次。 */
+      function acceptRead(requestId: number, response: unknown) {
+        const itemId = imageRequests.get(requestId);
+        if (!itemId) return false;
+        imageRequests.delete(requestId);
+        const data = z.object({ result: z.string() }).safeParse(response).data;
+        const url = inlineBitmap(data?.result);
+        if (url) publishImage(itemId, url);
+        return true;
+      }
       let used = false;
       // 生图结果没有跨线程可用的工具标识，只附带同一接收方最近一次生成的位图。
       // 用户主动提供新图时优先使用新图，切换供应商后不跨边界回溯。
@@ -1121,8 +1146,11 @@ export async function generateWithCodex(
       const commentary = new Set<string>();
       // 读取不同页需要多次调用。重复的调用编号不能重放，也不能绕过外部工具审批。
       const calls = new Set<string>();
+      // 仅把本轮已出现的工具调用与输出配对，排除回显的历史附件、引导和普通消息。
+      const pictureCalls = new Set<string>();
       for (;;) {
-        const { id, method, params: p } = await client.next();
+        const { id, method, params: p, result: response, error } = await client.next();
+        if (!method && typeof id === "number" && acceptRead(id, error ? undefined : response)) continue;
         if (id != null) {
           if (
             method !== "item/tool/call" ||
@@ -1165,8 +1193,20 @@ export async function generateWithCodex(
             throw new Problem("已拒绝本次工具调用");
           updates?.step("tool", "正在调用工具 · " + tool.name);
           updates?.tool("tool:" + p.callId, true);
-          const result = await executeCodexTool(tool, args, access, signal)
-            .finally(() => updates?.tool("tool:" + p.callId, false));
+          const result = await executeCodexTool(
+            tool,
+            args,
+            {
+              ...access,
+              preview: updates
+                ? (urls) => {
+                    if (!signal.aborted)
+                      updates.preview("approved:" + p.callId, urls);
+                  }
+                : undefined,
+            },
+            signal,
+          ).finally(() => updates?.tool("tool:" + p.callId, false));
           updates?.step("tool", "已收到工具返回 · " + tool.name);
           client.reply(id, { type: "inputText", text: result });
           continue;
@@ -1196,26 +1236,30 @@ export async function generateWithCodex(
           client.track();
           if (result.status !== "completed" || result.error)
             throw new Problem(failed);
-          if (draw && updates && images.size) {
-            const urls: string[] = [];
-            for (const [itemId, inline] of images) {
-              const data =
-                inline ??
-                z
-                  .object({ result: z.string() })
-                  .parse(
-                    await client.call("thread/images/read", {
-                      threadId,
-                      turnId: turn.id,
-                      itemId,
-                      index: 0,
-                    }),
-                  ).result;
-              urls.push(imageUrl(data));
-            }
+          // 整轮结束可能早于读图回执。先收完在途回执，避免重复发起读取。
+          while (imageRequests.size) {
+            const message = await client.next();
+            if (message.method && message.id != null)
+              throw new Problem(incompatible);
+            if (typeof message.id === "number")
+              acceptRead(
+                message.id,
+                message.error ? undefined : message.result,
+              );
+          }
+          for (const itemId of deferredImages) {
+            const data = z.object({ result: z.string() }).parse(
+              await client.call("thread/images/read", {
+                threadId,
+                turnId: turn.id,
+                itemId,
+                index: 0,
+              }),
+            );
             signal.throwIfAborted();
-            updates.images(urls);
-          } else if (!received) throw new Problem(failed);
+            publishImage(itemId, imageUrl(data.result));
+          }
+          if (!received && !updates?.hasImages) throw new Problem(failed);
           if (review) {
             if (sent.size !== 1) throw new Problem(failed);
             const after = await client.call(
@@ -1241,6 +1285,41 @@ export async function generateWithCodex(
           return { streaming };
         }
         if (p.turnId !== turn.id) continue;
+        if (nativeChat && updates && method === "rawResponseItem/completed") {
+          // 只接收当前轮的最终位图。忽略消息、推理、参数、外链和本机路径。
+          const item = z.record(z.string(), z.unknown()).safeParse(p.item).data;
+          if (
+            draw &&
+            item?.type === "image_generation_call" &&
+            item.status === "completed" &&
+            typeof item.id === "string" &&
+            item.id &&
+            !readyImages.has(item.id)
+          ) {
+            const url = inlineBitmap(item.result);
+            if (url) publishImage(item.id, url);
+          }
+          if (typeof item?.call_id === "string" && item.call_id) {
+            if (
+              (item.type === "function_call" ||
+                item.type === "custom_tool_call") &&
+              typeof item.name === "string" &&
+              item.name !== attachmentTool.name &&
+              item.name !== "orbit_tool"
+            )
+              pictureCalls.add(item.call_id);
+            if (
+              (item.type === "function_call_output" ||
+                item.type === "custom_tool_call_output") &&
+              pictureCalls.has(item.call_id)
+            )
+              updates.preview(
+                item.call_id,
+                toolBitmaps(item.output, "response"),
+              );
+          }
+          continue;
+        }
         if (updates && method === "item/reasoning/summaryTextDelta") {
           updates.stage("推理中");
           updates.summary(p.itemId, p.summaryIndex, p.delta, true);
@@ -1305,15 +1384,27 @@ export async function generateWithCodex(
             const image = imageItem.safeParse(p.item);
             if (image.success) {
               const { id, result, status, failure, fileId } = image.data;
-              if (method === "item/started") {
+              if (readyImages.has(id)) continue;
+              if (method === "item/started") updates.imageStep(id, true);
+              else if (
+                failure ||
+                status !== "completed" ||
+                (!result && !fileId)
+              ) {
+                updates.imageStep(id, false, true);
+                throw new Problem("Codex 生图未完成，请检查图片额度和提示词");
+              } else if (result) {
+                publishImage(id, imageUrl(result));
+              } else if (!deferredImages.has(id)) {
+                deferredImages.add(id);
                 updates.imageStep(id, true);
-              } else {
-                if (failure || status !== "completed" || (!result && !fileId)) {
-                  updates.imageStep(id, false, true);
-                  throw new Problem("Codex 生图未完成，请检查图片额度和提示词");
-                }
-                images.set(id, result || null);
-                updates.imageStep(id, false);
+                const requestId = client.readImage({
+                  threadId,
+                  turnId: turn.id,
+                  itemId: id,
+                  index: 0,
+                });
+                imageRequests.set(requestId, id);
               }
               continue;
             }
@@ -1321,6 +1412,43 @@ export async function generateWithCodex(
           const item = chatItem.safeParse(p.item);
           if (!item.success) continue;
           const { type, id, text, phase, summary } = item.data;
+          if (
+            nativeChat &&
+            updates &&
+            id &&
+            method === "item/completed" &&
+            (type === "dynamicToolCall" ||
+              type === "functionCallOutput" ||
+              type === "mcpToolCall")
+          ) {
+            const data = z.record(z.string(), z.unknown()).parse(p.item);
+            if (
+              type === "dynamicToolCall" &&
+              data.success === true &&
+              data.tool !== attachmentTool.name &&
+              data.tool !== "orbit_tool"
+            )
+              updates.preview(id, toolBitmaps(data.contentItems, "dynamic"));
+            if (
+              type === "functionCallOutput" &&
+              !data.isSteer &&
+              data.name !== attachmentTool.name &&
+              data.name !== "orbit_tool"
+            )
+              updates.preview(id, toolBitmaps(data.output, "response"));
+            if (
+              type === "mcpToolCall" &&
+              data.status === "completed" &&
+              !data.error
+            ) {
+              const result = z
+                .object({ content: z.array(z.unknown()) })
+                .safeParse(data.result).data;
+              updates.preview(id, toolBitmaps(result?.content, "mcp"));
+            }
+            continue;
+          }
+          if (type === "imageView") pictureCalls.add(id);
           if ((type === "imageView" || type === "fileChange") && updates) {
             updates.operation(type === "imageView" ? "view" : "edit", id, method === "item/started", item.data);
             continue;

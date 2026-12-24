@@ -120,7 +120,11 @@ function OperationGroup({
   else if (local) heading = localSummary(items);
   else if (kind === "view" || kind === "draw")
     heading =
-      (kind === "view" ? "已查看 " : "已生成 ") + items.length + " 张图像";
+      (kind === "view" ? "已查看 " : "已生成 ") +
+      items.reduce((sum, item) => sum + (item.previewIndexes?.length || 1), 0) +
+      " 张图像";
+  // 生图时已有独立的预览和进度，避免为每个占位重复显示三遍相同文案。
+  if (active && kind === "draw") return null;
   return (
     <li className="chat-operation" data-current={active}>
       <details open>
@@ -137,6 +141,19 @@ function OperationGroup({
         </summary>
         <div>
           {items.map((operation, i) => {
+            const previews = operation.previewIndexes?.flatMap((index) => {
+              const src = turn.activityImages?.[index];
+              return src
+                ? [
+                    <ReplyImage
+                      key={index}
+                      src={src}
+                      alt={`过程图片 ${index + 1}`}
+                    />,
+                  ]
+                : [];
+            });
+            if (previews?.length) return previews;
             const image =
               operation.imageIndex === undefined
                 ? undefined

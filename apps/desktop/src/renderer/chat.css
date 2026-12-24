@@ -866,6 +866,54 @@ main.chat-page {
 .chat-reply-image img {
   display:block; max-width:100%; max-height:55vh; object-fit:contain;
 }
+/* 生图占位与成图共用消息宽度，窄窗按列换行。动画仅代表等待。 */
+.chat-turn-images {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));
+  gap:10px;
+  margin:12px 0;
+}
+.chat-turn-images .chat-reply-image { margin:0; align-self:start }
+.chat-drawing {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:min(100%,360px);
+  aspect-ratio:1;
+  overflow:hidden;
+  isolation:isolate;
+  background:var(--fill);
+  color:var(--sub);
+  border:1px solid var(--line);
+  border-radius:16px;
+}
+.chat-drawing::before {
+  content:"";
+  position:absolute;
+  inset:-30%;
+  z-index:-1;
+  background:
+    radial-gradient(ellipse at 27% 26%,color-mix(in srgb,var(--accent) 21%,transparent),transparent 51%),
+    radial-gradient(ellipse at 75% 69%,color-mix(in srgb,var(--violet) 19%,transparent),transparent 56%);
+}
+.chat-drawing img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
+.chat-drawing > span {
+  position:absolute;
+  bottom:16px;
+  display:flex;
+  align-items:center;
+  gap:7px;
+  padding:6px 12px;
+  border:1px solid var(--line);
+  border-radius:20px;
+  font-size:13px;
+  color:var(--ink);
+  background:color-mix(in srgb,var(--paper) 90%,transparent);
+  backdrop-filter:blur(10px);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .chat-drawing::before { animation:chat-spin 8s linear infinite }
+}
 .chat-image-note, .chat-svg-source summary { color:var(--sub); font-size:13px }
 .chat-svg-source summary { cursor:pointer }
 .chat-adopt {

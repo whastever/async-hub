@@ -222,20 +222,89 @@ export class ChatUpdates {
     }
   }
 
-  // 同一轮可能生成多张图片，全部完成才退出绘制状态。
-  private drawing = new Set<string>();
+  // Map 保持开始顺序。条目标识只在引擎内使用，完成回执不会改变卡片位置。
+  private drawings = new Map<
+    string,
+    { frame: number; preview?: string } | { result?: string }
+  >();
 
-  /** 只按 App Server 实际工具事件切换状态，普通文本不触发生图提示。 */
-  imageStep(id: string, started: boolean, failed = false) {
-    if (started) this.drawing.add(id);
-    else this.drawing.delete(id);
-    this.turn.imageGeneration = this.drawing.size > 0;
-    this.operation("draw", id, started, failed ? {status:"failed"} : {});
+  /** 仅在图片内容或占位变化时推进版本，避免每个正文分片重复携带大图。 */
+  private imageChanged() {
+    this.turn.imageRevision = (this.turn.imageRevision ?? 0) + 1;
+    this.changed();
   }
 
-  /** 图片仅随终态持久化，避免重复传输。 */
-  images(values: string[]) {
-    this.turn.generatedImages = values;
+  /** 每张图原位更新。相同成图在进度中只传输一份，停止时仅保留已完成的图片。 */
+  private publishDrawings() {
+    const images: string[] = [];
+    const slots: NonNullable<ChatTurn["imageSlots"]> = [];
+    for (const item of this.drawings.values()) {
+      if ("frame" in item) slots.push(item.preview ?? null);
+      else if (item.result) slots.push(images.push(item.result) - 1);
+    }
+    this.turn.generatedImages = images.length ? images : undefined;
+    this.turn.imageGeneration = slots.length > images.length;
+    this.turn.imageSlots = this.turn.imageGeneration ? slots : undefined;
+    this.imageChanged();
+  }
+
+  /** 每个真实开始事件对应一个占位。重复回执不重新计数或覆盖成图。 */
+  imageStep(id: string, started: boolean, failed = false, url?: string) {
+    const prior = this.drawings.get(id);
+    if (!id || (prior && (started || !("frame" in prior)))) return;
+    this.drawings.set(
+      id,
+      started ? { frame: -1 } : { result: failed ? undefined : url },
+    );
+    this.operation("draw", id, started, failed ? { status: "failed" } : {});
+    this.publishDrawings();
+  }
+
+  /** 首张预览也能证明绘制已开始。乱序或迟到的中间帧不回退或重开卡片。 */
+  partialImage(id: string, index: number, src: string) {
+    if (!id || !Number.isSafeInteger(index) || index < 0) return;
+    const item = this.drawings.get(id);
+    if (item && (!("frame" in item) || index <= item.frame)) return;
+    if (!item) this.operation("draw", id, true, {});
+    this.drawings.set(id, { frame: index, preview: src });
+    this.publishDrawings();
+  }
+
+  /** 仅已校验的成图可以独立构成一次有效回答。 */
+  get hasImages() {
+    return !!this.turn.generatedImages?.length;
+  }
+
+  /** 同一查看操作的路径提示和图片可能分两次到达，按调用编号更新原行。 */
+  preview(id: string, urls: string[]) {
+    if (!id || !urls.length) return;
+    const key = "view:" + id;
+    const prior = this.lines.get(key);
+    const images = [...(this.turn.activityImages ?? [])];
+    const indexes = [...(prior?.operation?.previewIndexes ?? [])];
+    // 限制一轮过程图的总量。重复回执只复用既有副本，超限仍可阅读文字。
+    let size = images.reduce((total, url) => total + url.length, 0);
+    for (const url of urls) {
+      let index = images.indexOf(url);
+      if (index < 0) {
+        if (images.length >= 24 || size + url.length > 8 * 1024 * 1024)
+          continue;
+        size += url.length;
+        index = images.push(url) - 1;
+      }
+      if (!indexes.includes(index)) indexes.push(index);
+    }
+    if (indexes.length === (prior?.operation?.previewIndexes?.length ?? 0))
+      return;
+    this.turn.activityImages = images;
+    this.step(key, prior?.text ?? "已查看图像", false, {
+      ...prior?.operation,
+      kind: "view",
+      state: "done",
+      detail: prior?.operation?.detail ?? "",
+      previewIndexes: indexes,
+    });
+    this.imageChanged();
   }
 
   /** 只接纳本轮已返回的预测，完成前不作为草稿展示。 */
@@ -314,6 +383,7 @@ export class ChatUpdates {
           (ms < 1000 ? ms + " 毫秒" : Number((ms / 1000).toFixed(1)) + " 秒");
     }
     const operation: OperationLine = { kind, state, detail, since };
+    if (prior?.previewIndexes) operation.previewIndexes = prior.previewIndexes;
     if (kind === "command")
       operation.actions = commandCounts(item.commandActions) ?? prior?.actions;
     if (
@@ -337,7 +407,7 @@ export class ChatUpdates {
     const previous = this.lines.get(key)?.text;
     const full = (append ? (previous ?? "") : "") + text;
     const next = full.length > 2000 ? full.slice(0, 1999) + "…" : full;
-    if (previous === next) return;
+    if (previous === next && !operation) return;
     this.lines.set(key, { text: next, operation });
     // 保留原有 48,000 字符预算，短操作较多时也能保留前面各环节的说明。
     this.characters += next.length - (previous?.length ?? 0);
@@ -352,11 +422,12 @@ export class ChatUpdates {
     delete this.turn.operations;
     visible.forEach(([id, { operation }], index) => {
       if (operation) {
-        const { kind, state, actions, imageIndex } = operation;
+        const { kind, state, actions, imageIndex, previewIndexes } = operation;
         (this.turn.operations ??= {})[index] = {
           kind,
           state,
           ...(actions && { actions }),
+          ...(previewIndexes && { previewIndexes }),
           ...(imageIndex !== undefined && { imageIndex }),
         };
       } else if (id.startsWith("plan:") || id.startsWith("summary:")) {

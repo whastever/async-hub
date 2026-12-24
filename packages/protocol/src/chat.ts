@@ -451,6 +451,8 @@ export type ChatOperation = {
   actions?: { read: number; search: number; other: number };
   // 仅指向本轮上传的图片副本，不能用服务端路径加载预览。
   imageIndex?: number;
+  // 指向当前轮的过程图片，与用户附件、模型成图区分存放。
+  previewIndexes?: number[];
   state: "running" | "done" | "failed";
 };
 
@@ -463,6 +465,10 @@ export type ChatTurn = {
   reply: string;
   // 仅在收到本轮真实生图开始事件后标记绘制中。
   imageGeneration?: boolean;
+  // 仅生成期间使用。按开画顺序排列，数字索引指向成图，字符串是真实预览帧，空位表示等待。
+  imageSlots?: (number | string | null)[];
+  imageRevision?: number;
+  activityImages?: string[];
   // 仅对实际收到的公开事件计时，阶段和正文使用同一个时间起点。
   progress?: {
     stage: "准备上下文" | "等待响应" | "推理中" | "联网搜索" | "运行命令" | "生成回复";
@@ -500,7 +506,20 @@ export function chatSuggestion(value: unknown) {
 }
 
 // 同轮内摘要可以替换为更短的定稿，不能用文本长度判断快照先后。
-export type ChatProgress = Pick<ChatTurn, "id" | "reply" | "activity" | "operations" | "toolActivity" | "imageGeneration" | "progress"> & {
+export type ChatProgress = Pick<
+  ChatTurn,
+  | "id"
+  | "reply"
+  | "activity"
+  | "operations"
+  | "toolActivity"
+  | "imageGeneration"
+  | "imageSlots"
+  | "imageRevision"
+  | "generatedImages"
+  | "activityImages"
+  | "progress"
+> & {
   revision: number;
 };
 export const chatRequests = [
@@ -564,7 +583,11 @@ export const chatRequests = [
   }),
   z.strictObject({ op: z.literal("chatRead"), id }),
   z.strictObject({ op: z.literal("chatHistoryStats"), id }),
-  z.strictObject({ op: z.literal("chatProgress"), id }),
+  z.strictObject({
+    op: z.literal("chatProgress"), id,
+    // 只有同轮且版本相同才省略图片，切换会话后第一次读取仍可获得完整快照。
+    knownImages: z.strictObject({ turnId: id, revision: z.int().nonnegative() }).optional(),
+  }),
   z.strictObject({
     op: z.literal("chatProject"),
     id: id.optional(),
