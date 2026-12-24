@@ -184,6 +184,11 @@ main.chat-page {
   font-weight: 520;
   padding-left: 4px;
 }
+.chat-project .project-toggle {width:20px;height:28px;flex:none}
+.chat-project .project-link {gap:5px}
+.chat-history .chat-project-all {color:var(--accent);font-size:12px;min-height:28px;padding:3px 9px;justify-content:flex-start}
+.chat-history .chat-project-all:hover{background:var(--fill)}
+.chat-project-name:hover{color:var(--accent)}
 .chat-project [aria-expanded="true"] svg:first-child {
   transform: rotate(90deg);
 }
@@ -201,7 +206,7 @@ main.chat-page {
     0 0 0 1px var(--line);
   background: var(--paper);
   padding: 5px;
-  width: 166px;
+  width: 216px;
   inset: auto;
   margin: 0;
   color: var(--ink);

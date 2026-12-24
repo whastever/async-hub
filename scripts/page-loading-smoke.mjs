@@ -15,6 +15,7 @@ try {
     state: await window.hub.call({ op: "state" }),
     workIndex: await window.hub.call({ op: "workIndex" }),
     chatList: await window.hub.call({ op: "chatList" }),
+    assetList: await window.hub.call({ op: "assetList" }),
   }));
   // 只在临时实例内挂起指定读取。构建目录、插件和组织列表均不访问真实服务。
   await app.evaluate(({ BrowserWindow, ipcMain }, data) => {
@@ -158,6 +159,18 @@ try {
   await page.keyboard.press("Escape");
 
   await open("数据与迁移", settings);
+  // 概览与抽屉各自读取资产，先完成概览的失败和重试，避免同名请求互相覆盖。
+  await check(".data-summary", "正在统计本机数据占用", true);
+  const summary = page.getByLabel("本机数据占用概览");
+  assert.equal(await summary.locator("strong").count(), 0);
+  await finish("assetList", { error: "测试概览不可用" });
+  await page.getByText("测试概览不可用").waitFor();
+  assert.equal(await summary.getByText("统计失败", { exact: true }).count(), 3);
+  await open("重试统计", page);
+  await check(".data-summary", "正在统计本机数据占用", true);
+  await finish("assetList", { data: fixture.assetList });
+  await summary.getByText("0 个", { exact: true }).waitFor();
+  assert.equal(await page.getByText("测试概览不可用").count(), 0);
   await open("查看资产清单", page);
   await check(".sheetbody", "正在统计本机资产", true);
   await finish("assetList", { error: "测试资产不可用" });
