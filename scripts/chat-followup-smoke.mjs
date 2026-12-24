@@ -269,15 +269,36 @@ try {
   finish("下一步：请检查会话切换。");
   await button("停止生成").waitFor({ state: "hidden" });
   await meter.focus();
+  // 回复结束时对话区可能仍在跟随滚动，固定输入栏的用量浮层应保持可读。
+  const transcript = page.locator(".chat-transcript");
+  /** 在真实滚动事件派发后检查浮层，不依赖自动跟随的精确帧数。 */
+  async function scrollTranscript() {
+    await transcript.evaluate(async (el) => {
+      const end = el.scrollHeight - el.clientHeight;
+      if (end < 1) throw new Error("窄窗未产生可滚动的对话记录");
+      const moved = new Promise((resolve) =>
+        el.addEventListener("scroll", resolve, { once: true }),
+      );
+      el.scrollTop = el.scrollTop > 0 ? 0 : end;
+      await moved;
+    });
+  }
+  await scrollTranscript();
+  assert.ok(await meter.evaluate((el) => el === document.activeElement));
+  assert.ok(await panel.isVisible(), "对话区滚动不应关闭仍有焦点的上下文窗口");
   await panel.waitFor();
   assert.match(await panel.innerText(), /未取得上下文用量/);
   assert.doesNotMatch(await panel.innerText(), /128,000|76%/);
+  await scrollTranscript();
   await box.focus();
   await panel.waitFor({ state: "hidden" });
   const unknown = page.locator(".chat-stats-trigger").last();
   await unknown.hover();
   await panel.waitFor();
   assert.match(await panel.innerText(), /输入\s*未知\s*输出\s*未知/);
+  // 轮次统计按钮位于滚动区内，离开原位置后仍须关闭浮层。
+  await scrollTranscript();
+  await panel.waitFor({ state: "hidden" });
   await box.hover();
   await panel.waitFor({ state: "hidden" });
   await box.press("ArrowDown");
@@ -311,7 +332,6 @@ try {
     delta: "|首行|\n" + "|工程实践|连续输出|\n".repeat(32),
   });
   await table.locator("tbody tr").nth(32).waitFor();
-  const transcript = page.locator(".chat-transcript");
   await page.waitForFunction(() => {
     const el = document.querySelector(".chat-transcript");
     return el.scrollHeight - el.clientHeight - el.scrollTop < 2;
