@@ -972,7 +972,7 @@ main.chat-page {
   top: calc(100% + 6px);
 }
 .chat-suggestions button,
-.chat-suggestions [role="status"] {
+.chat-suggestions > div {
   display: flex;
   justify-content: flex-start;
   width: 100%;
@@ -980,6 +980,9 @@ main.chat-page {
   border-radius: 8px;
   gap: 10px;
   color: var(--sub);
+}
+.chat-suggestions > div:has(> .orbit-page-loading) {
+  justify-content: center;
 }
 /* 九个分类在常规窗口中整组显示，低矮窗口仍可滚动选择。 */
 .chat-suggestions[aria-label="引用资料"] button {

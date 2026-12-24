@@ -1,4 +1,4 @@
-import { Loading } from "./loading";
+import { PageLoading } from "./loading";
 import { useRef, useState, type KeyboardEvent } from "react";
 import {
   AtSign,
@@ -538,7 +538,7 @@ export function Composer({
             {target.codexAuthName && target.codexAuthName + " · "}
             {plan ? "计划模式 · " : ""}
             {waiting && !catalogError
-              ? <Loading>正在读取本机 Codex 推理强度…</Loading>
+              ? <PageLoading variant="inline" label="正在读取本机 Codex 推理强度" />
               : local
                 ? draft.tool
                   ? "工具定义和调用结果会发送给 OpenAI"
