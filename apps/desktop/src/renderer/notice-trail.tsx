@@ -1,3 +1,4 @@
+import { PageLoading } from "./loading";
 import { useEffect, useState } from "react";
 import { label, type NoticeTrace } from "../../../../packages/protocol/src";
 import { reason } from "./auth";
@@ -88,7 +89,7 @@ function Timeline({
       {error ? (
         <div className="warn">{error}</div>
       ) : !rows ? (
-        <p>查询中…</p>
+        <PageLoading label="正在查询提醒记录" />
       ) : rows.length === 0 ? (
         <div className="note">
           未采集到可关联的记录。旧版本、首次基准或没有新变化均可能无记录，无法确认曾否送达。

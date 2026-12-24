@@ -359,8 +359,8 @@ try {
   await button("对话").click();
   assert.equal(await field("输入消息").inputValue(), "未发送的草稿");
   await button("新建项目").click();
-  await page.getByRole("textbox", { name: "新建项目" }).fill("工作台");
-  await button("确定").click();
+  await page.getByRole("textbox", { name: "项目名称" }).fill("工作台");
+  await button("创建项目").click();
   await page.getByText("在 工作台 中开始对话").waitFor();
   await button("计划").click();
   await send("设计开发步骤");
@@ -413,6 +413,7 @@ try {
   await button("复制代码").waitFor();
   assert.equal(requests.at(-1).count, 4);
   await manage("分支 · 实现计划", "归档对话");
+  await button("确定").click();
   await button("管理对话 分支 · 实现计划").waitFor({ state: "hidden" });
   await button("已归档的对话").click();
   await page
@@ -541,7 +542,10 @@ try {
   assert.equal(requests.length, count + 1);
   await field("输入消息").fill("新项目草稿");
   await field("对话项目").selectOption({ index: 1 });
+  assert.equal(await field("输入消息").inputValue(), "");
+  await field("对话项目").selectOption({ index: 0 });
   assert.equal(await field("输入消息").inputValue(), "新项目草稿");
+  await field("对话项目").selectOption({ index: 1 });
   await button("模型与集成").click();
   await openProvider("网关乙");
   await button("删除供应商").click();

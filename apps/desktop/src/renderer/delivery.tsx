@@ -1,3 +1,4 @@
+import { PageLoading } from "./loading";
 import { useState, useEffect } from "react";
 import {
   label,
@@ -76,8 +77,10 @@ export function DeliveryCard({ space, dev }: { space: string; dev: DevProps }) {
   const [id, choose] = useState("");
   const { value: x, error } = useDelivery(dev.state, space, id || undefined);
   if (!x)
-    return (
-      <p className={error ? "warn" : "note"}>{error || "整理本机交付清单…"}</p>
+    return error ? (
+      <p className="warn" role="alert">{error}</p>
+    ) : (
+      <PageLoading variant="section" label="正在整理本机交付清单" />
     );
   const entry = x.reports.find((r) => r.id === x.compared);
   return (

@@ -1,3 +1,4 @@
+import { Loading, PageLoading } from "./loading";
 import { highlightMatch } from "./search-match";
 import { DemandCenter, openDemands } from "./demands";
 import { TraceButton } from "./notice-trail";
@@ -83,7 +84,6 @@ import {
   scopeSummary,
   week,
   backup,
-  prefs,
   type Backup,
   type ImportPlan,
   type Snapshot,
@@ -100,34 +100,15 @@ import { Recent, RecentRail } from "./recent";
 import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
 import { About, SettingsPage, type SettingsSection } from "./settings";
+import { useChatTypography } from "./chat-typography";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import "./scrollbars.css";
 import { Sidebar, pages } from "./sidebar";
 import type { ChatSession } from "./chat";
 
-// Markdown 和对话组件按需加载，不增加工作台首屏的渲染开销。
-const ChatPage = React.lazy(() => import("./chat"));
-
 const { call } = window.hub;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const initial: Snapshot = {
-  tasks: [],
-  items: [],
-  pendingItems: [],
-  logs: [],
-  conns: [],
-  auths: [],
-  builds: [],
-  buildPresets: [],
-  buildFavorites: [],
-  telegramBots: [],
-  dwsAuths: [],
-  dwsMessages: [],
-  dwsStatus: {},
-  dwsReadFailures: [],
-  prefs,
-};
 type Panel = {
   kind:
     | "follow"
@@ -187,7 +168,8 @@ function Results({
       .includes(query.trim().toLowerCase()),
   );
   const results = usePagination(matches.length, query);
-  if (!rows) return <p>{error || "读取清单…"}</p>;
+  if (!rows)
+    return error ? <p role="alert">{error}</p> : <PageLoading label="正在读取任务清单" />;
   return (
     <>
       <SearchInput
@@ -282,12 +264,97 @@ function SearchResult({
     </div>
   );
 }
-/** 桌面状态仅来自引擎。导航和弹层在窗口内保留，关闭窗口不影响定时任务。 */
+/** 未收到首份快照时不挂载工作台，避免把未初始化的数据展示为空清单。 */
 function App() {
+  const [state, set] = useState<Snapshot>();
+  const [now, setNow] = useState(Date.now);
+  const [offline, setOffline] = useState("");
+  // 通知可能在首屏就绪前到达，保留最近一次定位，待页面监听器装好后再交付。
+  const [destination, route] = useState<{ id?: string }>();
+  const syncVersion = useRef(0);
+
+  /** 只接纳最新请求的结果，迟到的错误也不能盖住已恢复的页面。 */
+  async function sync() {
+    const version = ++syncVersion.current;
+    try {
+      const value = await call({ op: "state" });
+      if (version !== syncVersion.current) return;
+      set(value);
+      setNow(Date.now());
+      setOffline("");
+    } catch (e) {
+      if (version === syncVersion.current) setOffline(reason(e));
+    }
+  }
+  React.useLayoutEffect(() => {
+    const off = window.hub.listen((event) => {
+      if (event.kind === "chat" || event.kind === "chatProgress") return;
+      if (event.kind === "offline") {
+        ++syncVersion.current;
+        setOffline("引擎离线，正在尝试恢复");
+        return;
+      }
+      if (event.kind === "navigate") route(event);
+      void sync();
+    });
+    void sync();
+    const tick = setInterval(() => setNow(Date.now()), 15000);
+    return () => {
+      ++syncVersion.current;
+      clearInterval(tick);
+      off();
+    };
+  }, []);
+
+  if (!state) {
+    if (!offline)
+      return (
+        <div className="orbit-start" role="status" aria-label="正在启动 Orbit">
+          <Loading size={92} />
+        </div>
+      );
+    return (
+      <div className="orbit-start">
+        <strong>暂时无法打开工作台</strong>
+        <p role="alert">{offline}</p>
+        <button
+          className="btn primary"
+          onClick={() => {
+            setOffline("");
+            void sync();
+          }}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+  return (
+    <Desktop
+      state={state}
+      now={now}
+      offline={offline}
+      destination={destination}
+      sync={sync}
+    />
+  );
+}
+
+/** 后台刷新和引擎重连时保留已挂载的页面、导航和草稿。 */
+function Desktop({
+  state,
+  now,
+  offline,
+  destination,
+  sync,
+}: {
+  state: Snapshot;
+  now: number;
+  offline: string;
+  destination?: { id?: string };
+  sync: () => Promise<void>;
+}) {
   const [editor, editing] = useState<Editor>();
-  const [state, set] = useState(initial),
-    [now, setNow] = useState(Date.now),
-    [offline, setOffline] = useState("正在连接任务引擎…");
   const {
     tasks,
     items,
@@ -299,6 +366,7 @@ function App() {
     prefs: pref,
   } = state;
   const { mode, pause, alerts } = pref;
+  useChatTypography(pref.chatAppearance);
   // 画布独立占用正文，来源页留在原位以保留未发消息与编辑现场。
   const [canvasOpen, showCanvas] = useState(false);
   const [page, setPage] = useState(0),
@@ -322,6 +390,25 @@ function App() {
   const [rights, rightsSet] = useState<Replies["permission"]>();
   // 切换到设置和其他模块时保留各会话草稿，仅驻留当前窗口。
   const chat = useRef<ChatSession>({ drafts: new Map() });
+  // 首次进入才读取对话分包。就绪后直接挂载，避免本地文件已读完仍停在 Suspense 占位页。
+  const [ChatPage, setChatPage] = useState<
+    typeof import("./chat").default | "failed"
+  >();
+  useEffect(() => {
+    if (page !== 3 || ChatPage) return;
+    let active = true;
+    void import("./chat").then(
+      ({ default: Page }) => {
+        if (active) setChatPage(() => Page);
+      },
+      () => {
+        if (active) setChatPage("failed");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [page, ChatPage]);
   // 仅注册离开确认，未保存的表单与密钥仍只属于供应商编辑区。
   const confirmModelExit = useRef<((next: () => void) => void) | null>(null);
   const [settingsSection, setSettingsSection] =
@@ -409,20 +496,6 @@ function App() {
       ? active.length + " 个任务正常"
       : "已启用 " + enabled.length + " / " + active.length;
   }
-  const syncVersion = useRef(0);
-  /** 刷新来自进程重启、窗口重开和引擎数据提交。 */
-  async function sync() {
-    try {
-      const version = ++syncVersion.current;
-      const value = await call({ op: "state" });
-      if (version !== syncVersion.current) return;
-      set(value);
-      setNow(Date.now());
-      setOffline("");
-    } catch (e) {
-      setOffline(reason(e));
-    }
-  }
   useEffect(() => {
     /** 需求详情只负责定位原运行，所有审批仍由原页面处理。 */
     function openBoundRun(e:Event){
@@ -431,42 +504,30 @@ function App() {
       if(mode==="智能体")openReviews({source:"direct",id});
     }
     window.addEventListener("orbit-demand-run",openBoundRun);
-    const off = window.hub.listen((e) => {
-      if (e.kind === "chat" || e.kind === "chatProgress") return;
-      if (e.kind === "offline") {
-        setOffline("引擎离线，正在尝试恢复");
-        return;
-      }
-      if (e.kind === "navigate") {
-        if (e.id?.startsWith("review:"))
-          openReviews({ source: "direct", id: e.id.slice(7) });
-        else if (e.id === "desk:palette") {
-          if (!document.querySelector("dialog[open]")) openSearch();
-        } else if (e.id?.startsWith("desk:digest:")) {
-          setStack([{ kind: "log", id: e.id.slice("desk:digest:".length) }]);
-        } else if (e.id?.startsWith("desk:rule:")) {
-          go(11, undefined, e.id.slice("desk:rule:".length));
-        } else if (e.id === "desk:todos" || e.id?.startsWith("desk:todos:")) {
-          go(8);
-        } else if (e.id?.startsWith("desk:")) {
-          go(0);
-        } else if (e.id?.startsWith("ci:")) {
-          go(6, undefined, e.id.slice(3));
-        } else if (e.id?.startsWith("dws:")) {
-          go(0, 2, e.id.slice(4));
-        } else setStack([{ kind: "log", id: e.id }]);
-      }
-      void sync();
-    });
-    void sync();
-    const tick = setInterval(() => setNow(Date.now()), 15000);
-    return () => {
-      clearInterval(tick);
-      window.removeEventListener("orbit-demand-run",openBoundRun);
-      off();
-    };
+    return () => window.removeEventListener("orbit-demand-run",openBoundRun);
   }, []);
   useEffect(() => {
+    if (!destination) return;
+    const { id } = destination;
+    if (id?.startsWith("review:"))
+      openReviews({ source: "direct", id: id.slice(7) });
+    else if (id === "desk:palette") {
+      if (!document.querySelector("dialog[open]")) openSearch();
+    } else if (id?.startsWith("desk:digest:")) {
+      setStack([{ kind: "log", id: id.slice("desk:digest:".length) }]);
+    } else if (id?.startsWith("desk:rule:")) {
+      go(11, undefined, id.slice("desk:rule:".length));
+    } else if (id === "desk:todos" || id?.startsWith("desk:todos:")) {
+      go(8);
+    } else if (id?.startsWith("desk:")) {
+      go(0);
+    } else if (id?.startsWith("ci:")) {
+      go(6, undefined, id.slice(3));
+    } else if (id?.startsWith("dws:")) {
+      go(0, 2, id.slice(4));
+    } else setStack([{ kind: "log", id }]);
+  }, [destination]);
+  React.useLayoutEffect(() => {
     document.documentElement.dataset.theme = ["auto", "light", "dark"][mode];
   }, [mode]);
   useEffect(() => {
@@ -508,17 +569,20 @@ function App() {
     if (index === 7 && target)
       setWorkFilterState({ id: target, q: "", docs: "" });
     if (index === 3 && target) {
+      chat.current.projectView = undefined;
       chat.current.project = view === 2 ? target : undefined;
       chat.current.active = view === 2 ? undefined : target;
       chat.current.archive =
         view !== 2 && data.threads.some((t) => t.id === target && t.archived);
     }
     if (index === 3 && view === 3) {
+      chat.current.projectView = undefined;
       chat.current.active = undefined;
       chat.current.archive = false;
       chat.current.project = undefined;
     }
     if (index === 3 && view === 1) {
+      chat.current.projectView = undefined;
       chat.current.archive = true;
       chat.current.active = undefined;
     }
@@ -599,9 +663,16 @@ function App() {
       say(reason(e));
     }
   }
-  /** 应用级偏好单独持久化，不改变单任务开关。 */
-  function preference(data: Partial<Prefs>) {
-    void act(() => call({ op: "pref", data }));
+  /** 偏好写入失败时通知编辑器保留预览，允许重试。 */
+  async function preference(data: Partial<Prefs>) {
+    try {
+      await call({ op: "pref", data });
+      await sync();
+      return true;
+    } catch (e) {
+      say(reason(e));
+      return false;
+    }
   }
   /** 在最新任务上仅修改选中的偏好字段。 */
   function update(t: Task, o: Partial<Task>) {
@@ -647,7 +718,7 @@ function App() {
       : !bound(t)
         ? "待绑定"
         : busy.has(t.id)
-          ? "检查中"
+          ? <Loading>检查中</Loading>
           : !t.on
             ? "已暂停"
             : pause
@@ -951,7 +1022,7 @@ function App() {
             <span>{q ? "搜索结果" : "快捷入口"}</span>
             <span>
               {more.pending || found.pending
-                ? "搜索中…"
+                ? <PageLoading variant="inline" label="正在搜索" />
                 : searchCount === searchLimit
                   ? "仅显示前 10 项"
                   : `共 ${searchCount} 项`}
@@ -1078,7 +1149,7 @@ function App() {
                 {page === 0 && (
                   <Icon
                     i={RefreshCw}
-                    cls={busy.size ? "checking" : ""}
+                    loading={!!busy.size}
                     label={busy.size ? "检查中" : "全部检查"}
                     onClick={all}
                     disabled={!active.some((t) => t.on) || !!busy.size}
@@ -1140,7 +1211,7 @@ function App() {
                 ) : needsAttention || offline ? (
                   <TriangleAlert size={18} />
                 ) : busy.size ? (
-                  <RefreshCw size={18} className="spin" />
+                  <Loading size={18} />
                 ) : !enabled.length ? (
                   <PauseCircle size={18} />
                 ) : (
@@ -1636,15 +1707,26 @@ function App() {
                 sync={sync}
               />
             )}
-            {page === 3 && (
-              <React.Suspense fallback={<p>正在打开对话…</p>}>
+            {page === 3 &&
+              (ChatPage === "failed" ? (
+                <div className="warn" role="alert">
+                  对话页面加载失败
+                  <button
+                    className="link"
+                    onClick={() => setChatPage(undefined)}
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : ChatPage ? (
                 <ChatPage
                   key={navigation}
                   session={chat.current}
                   settings={() => go(4, "models")}
                 />
-              </React.Suspense>
-            )}
+              ) : (
+                <PageLoading label="正在打开对话" />
+              ))}
             {page === 4 && (
               <SettingsPage
                 section={settingsSection}

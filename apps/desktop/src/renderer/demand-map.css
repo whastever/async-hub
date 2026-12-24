@@ -189,7 +189,7 @@
   align-items: center;
   font-size: 14px;
 }
-.orbit-tree .dm-tile span {
+.orbit-tree .dm-tile span:not(.orbit-loading) {
   text-align: left;
   flex: 1;
 }
@@ -272,7 +272,7 @@
 .orbit-board .orbit-identity {
   min-width: 0;
 }
-.orbit-board .orbit-tree .dm-tile > button:first-child span {
+.orbit-board .orbit-tree .dm-tile > button:first-child span:not(.orbit-loading) {
   white-space: normal;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -359,7 +359,7 @@
   text-align: left;
 }
 .orbit-board .dm-log {
-  padding: 10px 20px;
+  padding: 12px 20px 18px 27px;
   min-height: 88px;
   flex: 1 1 auto;
 }
@@ -367,19 +367,25 @@
   padding: 8px 0;
   border: none;
 }
-.orbit-board .dm-log > article > small {
-  font-size: 11px;
-}
-.orbit-board .dm-log .dm-quote[data-part="提问"] {
-  border-radius: 15px 15px 4px 15px;
-  color: var(--ink);
-}
-.orbit-board .dm-log .dm-quote[data-part="回复"] {
-  padding-left: 0;
-}
 .orbit-board .dm-compose {
   padding: 8px 16px 12px;
   overflow: visible;
+}
+/* 分屏右栏还需容纳定位和预览。先收窄供应商标签，为模型名和箭头留出空间。 */
+.orbit-board .dm-composer .chat-controls {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+.orbit-board .dm-composer .model-select {
+  max-width: 100%;
+}
+.orbit-board .dm-composer .model-select select[data-provider] {
+  gap: 5px;
+  padding-inline: 4px 21px;
+}
+.orbit-board .dm-composer .model-select select[data-provider]::before {
+  flex-shrink: 1;
+  padding-inline: 4px;
 }
 .orbit-board .orbit-chips {
   flex-wrap: nowrap;

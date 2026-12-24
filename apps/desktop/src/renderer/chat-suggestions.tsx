@@ -1,3 +1,4 @@
+import { PageLoading } from "./loading";
 import { useMentions } from "./chat-mentions";
 import { ToolPanel } from "./codex-tools";
 import {
@@ -391,12 +392,12 @@ export function useSuggestions({
     kind === "@"
       ? undefined
       : provider && !catalog
-        ? "正在读取本机 Codex…"
+        ? <PageLoading variant="inline" label="正在读取本机 Codex" />
         : (catalog?.note ??
           (kind === "/" && provider && !shortcuts
             ? directoryError
               ? "插件目录读取失败"
-              : "正在读取插件…"
+              : <PageLoading variant="inline" label="正在读取插件" />
             : undefined));
   return {
     changed,
@@ -459,7 +460,9 @@ export function useSuggestions({
         }
         onMouseDown={(e) => e.preventDefault()}
       >
-        {note && <div role="status">{note}</div>}
+        {note && (
+          <div role={typeof note === "string" ? "status" : undefined}>{note}</div>
+        )}
         {!matches.length && !note && (
           <div role="status">没有匹配项，按 Esc 返回正文</div>
         )}

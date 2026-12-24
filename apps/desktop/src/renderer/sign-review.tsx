@@ -1,3 +1,4 @@
+import { Loading, PageLoading } from "./loading";
 import { useEffect, useState } from "react";
 import {
   label,
@@ -68,7 +69,7 @@ export function SignReview({
     <div className="flow-box sign-review">
       <b>签收前复查</b>
       {error && <p role="alert">{error}</p>}
-      {!view && !error && <p>正在核对本机范围…</p>}
+      {!view && !error && <PageLoading variant="section" label="正在核对本机范围" />}
       {view && (
         <>
           {view.drift.length ? (
@@ -125,7 +126,7 @@ export function SignReview({
               onClick={read}
               disabled={!ids.length || busy || !!error}
             >
-              {busy ? "正在读取…" : "只读复查所选项 · " + ids.length}
+              {busy ? <Loading>正在读取…</Loading> : "只读复查所选项 · " + ids.length}
             </button>
           )}
           {blocked && (

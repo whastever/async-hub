@@ -261,12 +261,20 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatRemoveProvider":
     case "chatDefault":
     case "chatList":
+    case "chatProjectDetail":
+    case "chatSaveProjectInstructions":
+    case "chatResourceIndex":
     case "chatMentions":
     case "chatMentionRead":
     case "chatSearch":
     case "chatHistoryStats":
     case "chatRead":
     case "chatProgress":
+    case "chatFolders":
+    case "chatFolderPick":
+    case "chatFolderDiscard":
+    case "chatFolderFiles":
+    case "chatFolderRead":
     case "chatProject":
     case "chatRemoveProject":
     case "chatArchiveProject":
@@ -290,6 +298,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "ciRename":
     case "ciSubmit":
     case "list":
+    case "localFonts":
     case "permission":
     case "scheduleMenu":
     case "tray":

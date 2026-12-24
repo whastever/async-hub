@@ -1,3 +1,5 @@
+import { Loading } from "./loading";
+import { BookmarkPlus, FilePlus2, GitBranch, GitMerge, PackageCheck, PencilLine } from "lucide-react";
 import { SearchInput } from "./search-input";
 import {Gallery} from "./demand-gallery";
 import {ChartColumn,Compass,Settings,FileText,Maximize2,Minimize2,X,ArrowLeft,ArrowUp,MessagesSquare,Play,SlidersHorizontal,Orbit,Network,ListChecks,Columns2,MessageCircle,RefreshCw,Undo2,Circle,CheckCircle2} from "lucide-react";
@@ -6,11 +8,12 @@ import {PatternPanel} from "./demand-pattern";
 import {TrialPanel} from "./demand-trial";
 import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
-  demandIntent,mergeDemandDelta,
+  demandIntent,mergeDemandDelta,sameDestination,
   demandKinds,
   flowTools,
   type Recipe,
   type ChatTurn,
+  type ChatFile,
   type FlowPlan,
   type DemandPosition,
   type DemandDetails,
@@ -34,17 +37,21 @@ import { discussionSteps,PlanPanel } from "./demand-plan";
 import { CoveragePanel } from "./demand-coverage";
 import { visibleTasks } from "./demand-filter";
 import {DiscussionPanel, DraftSteps} from "./discussion";
-import { DiscussionComposer, DiscussionModel, DiscussionReply, StreamingTurn, type Consultation } from "./demand-chat";
+import { DiscussionComposer, discussionCatalog, DiscussionQuestion, DiscussionReply, DiscussionTools, StreamingTurn, type Consultation } from "./demand-chat";
 import { MessageInput } from "./chat-input";
-import { defaultModel } from "./model-settings";
+import { ModelSelect, usable } from "./model-settings";
 import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
 import {DemandMap, dropAction, needsReview, trail} from "./demand-map";
-import {ChevronRight,History,Search,Ellipsis,Clock3,LoaderCircle,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
+import {ChevronRight,History,Search,Ellipsis,Clock3,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
 import "./demands.css";
 import "./demand-map.css";
 const { call } = window.hub;
 type Entry = {
   canvas?: string;
+  fromChat?: {
+    room: string; question: string; choice?: ChatChoice; projectId?: string;
+    mention: NonNullable<ChatFile["mention"]>;
+  };
   trace?:DemandReplies['demandTrace'];
   thread?: string;
   turns?: ChatTurn[];
@@ -60,13 +67,12 @@ type Draft = {
   question: string;
   answer: string;
   reading: ReadingDraft;
-  model: string;
+  model?: ChatChoice;
   omit: string[];
 };
 const blank: Draft = {
   question: "",
   answer: "",
-  model: "",
   reading: blankReading,
   omit: [],
 };
@@ -187,14 +193,15 @@ function Studio({
   }
   const intent = demandIntent(entry.text ?? "");
   const [enabled,enable]=useState<boolean>(),[stopping,confirmStop]=useState(false);
-  const [initialModel, selectInitialModel] = useState("");
-  // 只允许本次首页提交触发一次首问。重新打开、切换节点和同步画布都不能重发。
-  const firstTurn = useRef<{canvas: string; draft: Draft} | undefined>(undefined);
+  // 首页临时改选只随首问进入根讨论，其他节点仍按各自草稿和可用默认项选择。
+  const [initialModel, selectInitialModel] = useState<ChatChoice>();
+  const [{providers: discussions, preferred}, setCatalog] = useState(() => discussionCatalog([], []));
+  // 首页提交和普通对话的显式投递各触发一次。重新打开、切换节点和同步画布都不能重发。
+  const firstTurn = useRef<{canvas: string; room: string; draft: Draft} | undefined>(undefined);
   const creating = useRef(false);
   useEffect(()=>{void call({op:"demandMode"}).then(enable,()=>enable(false))},[]);
   const [index, list] = useState<DemandReplies["demandIndex"]>([]),
     [kb, knowledge] = useState<KnowledgeReplies["knowledgeIndex"]>(),
-    [discussions,recipients]=useState<ChatChoice[]>([]),
     [models, choices] = useState<ChatChoice[]>([]),
     [recipes, templates] = useState<Recipe[]>([]);
   const [goal, target] = useState(
@@ -444,13 +451,29 @@ function Studio({
       knowledge(k);
       templates(r);
       choices(l.choices);
-      recipients(l.discussions);
-      const preferred = defaultModel(providers.filter(p => p.allowProjects !== false));
-      const selected = l.discussions.length === 1 ? l.discussions[0] : l.discussions.find(c =>
-        c.providerId === preferred?.providerId && c.host === preferred.host &&
-        c.protocol === preferred.protocol && c.model === preferred.model);
-      selectInitialModel(selected ? JSON.stringify(selected) : "");
-      if(entry.canvas) await open(entry.canvas);
+      const catalog = discussionCatalog(providers, l.discussions);
+      setCatalog(catalog);
+      selectInitialModel(catalog.preferred);
+      if(entry.canvas) await open(entry.canvas, entry.fromChat?.room);
+      if (entry.canvas && entry.fromChat) {
+        const { room, question, choice, projectId, mention } = entry.fromChat;
+        const ref = await call({ op: "chatMentionRead", projectId, source: mention.source });
+        if (current.current?.id !== entry.canvas || current.current.position.room !== room) return;
+        if (ref.mention?.version !== mention.version)
+          throw new Error("引用的画布已有变化，未发送。请核对后重新引用");
+        if (mention.start !== ref.mention.start || mention.end !== ref.mention.end)
+          throw new Error("所选片段仅供引用。要操作画布，请在节点讨论中发送");
+        const prior = drafts.get(room);
+        if (prior && (prior.question || prior.answer || prior.reading !== blankReading || prior.omit.length))
+          throw new Error("当前节点已有草稿，未覆盖。待发文字仍在普通对话中");
+        const first = { ...blank, question, model: choice };
+        drafts.set(room, first);
+        refreshDraft(x => x + 1);
+        if (choice?.mode === "chat" && usable(catalog.providers, choice) &&
+            l.choices.some(m => m.model === choice.model && sameDestination(m, choice))) {
+          firstTurn.current = { canvas: entry.canvas, room, draft: first };
+        } else notice("原模型无法调整画布，请选择支持调整的模型再发送");
+      }
       if(entry.trace){
         const x=entry.trace;
         const source=await call({op:"demandRead",canvas:x.canvas,windowed:true});
@@ -475,31 +498,33 @@ function Studio({
   const [streams, setStreams] = useState<Consultation[]>([]);
   const inRoom = streams.find(job=>job.canvas===v?.id&&job.room===room?.id);
   const consulting = v?.rooms.filter(r=>v.pending.includes(r.id)||streams.some(job=>job.canvas===v.id&&job.room===r.id))??[];
-  const recipient = discussions.find((choice) => JSON.stringify(choice) === draft.model)
-    ?? (!draft.model && discussions.length === 1 ? discussions[0] : undefined);
-  const model = recipient ? JSON.stringify(recipient) : "";
+  // 保留失效的选择供菜单提示重选，不能将待发草稿自动转给其他账号。
+  const model = draft.model ?? preferred;
+  const recipient = usable(discussions, model) ? model : undefined;
+  const editable = !!recipient && !room?.fork &&
+    models.some(m => m.model === recipient.model && sameDestination(m, recipient));
   /** 普通发送由引擎核对实际材料，手动预览和拆解咨询始终展示确认卡。 */
-  function consult(mode: "发送" | "预览" | "拆解") {
+  function consult(mode: "发送" | "预览" | "拆解" | "只讨论") {
     if (!v || !room || !recipient || !draft.question.trim() || busy || card || inRoom || v.pending.includes(room.id)) return;
     preview({
       kind: "咨询",
-      ...(mode === "拆解" ? { purpose: "拆解建议" as const } : {}),
+      purpose: mode === "拆解" ? "拆解建议" : editable && mode !== "只讨论" ? "画布" : "讨论",
       room: room.id,
       question: draft.question,
       choice: recipient,
       library: { ...draft.reading.scope, project: v.project },
       files: draft.reading.files,
       omit: draft.omit,
-    }, mode === "发送");
+    }, mode === "发送" || mode === "只讨论");
   }
   // 等根讨论挂载后沿用普通发送，资料核对、流式输出、停止和失败恢复只有一套逻辑。
   useLayoutEffect(() => {
     const pending = firstTurn.current;
-    if (!pending || busy) return;
+    if (!pending || busy || enabled === undefined) return;
     firstTurn.current = undefined;
-    if (pending.canvas !== v?.id || pending.canvas !== room?.id || pending.draft !== draft) return;
+    if (!enabled || pending.canvas !== v?.id || pending.room !== room?.id || pending.draft !== draft) return;
     consult("发送");
-  }, [busy, v, room, draft]);
+  }, [busy, v, room, draft, enabled]);
   /** 停止仅针对当前在途请求，切换房间不会中断原讨论。 */
   function stopConsultation() {
     if (!inRoom) return;
@@ -509,7 +534,8 @@ function Studio({
   /** 草稿地址固定在发起时的房间，异步附件读取也按原房间写回。 */
   function write(d: Partial<Draft>) {
     if (!room) return;
-    drafts.set(room.id, { ...(drafts.get(room.id) ?? blank), ...d });
+    const previous = drafts.get(room.id) ?? blank;
+    drafts.set(room.id, { ...previous, model: previous.model ?? preferred, ...d });
     previewNo.current++;
     if (card?.request.action.kind === "咨询" && !busy) show(undefined);
     refreshDraft((x) => x + 1);
@@ -574,7 +600,7 @@ function Studio({
     const sending = accept && a.kind === "咨询";
     if(!sending)lock(true);
     // 发送后留出下一条输入，失败时仅在没有新输入的情况下恢复原稿。
-    const nextDraft = sending ? { ...blank, model: JSON.stringify(a.choice) } : undefined;
+    const nextDraft = sending ? { ...blank, model: a.choice } : undefined;
     if (sending && nextDraft) {
       approved.current.delete(a.room);
       drafts.set(a.room, nextDraft);
@@ -671,6 +697,16 @@ function Studio({
       if(dock && !old) dock.expand();
       await open(result.canvas, result.room, result.turn, sending ? "回复" : "提问",
         false, sending && a.purpose !== "拆解建议");
+      const fresh = current.current;
+      if (sending && fresh?.id === result.canvas && fresh.revision === result.revision &&
+          fresh.position.room === result.room &&
+          fresh.messages.find(x => x.id === result.turn)?.canvas?.kind === "已调整") {
+        offerUndo({canvas: fresh.id, revision: fresh.revision, label: "已按对话调整画布"});
+        filterGraph("");
+        const parents = fresh.changes?.filter(x => x.revision === fresh.revision && x.op === "新增")
+          .flatMap(x => trail(fresh, x.from[0]).map(n => n.id)) ?? [];
+        if (parents.length) move({fold: fresh.position.fold.filter(id => !parents.includes(id))});
+      }
       if(a.kind==="改计划")displayPlan(false);
       if((a.kind==="记录"&&discussionSteps(a.question,a.room).length)||(a.kind==="咨询"&&a.purpose==="拆解建议")){
         displayPlan(true);displayCoverage(false);panel.current?.scrollTo(0,0)
@@ -697,8 +733,9 @@ function Studio({
     return (project?.name ?? "资料项目失效") + " · " + key.slice(0, 8);
   }
   const directStart = !entry.thread && !entry.plan && !existing && !dock;
+  const initialTarget = usable(discussions, initialModel);
   const canCreate = !!enabled && !busy && !card && (existing ? !!selected.length : !!goal.trim())
-    && (!directStart || (!!kb && (!discussions.length || !!initialModel)));
+    && (!directStart || (!!kb && (!discussions.length || !!initialTarget)));
   /** 首页只建立本人输入的目标。提交成功后再发起咨询，发送失败时沿用已建立的根节点。 */
   async function startDiscussion() {
     if (creating.current || !directStart || !canCreate) return;
@@ -727,7 +764,7 @@ function Studio({
       await open(result.canvas, result.room);
       if (current.current?.id !== result.canvas) return;
       talk(true);
-      if (initialModel) firstTurn.current = {canvas: result.canvas, draft: first};
+      if (initialModel) firstTurn.current = {canvas: result.canvas, room: result.room, draft: first};
       else notice("已建立本机画布，暂无可用模型，未发送");
     } finally {
       creating.current = false;
@@ -926,16 +963,17 @@ function Studio({
     preview(a,false,local);
   }
   const plain=!draft.answer&&!draft.reading.files.length&&!draft.reading.scope.picks.length&&!draft.reading.scope.directions.length;
-  const names=!room?.fork&&plain&&canvasChildren(draft.question);
-  const branch=plain?draft.question.trim().match(/^(?:从这里)?探索[：: ]?([^？?。！!\n]{1,60})[。]?$/):null;
-  const relocate=plain&&!room?.fork?draft.question.trim().match(/^把(.{1,80}?)(?:移动到|移到|放到)(.{1,80}?)(?:下面|下)[。]?$/):null;
+  const offline = !discussions.length && !model && plain;
+  const names=offline&&!room?.fork&&canvasChildren(draft.question);
+  const branch=offline?draft.question.trim().match(/^(?:从这里)?探索[：: ]?([^？?。！!\n]{1,60})[。]?$/):null;
+  const relocate=offline&&!room?.fork?draft.question.trim().match(/^把(.{1,80}?)(?:移动到|移到|放到)(.{1,80}?)(?:下面|下)[。]?$/):null;
   const anchor=pos?.turn??(room?.path?.active??room?.turns)?.at(-1);
-  const changing=plain&&!room?.fork && /^(?:改成|改用|换成|替换为)[^?？\n]{1,120}$/.test(draft.question.trim());
+  const changing=offline&&!room?.fork && /^(?:改成|改用|换成|替换为)[^?？\n]{1,120}$/.test(draft.question.trim());
   const localAction=names?"拆解":relocate?"预览移动":branch&&anchor?"探索":changing?"比较方案":
-    !discussions.length&&plain&&draft.question.trim()?"预览记录":"";
-  /** 仅本人提交的明确意图走本机操作，未匹配的内容按原咨询边界处理。 */
-  function submitDiscussion(){
-    if(!room||!node||!v)return;
+    offline&&draft.question.trim()?"预览记录":"";
+  /** 没有模型时才显示和处理原有的本机快捷操作。 */
+  function submitLocal(){
+    if(!offline||!room||!node||!v)return;
     if(names)changeMap({kind:"拆解",parent:room.node,names,chain:false,question:draft.question});
     else if(relocate){
       const from=v.nodes.filter(n=>n.name===relocate[1].trim());
@@ -947,8 +985,7 @@ function Studio({
     }
     else if(branch&&anchor) preview({kind:"探索",room:room.id,turn:anchor,name:branch[1],before:false});
     else if(changing) {move({focus:room.node});displayTray("节点")}
-    else if(!discussions.length&&plain)preview({kind:"记录",room:room.id,question:draft.question,answer:""});
-    else consult("发送");
+    else preview({kind:"记录",room:room.id,question:draft.question,answer:""});
   }
   const review=v?.progress.states.filter(needsReview)??[];
   const currentState=v?.progress.states.find(s=>s.id===room?.node);
@@ -1052,7 +1089,7 @@ function Studio({
           </strong></nav>
           <span className="flex"/>
           <button className="dm-quiet" aria-label="查看任务进度" aria-expanded={tray==="进度"} onClick={()=>displayTray(tray==="进度"?undefined:"进度")}>
-            <LoaderCircle size={15}/>{executing.length+consulting.length} 项进行中
+            <Loading size={18} />{executing.length+consulting.length} 项进行中
             <Clock3 size={15}/>{review.length} 项待确认
           </button>
           <button className="icon" title="查找节点或原话" aria-label="查找节点或原话" onClick={()=>{displayTray(tray==="定位"?undefined:"定位");requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>('[aria-label="查找位置"]')?.focus())}}><Search size={16}/></button>
@@ -1181,8 +1218,8 @@ function Studio({
               )}
               <nav>
               {!existing&&<button className="dm-quiet" aria-expanded={expanded} onClick={()=>expand(!expanded)}><SlidersHorizontal size={15}/>{project?projectLabel(project):scope?"已补充范围":"范围与资料"}</button>}
-              {directStart && !!discussions.length && <DiscussionModel
-                label="首轮讨论模型" models={discussions} model={initialModel} choose={selectInitialModel} disabled={busy}
+              {directStart && !!discussions.length && <ModelSelect
+                label="首轮讨论模型" providers={discussions} choice={initialModel} select={selectInitialModel} disabled={busy}
               />}
               <button className="btn primary" disabled={!canCreate} onClick={create}>
                 {directStart ? (kb && !discussions.length ? "建立画布" : "发送") : existing ? "预览关联" : "预览建立"} <ArrowUp size={16}/>
@@ -1191,7 +1228,8 @@ function Studio({
               {!entry.thread&&!entry.plan&&<>
                 <div>
                 {kb && <small className="dm-start-hint">
-                  {!discussions.length ? "暂无可用模型 · 仅在本机建立画布" : !initialModel ? "选择模型后即可发送" : "Enter 发送并建立画布 · Shift Enter 换行"}
+                  {initialTarget?.codexAuthName && initialTarget.codexAuthName + " · "}
+                  {!discussions.length ? "暂无可用模型 · 仅在本机建立画布" : !initialTarget ? "选择模型后即可发送" : "Enter 发送并建立画布 · Shift Enter 换行"}
                 </small>}
                 <nav className="dm-shortcuts">
                 <button className="dm-quiet" aria-expanded={!!threads} onClick={()=>void run(pickThread)}><MessagesSquare size={16}/>从对话整理</button>
@@ -1577,142 +1615,69 @@ function Studio({
                         </button>
                       ) : null;
                     return (
-                      <article key={id}>
-                        <small>
-                          第 {i + 1} 轮 · r{x.revision} ·{" "}
-                          {x.model ?? x.source?.thread.slice(0, 8) ?? "本机"}{" "}
-                          {room.path && !room.path.active.includes(id)
-                            ? "仅历史 · "
-                            : ""}{" "}
-                          {x.usage &&
-                            "讨论 " +
-                              x.usage.input +
-                              " / " +
-                              x.usage.output +
-                              " tokens · 费用待核实"}{" "}
-                          {x.archived ? "归档只读" : ""} {x.gap}
-                        </small>
-                        {x.source && x.question && !x.archived && (
-                          <button
-                            className="link"
-                            onClick={() =>
-                              preview({
-                                kind: "解除关联",
-                                room: room.id,
-                                turn: id,
-                              })
-                            }
-                          >
-                            解除关联
-                          </button>
-                        )}
+                      <article key={id} className="dm-turn" aria-label={`第 ${i + 1} 轮`}>
+                        {(x.archived || x.gap || (room.path && !room.path.active.includes(id))) &&
+                          <small className="dm-turn-notice">
+                            {[room.path && !room.path.active.includes(id) && "仅历史", x.archived && "归档只读", x.gap].filter(Boolean).join(" · ")}
+                          </small>}
                         {(["提问", "回复"] as const).map((part) => {
-                          const content =
-                            part === "提问" ? x.question : x.answer;
+                          const content = part === "提问" ? x.question : x.answer;
                           if (!content) return null;
-                          const selected = pos.turn === id && pos.part === part;
-                          /** 选中任意一侧原话时保持当前讨论的任务归属。 */
-                          const selectPart = () => move({
-                            turn: id, part, focus: room.node, view: "分屏", fold: [],
-                          });
-                          if (part === "回复") return (
-                            <DiscussionReply key={part} text={content} room={room.id}
-                              turn={id} selected={selected} select={selectPart} />
-                          );
-                          const body = "提问 · " + content;
-                          return (
-                            <button className="dm-quote chat-bubble" data-part={part}
-                              data-room={room.id} data-turn={id} key={part} onClick={selectPart}>
-                              {selected ? <mark>{body}</mark> : body}
-                            </button>
-                          );
+                          const Message = part === "提问" ? DiscussionQuestion : DiscussionReply;
+                          return <Message key={part} text={content} room={room.id} turn={id}
+                            selected={pos.turn === id && pos.part === part}
+                            select={() => move({ turn: id, part, focus: room.node, view: "分屏", fold: [] })} />;
                         })}
-                        {pos.turn === id && x.question && !x.archived && (
+                        {x.question && x.canvas && !x.archived && x.revision === v.revision && (
                           <nav>
-                            <button
-                              className="link"
-                              onClick={() => restore(id)}
-                            >
-                              恢复主线
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() => decision(id, pos.part ?? "提问")}
-                            >
-                              记为决定
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "探索",
-                                  room: room.id,
-                                  turn: id,
-                                  name: "从第 " + (i + 1) + " 轮继续",
-                                  before: false,
-                                })
-                              }
-                            >
-                              从这里探索
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "探索",
-                                  room: room.id,
-                                  turn: id,
-                                  name: "重问第 " + (i + 1) + " 轮",
-                                  before: true,
-                                })
-                              }
-                            >
-                              编辑本轮提问
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "成果",
-                                  room: room.id,
-                                  turn: id,
-                                  part: pos.part ?? "提问",
-                                  name: "第 " + (i + 1) + " 轮成果",
-                                })
-                              }
-                            >
-                              整理成果
-                            </button>
-                            <button
-                              className="link"
-                              onClick={() =>
-                                preview({
-                                  kind: "另建",
-                                  room: room.id,
-                                  turn: id,
-                                  name: "待讨论任务",
-                                })
-                              }
-                            >
-                              另建草稿
-                            </button>
-                            {room.fork && x.room === room.id && (
-                              <button
-                                className="link"
-                                onClick={() =>
-                                  preview({
-                                    kind: "采纳",
-                                    room: room.id,
-                                    turn: id,
-                                    part: pos.part ?? "提问",
-                                  })
-                                }
-                              >
-                                比较并采纳
-                              </button>
-                            )}
+                            {x.canvas.kind === "待确认" && <button className="btn" disabled={!enabled || busy || !!card}
+                              onClick={() => x.canvas?.kind === "待确认" && preview({
+                                kind: "改计划", changes: x.canvas.changes, source: { room: room.id, turn: id },
+                              })}>预览画布变更</button>}
+                            {x.canvas.kind === "任务" && <button className="btn"
+                              onClick={() => x.canvas?.kind === "任务" && locateWork(x.canvas.node)}>查看任务并确认</button>}
+                            {x.canvas.kind === "已调整" && (undo?.canvas !== v.id || undo.revision !== v.revision) &&
+                              <button className="link" disabled={!enabled || busy || !!card || !!v.pending.length}
+                                onClick={() => preview({ kind: "撤销" }, false, true)}>撤销本轮调整</button>}
                           </nav>
                         )}
+                        <DiscussionTools message={x} ordinal={i + 1}
+                          detach={() => preview({ kind: "解除关联", room: room.id, turn: id })}
+                          actions={pos.turn === id && x.question && !x.archived && (
+                            <nav aria-label={`选中${pos.part ?? "提问"}的操作`}>
+                              <button onClick={() => decision(id, pos.part ?? "提问")} aria-label="记为决定" title="记为决定">
+                                <BookmarkPlus size={14}/><span>记为决定</span>
+                              </button>
+                              <button aria-label="从这里探索" title="从这里探索" onClick={() => preview({
+                                kind: "探索", room: room.id, turn: id,
+                                name: "从第 " + (i + 1) + " 轮继续", before: false,
+                              })}><GitBranch size={14}/><span>从这里探索</span></button>
+                              <button aria-label="恢复主线" title="恢复主线" onClick={() => restore(id)}>
+                                <History size={14}/><span>恢复主线</span>
+                              </button>
+                              {room.fork && x.room === room.id && (
+                                <button aria-label="比较并采纳" title="比较并采纳" onClick={() => preview({
+                                  kind: "采纳", room: room.id, turn: id, part: pos.part ?? "提问",
+                                })}><GitMerge size={14}/><span>比较并采纳</span></button>
+                              )}
+                            </nav>
+                          )}>
+                          {pos.turn === id && x.question && !x.archived && (
+                            <nav aria-label="更多原话操作">
+                              <button onClick={() => preview({
+                                kind: "探索", room: room.id, turn: id,
+                                name: "重问第 " + (i + 1) + " 轮", before: true,
+                              })}><PencilLine size={14}/>编辑本轮提问</button>
+                              <button onClick={() => preview({
+                                kind: "成果", room: room.id, turn: id, part: pos.part ?? "提问",
+                                name: "第 " + (i + 1) + " 轮成果",
+                              })}><PackageCheck size={14}/>整理成果</button>
+                              <button onClick={() => preview({
+                                kind: "另建", room: room.id, turn: id, name: "待讨论任务",
+                              })}><FilePlus2 size={14}/>另建草稿</button>
+                            </nav>
+                          )}
+                        </DiscussionTools>
                       </article>
                     );
                   })}
@@ -1725,7 +1690,7 @@ function Studio({
                   <nav className="orbit-chips">
                     <button aria-expanded={working} onClick={()=>{if(working)displayWork(false);else locateWork(node.id)}}>{currentState&&needsReview(currentState)?"查看成果并验收":"任务推进"}</button>
                     <button aria-expanded={planning} onClick={()=>{if(planning)displayPlan(false);else locateWork(node.id,true)}}>调整计划</button>
-                    {!room.fork&&<button onClick={()=>{if(!draft.question)write({question:"拆成"});panel.current?.querySelector<HTMLTextAreaElement>('[aria-label="讨论输入"]')?.focus()}}>拆解子项</button>}
+                    {!room.fork&&<button onClick={()=>{if(!draft.question)write({question:editable?"请把当前节点拆成可独立推进的子项，直接更新画布。":"拆成"});panel.current?.querySelector<HTMLTextAreaElement>('[aria-label="讨论输入"]')?.focus()}}>拆解子项</button>}
                     {anchor&&<button onClick={()=>preview({kind:"探索",room:room.id,turn:anchor,name:"探索 · "+node.name.slice(0,150),before:false})}>另开探索</button>}
                     {v.rooms.filter(r=>r.node===node.id&&r.fork&&r.id!==room.id).map(r=><button key={r.id} onClick={()=>enter(r.id)}><GitFork size={12}/>{r.fork!.name}</button>)}
                   </nav>
@@ -1733,8 +1698,8 @@ function Studio({
                     key={room.id}
                     text={draft.question}
                     update={(question) => write({ question })}
-                    model={model}
-                    models={discussions}
+                    choice={model}
+                    providers={discussions}
                     choose={(model) => {
                       approved.current.delete(room.id);
                       write({ model, omit: [] });
@@ -1743,11 +1708,14 @@ function Studio({
                     sending={!!inRoom}
                     stop={inRoom ? stopConsultation : undefined}
                     action={localAction}
-                    send={submitDiscussion}
+                    editable={editable}
+                    send={offline ? submitLocal : () => consult("发送")}
                     preview={() => consult("预览")}
                     locate={() => move({ view: "分屏", focus: node.id, fold: [] })}
                   >
                     <nav>
+                      {editable && <button className="btn" data-discussion-action disabled={busy || !draft.question.trim()}
+                        onClick={() => consult("只讨论")}>本轮只讨论</button>}
                       <button className="btn" data-discussion-action disabled={busy || !draft.question.trim()}
                         onClick={() => preview({kind:"记录",room:room.id,question:draft.question,answer:draft.answer})}>
                         本机记录
@@ -1756,7 +1724,8 @@ function Studio({
                         识别操作
                       </button>
                       <button className="btn" data-discussion-action
-                        disabled={busy || !draft.question.trim() || !models.some(m=>JSON.stringify(m)===model)}
+                        disabled={busy || !draft.question.trim() || !recipient ||
+                          !models.some(m => m.model === recipient.model && sameDestination(m, recipient))}
                         onClick={() => consult("拆解")}>预览拆解咨询</button>
                     </nav>
                     <textarea aria-label="人工答复" placeholder="补充人工答复，仅本机记录使用"
@@ -1891,7 +1860,6 @@ function Studio({
                     })}
                     <button className="btn" onClick={()=>preview({kind:"记录",room:room.id,question:draft.question,answer:"",decision:{}})}>预览新增决定</button>
                     {anchor&&<button className="btn" onClick={()=>preview({kind:"探索",room:room.id,turn:anchor,name:draft.question.trim().slice(0,160),before:false})}>先探索</button>}
-                    {model&&<button className="btn" onClick={()=>{displayTray(undefined);consult("发送")}}>只讨论</button>}
                     <button className="link" onClick={()=>{displayTray(undefined);write({question:""})}}>保持原方案</button>
                   </article>}
                   {v.rooms

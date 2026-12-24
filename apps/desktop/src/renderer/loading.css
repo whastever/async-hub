@@ -1,0 +1,66 @@
+/* 在 React 模块解析前就能绘制。首份偏好到达前跟随系统配色。 */
+.orbit-start {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  background: var(--bg, #fdfdfe);
+  -webkit-app-region: drag;
+}
+@media (prefers-color-scheme: dark) {
+  .orbit-start {
+    background: var(--bg, #151824);
+  }
+}
+.orbit-start button {
+  -webkit-app-region: no-drag;
+}
+.orbit-start p {
+  max-width: min(440px, 80vw);
+  text-align: center;
+}
+.orbit-loading {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background: center / contain no-repeat url("./orbit-loading.svg");
+}
+.orbit-start > .orbit-loading {
+  width: 92px;
+  height: 92px;
+}
+.orbit-loading-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
+}
+/* 在可用正文内居中，历史栏和工具行不计入等待区域。 */
+.orbit-page-loading {
+  display: grid;
+  place-items: center;
+  margin: auto;
+}
+.orbit-page-loading[data-variant="section"] {
+  margin-block: 0;
+  min-block-size: 4.5rem;
+}
+.orbit-page-loading[data-variant="inline"] {
+  display: inline-grid;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  vertical-align: middle;
+}
+.orbit-page-loading[role="status"] {
+  animation: orbit-loading-in 120ms ease-out;
+}
+@keyframes orbit-loading-in {
+  from {
+    opacity: 0;
+  }
+}

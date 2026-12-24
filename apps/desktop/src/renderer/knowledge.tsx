@@ -311,7 +311,7 @@ export function KnowledgeCenter({
   );
 }
 /** 不从模型答复自动提取或跨范围复制。纠错创建新候选，须再次确认。 */
-function Memories({
+export function Memories({
   scope,
   linked,
   clear,

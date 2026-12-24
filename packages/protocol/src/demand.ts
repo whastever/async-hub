@@ -100,8 +100,10 @@ export const demandStep = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("调整"),
     node: id,
+    parent: id.optional(),
     name: title.optional(),
     goal: optional.optional(),
+    scope: optional.optional(),
     check: optional.optional(),
     delivery: optional.optional(),
     deps: ids.optional(),
@@ -237,7 +239,7 @@ const action = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("撤销") }),
   z.strictObject({
     kind: z.literal("咨询"),
-    purpose: z.enum(["讨论", "拆解建议"]).optional(),
+    purpose: z.enum(["讨论", "拆解建议", "画布"]).optional(),
     room: id,
     question: text,
     choice: chatChoice,
@@ -371,6 +373,11 @@ export type DemandTurn = {
   gap?: string;
   archived?: boolean;
   model?: string;
+  // 只保留引擎核实后的本轮结果。待确认的修改仍需重新预览和签发票据。
+  canvas?:
+    | { kind: "已调整" }
+    | { kind: "待确认"; changes: DemandStep[] }
+    | { kind: "任务"; node: string };
   usage?: { input: number; output: number; costMicros: number | null } | null;
 };
 // 消息正文仅存一次。决定和成果以会话、轮次与问答侧定位原文。

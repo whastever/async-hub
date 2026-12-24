@@ -226,7 +226,7 @@ export class DemandSources {
       }
       const erase = this.db.prepare(`UPDATE orbit_records SET data=json_remove(
  json_set(data,'$.question','','$.answer','','$.gap','来源已删除、变更或撤权'),
- '$.source','$.proof') WHERE kind='demandTurn' AND id=?`);
+ '$.source','$.proof','$.canvas') WHERE kind='demandTurn' AND id=?`);
       for (const row of this.db
         .prepare("SELECT turn FROM demand_gaps WHERE clean=0")
         .all()) {

@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useState } from "react";
 import type {
   CodexTool,
@@ -124,7 +125,7 @@ export function ToolPanel({
       </small>
       <div className="line">
         <button className="btn" disabled={busy || !!preview} onClick={load}>
-          {busy ? "处理中…" : tools ? "刷新工具" : "连接并读取工具"}
+          {busy ? <Loading>处理中…</Loading> : tools ? "刷新工具" : "连接并读取工具"}
         </button>
         {setRule && (
           <button

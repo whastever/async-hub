@@ -1,3 +1,4 @@
+import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
@@ -22,6 +23,7 @@ import {
   type PromptInput,
   type ChatFile,
   type MentionHit,
+  type FolderHit,
   mentionCategories,
   type MentionCategory,
 } from "../../../../packages/protocol/src";
@@ -30,10 +32,11 @@ import { Sheet } from "./components";
 import { fileSummary } from "./chat-attachments";
 import type { ChatDraft } from "./chat-composer";
 
-type Category = MentionCategory | "目录";
+type Category = MentionCategory | "目录" | "项目文件";
 // 一级入口与二级选框共用同一组名称和图标，任务同时包含两种来源。
 const categories: Record<Category, [LucideIcon, string]> = {
-  目录: [FolderOpen, "按相对路径搜索文件"],
+  目录: [FolderOpen, "临时选择目录并搜索"],
+  项目文件: [FolderOpen, "搜索项目已绑定的源文件夹"],
   对话: [MessageSquare, "历史问答"],
   画布: [Network, "需求画布"],
   任务: [ClipboardList, "画布子任务、禅道任务"],
@@ -41,6 +44,7 @@ const categories: Record<Category, [LucideIcon, string]> = {
   需求: [ScrollText, "需求工作区"],
   知识: [BookOpen, "项目知识片段"],
   记忆: [Brain, "已确认的个人或项目记忆"],
+  项目指令: [ScrollText, "预览并引用本项目手写指令"],
 };
 /** 引用标签沿用分类菜单图标，画布子任务归入任务。 */
 export function mentionIcon(file: ChatFile) {
@@ -64,6 +68,7 @@ export function questionText({ text, files }: PromptInput) {
   return text;
 }
 type LocalHit = { title: string; hint: string; file: File };
+type Hit = MentionHit | LocalHit | FolderHit;
 type Range = { start: number; end: number; query: string };
 type Option = {
   label: string;
@@ -84,7 +89,7 @@ type Props = {
 type Search = {
   query: string;
   projectId?: string;
-  items: MentionHit[];
+  items: (MentionHit | FolderHit)[];
   note?: string;
 };
 
@@ -152,7 +157,7 @@ export function MentionPreview({
           <>
             <p>
               {mention || choose || file.slot
-                ? (mention?.source.kind ?? "文件") + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
+                ? (mention?.source.kind ?? (file.folderId ? "项目文件" : "文件")) + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
                 : "文件附件"}{" "}
               · {value.length.toLocaleString()} 字符 · 约{" "}
               {mentionSize(value).toLocaleString()} tokens
@@ -219,22 +224,24 @@ function useMentionSearch(
     }
     let active = true;
     const timer = setTimeout(() => {
-      void window.hub
-        .call({ op: "chatMentions", projectId, query, category })
-        .then(
-          (result) => {
-            if (active) show({ query, projectId, ...result });
-          },
-          () => {
-            if (active)
-              show({
-                query,
-                projectId,
-                items: [],
-                note: "资料读取失败，请重新搜索",
-              });
-          },
-        );
+      if (category === "项目文件" && !projectId) return;
+      const request = category === "项目文件"
+        ? window.hub.call({ op: "chatFolderFiles", projectId: projectId!, query })
+        : window.hub.call({ op: "chatMentions", projectId, query, category });
+      void request.then(
+        (result) => {
+          if (active) show({ query, projectId, ...result });
+        },
+        () => {
+          if (active)
+            show({
+              query,
+              projectId,
+              items: [],
+              note: "资料读取失败，请重新搜索",
+            });
+        },
+      );
     }, 160);
     return () => {
       active = false;
@@ -263,7 +270,7 @@ function MentionPicker({
   initial: string;
   projectId?: string;
   close: () => void;
-  pick: (hit: MentionHit | LocalHit) => void;
+  pick: (hit: Hit) => void;
 }) {
   const [query, search] = useState(initial);
   const [index, highlight] = useState(0);
@@ -272,7 +279,7 @@ function MentionPicker({
   const chat = category === "对话";
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const items: (MentionHit | LocalHit)[] = result?.items ?? [];
+  const items: Hit[] = result?.items ?? [];
   const local = category === "目录";
   if (local) {
     const word = query.trim().toLowerCase();
@@ -305,7 +312,7 @@ function MentionPicker({
           placeholder={
             chat
               ? "搜索标题、提问或回复"
-              : local
+              : local || category === "项目文件"
                 ? "搜索文件名或相对路径"
                 : "搜索" + category + "名称、编号或关键词"
           }
@@ -348,6 +355,7 @@ function MentionPicker({
               role="option"
               tabIndex={-1}
               aria-selected={index === i}
+              title={"ticket" in hit ? hit.hint : undefined}
               id={"mention-turn-" + i}
               key={i}
               onClick={() => pick(hit)}
@@ -370,16 +378,16 @@ function MentionPicker({
             更换目录
           </button>
         )}
-        {(result?.note || !items.length || (local && items.length === 40)) && (
+        {!local && !result ? (
+          <PageLoading variant="section" label={"正在查找" + category} />
+        ) : (result?.note || !items.length || (local && items.length === 40)) && (
           <p role="status">
             {result?.note ??
-              (!local && !result
-                ? "正在查找" + category + "…"
-                : items.length
-                  ? "最多展示 40 项，请缩小搜索范围"
-                  : chat
-                    ? "当前分组没有匹配的已完成问答"
-                    : "没有匹配的" + (local ? "文件" : category))}
+              (items.length
+                ? "最多展示 40 项，请缩小搜索范围"
+                : chat
+                  ? "当前分组没有匹配的已完成问答"
+                  : "没有匹配的" + (local ? "文件" : category))}
           </p>
         )}
       </div>
@@ -454,7 +462,8 @@ export function useMentions({
     const used = new Set(files.map((f) => f.slot));
     let slot = 1;
     while (used.has(slot)) slot++;
-    const tagged = { ...item, slot, chip: true as const };
+    // 图片预览可能生成新副本，保留原来的项目归属直至发送复核。
+    const tagged = { ...item, folderId: file?.folderId, slot, chip: true as const };
     const before = text.slice(0, start);
     const next = before + text.slice(end);
     if (next.length > 100000) return fail("消息过长，请缩短正文再引用");
@@ -464,6 +473,18 @@ export function useMentions({
     requestAnimationFrame(() =>
       editor.current?.setSelectionRange(before.length, before.length),
     );
+  }
+  /** 只有点击检索结果才读取该文件，沿用手选附件的类型识别和容量检查。 */
+  async function loadHit(hit: Hit) {
+    if ("file" in hit) return read(hit.file);
+    if ("ticket" in hit) {
+      if (!projectId) throw Error("请进入项目对话后重新选择");
+      const { name, bytes, folderId } = await window.hub.call({
+        op: "chatFolderRead", projectId, ticket: hit.ticket,
+      });
+      return { ...await read(new File([bytes], name)), folderId };
+    }
+    return window.hub.call({ op: "chatMentionRead", projectId, source: hit.source });
   }
   const options: Option[] = [];
   if (range) {
@@ -476,7 +497,8 @@ export function useMentions({
         picker.current?.click();
       },
     });
-    for (const category of ["目录", ...mentionCategories] as const) {
+    for (const category of ["项目文件", "目录", ...mentionCategories] as const) {
+      if ((category === "项目文件" || category === "项目指令") && !projectId) continue;
       const [icon, hint] = categories[category];
       options.push({
         label: category,
@@ -502,7 +524,9 @@ export function useMentions({
             ? "需求"
             : /^task[-#]?\d/.test(q)
               ? "任务"
-              : "对话");
+              : projectId && /[./]/.test(q)
+                ? "项目文件"
+                : "对话");
       const match = options.findIndex((o) => o.label === category);
       if (match > 0) options.unshift(...options.splice(match, 1));
     }
@@ -571,14 +595,7 @@ export function useMentions({
             pick={(hit) =>
               open({
                 range: dialog,
-                load: () =>
-                  "file" in hit
-                    ? read(hit.file)
-                    : window.hub.call({
-                        op: "chatMentionRead",
-                        projectId,
-                        source: hit.source,
-                      }),
+                load: () => loadHit(hit),
               })
             }
           />
@@ -594,7 +611,11 @@ export function useMentions({
             />
           ) : (
             <Sheet center title="引用预览" close={close}>
-              <p role="status">{error || "正在读取…"}</p>
+              {error ? (
+                <p role="alert">{error}</p>
+              ) : (
+                <PageLoading variant="section" label="正在读取引用预览" />
+              )}
             </Sheet>
           ))}
       </>

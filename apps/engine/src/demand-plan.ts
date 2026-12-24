@@ -21,9 +21,9 @@ export function applySteps(
     return n;
   }
   /** 同一对象在一次操作中只允许一种结构改写。 */
-  function edit(id: string) {
+  function edit(id: string, allowRoot = false) {
     const n = node(id);
-    if (id === b.id) throw new Problem("根目标不能作为普通任务替换");
+    if (id === b.id && !allowRoot) throw new Problem("根目标不能作为普通任务替换");
     if (touched.has(id))
       throw new Problem("同一任务有多条改动，请合并或分别预览");
     touched.add(id);
@@ -33,6 +33,8 @@ export function applySteps(
     const from =
       step.op === "新增"
         ? [step.parent]
+        : step.op === "调整" && step.parent
+          ? [step.node, step.parent]
         : step.op === "合并"
           ? step.nodes
           : [step.node];
@@ -58,7 +60,18 @@ export function applySteps(
     if (step.op === "新增" || step.op === "调整") {
       if (step.op === "新增")
         summary.push(step.required ? "必需任务" : "选做任务");
-      if (step.op === "新增" && step.scope) summary.push("输入与范围 · " + step.scope);
+      if (step.op === "调整") {
+        const original = node(step.node);
+        if (step.goal !== undefined && original.goal) summary.push("原目标 · " + original.goal);
+        if (step.scope !== undefined && original.scope) summary.push("原范围 · " + original.scope);
+        if (step.delivery !== undefined && original.delivery) summary.push("原交付 · " + original.delivery);
+      }
+      if (step.scope !== undefined) summary.push("输入与范围 · " + (step.scope || "待补充"));
+      if (step.op === "调整" && step.parent) {
+        const parent = node(step.node).parent;
+        if (!parent) throw new Problem("根目标不能移动");
+        summary.push("从「" + node(parent).name + "」移到「" + node(step.parent).name + "」下，依赖保持不变，继承的背景将重新核对");
+      }
       if (step.goal !== undefined)
         summary.push("目标 · " + (step.goal || "待补充"));
       if (step.delivery !== undefined)
@@ -112,7 +125,7 @@ export function applySteps(
       from = [p.id];
       to = [n.id];
     } else if (step.op === "合并") {
-      const members = step.nodes.map(edit);
+      const members = step.nodes.map(id => edit(id));
       const parent = members[0].parent!;
       if (members.some((m) => m.parent !== parent))
         throw new Problem("请先把待合并任务移到同一父级");
@@ -135,7 +148,9 @@ export function applySteps(
       from = step.nodes;
       to = [combined.id];
     } else {
-      const n = edit(step.node);
+      // 根目标只允许通过有来源的预览修改描述，不得重挂或变更执行条件。
+      const n = edit(step.node, !!a.source && step.op === "调整" &&
+        !step.parent && !step.deps && step.when === undefined);
       from = [n.id];
       to = [n.id];
       summary.push(

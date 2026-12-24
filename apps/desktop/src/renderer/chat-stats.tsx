@@ -340,8 +340,9 @@ export function ContextMeter({
   recovered?: ChatStats;
 }) {
   const { used, limit } = contextSnapshot(turn, recovered);
-  const ratio =
-    limit && used !== undefined ? Math.min(1, used / limit) : undefined;
+  // 未取得用量时不占用输入栏空间，实际记录的 0 Token 仍可查看。
+  if (used === undefined) return null;
+  const ratio = limit ? Math.min(1, used / limit) : undefined;
   const percent = ratio === undefined ? undefined : Math.floor(ratio * 100);
   return (
     <StatsPopover
@@ -381,26 +382,16 @@ export function ContextMeter({
         <strong>
           上下文窗口 {percent !== undefined && <b>已用 {percent}%</b>}
         </strong>
-        {used !== undefined ? (
-          <>
-            <span>
-              已用约 {used.toLocaleString()}{" "}
-              {limit && " / " + limit.toLocaleString()} Token
-            </span>
-            {limit && (
-              <span>
-                剩余约 {Math.max(0, limit - used).toLocaleString()} Token
-              </span>
-            )}
-          </>
+        <span>
+          已用约 {used.toLocaleString()}{" "}
+          {limit && " / " + limit.toLocaleString()} Token
+        </span>
+        {limit ? (
+          <span>剩余约 {Math.max(0, limit - used).toLocaleString()} Token</span>
         ) : (
-          <span>{turn ? "未取得上下文用量" : "当前模型暂无用量记录"}</span>
+          <span>模型未返回窗口上限</span>
         )}
-        {limit && used === undefined && (
-          <span>上限 {limit.toLocaleString()} Token</span>
-        )}
-        {!limit && turn && <span>模型未返回窗口上限</span>}
-        {used !== undefined && <small>按最近完成的请求估算，不含草稿</small>}
+        <small>按最近完成的请求估算，不含草稿</small>
       </div>
     </StatsPopover>
   );

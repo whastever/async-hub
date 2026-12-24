@@ -1,3 +1,4 @@
+import { Loading } from "./loading";
 import { useEffect, useState } from "react";
 import {
   type ReleaseInfo,
@@ -80,7 +81,7 @@ export function Updates({ version }: { version: string }) {
                 disabled={busy}
                 onClick={() => act("check")}
               >
-                {busy ? "处理中…" : "检查正式版"}
+                {busy ? <Loading>处理中…</Loading> : "检查正式版"}
               </button>
             </>
           }

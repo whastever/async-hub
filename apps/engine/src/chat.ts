@@ -2,6 +2,7 @@ import { fingerprint } from "./agent-access";
 import { randomUUID } from "node:crypto";
 import {
   Problem,
+  type KnowledgeSource,
   type ToolReview,
   type CodexTool,
   enabledModels,
@@ -24,7 +25,9 @@ import {
 import type { Store, StoredProvider } from "./store";
 import type { Host } from "./engine";
 import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } from "./model-api";
-import { ChatMentions } from "./chat-mentions";
+import { ChatMentions, chatProjectScope } from "./chat-mentions";
+import { chatResources } from "./chat-resources";
+import { ProjectFolders } from "./project-folders";
 import { Knowledge } from "./knowledge";
 import { historyStats } from "./codex-history-stats";
 import { ChatUpdates } from "./chat-updates";
@@ -97,10 +100,11 @@ export class Chat {
     private db: Store,
     private host: Host,
     private now: () => number,
-    knowledge = new Knowledge(db,now),
+    private readonly knowledge = new Knowledge(db,now),
     private accounts = new CodexAccounts(db, now),
   ) {
-    this.mentions = new ChatMentions(db, knowledge);
+    this.mentions = new ChatMentions(db, this.knowledge);
+    this.folders = new ProjectFolders(db);
     // 仅旧配置复用常驻进程，显式绑定的认证在实际使用时才开短连接。
     const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex" && !p.codexAuthId);
     if (local) void this.efforts(local).catch(() => {});
@@ -128,6 +132,7 @@ export class Chat {
     this.catalogs.clear();
   }
   private readonly mentions: ChatMentions;
+  private readonly folders: ProjectFolders;
 
   /** 窗口只可知道密钥是否存在。 */
   private providers(): ModelProvider[] {
@@ -329,6 +334,52 @@ export class Chat {
   /** 生成期间禁止改变历史或删除会话，其他会话仍可独立操作。 */
   private idle(id: string) {
     if (this.jobs.has(id)) throw new Problem("请先停止该对话的生成");
+  }
+
+  /** 移动、归档与删除前先处理正在生成和未发送队列。普通出队发送不使用这个限制。 */
+  private mutable(id: string) {
+    this.idle(id);
+    if (this.queues.get(id)?.items.length) throw new Problem("请先处理该对话的排队消息");
+  }
+
+  /** 归档确认包含确切的会话编号和置顶状态，不把确认后新建的会话收入操作。 */
+  private archiveStamp(threads: ChatThread[]) {
+    return fingerprint(threads.filter(t=>!t.archived).map(t=>[t.id,t.pinned]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+  }
+  /** 删除分组的确认覆盖绑定、项目指令版本、会话及失效资料的范围，不读取磁盘文件。 */
+  private projectState(id:string) {
+    const project=this.project(id),scope=chatProjectScope(id)!;
+    const threads=this.db.chatThreads().filter(t=>t.projectId===id).sort((a,b)=>a.id.localeCompare(b.id));
+    const sources=this.db.records<KnowledgeSource>("kbSource").filter(s=>s.project===scope).sort((a,b)=>a.id.localeCompare(b.id));
+    const memories=this.db.memories(scope).sort((a,b)=>a.id.localeCompare(b.id));
+    const removeStamp=fingerprint([id,project.name,project.pinned,project.folders?.map(f=>f.id),project.primaryFolderId,
+      project.instructions?.revision,threads.map(t=>[t.id,t.archived,t.pinned]),
+      sources.map(s=>[s.id,s.revision]),memories.map(m=>[m.id,m.revision])]);
+    return {project,scope,threads,sources,memories,removeStamp};
+  }
+  /** 项目详情只查询本项目的绑定与资料数量，正文只来自本机手写指令。 */
+  private projectDetail(id:string) {
+    const {project:p,scope,threads,sources,memories,removeStamp}=this.projectState(id);
+    return {
+      project:this.folders.list(id)[0],
+      instructions:p.instructions??{text:"",revision:0},
+      scope,
+      knowledgeCount:sources.length,memoryCount:memories.length,
+      threadCount:threads.length,archivedCount:threads.filter(t=>t.archived).length,
+      pinnedCount:threads.filter(t=>!t.archived&&t.pinned).length,
+      archiveStamp:this.archiveStamp(threads),removeStamp,
+    };
+  }
+
+  /** 手写指令是独立版本。改名、置顶和主目录变化均不能覆盖另一处未读的编辑。 */
+  private saveProjectInstructions(m:Extract<ChatRequest,{op:"chatSaveProjectInstructions"}>) {
+    const project=this.project(m.id),previous=project.instructions??{text:"",revision:0};
+    if(previous.revision!==m.revision)throw new Problem("项目指令已变化，请重新加载");
+    if(previous.text===m.text)return previous;
+    const instructions={text:m.text,revision:previous.revision+1};
+    this.db.putChatProject({...project,instructions});
+    this.host.chatChanged?.("chat",project.id);
+    return instructions;
   }
 
   /** 从指定轮次前后创建独立副本，不共享后续追加、归档和删除操作。 */
@@ -727,7 +778,7 @@ export class Chat {
       const access = await this.access(provider, auth === "none");
       signal.throwIfAborted();
       // HTTP 在获取凭据后复核。本地 Codex 还要等待线程就绪，交给适配器在发送前复核。
-      const recheck = protocol === "codex" || turn.input.files.some((file) => file.mention)
+      const recheck = protocol === "codex" || turn.input.files.some((file) => file.mention || file.folderId)
         ? () => this.mentions.check(
             this.db.chatThread(id).projectId,
             [...retained, ...turn.input.files],
@@ -892,7 +943,7 @@ export class Chat {
   }
 
   /** 所有操作均使用主进程和引擎双重校验后的业务字段。 */
-  handle(m: ChatRequest) {
+  handle(m: ChatRequest, selectedFolders: string[] = []) {
     switch (m.op) {
       case "chatToolDecision": {
         const job = this.jobs.get(m.id),
@@ -967,15 +1018,26 @@ export class Chat {
       case "chatList":
         return {
           threads: this.db.chatThreads(),
-          projects: this.db.chatProjects(),
+          projects: this.db.chatProjects().map(({ id, name, pinned }) => ({ id, name, pinned })),
           running: [...this.jobs.keys()],
+          meta: this.db.chatThreadMeta().map(t=>({
+            ...t,queued:this.queues.get(t.id)?.items.length??0,
+            status:this.jobs.get(t.id)?.turn.status??this.unsaved.get(t.id)?.status??t.status,
+          })),
         };
+      case "chatProjectDetail":
+        return this.projectDetail(m.id);
+      case "chatSaveProjectInstructions":
+        return this.saveProjectInstructions(m);
+      case "chatResourceIndex":
+        return chatResources(this.db,this.knowledge,this.mentions,this.now());
       case "chatMentions":
         return this.mentions.search(m.projectId, m.query, m.category);
       case "chatMentionRead":
         return this.mentions.read(m.projectId, m.source);
       case "chatSearch":
-        return this.db.searchChats(m.query, m.limit);
+        if(m.projectId)this.project(m.projectId);
+        return this.db.searchChats(m.query, m.limit, m.projectId);
       case "chatProgress": {
         const job = this.jobs.get(m.id);
         if (!job) return null;
@@ -1010,45 +1072,74 @@ export class Chat {
           .map((t) => t.id === pending?.id ? pending : t);
         return { thread, turns, queue: this.queueView(m.id, job), review: job?.review, revision: job?.revision };
       }
+      case "chatFolders":
+        return this.folders.list(m.projectId);
+      case "chatFolderPick":
+        return this.folders.pick(m, selectedFolders);
+      case "chatFolderDiscard":
+        return this.folders.discard(m.draft);
+      case "chatFolderFiles":
+        return this.folders.search(m.projectId, m.query);
+      case "chatFolderRead":
+        return this.folders.read(m.projectId, m.ticket);
       case "chatProject": {
-        if (m.id) this.project(m.id);
-        if (
-          this.db.chatProjects().some((p) => p.id !== m.id && p.name === m.name)
-        )
-          throw new Problem("项目名称已存在");
-        const id = m.id ?? randomUUID();
-        this.db.putChatProject({ id, name: m.name, pinned: m.pinned });
+        const id=this.folders.save(m);
+        this.host.chatChanged?.("chat",id);
         return id;
       }
-      case "chatRemoveProject":
-        return this.db.removeChatProject(m.id);
-      case "chatArchiveProject":
-        return this.db.tx(() => {
-          for (const t of this.db.chatThreads())
-            if (t.projectId === m.id && !t.archived) {
-              this.idle(t.id);
-              this.suggestions.get(t.id)?.controller.abort();
-              this.db.putChatThread({ ...t, archived: true, pinned: false });
-            }
-        });
+      case "chatRemoveProject": {
+        const {threads,removeStamp}=this.projectState(m.id);
+        if(m.stamp&&m.stamp!==removeStamp)throw new Problem("项目范围已变化，请重新打开确认");
+        threads.forEach(t=>this.mutable(t.id));
+        this.db.removeChatProject(m.id);
+        this.knowledge.files.invalidateProject(chatProjectScope(m.id)!);
+        threads.forEach(t=>this.suggestions.get(t.id)?.controller.abort());
+        this.host.chatChanged?.("chat",m.id);
+        return;
+      }
+      case "chatArchiveProject": {
+        this.project(m.id);
+        const threads=this.db.chatThreads().filter(t=>t.projectId===m.id&&!t.archived);
+        if(m.stamp&&m.stamp!==this.archiveStamp(threads))throw new Problem("项目会话已变化，请重新打开确认");
+        // 所有目标先统一核对，避免有一条排队时归档了一半。
+        threads.forEach(t=>this.mutable(t.id));
+        this.db.tx(()=>threads.forEach(t=>this.db.putChatThread({...t,archived:true,pinned:false})));
+        threads.forEach(t=>this.suggestions.get(t.id)?.controller.abort());
+        this.host.chatChanged?.("chat",m.id);
+        return;
+      }
       case "chatUpdate": {
         const t = this.db.chatThread(m.id);
         if (m.data.projectId) this.project(m.data.projectId);
-        if (m.data.archived) this.idle(m.id);
-        if (m.data.archived || "projectId" in m.data) this.suggestions.get(m.id)?.controller.abort();
+        const moving="projectId" in m.data && (t.projectId??null)!==(m.data.projectId??null);
+        if (m.data.archived || moving) this.mutable(m.id);
+        if (m.data.archived || moving) this.suggestions.get(m.id)?.controller.abort();
         const updated = { ...t, ...m.data };
         if (updated.archived) updated.pinned = false;
-        return this.db.putChatThread(updated);
+        this.db.putChatThread(updated);
+        this.host.chatChanged?.("chat",m.id);
+        return;
       }
       case "chatDelete":
-        this.idle(m.id);
+        this.mutable(m.id);
+        if(m.expected){
+          const t=this.db.chatThread(m.id),meta=this.db.chatThreadMeta().find(x=>x.id===m.id);
+          const branches=this.db.chatThreads().filter(x=>x.parentId===m.id).length;
+          if(m.expected.title!==t.title||m.expected.turns!==(meta?.turns??0)||
+            m.expected.attachments!==(meta?.attachments??0)||m.expected.branches!==branches)
+            throw new Problem("对话内容或分支已变化，请重新打开确认");
+        }
         this.suggestions.get(m.id)?.controller.abort();
         this.db.removeChatThread(m.id);
         this.queues.delete(m.id);
         this.unsaved.delete(m.id);
+        this.host.chatChanged?.("chat",m.id);
         return;
-      case "chatFork":
-        return this.fork(m);
+      case "chatFork": {
+        const id=this.fork(m);
+        this.host.chatChanged?.("chat",id);
+        return id;
+      }
       case "chatSend":
         return this.send(m);
       case "chatQueue":

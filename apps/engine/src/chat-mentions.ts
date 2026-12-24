@@ -14,12 +14,13 @@ import {
 } from "../../../packages/protocol/src";
 import type { Store } from "./store";
 import type { Knowledge } from "./knowledge";
+import { projectRootAvailable } from "./project-folders";
 import { fingerprint } from "./agent-access";
 import { selectText } from "./discussion-source";
 
 type Material = MentionHit & { body: string; revision?: number };
 /** 项目编号与知识目录使用同一身份。独立对话不推断默认目录。 */
-function scope(project?: string) {
+export function chatProjectScope(project?: string) {
   return project ? fingerprint(["chat", project]) : undefined;
 }
 /** 知识片段的文件名和行号与真正发送的正文一起展示。 */
@@ -57,7 +58,17 @@ export class ChatMentions {
     category: MentionCategory,
     only?: MentionSource,
   ): Generator<Material> {
-    const key = scope(project);
+    const key = chatProjectScope(project);
+    if (category === "项目指令" && project && (!only || (only.kind === "项目指令" && only.id === project))) {
+      const p = this.db.chatProjects().find(x => x.id === project);
+      if (p?.instructions?.text.trim()) yield {
+        source: { kind: "项目指令", id: p.id },
+        title: "项目指令",
+        hint: "项目 · v" + p.instructions.revision,
+        body: p.instructions.text,
+        revision: p.instructions.revision,
+      };
+    }
     if (category === "记忆" && (!only || only.kind === "记忆"))
       for (const m of this.rows<MemoryItem>("kbMemory", only)) {
         if (
@@ -198,7 +209,7 @@ export class ChatMentions {
     const q = query.trim().toLowerCase(),
       rows: { hit: MentionHit; score: number }[] = [];
     let note: string | undefined;
-    const key = scope(project);
+    const key = chatProjectScope(project);
     /** 编号和标题优先于正文，同分按类别交错显示。 */
     const add = (m: MentionHit, body = "", matched = false) => {
       const title = redact(m.title).slice(0, 180),
@@ -274,7 +285,7 @@ export class ChatMentions {
   read(project: string | undefined, source: MentionSource): ChatFile {
     let row: Material | undefined;
     if (source.kind === "知识") {
-      const key = scope(project);
+      const key = chatProjectScope(project);
       if (key) row = passage(this.knowledge.files.resolve(key, source.ref));
     } else if (source.kind === "对话") {
       const thread = this.db.chatThread(source.thread);
@@ -333,6 +344,14 @@ export class ChatMentions {
     files: ChatFile[],
     allowProjects?: boolean,
   ) {
+    // 项目文件沿用确认时的副本。只复查绑定，避免发送时重新读取或替换成磁盘上的新内容。
+    if (files.some(f => f.folderId)) {
+      const roots = this.db.chatProjects().find(p => p.id === project)?.folders;
+      if (allowProjects === false || files.some(f => f.folderId && !roots?.some(r => r.id === f.folderId)))
+        throw new Problem("项目文件已解绑或不属于当前项目，请移除引用后重新选择");
+      if (files.some(f => f.folderId && !roots?.some(r => r.id === f.folderId && projectRootAvailable(r))))
+        throw new Problem("项目文件夹已失效，请重新绑定并选择引用");
+    }
     for (const file of files) {
       const ref = file.mention;
       if (!ref) continue;
