@@ -437,6 +437,11 @@ export default function ChatPage({ session, settings }: Props) {
   }
 
   const docked = !!thread && !archive && dockThread === thread.id;
+  // 只有单一、显式引用的画布或节点能作为投递目标。普通回车仍按只读引用发送。
+  const mention = !draft.tool && !draft.skills?.length && draft.files.length === 1
+    ? draft.files[0].mention : undefined;
+  const canvasTarget = mention?.source.kind === "画布" || mention?.source.kind === "子任务"
+    ? mention.source : undefined;
   const sourceTurns = turns.filter(t=>t.status==="已完成" && t.input.text.trim()).slice(-256);
   /** 快速入口只在本地处理按钮标明的问答范围，保留原始来源校验和提交票据。 */
   async function buildCanvas(command = false) {
@@ -692,6 +697,20 @@ export default function ChatPage({ session, settings }: Props) {
                 id={thread.id}
                 review={read.review}
               />
+            )}
+            {!archive && !docked && canvasTarget && mention && (
+              <div className="chat-restore">
+                <button className="link" disabled={busy || running || !draft.text.trim() || choice?.mode === "plan"}
+                  title="将这条文字发到所选节点，可调整画布。普通对话的历史与草稿留在这里。"
+                  onClick={() => openDemands({
+                    canvas: canvasTarget.id,
+                    fromChat: {
+                      room: canvasTarget.kind === "子任务" ? canvasTarget.node : canvasTarget.id,
+                      question: questionText(draft), choice, projectId: inProject ?? undefined, mention,
+                    },
+                  })}>发送到画布</button>
+                <small>　{choice?.mode === "plan" ? "切回对话模式后可调整画布" : "可调整画布 · 普通发送只引用"}</small>
+              </div>
             )}
             {archive ? (
               <div className="chat-restore">

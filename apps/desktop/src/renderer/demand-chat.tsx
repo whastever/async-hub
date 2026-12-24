@@ -197,6 +197,7 @@ export function DiscussionComposer({
   stop,
   send,
   action,
+  editable,
   preview,
   locate,
   children,
@@ -211,6 +212,7 @@ export function DiscussionComposer({
   stop?: () => void;
   send: () => void;
   action?: string;
+  editable: boolean;
   preview: () => void;
   locate: () => void;
   children: ReactNode;
@@ -238,7 +240,7 @@ export function DiscussionComposer({
           aria-label="讨论输入"
           ref={editor}
           maxLength={4000}
-          placeholder={sending ? "可以先写下下一条消息…" : "继续讨论，或输入「拆成空状态和筛选」…"}
+          placeholder={sending ? "可以先写下下一条消息…" : editable ? "继续讨论，或描述你想怎样调整画布…" : "继续讨论…"}
           value={text}
           onChange={(e) => update(e.target.value)}
           submit={() => {
@@ -279,7 +281,7 @@ export function DiscussionComposer({
           : !target
             ? choice ? "原模型不可用，请重新选择讨论模型" : "选择模型后即可发送"
             : (target.codexAuthName ? target.codexAuthName + " · " : "") +
-              "Enter 发送 · Shift Enter 换行"}
+              (editable ? "可调整画布" : "仅讨论") + " · Enter 发送 · Shift Enter 换行"}
       </div>
       {menu && (
         <div
