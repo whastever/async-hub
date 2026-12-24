@@ -83,8 +83,6 @@ export class Chat {
   // 待发消息只保留在当前引擎，切换会话不丢失，重启不自动外发。
   private queues = new Map<string, Queue>();
   private jobs = new Map<string, Job>();
-  // 工具截图仅供本次运行回看，不写入对话数据库、备份或发往模型的历史。
-  private previews = new Map<string, { thread: string; images: string[]; size: number }>();
   // 建议不占用会话生成锁，用户随时可以继续发送或删除会话。
   private suggestions = new Map<string, { controller: AbortController; provider: string }>();
   // 终态写入失败时保留当前回复供复制，避免后台异常中断任务引擎或重复扣费。
@@ -633,7 +631,6 @@ export class Chat {
       if (retryBinding?.pending) this.db.putNativeBinding(id, turn.id, retryBinding);
     });
     this.unsaved.delete(id);
-    if (m.retry) this.previews.delete(m.retry);
     const job: Job = { controller: new AbortController(), turn, revision: 0 };
     if (telegram) {
       /** 解绑或关闭对话模式时，只停止该私聊当前发起的轮次。 */
@@ -803,25 +800,10 @@ export class Chat {
   /** 终态写入后再通知界面加载最后一次结果。 */
   private finish(id: string, job: Job) {
     clearTimeout(job.timer);
+    // 过程截图与操作索引同轮提交，未完成的生图占位和中间帧不写入历史。
     delete job.turn.imageGeneration;
     delete job.turn.imageSlots;
     delete job.turn.imageRevision;
-    const images = job.turn.activityImages;
-    if (images) {
-      delete job.turn.activityImages;
-      const size = images.reduce((sum, src) => sum + src.length, 0);
-      this.previews.set(job.turn.id, { thread: id, images, size });
-      // 所有会话合计最多保留 32 MiB 的编码数据，优先释放最早结束的整轮截图。
-      let total = Array.from(this.previews.values()).reduce(
-        (sum, entry) => sum + entry.size,
-        0,
-      );
-      for (const [key, entry] of this.previews) {
-        if (total <= 32 * 1024 * 1024) break;
-        this.previews.delete(key);
-        total -= entry.size;
-      }
-    }
     job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
     if (job.updates) job.turn.stats = job.updates.finishStats(job.turn.elapsedMs);
     if (job.turn.status !== "已完成") delete job.turn.prediction;
@@ -865,7 +847,6 @@ export class Chat {
     this.stopped.abort();
     this.runtime.close();
     for (const [id, job] of this.jobs) this.stop(id, job.turn.id);
-    this.previews.clear();
   }
 
   /** 撤销后取消待审批和准备中的调用，已提交到外部的操作无法撤回。 */
@@ -1026,11 +1007,7 @@ export class Chat {
         const pending = job?.turn ?? this.unsaved.get(m.id);
         const turns = this.db
           .chatTurns(m.id)
-          .map((t) => {
-            const turn = t.id === pending?.id ? pending : t;
-            const preview = this.previews.get(turn.id);
-            return preview?.thread === m.id ? { ...turn, activityImages: preview.images } : turn;
-          });
+          .map((t) => t.id === pending?.id ? pending : t);
         return { thread, turns, queue: this.queueView(m.id, job), review: job?.review, revision: job?.revision };
       }
       case "chatProject": {
@@ -1067,7 +1044,6 @@ export class Chat {
         this.idle(m.id);
         this.suggestions.get(m.id)?.controller.abort();
         this.db.removeChatThread(m.id);
-        for (const [key, entry] of this.previews) if (entry.thread === m.id) this.previews.delete(key);
         this.queues.delete(m.id);
         this.unsaved.delete(m.id);
         return;
