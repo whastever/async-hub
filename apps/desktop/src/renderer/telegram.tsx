@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Send, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { defaultModel, ModelSelect, usable } from "./model-settings";
 import {
   Badge,
@@ -8,7 +8,7 @@ import {
   Icon,
   KV,
   Option,
-  Select,
+  ServiceTypeField,
   Sheet,
   Toggle,
 } from "./components";
@@ -114,14 +114,7 @@ export function TelegramEditor({
         可添加多个机器人，每个机器人单独配对一个私聊。令牌由系统加密保存，新机器人默认关闭转发。
       </div>
       <fieldset disabled={busy}>
-        <Field title="服务类型">
-          <Select
-            label="服务类型"
-            options={[...serviceNames]}
-            v={telegram}
-            set={change}
-          />
-        </Field>
+        <ServiceTypeField value={telegram} change={change} />
         <TelegramName value={name} change={setName} />
         <Field title="Bot Token">
           <input
@@ -333,7 +326,7 @@ export function TelegramCard({
     <ServiceRow
       id={bot.id}
       onOpenChange={setExpanded}
-      icon={<Send size={23} color="var(--accent)" />}
+      service={telegram}
       name={bot.name || serviceNames[telegram]}
       account={destination}
       usage={

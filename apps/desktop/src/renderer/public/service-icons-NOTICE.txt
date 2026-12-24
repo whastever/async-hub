@@ -1,0 +1,17 @@
+服务图标来源
+
+Jenkins — Jenkins project (https://jenkins.io/), original artwork by Frontside.
+https://www.jenkins.io/artwork/
+https://www.jenkins.io/images/logos/jenkins/jenkins.svg
+Creative Commons Attribution-ShareAlike 3.0 Unported
+https://creativecommons.org/licenses/by-sa/3.0/
+Original SVG, unchanged.
+
+Telegram — https://telegram.org/img/t_logo.svg
+
+钉钉（本机 DWS）— https://www.dingtalk.com/
+https://gw.alicdn.com/imgextra/i3/O1CN014ZbI6ZTEhdC0ttN2_!!6000000003783-2-tps-444-444.png
+
+Codex — @lobehub/icons-static-svg 1.107.0，见 lobe-icons-LICENSE.txt。
+https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.107.0/icons/codex-color.svg
+调整 SVG 视口和白色衬底尺寸，为深色主题保留透明轮廓。
