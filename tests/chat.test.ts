@@ -14,6 +14,7 @@ import { ChatUpdates } from "../apps/engine/src/chat-updates";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { capturePortable } from "../apps/engine/src/portable-history";
+import { RestoreDesk } from "../apps/engine/src/restore";
 import { validatePortable } from "../apps/engine/src/portable-data";
 import { describeAction } from "../apps/desktop/src/main/recent";
 import { codexIdentity } from "../apps/engine/src/codex";
@@ -3821,6 +3822,42 @@ test("项目管理 · 项目全文搜索与会话状态隔离，移动只影响�
   assert(!db.chatThread(branch).archived);
   await call({op:"chatRemoveProject",id:a});
   assert.equal(db.chatThread(branch).projectId,undefined);
+});
+
+test("项目管理 · 正文、附件及合并换机演练独立，统计不重复，取消不落原库",async t=>{
+  const {call,create,db,provider,queue,end,root}=projectFixture(t);
+  const {projectId}=await create();
+  const choice=await provider();
+  await call({op:"chatSaveProjectInstructions",id:projectId,revision:0,text:"不得自动迁移的项目指令"});
+  queue.push(answer("完整回复"));
+  const thread=await call({op:"chatSend",projectId,choice,input:{text:"独立消息正文",files:[{name:"附件.txt",type:"text",data:"单独附件副本"}]}});
+  await end(thread);
+  const rows=db.assets.read(db).rows;
+  const raw=new DatabaseSync(join(root,"temp.sqlite"),{readOnly:true});
+  try {
+    const sum=["chat_projects","chat_threads","chat_turns"].reduce((n,table)=>n+Number(raw.prepare("SELECT coalesce(sum(length(CAST(data AS BLOB))),0) b FROM "+table).get()!.b),0);
+    const grouped=rows.filter(x=>x.category==="chat"||x.category==="files"||["项目指令","项目源文件夹绑定"].includes(x.name));
+    assert.equal(grouped.reduce((n,x)=>n+x.bytes,0),sum);
+    assert.equal(grouped.find(x=>x.category==="files")?.count,1);
+  }finally{raw.close()}
+  for(const selected of [["chat"],["files"],["chat","files"]] as ("chat"|"files")[][]){
+    const target=new Store(":memory:"),desk=new RestoreDesk(target);
+    try{
+      const pack=capturePortable(db,selected,"1.0.0",1);
+      assert(!JSON.stringify(pack).includes("不得自动迁移的项目指令")&&!JSON.stringify(pack).includes(root));
+      assert.equal(JSON.stringify(pack).includes("独立消息正文"),selected.includes("chat"));
+      assert.equal(JSON.stringify(pack).includes("单独附件副本"),selected.includes("files"));
+      const preview=desk.inspect(pack);
+      assert.deepEqual(preview.lines.filter(x=>x.action==="只读").map(x=>x.category),selected);
+      assert.equal(target.archiveIds().length,0);
+      desk.clear(preview.ticket);
+      assert.throws(()=>desk.apply(preview.ticket),/失效/);
+      assert.equal(target.archiveIds().length,0);
+      desk.apply(desk.inspect(pack).ticket);
+      assert(target.archiveIds().length>0);
+      assert.equal(target.chatProjects().length+target.chatThreads().length,0);
+    }finally{desk.clear();target.close()}
+  }
 });
 
 test("项目管理 · 手写指令和记忆只显式引用，修改、撤销、跨项目及删除后拦截旧版本",async t=>{

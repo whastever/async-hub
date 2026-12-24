@@ -70,7 +70,11 @@ function history(db: Store, b: RestoreBatch, data: Portable["data"]) {
       category,
       label,
       "只读",
-      "仅供查阅，不重放任何动作",
+      category === "chat"
+        ? "项目和会话仅供查阅；源文件夹、项目指令、记忆、模型权限均不恢复，需本人新建项目和重新绑定"
+        : category === "files"
+          ? "附件副本仅供查阅，不恢复目录授权，也不自动重新发送"
+          : "仅供查阅，不重放任何动作",
       (target) => {
         for (const x of added) target.putRecord("archive", x.id, x);
       },
