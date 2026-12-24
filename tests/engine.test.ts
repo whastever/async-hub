@@ -12,6 +12,7 @@ import {
 import {
   detectEnvironment,
   defaultPolicy,
+  defaultChatAppearance,
   next,
   allowed,
   defaults,
@@ -791,6 +792,39 @@ test("备份不含密钥、账号与业务记录，导入冲突不覆盖，未�
   assert.equal(t.due, null);
   assert.throws(() => engine.trigger(t.id), /绑定/);
   engine.close();
+});
+test("对话外观校验本机字体与排版范围，保存和恢复不影响其他偏好", async (t) => {
+  const { db, engine } = fixture();
+  t.after(() => engine.close());
+  await engine.handle({ op: "pref", data: { mode: 2, alerts: false } });
+  const before = db.settings();
+  assert.equal(before.chatAppearance, undefined);
+  const custom = {
+    ...defaultChatAppearance,
+    font: { local: "思源黑体 CN" },
+    size: 21,
+    lineHeight: 1.95,
+    inputSize: 18,
+    inputLineHeight: 1.45,
+    codeSize: 16,
+  };
+  for (const invalid of [
+    { font: "unknown" }, { font: { local: " " } },
+    { font: { local: "url(https://example.invalid)" } },
+    { font: { local: 'A";color:red' } }, { font: { local: "a".repeat(81) } },
+    { size: 25 }, { inputSize: 11 }, { codeSize: 13.5 }, { lineHeight: 1.01 },
+    { inputLineHeight: 1.333 }, { spacing: "huge" }, { extra: true },
+  ]) {
+    assert.equal(request.safeParse({
+      op: "pref", data: { chatAppearance: { ...custom, ...invalid } },
+    }).success, false);
+  }
+  for (const value of [custom, defaultChatAppearance]) {
+    const command = request.parse({ op: "pref", data: { chatAppearance: value } });
+    await engine.handle(command);
+    assert.deepEqual(db.settings(), { ...before, chatAppearance: value });
+    assert.ok(!JSON.stringify(engine.export()).includes("chatAppearance"));
+  }
 });
 test("跨重启保留认证、DWS 引用、连接、任务和偏好，重复打开不重建基准", () => {
   const dir = mkdtempSync(join(tmpdir(), "hub-profile-"));

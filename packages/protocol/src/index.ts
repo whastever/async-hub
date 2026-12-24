@@ -1,4 +1,6 @@
 import { updateRequests, type UpdateReplies } from "./updates";
+import { chatAppearance, type LocalFont } from "./chat-appearance";
+export * from "./chat-appearance";
 export * from "./updates";
 import { diagnosticRequests, type DiagnosticReplies } from "./diagnostic";
 export * from "./diagnostic";
@@ -373,6 +375,7 @@ export type Run = {
   summary?: string;
 };
 export const preferences = z.object({
+  chatAppearance: chatAppearance.optional(),
   // 工具权限按来源和工具名的摘要保存，更新版本后仍保留用户的禁用决定。
   codexToolRules: z
     .record(
@@ -689,6 +692,7 @@ export const request = z.discriminatedUnion("op", [
   }),
   z.strictObject({ op: z.literal("scheduleMenu") }),
   z.object({ op: z.literal("tray") }),
+  z.strictObject({ op: z.literal("localFonts") }),
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
@@ -734,6 +738,7 @@ export type Replies = AssetReplies &
     preview: Entry[];
     export: Backup;
     import: ImportPlan;
+    localFonts: LocalFont[];
     permission: {
       system: boolean;
       permission: string;

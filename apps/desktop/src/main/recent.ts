@@ -295,6 +295,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "ciRename":
     case "ciSubmit":
     case "list":
+    case "localFonts":
     case "permission":
     case "scheduleMenu":
     case "tray":
