@@ -592,11 +592,6 @@ main.chat-page {
   line-height: 1.65;
   resize: vertical;
 }
-.mention-preview img {
-  max-width: 100%;
-  max-height: 55vh;
-  object-fit: contain;
-}
 .chat-files img {
   max-height: 54px;
   max-width: 85px;
@@ -868,10 +863,9 @@ main.chat-page {
   padding:0; margin:10px 0; border:1px solid var(--line);
   border-radius:12px; overflow:hidden; background:white;
 }
-.chat-reply-image img, .chat-image-large {
+.chat-reply-image img {
   display:block; max-width:100%; max-height:55vh; object-fit:contain;
 }
-.chat-image-large { margin:auto; width:100%; background:white; max-height:75vh }
 .chat-image-note, .chat-svg-source summary { color:var(--sub); font-size:13px }
 .chat-svg-source summary { cursor:pointer }
 .chat-adopt {

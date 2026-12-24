@@ -31,8 +31,9 @@ import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
 import { MessageQueue } from "./chat-queue";
-import { Composer, type ChatDraft } from "./chat-composer";
+import { ChatModelControls, Composer, type ChatDraft } from "./chat-composer";
 import { questionText } from "./chat-mentions";
+import { ImageDraft } from "./image-preview";
 import { Timeline } from "./chat-content";
 import "./chat.css";
 
@@ -455,9 +456,9 @@ export default function ChatPage({ session, settings }: Props) {
   }
 
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
-  function send(retry?: ChatTurn) {
+  function send(retry?: ChatTurn, outgoing = draft) {
     if (busy || (running && retry)) return;
-    if(!running&&!retry&&thread&&!archive&&!draft.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
+    if(!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
       if (sourceTurns.length && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
         void buildCanvas(true);
       else organize();
@@ -467,7 +468,7 @@ export default function ChatPage({ session, settings }: Props) {
       return report("请先选择可用模型");
     if (local && !codexModel)
       return report(catalogError ?? "正在读取本机 Codex 推理强度，请稍后重试");
-    const { text, files, skills, codexMode, tool } = retry?.input ?? draft;
+    const { text, files, skills, codexMode, tool } = retry?.input ?? outgoing;
     // 编辑重发只继承所选提问之前的历史，在创建分支前就报告不兼容附件。
     const history = retry ? turns.slice(0, turns.findIndex((t) => t.id === retry.id)) : turns;
     const issue = attachmentIssue(files, !!local) || (!local && incompatibleHistory(history));
@@ -611,7 +612,30 @@ export default function ChatPage({ session, settings }: Props) {
             </button>
           </div>
         ) : (
-          <>
+          <ImageDraft.Provider value={archive || busy ? undefined : {
+            files: draft.files,
+            controls: (fail) => <ChatModelControls draft={{...draft, choice}} {...{providers, update, turns, codexModel, busy, fail}} history={historyStats} />,
+            stop: running ? stop : undefined,
+            // 有其他未显示的草稿材料时，先回填主输入框，避免用户在预览中误发。
+            canSend: (original) => !!usable(providers, choice) && (!local || !!codexModel) &&
+              !draft.text && !draft.skills?.length && !draft.tool && !draft.codexMode &&
+              draft.files.every(f => f === original),
+            /** 复用当前接口的容量限制，把图片和说明一次性写入本会话草稿。 */
+            apply(image, note, original, sendNow) {
+              // 编辑未发附件时保留引用的序号。历史图片始终作为新的普通附件加入。
+              const files = original
+                ? draft.files.map(f => f === original ? { ...f, ...image } : f)
+                : [...draft.files, image];
+              const issue = attachmentIssue(files, !!local);
+              if (issue) throw Error(issue);
+              const text = [draft.text, note].filter(Boolean).join("\n");
+              if (text.length > 100000) throw Error("消息过长，请缩短说明");
+              const next = { ...draft, text, files, choice };
+              update(next);
+              if (sendNow) return send(undefined, next);
+              requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chat-composer textarea")?.focus());
+            },
+          }}>
             {turns.length > 0 ? (
               <Timeline
                 history={historyStats}
@@ -690,7 +714,7 @@ export default function ChatPage({ session, settings }: Props) {
             )}
             <div className="draft-composer-host" ref={mountComposer} />
             {!turns.length && <div className="chat-spacer" />}
-          </>
+          </ImageDraft.Provider>
         )}
       </div>
       {docked && <ChatDemandDock key={thread.id} thread={thread.id} turns={turns}

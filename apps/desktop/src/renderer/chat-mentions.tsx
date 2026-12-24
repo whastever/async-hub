@@ -25,6 +25,7 @@ import {
   mentionCategories,
   type MentionCategory,
 } from "../../../../packages/protocol/src";
+import { ImagePreview } from "./image-preview";
 import { Sheet } from "./components";
 import { fileSummary } from "./chat-attachments";
 import type { ChatDraft } from "./chat-composer";
@@ -108,6 +109,9 @@ export function MentionPreview({
 }) {
   const [part, select] = useState<[number, number]>();
   const { data, type, name, mention } = file;
+  if (type !== "text" && type !== "file")
+    return <ImagePreview src={"data:" + type + ";base64," + data} name={name}
+      file={file} choose={choose} error={error} close={close} />;
   const [start, end] = part ?? [0, data.length];
   const value = data.slice(start, end);
   return (
@@ -185,13 +189,11 @@ export function MentionPreview({
               </button>
             )}
           </>
-        ) : type === "file" ? (
+        ) : (
           <>
             <p>{fileSummary(file)} · {choose || file.slot ? persistent ? "当前对话可继续使用" : "仅本轮发送" : "普通附件"}</p>
             <p>本地 Codex 可按需读取所选副本。此处不预览文件内容。</p>
           </>
-        ) : (
-          <img alt={name} src={"data:" + type + ";base64," + data} />
         )}
         {error && <div role="alert">{error}</div>}
       </div>
