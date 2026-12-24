@@ -378,10 +378,11 @@
   }
   /** 按窗口可用空间适配，避免窗口缩小后找不到图片边缘。 */
   function fit() {
+    // 无边框的查看区在适配后无需滚动条，按完整宽高计算，避免放大后再适配时缩小一档。
     minimum = Math.min(
       1,
-      stage.clientWidth / originalWidth,
-      stage.clientHeight / originalHeight,
+      stage.offsetWidth / originalWidth,
+      stage.offsetHeight / originalHeight,
     );
     zoom(minimum);
   }

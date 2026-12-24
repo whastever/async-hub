@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'sha256-jRQG/UMCg6YIkfPCYJWYaUZGo8y3d87p/81Gsl1M59c='; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'sha256-ZYS4+4cWvQbA3bUmFXlOYKMht9vZVgEnHTONe/JCm6E='; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Orbit 1.0.0 · 操作手册</title>
 <!-- 由 scripts/operation-manual.mjs 从分章 Markdown 生成，请编辑源文档。 -->
@@ -1863,7 +1863,7 @@ pnpm dev</code></pre></div>
 <li>在「模型管理」区点「连接并获取模型」。Orbit 核查登录状态、模型目录和会话隔离能力，不发测试问题。此前没有选择时会选中推荐的首个模型，按需要增减。</li>
 <li>点「保存供应商」。到「对话」在输入框下方选择对应模型。原有默认模型和机器人绑定不会因新增这项配置而一起改变。</li>
 <li>如有推理强度菜单，按该模型实际支持的档位选。换模型时使用新模型的默认档位，旧会话保留仍受支持的选择。没有档位时菜单会隐藏。显示读取失败时点「重新读取」。</li>
-<li>已有未绑定的供应商沿用本机登录。编辑时请选择认证。改绑后请重新选择模型，确认历史接收方。认证失效时不会回退到本机登录。删除认证前先改绑或移除关联供应商。</li>
+<li>已有未绑定的供应商沿用本机登录。编辑时请选择认证。改绑后请重新选择模型。会话尚未绑定原生线程时，切换接收方需先确认是否发送历史。已绑定原生线程的会话请切回原账号后重试，使用其他账号请新建对话。认证失效时不会回退到本机登录。删除认证前先改绑或移除关联供应商。</li>
 <li>登录切换或客户端更新后，重新进入「对话」检查目录和当前账号。macOS 优先使用桌面版内置 Codex。无法确认无工具会话时先更新安装并重新核对，不要把登录令牌当作 API Key 填进去。</li>
 </ol>
 <p>Orbit 使用单独的临时会话。不会接管已有编程对话、读取项目目录、开放终端或 MCP 工具。<strong>本地指连接本机客户端，模型服务仍在线。</strong> 发送前检查消息、已完成的历史和附件。</p>
@@ -3211,10 +3211,11 @@ MR 编号、Job、环境、队列号和构建号
   }
   /** 按窗口可用空间适配，避免窗口缩小后找不到图片边缘。 */
   function fit() {
+    // 无边框的查看区在适配后无需滚动条，按完整宽高计算，避免放大后再适配时缩小一档。
     minimum = Math.min(
       1,
-      stage.clientWidth / originalWidth,
-      stage.clientHeight / originalHeight,
+      stage.offsetWidth / originalWidth,
+      stage.offsetHeight / originalHeight,
     );
     zoom(minimum);
   }
