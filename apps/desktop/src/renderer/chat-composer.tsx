@@ -61,6 +61,93 @@ type Props = {
   start: () => void;
 };
 
+/** 主输入框与图片预览复用目标、上下文用量、推理档位和切换校验。 */
+export function ChatModelControls({
+  draft, providers, update, turns, history, codexModel, busy, settings, fail,
+}: Pick<Props,"draft" | "providers" | "update" | "turns" | "history" | "codexModel" | "busy"> & {
+  settings?: () => void;
+  fail: (message:string) => void;
+}) {
+  const { choice, files } = draft;
+  const target = usable(providers, choice);
+  const local = target?.protocol === "codex";
+  const enabled = providers.some((p) => p.enabled && enabledModels(p).length);
+  const lastComplete = turns.findLast(t => t.status === "已完成");
+  const measured = choice && lastComplete && choice.model === lastComplete.choice.model &&
+    sameDestination(choice, lastComplete.choice) ? lastComplete : undefined;
+  const options = local
+    ? (codexModel?.efforts ?? [])
+    : Object.keys(httpEfforts);
+  return <>
+          {choice && <ContextMeter turn={measured} recovered={measured && history?.get(measured.id)} />}
+          {enabled ? (
+            <ModelSelect
+              choice={choice}
+              label="对话模型"
+              providers={providers}
+              disabled={busy}
+              select={(choice) => {
+                const issue = attachmentIssue(files, choice.protocol === "codex");
+                if (issue) return fail(issue);
+                if (
+                  (draft.skills?.length || draft.tool) &&
+                  choice.protocol !== "codex"
+                ) {
+                  fail("请先移除本机技能标记或工具，再切换到其他供应商");
+                  return;
+                }
+                fail("");
+                update({
+                  ...draft,
+                  choice,
+                  codexMode:
+                    choice.protocol === "codex" ? draft.codexMode : undefined,
+                });
+              }}
+            />
+          ) : settings ? (
+            <button className="link" onClick={settings}>
+              <Settings2 size={15} />
+              配置模型
+            </button>
+          ) : <span>尚未配置模型</span>}
+          {target &&
+            choice &&
+            choice.protocol !== "messages" &&
+            options.length > 0 && (
+              <NativeSelect
+                className="chat-effort"
+                aria-label="推理强度"
+                title={
+                  local
+                    ? "Codex 推理强度 · " + choice.effort
+                    : "推理强度 · 自动使用模型默认值"
+                }
+                disabled={busy}
+                value={choice.effort}
+                onChange={(e) =>
+                  update({
+                    ...draft,
+                    choice: { ...choice, effort: e.target.value },
+                  })
+                }
+              >
+                {codexModel &&
+                  !codexModel.defaultEffort &&
+                  !options.includes("auto") && (
+                    <option value="auto">自动</option>
+                  )}
+                {options.map((v) => (
+                  <option key={v} value={v} title={local ? v : undefined}>
+                    {codexEffortLabels.get(v) ?? v}
+                    {v === codexModel?.defaultEffort ? "（默认）" : ""}
+                  </option>
+                ))}
+              </NativeSelect>
+            )}
+  </>;
+}
+
 /** 新对话居中显示，续聊固定在底部。计划开关和推理强度都随本次请求提交。 */
 export function Composer({
   turns,
@@ -115,9 +202,6 @@ export function Composer({
     return false;
   }
   const target = usable(providers, choice);
-  const lastComplete = turns.findLast(t => t.status === "已完成");
-  const measured = choice && lastComplete && choice.model === lastComplete.choice.model &&
-    sameDestination(choice, lastComplete.choice) ? lastComplete : undefined;
   const input = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const [loading, load] = useState(false);
@@ -141,9 +225,6 @@ export function Composer({
     settings,
     running,
   });
-  const options = local
-    ? (codexModel?.efforts ?? [])
-    : Object.keys(httpEfforts);
   // 草稿和显式选择优先。只在确实显示建议时接管 Tab，Esc 可恢复焦点导航。
   const preview =
     target &&
@@ -429,72 +510,10 @@ export function Composer({
             计划
           </button>
           <span className="flex" />
-          {choice && <ContextMeter turn={measured} recovered={measured && history?.get(measured.id)} />}
-          {enabled ? (
-            <ModelSelect
-              choice={choice}
-              label="对话模型"
-              providers={providers}
-              disabled={busy || loading}
-              select={(choice) => {
-                const issue = attachmentIssue(files, choice.protocol === "codex");
-                if (issue) return fail(issue);
-                if (
-                  (draft.skills?.length || draft.tool) &&
-                  choice.protocol !== "codex"
-                ) {
-                  fail("请先移除本机技能标记或工具，再切换到其他供应商");
-                  return;
-                }
-                fail("");
-                update({
-                  ...draft,
-                  choice,
-                  codexMode:
-                    choice.protocol === "codex" ? draft.codexMode : undefined,
-                });
-              }}
-            />
-          ) : (
-            <button className="link" onClick={settings}>
-              <Settings2 size={15} />
-              配置模型
-            </button>
-          )}
-          {target &&
-            choice &&
-            choice.protocol !== "messages" &&
-            options.length > 0 && (
-              <NativeSelect
-                className="chat-effort"
-                aria-label="推理强度"
-                title={
-                  local
-                    ? "Codex 推理强度 · " + choice.effort
-                    : "推理强度 · 自动使用模型默认值"
-                }
-                disabled={busy || loading}
-                value={choice.effort}
-                onChange={(e) =>
-                  update({
-                    ...draft,
-                    choice: { ...choice, effort: e.target.value },
-                  })
-                }
-              >
-                {codexModel &&
-                  !codexModel.defaultEffort &&
-                  !options.includes("auto") && (
-                    <option value="auto">自动</option>
-                  )}
-                {options.map((v) => (
-                  <option key={v} value={v} title={local ? v : undefined}>
-                    {codexEffortLabels.get(v) ?? v}
-                    {v === codexModel?.defaultEffort ? "（默认）" : ""}
-                  </option>
-                ))}
-              </NativeSelect>
-            )}
+          <ChatModelControls
+            {...{draft, providers, update, turns, history, codexModel, settings, fail}}
+            busy={busy || loading}
+          />
           {running && (text.trim() || files.length > 0) && (
             <button className="chat-enqueue" onMouseDown={e => e.preventDefault()} disabled={busy || loading || waiting || !target}
               onClick={() => { if (!suggestions.accept()) submit(); }}>排队</button>

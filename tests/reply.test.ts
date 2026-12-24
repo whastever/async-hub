@@ -82,7 +82,10 @@ test("回复链接和保存协议拒绝非网页、越权字段和可执行扩�
       path: "/tmp/x",
     }),
   );
+  assert.throws(() => request.parse({op:"replySave",format:"txt",content:"abc",open:true}));
+  assert.throws(() => request.parse({op:"replySave",format:"png",content:"abc",open:true,path:"/tmp/x"}));
   for (const cmd of [
+    { op: "replySave", format: "png", content: "abc", open: true },
     { op: "replyBrowse", url: "https://example.test" },
     { op: "replyReveal", repo: "one", file: "README.md" },
     { op: "replySave", format: "txt", content: "hi" },

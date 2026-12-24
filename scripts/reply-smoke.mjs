@@ -171,11 +171,15 @@ try {
     join(process.cwd(), "README.md"),
   );
   await button("放大查看 Mermaid 图表").first().click();
+  await button("适应窗口").click();
+  await button("100% · 实际大小").click();
+  await button("100%").click();
   await button("放大图片").click();
   await button("125%").waitFor();
+  await button("打开选项").click();
   await button("下载 PNG").click();
   await page.waitForFunction(
-    () => document.querySelector('[aria-label="下载 PNG"]')?.disabled === false,
+    () => document.querySelector('[aria-label="打开选项"]')?.disabled === false,
   );
   assert.ok(readFileSync(join(desktop.profile, "Orbit-图片.png")).length > 100);
   await page.keyboard.press("Escape");
