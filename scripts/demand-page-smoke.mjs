@@ -66,6 +66,8 @@ try {
   ]);
   await entry.click();
   await region.getByLabel("需求目标").waitFor();
+  const settings = region.locator(".dm-top").getByRole("button", { name: "设置", exact: true });
+  assert(await settings.isVisible());
   assert.equal(await entry.getAttribute("aria-current"), "page");
   assert.deepEqual(await section.locator(".selected").allTextContents(), ["需求画布"]);
   if (process.env.CANVAS_SHOTS)
@@ -209,7 +211,12 @@ try {
   assert.equal(await region.locator(".dm-log .dm-quote").count(), 0);
   await click("返回画布");
   await region.locator(".dm-tile").getByText("无模型也能建立需求", {exact:true}).waitFor();
+  assert(await settings.isVisible());
   await click("关闭");
+  assert.equal(await region.count(), 0);
+  await entry.click();
+  await settings.click();
+  await page.getByRole("article", { name: "通用", exact: true }).waitFor();
   assert.equal(await region.count(), 0);
   assert.deepEqual(errors, []);
   console.log(

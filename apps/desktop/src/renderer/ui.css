@@ -403,6 +403,10 @@ kbd {
 .tools .icon {
   color: var(--text);
 }
+.tools .icon[aria-current="page"] {
+  background: var(--tint);
+  color: var(--accent);
+}
 .tools .task-status {
   --status-color: var(--good);
   color: var(--status-color);

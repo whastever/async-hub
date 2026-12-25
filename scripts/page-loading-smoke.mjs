@@ -103,7 +103,7 @@ try {
   await finish("ciCatalog", { data: [] });
   await page.getByText("当前目录没有匹配的任务").waitFor();
 
-  await open("设置");
+  await open("设置", page.locator("main > header .tools"));
   // 即时返回的空目录应直接显示空状态，观察整个切换过程以捕获一闪而过的图标。
   await page.locator(".settings-panel").evaluate((el) => {
     window.flashes = 0;
