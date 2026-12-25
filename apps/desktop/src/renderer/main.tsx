@@ -1721,6 +1721,7 @@ function Desktop({
               ) : ChatPage ? (
                 <ChatPage
                   key={navigation}
+                  now={now}
                   session={chat.current}
                   settings={() => go(4, "models")}
                 />
