@@ -95,7 +95,7 @@ type SidebarProps = {
   openTask: (id: string) => void;
 };
 
-/** 模块和常用任务共享滚动区，设置与折叠开关始终可达。 */
+/** 模块和常用任务共享滚动区，手动折叠开关固定在侧栏底部。 */
 export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
   const [compact, setCompact] = useState(initialCompact);
   const [narrow, setNarrow] = useState(narrowWindow.matches);
@@ -332,17 +332,14 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
           </div>
         )}
       </div>
-      <div className="nav-base">
-        {renderModule(4)}
-        {!narrow && (
-          <Icon
-            cls="nav-toggle"
-            label={thin ? "展开侧栏" : "收起侧栏"}
-            i={thin ? PanelLeftOpen : PanelLeftClose}
-            onClick={toggle}
-          />
-        )}
-      </div>
+      {!narrow && (
+        <Icon
+          cls="nav-toggle"
+          label={thin ? "展开侧栏" : "收起侧栏"}
+          i={thin ? PanelLeftOpen : PanelLeftClose}
+          onClick={toggle}
+        />
+      )}
     </aside>
   );
 }

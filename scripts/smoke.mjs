@@ -480,7 +480,11 @@ async function openServices() {
       .count(),
     0,
   );
-  const settings = sidebar.getByRole("button", { name: "设置", exact: true });
+  const entry = { name: "设置", exact: true };
+  assert.equal(await sidebar.getByRole("button", entry).count(), 0);
+  const settings = page.locator("main > header .tools").getByRole("button", entry);
+  assert.equal(await settings.textContent(), "");
+  assert.equal(await settings.getAttribute("title"), "设置");
   await settings.click();
   await openSettingsSection("认证管理");
   assert.equal(await settings.getAttribute("aria-current"), "page");

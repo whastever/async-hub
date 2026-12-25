@@ -87,8 +87,7 @@
 }
 .nav-scroll nav,
 .nav-section,
-.pins,
-.nav-base {
+.pins {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
@@ -108,13 +107,9 @@
   justify-items: center;
   width: 100%;
 }
-.nav-base {
-  margin: 8px 7px 0;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-}
-.nav-base .nav-toggle {
-  margin-right: 5px;
+.sidebar .nav-toggle {
+  align-self: flex-end;
+  margin: 8px 12px 0 0;
 }
 .nav-row,
 .sidebar .nav-link,
@@ -228,7 +223,6 @@
   padding: 0;
   justify-content: center;
 }
-.compact .nav-base,
 .compact .nav-scroll nav,
 .compact .pins {
   justify-items: center;
@@ -236,7 +230,8 @@
   gap: 2px;
 }
 .compact .nav-toggle {
-  margin: 0;
+  align-self: center;
+  margin-right: 0;
 }
 .compact .nav-link {
   width: 32px;

@@ -6,7 +6,7 @@ import {ChartColumn,Compass,Settings,FileText,Maximize2,Minimize2,X,ArrowLeft,Ar
 import {MetricsPanel} from "./demand-metrics";
 import {PatternPanel} from "./demand-pattern";
 import {TrialPanel} from "./demand-trial";
-import { useState, useEffect, useRef, useLayoutEffect } from "react";
+import { useState, useEffect, useRef, useLayoutEffect, type ReactNode } from "react";
 import {
   demandIntent,mergeDemandDelta,sameDestination,
   demandKinds,
@@ -90,7 +90,13 @@ export function openDemands(detail: Entry) {
   window.dispatchEvent(new CustomEvent("orbit-demand", { detail }));
 }
 /** 独立于页面路由，卸载时移除入口监听。 */
-export function DemandCenter({visible}:{visible:(on:boolean)=>void}) {
+export function DemandCenter({
+  visible,
+  settingsButton,
+}: {
+  visible: (on: boolean) => void;
+  settingsButton: ReactNode;
+}) {
   const [entry,set]=useState<Entry>(),[nested,embed]=useState(false);
   const drafts=useRef(new Map<string,Draft>());
   /** 从编辑器另存时保留原生对话框及其草稿，普通入口直接使用应用正文。 */
@@ -112,7 +118,16 @@ export function DemandCenter({visible}:{visible:(on:boolean)=>void}) {
     }
   },[visible]);
   if(!entry)return null;
-  const content=<Studio key={entry.thread} entry={entry} drafts={drafts.current} exit={leave} nested={nested}/>;
+  const content = (
+    <Studio
+      key={entry.thread}
+      entry={entry}
+      drafts={drafts.current}
+      exit={leave}
+      nested={nested}
+      settingsButton={settingsButton}
+    />
+  );
   return nested?<Sheet title="需求画布" wide center close={leave}>{content}</Sheet>:<main className="dm-page">{content}</main>;
 }
 type Dock = {
@@ -168,12 +183,14 @@ function Studio({
   dock,
   entry,
   nested,
+  settingsButton,
   drafts,
   exit,
 }: {
   dock?: Dock;
   entry: Entry;
   nested:boolean;
+  settingsButton?: ReactNode;
   drafts: Map<string, Draft>;
   exit: () => void;
 }) {
@@ -1076,7 +1093,8 @@ function Studio({
     <div role="region" aria-label="需求画布" className={"demand"+(!v?" dm-landing":" orbit-board")} ref={panel}>
         {!v&&!nested&&!dock&&<header className="dm-top">
           <button className="icon" aria-label="关闭" title="返回来源页" onClick={exit}><ArrowLeft size={18}/></button>
-          <h1>需求画布</h1>
+          <h1 className="flex">需求画布</h1>
+          {settingsButton}
         </header>}
         {v&&<header className="dm-top orbit-head">
           <button className="icon" aria-label="全部需求" title="全部需求" onClick={()=>{
@@ -1095,6 +1113,7 @@ function Studio({
           <button className="icon" title="查找节点或原话" aria-label="查找节点或原话" onClick={()=>{displayTray(tray==="定位"?undefined:"定位");requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>('[aria-label="查找位置"]')?.focus())}}><Search size={16}/></button>
           <button className="icon" title="历史" aria-label="历史" onClick={()=>displayTray(tray==="历史"?undefined:"历史")}><History size={16}/></button>
           <button className="icon" title="画布工具" aria-label="画布工具" onClick={()=>displayTray(tray==="工具"?undefined:"工具")}><Ellipsis size={18}/></button>
+          {settingsButton}
           {!nested&&!dock&&<button className="icon" aria-label="关闭" title="返回来源页" onClick={exit}><X size={17}/></button>}
         </header>}
         {error && (

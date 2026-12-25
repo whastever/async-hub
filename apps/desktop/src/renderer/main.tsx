@@ -555,7 +555,7 @@ function Desktop({
   }, []);
   /** 切换页面时重置局部筛选。存在未保存的模型配置时，连同通知定位目标一起等待确认。 */
   function go(index: number, view?: number | SettingsSection, target?: string) {
-    // 重按侧栏「设置」保留当前模块，离开设置再回来默认进入通用。
+    // 重按顶栏「设置」保留当前模块，离开设置再回来默认进入通用。
     const section = typeof view === "string" ? view : settingsSection;
     if ((index !== 4 || section !== "models") && confirmModelExit.current) {
       confirmModelExit.current(() => go(index, view, target));
@@ -976,6 +976,15 @@ function Desktop({
       {toast}
     </div>
   );
+  // 独立画布会替换主标题栏，两处复用同一个设置入口和页面跳转逻辑。
+  const settingsButton = (
+    <Icon
+      i={pages[4].icon}
+      label={pages[4].label}
+      aria-current={!canvasOpen && page === 4 ? "page" : undefined}
+      onClick={() => go(4)}
+    />
+  );
   const globalSearch = (
     <div
       className="global-search"
@@ -1122,7 +1131,10 @@ function Desktop({
           go={go}
           openTask={(id) => show("task", id)}
         />
-        <DemandCenter visible={showCanvas} />
+        <DemandCenter
+          visible={showCanvas}
+          settingsButton={canvasOpen && settingsButton}
+        />
         {/* 需求画布隐藏了主标题栏，快捷键仍可在右上方直接输入。 */}
         {canvasOpen && searching && globalSearch}
         <main
@@ -1224,6 +1236,7 @@ function Desktop({
                 )}
               </button>
               <i aria-hidden="true" />
+              {!canvasOpen && settingsButton}
               <Icon
                 i={mode === 2 ? Sun : Moon}
                 label="切换主题"
