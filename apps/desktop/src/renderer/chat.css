@@ -412,6 +412,43 @@ main.chat-page {
 .chat-followup:hover {
   color: var(--ink);
 }
+.chat-access-options {
+  display: grid;
+  gap: 12px;
+  padding: 4px 0;
+}
+.chat-access-options p,
+.chat-access-options small,
+.chat-access-status,
+.chat-segment {
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+}
+.chat-access-options label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--fill);
+  overflow-wrap: anywhere;
+}
+.chat-access-options small { display: block; }
+.chat-access-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 6px 8px;
+}
+.chat-access-status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-access-status button { flex: none; }
+.chat-segment { text-align: center; margin-bottom: 16px; }
 .chat-controls,
 .chat-hint {
   display: flex;

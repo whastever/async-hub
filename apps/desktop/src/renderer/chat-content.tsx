@@ -414,8 +414,15 @@ export function Timeline({
         }}
       >
         <div className="chat-width">
-          {turns.map((t) => (
+          {turns.map((t, index) => (
             <section key={t.id} className="chat-turn" aria-label="对话轮次">
+              {t.segment !== turns[index - 1]?.segment && (
+                <div className="chat-segment">
+                  {t.snapshot ? "项目只读 · " + t.snapshot.name + " · " +
+                    new Date(t.snapshot.captured).toLocaleString() + " 快照" : "普通对话"}
+                  {" · 本段不自动携带上文"}
+                </div>
+              )}
               <div className="chat-question">
                 <div className="chat-bubble">
                   <Attachments files={t.input.files} persistent={t.retainedReferences} />

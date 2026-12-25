@@ -52,6 +52,7 @@ type Options = {
   attach: () => void;
   settings: () => void;
   running: boolean;
+  projectRead?: boolean;
 };
 
 /** 斜杠只在整条命令中触发，技能允许放在正文的独立词位，避开路径、金额和代码插值。 */
@@ -108,6 +109,7 @@ export function useSuggestions({
   attach,
   settings,
   running,
+  projectRead,
 }: Options) {
   const { choice, text } = draft;
   const provider = choice?.protocol === "codex" ? choice.providerId : undefined;
@@ -135,6 +137,13 @@ export function useSuggestions({
   });
   useEffect(() => {
     if (!kind || kind === "@" || !provider) return;
+    if (projectRead) {
+      receive([]);
+      setCatalog({
+        note: "项目只读下仅支持对话与计划，指定技能或外部工具请先切回普通对话",
+      });
+      return;
+    }
     let current = true;
     if (kind === "/") {
       receive(undefined);
@@ -171,7 +180,7 @@ export function useSuggestions({
     return () => {
       current = false;
     };
-  }, [kind, provider]);
+  }, [kind, provider, projectRead]);
 
   /** 插件详情同样允许选择技能，插入标记后仍由用户决定何时发送。 */
   function chooseSkill(
@@ -233,7 +242,7 @@ export function useSuggestions({
   if (token && choice) {
     if (kind === "@") items.push(...mentions.options);
     else if (kind === "$") {
-      for (const skill of catalog?.skills ?? []) {
+      for (const skill of projectRead ? [] : (catalog?.skills ?? [])) {
         items.push({
           label: "$" + skill.name,
           hint: skill.description + " · " + skill.scope,
@@ -252,11 +261,14 @@ export function useSuggestions({
             start();
           },
         });
-      for (const entry of provider
+      for (const entry of provider && !projectRead
         ? (catalog?.modes ?? [])
         : [
             { mode: "plan", name: "计划" },
-            { mode: "chat", name: "普通对话" },
+            {
+              mode: "chat",
+              name: projectRead ? "退出计划，保持项目只读" : "普通对话",
+            },
           ]) {
         const mode = entry.mode === "plan" ? "plan" : "chat";
         if (draft.tool && mode === "plan") continue;
@@ -268,7 +280,7 @@ export function useSuggestions({
             update({
               ...clean,
               choice: { ...choice, mode },
-              codexMode: provider ? entry.mode : undefined,
+              codexMode: provider && !projectRead ? entry.mode : undefined,
             }),
         });
       }
@@ -316,7 +328,7 @@ export function useSuggestions({
             icon: SlidersHorizontal,
             run: () => update({ ...clean, choice: { ...choice, effort } }),
           });
-        for (const entry of shortcuts ?? []) {
+        for (const entry of projectRead ? [] : (shortcuts ?? [])) {
           if (entry.kind === "技能") continue;
           items.push({
             label: "/" + entry.name,
@@ -407,7 +419,7 @@ export function useSuggestions({
     close,
     keydown,
     mentions: mentions.detail,
-    detail: detail && (
+    detail: !projectRead && detail && (
       <Sheet center title={detail.name} close={() => inspect(undefined)}>
         <div className="plugin-detail">
           <small>

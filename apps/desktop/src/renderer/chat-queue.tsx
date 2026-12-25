@@ -8,7 +8,9 @@ type Action = Extract<ChatRequest, { op: "chatQueue" }>["action"];
 type Queue = NonNullable<ChatReplies["chatRead"]["queue"]>;
 
 /** 队列独立于正在输入的草稿，编辑时暂停自动发送，避免未保存的内容被提前提交。 */
-export function MessageQueue({ id, queue, turnId }: { id: string; queue: Queue; turnId?: string }) {
+export function MessageQueue({ id, queue, turnId, recover }: {
+  id: string; queue: Queue; turnId?: string; recover?: (item:string)=>Promise<void>;
+}) {
   const [more, show] = useState<string>();
   const [edit, setEdit] = useState<{ id: string; text: string; resume: boolean }>();
   const [error, report] = useState("");
@@ -43,10 +45,31 @@ export function MessageQueue({ id, queue, turnId }: { id: string; queue: Queue; 
     {error && <div role="alert">{error}</div>}
     {queue.paused && !edit && <div className="queue-note">
       <span>{queue.paused}</span>
-      <button disabled={locked} onClick={() => void act(queue.items[0].id, "resume")}>继续排队</button>
+      {!queue.revoked && <button disabled={locked} onClick={() => void act(queue.items[0].id, "resume")}>继续排队</button>}
     </div>}
     {queue.items.map((item, index) => {
       const title = [item.text, ...item.files].filter(Boolean).join(" · ");
+      if (queue.revoked)
+        return (
+          <div key={item.id} className="queue-row">
+            <ListEnd size={14} />
+            <span title={title}>{title}</span>
+            <button
+              disabled={locked || !recover}
+              title={recover ? "不继承原授权" : "请先处理当前草稿"}
+              onClick={() => void recover?.(item.id)}
+            >
+              取回草稿
+            </button>
+            <Icon
+              size={14}
+              label="删除排队消息"
+              i={Trash2}
+              disabled={locked}
+              onClick={() => void act(item.id, "remove")}
+            />
+          </div>
+        );
       return edit?.id === item.id ?
         <div key={item.id} className="queue-edit">
           <textarea autoFocus aria-label="编辑排队消息" value={edit.text} maxLength={100000}

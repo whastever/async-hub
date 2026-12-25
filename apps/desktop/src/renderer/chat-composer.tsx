@@ -53,6 +53,9 @@ type Props = {
   providers: ModelProvider[];
   projectRestricted: boolean;
   queue?: React.ReactNode;
+  permissions?: React.ReactNode;
+  suspended?: boolean;
+  projectRead?: boolean;
   busy: boolean;
   running: boolean;
   update: (draft: ChatDraft) => void;
@@ -165,6 +168,9 @@ export function Composer({
   projectRestricted,
   busy,
   queue,
+  permissions,
+  suspended,
+  projectRead,
   running,
   update,
   settings,
@@ -216,6 +222,7 @@ export function Composer({
   const waiting = local && !codexModel;
   const suggestions = useSuggestions({
     projectId,
+    projectRead,
     read,
     editor,
     draft,
@@ -503,7 +510,7 @@ export function Composer({
           />
           <button
             className="chat-plan"
-            title="计划模式 · 先讨论计划，输入 /chat 返回普通对话"
+            title={projectRead ? "只读分析与计划 · 输入 /chat 退出计划并保持只读" : "计划模式 · 先讨论计划，输入 /chat 返回普通对话"}
             aria-pressed={plan}
             disabled={!!draft.tool || !target || loading || busy}
             onClick={toggle}
@@ -511,6 +518,7 @@ export function Composer({
             <ClipboardList size={15} />
             计划
           </button>
+          {permissions}
           <span className="flex" />
           <ChatModelControls
             {...{draft, providers, update, turns, history, codexModel, settings, fail}}
@@ -522,7 +530,7 @@ export function Composer({
           )}
           <SendControl
             stop={running ? stop : undefined}
-            disabled={busy || loading || waiting || !target || (!text.trim() && !files.length)}
+            disabled={suspended || busy || loading || waiting || !target || (!text.trim() && !files.length)}
             onMouseDown={(e) => {
               if (suggestions.menuId) e.preventDefault();
             }}
