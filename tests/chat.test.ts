@@ -24,6 +24,7 @@ import {
   modelHost,
   request,
   type ChatChoice,
+  type ChatReadAccess,
   type CleanupPreview,
   type ChatTurn,
   type ChatRequest,
@@ -143,6 +144,12 @@ const local = { protocol: "codex" as const, host: codexHost };
 function mockCodex(t: TestContext) {
   const messages: { method: string; params: Record<string, unknown> }[] = [];
   const state = {
+    projectHome: "",
+    projectConflict: false,
+    truncateGuides: false,
+    permissionRequest: false,
+    extraSource: false,
+    configDrift: false,
     login: true,
     // 仅在绑定认证的用例中按临时目录返回独立身份。
     identities: new Map<string, string>(),
@@ -202,6 +209,27 @@ function mockCodex(t: TestContext) {
       ]);
       assert.equal(options.shell, false);
       const root = options.env?.CODEX_HOME ?? "";
+      // 按进程的实际 CLI 参数返回命名权限，故意保留用户层叠加与中途变动的反例。
+      const profile = args.find((a) => a.startsWith("default_permissions="))?.split('"')[1];
+      let checked = 0;
+      /** 为只读新建、恢复、分叉还原本机已确认的执行环境。 */
+      function scope(params: Record<string, unknown>) {
+        if (!profile) return {};
+        const { cwd, runtimeWorkspaceRoots, approvalsReviewer } = params;
+        return {
+          cwd,
+          runtimeWorkspaceRoots,
+          approvalsReviewer,
+          activePermissionProfile: { id: profile },
+          thread: {
+            id: threadId,
+            ephemeral: false,
+            environments: [{ environmentId: "local", cwd, runtimeWorkspaceRoots }],
+          },
+          sandbox: { type: "readOnly", networkAccess: false },
+          instructionSources: state.extraSource ? ["unexpected"] : [],
+        };
+      }
       state.roots.push(root);
       const stdin = new PassThrough(),
         stdout = new PassThrough();
@@ -243,6 +271,72 @@ function mockCodex(t: TestContext) {
           ).result.contentItems[0].text;
         } else messages.push({ method, params });
         if (method === "initialized") return;
+        if (method === "initialize" && state.projectHome)
+          return write({
+            id,
+            result: {
+              userAgent: "test/0.180.0-alpha.5.1",
+              codexHome: state.projectHome,
+            },
+          });
+        if (method === "permissionProfile/list")
+          return write({
+            id,
+            result: { data: [{ id: profile, allowed: true }] },
+          });
+        if (method === "environment/status")
+          return write({ id, result: { status: "ready" } });
+        if (method === "config/read" && profile) {
+          const field = "permissions." + profile + ".filesystem=";
+          const filesystem = JSON.parse(
+            args
+              .find((a) => a.startsWith(field))!
+              .slice(field.length)
+              .replaceAll('"=', '":'),
+          );
+          const permissions = {
+            [profile]: { filesystem, network: { enabled: false } },
+          };
+          const features = Object.fromEntries(
+            args
+              .filter((a) => /^features\..+=(false|true)$/.test(a))
+              .map((a) => [a.split(".")[1].split("=")[0], a.endsWith("=true")]),
+          );
+          checked++;
+          return write({
+            id,
+            result: {
+              config: {
+                default_permissions: profile,
+                project_doc_max_bytes: state.truncateGuides ? 1 : 32768,
+                permissions,
+                features,
+                allow_login_shell: false,
+                web_search: "disabled",
+                project_root_markers: [".orbit-boundary"],
+                shell_environment_policy: {
+                  inherit: "none",
+                  set: {
+                    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+                    LANG: "en_US.UTF-8",
+                  },
+                },
+              },
+              layers: [
+                {
+                  name: { type: "sessionFlags" },
+                  version: "ok",
+                  config: { permissions },
+                },
+                {
+                  name: { type: "user" },
+                  version: state.configDrift ? String(checked) : "ok",
+                  config: state.projectConflict ? { permissions } : {},
+                },
+              ],
+            },
+          });
+        }
         if (method === "account/read" && state.disconnect) {
           state.disconnect = false;
           return stdout.end();
@@ -298,6 +392,7 @@ function mockCodex(t: TestContext) {
             id,
             result: {
               config: {
+                project_doc_max_bytes:32768,
                 model_reasoning_effort: state.configuredEffort,
                 mcp_servers: {
                   demo: {
@@ -436,6 +531,7 @@ function mockCodex(t: TestContext) {
             thread: {id:threadId, ephemeral:false, environments:[{environmentId:"local"}]},
             model:params.model, modelProvider:params.modelProvider, approvalPolicy:params.approvalPolicy,
             sandbox:{type:"readOnly"}, instructionSources:[],
+            ...scope(params),
           }});
         }
         if (method === "thread/turns/list")
@@ -469,6 +565,7 @@ function mockCodex(t: TestContext) {
                 ephemeral: params.ephemeral,
                 environments: params.environments,
               },
+              ...scope(params),
             },
           });
         if (method === "modelProvider/capabilities/read")
@@ -488,6 +585,12 @@ function mockCodex(t: TestContext) {
         }
         if (method && method !== "turn/start") return write({ id, result: {} });
         if (method) write({ id, result: { turn: { id: turnId } } });
+        if (method && state.permissionRequest)
+          return write({
+            id: "approval",
+            method: "item/permissions/requestApproval",
+            params: { threadId, turnId },
+          });
         if (method && state.readFiles.length) {
           state.readFiles.forEach((index, i) =>
             write({
@@ -3711,7 +3814,7 @@ test("阶段3 A07 A09 A23 Codex 技能快照、独立核验、参数和账号漂
 });
 
 /** 临时项目含同名文件和项目外材料，不读取本机开发目录。 */
-function projectFixture(t: TestContext) {
+function projectFixture(t: TestContext, separateData = false) {
   const root = fs.realpathSync(mkdtempSync(join(tmpdir(), "orbit-sources-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const first = join(root, "前端"),
@@ -3720,7 +3823,8 @@ function projectFixture(t: TestContext) {
   fs.mkdirSync(second);
   fs.writeFileSync(join(first, "src", "示例.ts"), "选中版本");
   fs.writeFileSync(join(second, "示例.ts"), "另一个版本");
-  const f = fixture(t, join(root, "temp.sqlite"));
+  if (separateData) fs.mkdirSync(join(root, "data"));
+  const f = fixture(t, join(root, separateData ? "data" : "", "temp.sqlite"));
   const draft = randomUUID();
   /** 通过引擎的原生选择通道一次添加多个目录。 */
   async function create() {
@@ -3740,6 +3844,406 @@ function projectFixture(t: TestContext) {
   return { ...f, first, second, draft, root, create };
 }
 
+
+/** 独立数据目录与合成账号模拟主进程的私有确认通道。 */
+async function readFixture(t: TestContext) {
+  const { state, messages } = mockCodex(t);
+  const f = projectFixture(t, true);
+  state.projectHome = join(f.root, "home");
+  fs.mkdirSync(state.projectHome);
+  state.identities.set(process.env.CODEX_HOME ?? "", "account");
+  state.reviewAccount = "test@example.invalid";
+  const choice = await f.provider(local);
+  const { projectId, selected } = await f.create();
+  const selection = {
+    op: "chatAccessSet" as const,
+    projectId,
+    choice,
+    folderId: selected[0],
+  };
+  /** 确认前必须先取只在主进程可见的同一次预览票据。 */
+  async function authorize(id?: string, version?: string, folderId = selected[0]) {
+    const cmd = { ...selection, id, version, folderId };
+    const { ticket } = (await f.engine.handle(cmd, "preview")) as { ticket: string };
+    return (await f.engine.handle(cmd, "accept:" + ticket)) as ChatReadAccess;
+  }
+  /** 只有主进程能识别项目专用发送。 */
+  async function send(g: ChatReadAccess, text: string, queueAfter?: string) {
+    return (await f.engine.handle(
+      {
+        op: "chatProjectSend",
+        id: g.id,
+        projectId,
+        choice,
+        version: g.version,
+        input: { text, files: [] },
+        queueAfter,
+      },
+      "desktop",
+    )) as string;
+  }
+  return { ...f, selection, authorize, send, projectId, choice, selected, state, messages };
+}
+
+test(
+  "项目只读 · 目录逐次确认，禁止伪造授权、跨会话和越过普通入口",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const {
+      call,
+      engine,
+      selection,
+      authorize,
+      send,
+      projectId,
+      choice,
+      first,
+      root,
+      db,
+      selected,
+      end,
+    } = await readFixture(t);
+    assert.equal(request.safeParse({ ...selection, cwd: first }).success, false);
+    await assert.rejects(call(selection), /桌面主窗口/);
+    await assert.rejects(
+      engine.handle({ ...selection, folderId: randomUUID() }, "preview"),
+      /有效源文件夹/,
+    );
+    const preview = (await engine.handle(selection, "preview")) as {
+      ticket: string;
+      detail: string;
+    };
+    assert.match(preview.detail, /t\*\*\*@example.invalid/);
+    assert.ok(preview.detail.includes(first));
+    assert.equal(await engine.handle(selection, "cancel:" + preview.ticket), null);
+    await assert.rejects(engine.handle(selection, "accept:" + preview.ticket), /失效/);
+    assert.deepEqual((await call({ op: "chatList" })).threads, []);
+    const g = await authorize();
+    assert.equal(g.files, 1);
+    const cmd = {
+      op: "chatProjectSend" as const,
+      projectId,
+      choice,
+      input,
+      version: g.version,
+    };
+    assert.equal(
+      request.safeParse({ ...cmd, input: { ...input, codexMode: "other" } }).success,
+      false,
+    );
+    await assert.rejects(call(cmd), /桌面主窗口/);
+    await assert.rejects(call({ op: "chatSend", input, choice, projectId }), /只读|授权/);
+    const id = await send(g, "project-one");
+    await assert.rejects(send(g, "重放"), /失效/);
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(turn.snapshot?.files, 1);
+    assert.ok(!JSON.stringify(db.chatThread(id)).includes(root));
+    assert.ok(!JSON.stringify(turn).includes(g.version));
+    const changed = await authorize(id, g.version, selected[1]);
+    assert.notEqual(changed.segment, g.segment);
+    await assert.rejects(send({ ...g, id }, "stale"), /失效/);
+    await assert.rejects(
+      call({ op: "chatAccessRevoke", id, projectId, version: g.version }),
+      /失效/,
+    );
+    await call({ op: "chatAccessRevoke", id, projectId, version: changed.version });
+    assert.equal((await call({ op: "chatList" })).readAccess, undefined);
+    assert.equal(
+      fs.readdirSync(join(root, "data")).filter((x) => x.startsWith("orbit-read-")).length,
+      0,
+    );
+  },
+);
+
+test(
+  "项目只读 · 旧会话分段，关窗重授才可恢复，分支只继承定位，切回普通不携带项目历史",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const {
+      call,
+      engine,
+      authorize,
+      send,
+      projectId,
+      choice,
+      state,
+      messages,
+      end,
+      db,
+      provider,
+      queue,
+      seen,
+    } = await readFixture(t);
+    const id = await call({
+      op: "chatSend",
+      choice,
+      projectId,
+      input: { text: "PLAIN_OLD", files: [] },
+    });
+    const old = await end(id);
+    assert.equal(old.segment, undefined);
+    const first = await authorize(id);
+    state.events = [
+      {
+        method: "item/completed",
+        params: {
+          item: {
+            id: "cmd",
+            type: "commandExecution",
+            command: "cat example",
+            status: "completed",
+            exitCode: 0,
+          },
+        },
+      },
+    ];
+    await send(first, "READ_ONLY");
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.notEqual(
+      db.latestNativeBinding(id)?.binding.threadId,
+      db.latestNativeBinding(id, first.segment)?.binding.threadId,
+    );
+    const start = messages.findLast((m) => m.method === "thread/start")!.params;
+    assert.equal(start.approvalPolicy, "never");
+    assert.equal(start.isolatedDynamicTools, false);
+    assert.match(String(start.developerInstructions), /项目只读快照/);
+    assert.ok(!String(start.developerInstructions).includes("禁止访问本机文件系统"));
+    assert.equal(
+      messages.some((m) => m.method === "thread/inject_items"),
+      false,
+    );
+    engine.releaseProjectAccess();
+    assert.ok(!fs.existsSync(String(start.cwd)));
+    await assert.rejects(send(first, "closed"), /失效/);
+    await assert.rejects(call({ op: "chatSend", id, choice, input }), /授权|只读/);
+    const g = await authorize(id);
+    assert.equal(g.segment, first.segment);
+    await send(g, "READ_TWO");
+    const second = await end(id);
+    assert.equal(second.status, "已完成", second.error);
+    const resumed = messages.findLast((m) => m.method === "thread/resume")!.params;
+    assert.notEqual(resumed.permissions, start.permissions);
+    assert.notEqual(resumed.cwd, start.cwd);
+    const branch = await call({ op: "chatFork", id, turnId: turn.id, before: false });
+    await assert.rejects(send({ ...g, id: branch }, "fork"), /失效/);
+    await send(await authorize(branch), "FORK_ONLY");
+    const forked = await end(branch);
+    assert.equal(forked.status, "已完成", forked.error);
+    assert.equal(
+      messages.findLast((m) => m.method === "thread/fork")!.params.lastTurnId,
+      db.nativeBinding(id, turn.id)?.turnId,
+    );
+    await call({ op: "chatAccessRevoke", id, projectId, version: g.version });
+    const http = await provider({ name: "HTTP" });
+    queue.push(answer());
+    await call({ op: "chatSend", id, choice: http, input });
+    assert.equal((await end(id)).status, "已完成");
+    assert.doesNotMatch(JSON.stringify(seen), /READ_ONLY|READ_TWO|PLAIN_OLD|FORK_ONLY/);
+    assert.equal((await call({ op: "chatRead", id })).turns.length, 4);
+  },
+);
+
+test(
+  "项目只读 · 同名权限、配置漂移、身份或规则不符均在模型请求前停止",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { call, authorize, send, state, messages, end, root } = await readFixture(t);
+    state.projectConflict = true;
+    await assert.rejects(authorize(), /未确认/);
+    assert.equal(
+      fs.readdirSync(join(root, "data")).filter((x) => x.startsWith("orbit-read-")).length,
+      0,
+    );
+    state.projectConflict = false;
+    state.truncateGuides = true;
+    await assert.rejects(authorize(), /未确认/);
+    state.truncateGuides = false;
+    const first = await authorize();
+    state.extraSource = true;
+    const id = await send(first, "规则不符");
+    const a = await end(id);
+    assert.equal(a.status, "失败");
+    assert.match(a.error!, /未确认/);
+    assert.equal((await call({ op: "chatList" })).readAccess, undefined);
+    await assert.rejects(send({ ...first, id }, "stale"), /失效/);
+    state.extraSource = false;
+    const g = await authorize(id);
+    state.configDrift = true;
+    await send(g, "层变动");
+    const b = await end(id);
+    assert.equal(b.status, "失败");
+    assert.match(b.error!, /未确认/);
+    state.configDrift = false;
+    const h = await authorize(id);
+    state.identities.set(process.env.CODEX_HOME ?? "", "changed");
+    await send(h, "账号改变");
+    const c = await end(id);
+    assert.equal(c.status, "失败");
+    assert.match(c.error!, /账号|认证/);
+    assert.equal((await call({ op: "chatList" })).readAccess, undefined);
+    assert.equal(
+      messages.some((m) => m.method === "turn/start"),
+      false,
+    );
+    await call({ op: "chatUpdate", id, data: { archived: true } });
+    assert.equal((await call({ op: "chatList" })).readAccess, undefined);
+  },
+);
+
+test(
+  "项目只读 · 计划保留只读，意外提权和线程设置漂移都不放行",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { call, engine, projectId, choice, authorize, send, state, messages, end } =
+      await readFixture(t);
+    const first = await authorize();
+    const id = (await engine.handle(
+      {
+        op: "chatProjectSend",
+        projectId,
+        version: first.version,
+        choice: { ...choice, mode: "plan" },
+        input: { ...input, codexMode: "plan" },
+      },
+      "desktop",
+    )) as string;
+    const plan = await end(id);
+    assert.equal(plan.status, "已完成", plan.error);
+    assert.deepEqual(plan.snapshot?.folderId, first.folderId);
+    assert.match(
+      String(
+        messages.findLast((m) => m.method === "thread/start")!.params.developerInstructions,
+      ),
+      /计划模式/,
+    );
+    state.permissionRequest = true;
+    await send({ ...first, id }, "意外提权");
+    const rejected = await end(id);
+    assert.equal(rejected.status, "失败");
+    assert.match(rejected.error!, /权限申请/);
+    assert.equal((await call({ op: "chatList" })).readAccess, undefined);
+    assert.ok((await call({ op: "chatRead", id })).thread.snapshot);
+    assert.ok(!messages.some((m) => m.method === undefined));
+    state.permissionRequest = false;
+    state.events = [
+      {
+        method: "thread/settings/updated",
+        params: { threadSettings: { approvalPolicy: "on-request" } },
+      },
+    ];
+    await send(await authorize(id), "错误的模式");
+    const drift = await end(id);
+    assert.equal(drift.status, "失败");
+    assert.match(drift.error!, /权限已变化/);
+    assert.equal((await call({ op: "chatList" })).readAccess, undefined);
+  },
+);
+
+test(
+  "项目只读 · 目录改名排序不变更授权，解绑、移动与关闭后的项目删除封存旧段",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { call, engine, authorize, send, projectId, selected, end, db, choice } =
+      await readFixture(t);
+    const g = await authorize(undefined, undefined, selected[1]);
+    const id = await send(g, "选中第二个目录");
+    assert.equal((await end(id)).snapshot?.folderId, selected[1]);
+    await call({
+      op: "chatProject",
+      id: projectId,
+      name: "改名",
+      pinned: false,
+      folders: {
+        draft: randomUUID(),
+        previous: selected,
+        selected,
+        previousPrimary: selected[0],
+        primary: selected[1],
+      },
+    });
+    assert.equal((await call({ op: "chatList" })).readAccess![0].version, g.version);
+    await call({
+      op: "chatProject",
+      id: projectId,
+      name: "改名",
+      pinned: false,
+      folders: {
+        draft: randomUUID(),
+        previous: selected,
+        selected: [selected[0]],
+        previousPrimary: selected[1],
+        primary: selected[0],
+      },
+    });
+    await assert.rejects(send({ ...g, id }, "解绑"), /失效/);
+    assert.equal(db.chatThread(id).snapshot, undefined);
+    const second = await authorize(id);
+    await call({ op: "chatUpdate", id, data: { projectId: null } });
+    await assert.rejects(send(second, "移动"), /失效/);
+    await call({ op: "chatUpdate", id, data: { projectId } });
+    const h = await authorize(id);
+    await send(h, "关窗");
+    await end(id);
+    engine.releaseProjectAccess();
+    await call({ op: "chatRemoveProject", id: projectId });
+    assert.equal(db.chatThread(id).snapshot, undefined);
+    assert.notEqual(db.chatThread(id).segment, h.segment);
+    await call({ op: "chatSend", id, choice, input });
+    assert.equal((await end(id)).status, "已完成");
+  },
+);
+
+test(
+  "项目只读 · 快照更新后使用新段，损坏的权限信息禁止自动重放",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { call, engine, authorize, send, first, db, end, messages, choice, projectId } =
+      await readFixture(t);
+    const g = await authorize();
+    const id = await send(g, "第一段");
+    const turn = await end(id);
+    engine.releaseProjectAccess();
+    fs.writeFileSync(join(first, "src", "示例.ts"), "updated");
+    const next = await authorize(id);
+    assert.notEqual(next.segment, g.segment);
+    await send(next, "第二段");
+    await end(id);
+    assert.equal(messages.filter((m) => m.method === "thread/start").length, 2);
+    assert.ok(!messages.some((m) => m.method === "thread/inject_items"));
+    await call({ op: "chatAccessRevoke", id, projectId, version: next.version });
+    db.putChatTurn(id, { ...turn, segment: undefined });
+    await assert.rejects(call({ op: "chatSend", id, choice, input }), /权限信息异常/);
+  },
+);
+
+test(
+  "项目只读 · 生成中撤销立即停止，已排队消息不自动降权发送",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { call, authorize, send, state, messages, end, projectId } = await readFixture(t);
+    state.hold = true;
+    const g = await authorize();
+    const id = await send(g, "处理");
+    const turnId = (await call({ op: "chatRead", id })).turns[0].id;
+    await send({ ...g, id }, "排队", turnId);
+    await assert.rejects(authorize(id, g.version), /生成|排队/);
+    await call({ op: "chatAccessRevoke", id, projectId, version: g.version });
+    assert.equal((await end(id)).status, "已停止");
+    const view = await call({ op: "chatRead", id });
+    assert.ok(view.queue?.paused);
+    const before = messages.length;
+    const item = view.queue!.items[0].id;
+    await assert.rejects(call({ op: "chatQueue", id, action: "resume", item }), /撤销/);
+    assert.ok((await call({ op: "chatRead", id })).queue?.paused);
+    const taken = await call({ op: "chatQueueTake", id, item });
+    assert.deepEqual(taken.input, { text: "排队", files: [] });
+    assert.ok(!("version" in taken));
+    assert.ok(!(await call({ op: "chatRead", id })).queue);
+    assert.equal(messages.length, before);
+  },
+);
 
 test("项目管理 · 主目录只改变选择顺序，保存时核对归属、旧版本与失效目录", async t=>{
   const {call,create,first,second,db,provider,queue,end}=projectFixture(t);

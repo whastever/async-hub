@@ -134,18 +134,24 @@ function emit(kind: string, id?: string) {
   if (win && !win.isDestroyed() && !win.webContents.isLoading())
     win.webContents.send("hub:event", { kind, id });
 }
-// 授权页属于引擎到主进程的私有响应，窗口只能收到一次性设备码。
-type WorkerResult<T extends Request> = T extends {op:"codexLogin"} ? Result<T> & {url:string} : Result<T>;
+// 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
+type WorkerResult<T extends Request, P> = T extends { op: "codexLogin" }
+  ? Result<T> & { url: string }
+  : T extends { op: "chatAccessSet" }
+    ? P extends "preview"
+      ? { ticket: string; detail: string }
+      : Result<T>
+    : Result<T>;
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
-function call<T extends Request>(
+function call<T extends Request, const P extends string | string[] | undefined = undefined>(
   command: T,
-  selectedPath?: string | string[],
-): Promise<WorkerResult<T>> {
+  selectedPath?: P,
+): Promise<WorkerResult<T, P>> {
   if (quitting || !online || !worker)
     return Promise.reject(new Problem("引擎正在恢复，请稍后重试"));
   const id = randomUUID();
   return new Promise((resolve, reject) => {
-    jobs.set(id, { resolve: (v) => resolve(v as WorkerResult<T>), reject });
+    jobs.set(id, { resolve: (v) => resolve(v as WorkerResult<T, P>), reject });
     worker!.postMessage({ kind: "call", id, command, selectedPath });
   });
 }
@@ -292,7 +298,7 @@ function openWindow(run?: string) {
         cancelId: 1,
         title: productName,
         message: "关闭窗口后，任务仍会运行",
-        detail: `从系统托盘重新打开工作台。选择“退出 ${productName}”可停止后台调度。`,
+        detail: `关闭窗口会中止项目只读生成并撤销目录授权。可从系统托盘重新打开工作台。选择“退出 ${productName}”可停止后台调度。`,
       });
       if (choice !== 0) return e.preventDefault();
       hinted = true;
@@ -301,7 +307,10 @@ function openWindow(run?: string) {
     saveWindowSize(w);
   });
   w.on("closed", () => {
-    if (win === w) win = null;
+    if (win === w) {
+      win = null;
+      worker?.postMessage({ kind: "releaseProjectAccess" });
+    }
   });
   void w.loadURL(ui);
 }
@@ -683,6 +692,28 @@ async function dispatch(cmd: Request) {
       ),
     };
   }
+  if (cmd.op === "chatAccessSet") {
+    const source = worker,
+      target = win;
+    if (!source || !target) throw new Problem("请打开主窗口");
+    // 预览票据始终留在两个受信进程之间。窗口没有提交路径和确认状态的接口。
+    const preview = await call(cmd, "preview");
+    if (worker !== source || target !== win || target.isDestroyed())
+      throw new Problem("窗口已变化，请重新授权");
+    const accepted = await confirmDesktop(
+      "允许 Codex 读取这个项目快照？",
+      preview.detail,
+    );
+    if (worker !== source || target !== win || target.isDestroyed())
+      throw new Problem("窗口已变化，请重新授权");
+    return {
+      data: await call(
+        cmd,
+        (accepted ? "accept:" : "cancel:") + preview.ticket,
+      ),
+    };
+  }
+  if (cmd.op === "chatProjectSend") return { data: await call(cmd, "desktop") };
   if (cmd.op === "chatFolderPick") {
     if (!win) throw new Problem("请打开主窗口");
     const target = win, source = worker;

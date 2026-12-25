@@ -1013,6 +1013,10 @@ export class Engine {
     if (this.db.buildFavorites().some((t) => t.authId === id))
       throw new Problem("请先在常用构建中取消此账号的任务收藏");
   }
+  /** 主进程私有的窗口销毁消息，不提供可由页面传入的关窗凭据。 */
+  releaseProjectAccess(){
+    this.chat.projectAccess.close();
+  }
   /** 只处理约定的业务操作，所有跨进程输入须再次校验。 */
   async handle(input: Request, selectedPath?: string | string[]): Promise<unknown> {
     if (this.stopped) throw new Problem("引擎已停止");
@@ -1020,6 +1024,10 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if (m.op === "chatAccessSet" && selectedPath)
+      return this.chat.projectAccess.select(m, selectedPath);
+    if (m.op === "chatProjectSend" && selectedPath === "desktop")
+      return this.chat.projectSend(m);
     switch (m.op) {
       case "patchBranches":
     case "patchCombine":
@@ -1108,8 +1116,14 @@ export class Engine {
       case "reviewControl":
         return this.reviews.handle(m);
       case "codexLogin":
-      case "codexAccounts":
-        return this.codexAccounts.handle(m);
+      case "codexAccounts": {
+        const result=await this.codexAccounts.handle(m);
+        if(m.op==="codexAccounts"&&m.action.kind==="logout"){
+          const id=m.action.id;
+          this.chat.projectAccess.invalidate(g=>g.choice.codexAuthId===id);
+        }
+        return result;
+      }
       case "chatProviders":
       case "chatModels":
       case "chatCodexShortcuts":
@@ -1146,7 +1160,11 @@ export class Engine {
       case "chatDelete":
       case "chatFork":
       case "chatSend":
+      case "chatAccessSet":
+      case "chatAccessRevoke":
+      case "chatProjectSend":
       case "chatQueue":
+      case "chatQueueTake":
       case "chatStop":
         return this.chat.handle(m);
       case "chatRemoveProject": {

@@ -11,6 +11,8 @@ import {
 
 /** 只供引擎使用，保存原生线程、最近确认的节点和授权的本地资料轮次。 */
 export type NativeBinding = {
+  // 只有目录、快照内容、接收方和隔离策略都一致，才可再授权恢复。
+  projectKey?: string;
   owner: string;
   account: string;
   threadId: string;
