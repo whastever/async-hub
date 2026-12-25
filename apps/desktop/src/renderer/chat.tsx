@@ -31,6 +31,7 @@ import {
 import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
+import { AccessMenu, AccessStatus } from "./chat-access";
 import { ChatProjectPage,initialProjectView,type ProjectViewState } from "./chat-project";
 import { MessageQueue } from "./chat-queue";
 import { ChatModelControls, Composer, type ChatDraft } from "./chat-composer";
@@ -167,6 +168,15 @@ export default function ChatPage({ session, settings, now }: Props) {
   const suggestion = useMemo(() => followUp(last), [last]);
   // 索引是当前归属的依据，移动时旧正文不会把另一项目的草稿带入新项目。
   const inProject=active?(selected?selected.projectId??undefined:thread?.projectId??undefined):project;
+  const access = list.readAccess?.find(
+    (g) => g.id === active && g.projectId === inProject,
+  );
+  const suspended = !!thread?.snapshot && !access;
+  const segment = access?.segment ?? thread?.segment;
+  const context = turns.filter((t) => t.segment === segment);
+  const priorTurn = !context.length
+    ? turns.findLast((t) => t.status === "已完成")
+    : undefined;
   const key=active?conversationDraftKey(active,inProject):"new:"+(project??"");
   const draft=session.drafts.get(key)??blank;
   const viewedProject=list.projects.find(p=>p.id===projectView);
@@ -201,6 +211,14 @@ export default function ChatPage({ session, settings, now }: Props) {
 
   /** 只持久化显式提交的消息，未提交草稿按项目或对话在当前窗口隔离。 */
   function update(value: ChatDraft) {
+    if (
+      access &&
+      ((choice && value.choice && !sameDestination(choice, value.choice)) ||
+        value.tool ||
+        value.skills?.length ||
+        (value.codexMode && value.codexMode !== "plan"))
+    )
+      return report("切换供应商、技能、外部工具或协作模式前，请先切回普通对话");
     session.drafts.set(key, value);
     renderDraft((n) => n + 1);
   }
@@ -234,6 +252,30 @@ export default function ChatPage({ session, settings, now }: Props) {
   /** 点项目名称时不创建对话，不自动读取文件或调用模型。 */
   function openProject(id:string){
     select(undefined,id,false,id);
+  }
+  /** 缺少目录时直接进入项目的源文件夹页，不代选本机路径。 */
+  function manageFolders(id: string) {
+    session.projectViews ??= new Map();
+    session.projectViews.set(id, {
+      ...(session.projectViews.get(id) ?? initialProjectView),
+      tab: "源文件夹",
+      scroll: 0,
+    });
+    openProject(id);
+  }
+
+  /** 仅取回用户选定的待发内容，不恢复授权，也不自动提交。 */
+  async function recover(item: string) {
+    if (!active || busy) return;
+    submit(true);
+    try {
+      const { choice, input } = await call({ op: "chatQueueTake", id: active, item });
+      update({ ...input, choice });
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      submit(false);
+    }
   }
 
   /** 归档或删除选中项时回到列表；移除项目时不将旧草稿移入独立对话。 */
@@ -412,17 +454,28 @@ export default function ChatPage({ session, settings, now }: Props) {
         id = await call({ op: "chatFork", id, turnId: retry.id, before: true });
         select(id);
       }
-      const sent = await call({
-        op: "chatSend",
-        suggest: true,
-        queueAfter: running ? last?.id : undefined,
-        id,
-        projectId: !id ? project : undefined,
-        choice,
-        input,
-        retry: regenerate ? undefined : retry?.id,
-        confirmHistory,
-      });
+      const sent = access
+        ? await call({
+            op: "chatProjectSend",
+            id,
+            projectId: access.projectId,
+            version: access.version,
+            choice,
+            input,
+            retry: retry?.id,
+            queueAfter: running ? last?.id : undefined,
+          })
+        : await call({
+            op: "chatSend",
+            suggest: true,
+            queueAfter: running ? last?.id : undefined,
+            id,
+            projectId: !id ? project : undefined,
+            choice,
+            input,
+            retry: regenerate ? undefined : retry?.id,
+            confirmHistory,
+          });
       if (!retry) {
         // 发送回填内容后仍保留浏览前暂存的草稿，失败时继续显示待发内容。
         if (draft.recall) session.drafts.set(key, draft.recall.original);
@@ -484,7 +537,10 @@ export default function ChatPage({ session, settings, now }: Props) {
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
   function send(retry?: ChatTurn, outgoing = draft) {
     if (busy || (running && retry)) return;
-    if(!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
+    if (suspended) return report("请重新确认项目只读权限或切回普通对话");
+    if (retry && (retry.segment !== segment || (access && retry.status==="已完成")))
+      return void fork(retry,true);
+    if(!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
       if (sourceTurns.length && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
         void buildCanvas(true);
       else organize();
@@ -496,7 +552,21 @@ export default function ChatPage({ session, settings, now }: Props) {
       return report(catalogError ?? "正在读取本机 Codex 推理强度，请稍后重试");
     const { text, files, skills, codexMode, tool } = retry?.input ?? outgoing;
     // 编辑重发只继承所选提问之前的历史，在创建分支前就报告不兼容附件。
-    const history = retry ? turns.slice(0, turns.findIndex((t) => t.id === retry.id)) : turns;
+    if (
+      access &&
+      (!local ||
+        choice.providerId !== access.providerId ||
+        skills?.length ||
+        tool ||
+        (codexMode && codexMode !== "plan"))
+    )
+      return report("当前选择需要普通对话，请先切换权限");
+    const history = retry
+      ? context.slice(
+          0,
+          context.findIndex((t) => t.id === retry.id),
+        )
+      : context;
     const issue = attachmentIssue(files, !!local) || (!local && incompatibleHistory(history));
     if (issue) return report(issue);
     if (skills?.length && !local)
@@ -515,7 +585,7 @@ export default function ChatPage({ session, settings, now }: Props) {
       },
       retry,
     };
-    const prior = running ? last : turns.findLast(
+    const prior = running ? last : context.findLast(
       (t) => t.status === "已完成" && t.id !== retry?.id,
     );
     if (running && prior && !sameDestination(prior.choice, choice))
@@ -658,7 +728,7 @@ export default function ChatPage({ session, settings, now }: Props) {
         ) : (
           <ImageDraft.Provider value={archive || busy ? undefined : {
             files: draft.files,
-            controls: (fail) => <ChatModelControls draft={{...draft, choice}} {...{providers, update, turns, codexModel, busy, fail}} history={historyStats} />,
+            controls: (fail) => <ChatModelControls draft={{...draft, choice}} turns={context} {...{providers, update, codexModel, busy, fail}} history={historyStats} />,
             stop: running ? stop : undefined,
             // 有其他未显示的草稿材料时，先回填主输入框，避免用户在预览中误发。
             canSend: (original) => !!usable(providers, choice) && (!local || !!codexModel) &&
@@ -747,14 +817,83 @@ export default function ChatPage({ session, settings, now }: Props) {
               <Composer
                 history={historyStats}
                 key={"composer:" + key}
-                turns={turns}
+                turns={context}
                 projectId={inProject ?? undefined}
                 draft={{ ...draft, choice }}
-                queue={thread && read?.queue && (
-                  <MessageQueue id={thread.id} queue={read.queue} turnId={running ? last?.id : undefined} />
-                )}
-                suggestion={read?.queue ? undefined : suggestion}
-                turnId={last?.id}
+                suspended={suspended}
+                projectRead={!!access || suspended}
+                permissions={
+                  inProject ? (
+                    <AccessMenu
+                      id={active}
+                      projectId={inProject}
+                      access={access}
+                      previous={thread?.snapshot}
+                      choice={choice}
+                      disabled={busy}
+                      blocked={
+                        running || read?.queue
+                          ? "结束当前生成并处理排队消息后，才可重新授权"
+                          : !local
+                            ? "请先选择允许项目使用的本地 Codex"
+                            : draft.tool ||
+                                draft.skills?.length ||
+                                (draft.codexMode && draft.codexMode !== "plan")
+                              ? "请先移除指定技能、外部工具或其他协作模式"
+                              : ""
+                      }
+                      {...{ refresh, submit, report }}
+                      manage={() => manageFolders(inProject)}
+                    />
+                  ) : (
+                    <button
+                      className="chat-plan"
+                      title="查看项目只读的使用条件"
+                      onClick={() =>
+                        report(
+                          !list.projects.length
+                            ? "要使用项目只读，请先在对话列表新建项目并绑定源文件夹"
+                            : active
+                              ? "要使用项目只读，请先在此对话的更多菜单里选择「移动到项目」"
+                              : "要使用项目只读，请先在顶部选择对话项目",
+                        )
+                      }
+                    >
+                      普通对话
+                    </button>
+                  )
+                }
+                queue={
+                  <>
+                    {thread && read?.queue && (
+                      <MessageQueue
+                        id={thread.id}
+                        queue={read.queue}
+                        turnId={running ? last?.id : undefined}
+                        recover={
+                          busy || draft.text || draft.files.length || draft.tool || draft.skills?.length
+                            ? undefined
+                            : recover
+                        }
+                      />
+                    )}
+                    {inProject && (
+                      <AccessStatus
+                        id={active}
+                        projectId={inProject}
+                        access={access}
+                        previous={thread?.snapshot}
+                        prior={priorTurn}
+                        draft={{ ...draft, choice }}
+                        {...{ update, report, busy }}
+                      />
+                    )}
+                  </>
+                }
+                suggestion={
+                  read?.queue || access || suspended || !context.length ? undefined : suggestion
+                }
+                turnId={context.at(-1)?.id}
                 codexModel={codexModel}
                 models={catalog?.models}
                 catalogError={catalogError}

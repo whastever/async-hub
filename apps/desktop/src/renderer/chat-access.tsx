@@ -1,0 +1,263 @@
+import { useState } from "react";
+import { ChevronDown, FolderLock } from "lucide-react";
+import {
+  attachmentIssue,
+  type ChatChoice,
+  type ChatFile,
+  type ChatReadAccess,
+  type ChatSnapshot,
+  type ChatTurn,
+  type FolderProject,
+} from "../../../../packages/protocol/src";
+import { Sheet } from "./components";
+import { MentionPreview } from "./chat-mentions";
+import type { ChatDraft } from "./chat-composer";
+
+type Scope = {
+  id?: string;
+  projectId: string;
+  access?: ChatReadAccess;
+  previous?: ChatSnapshot;
+};
+/** 只在展开时查询本项目已登记的目录。确认按钮向主进程提交编号，不提交路径。 */
+export function AccessMenu({
+  id,
+  projectId,
+  access,
+  previous,
+  choice,
+  disabled,
+  blocked,
+  refresh,
+  submit,
+  manage,
+  report,
+}: Scope & {
+  choice?: ChatChoice;
+  disabled: boolean;
+  blocked: string;
+  refresh: () => Promise<void>;
+  submit: (pending: boolean) => void;
+  manage: () => void;
+  report: (error: string) => void;
+}) {
+  const [opened, open] = useState(false),
+    [project, setProject] = useState<FolderProject>(),
+    [selected, select] = useState("");
+  const [error, fail] = useState("");
+  const folder = project?.folders.find((f) => f.available && f.id === selected);
+  const active = !!access || !!previous;
+  /** 旧目录与主目录都不可用时，要求显式选择，不能替换成第一个可用项。 */
+  async function show() {
+    open(true);
+    setProject(undefined);
+    fail("");
+    select("");
+    try {
+      const group = (
+        await window.hub.call({ op: "chatFolders", projectId })
+      ).find((p) => p.id === projectId);
+      if (!group) throw Error("项目不存在");
+      const preferred =
+        access?.folderId ?? previous?.folderId ?? group.primaryFolderId;
+      if (group.folders.some((f) => f.available && f.id === preferred))
+        select(preferred!);
+      setProject(group);
+    } catch (e) {
+      fail((e as Error).message);
+    }
+  }
+  /** 确认取消时原权限和草稿均保留。只有新授权返回后才刷新状态。 */
+  async function apply(read: boolean) {
+    submit(true);
+    report("");
+    open(false);
+    try {
+      const target = { id, projectId, version: access?.version };
+      if (read && folder && choice)
+        await window.hub.call({
+          op: "chatAccessSet",
+          ...target,
+          folderId: folder.id,
+          choice,
+        });
+      if (!read) await window.hub.call({ op: "chatAccessRevoke", ...target });
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      await refresh();
+      submit(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="chat-plan"
+        aria-pressed={!!access}
+        disabled={disabled}
+        aria-haspopup="dialog"
+        title="对话权限与源文件夹"
+        onClick={() => void show()}
+      >
+        {access ? "项目只读" : previous ? "待授权" : "普通对话"}
+        <ChevronDown size={13} />
+      </button>
+      {opened && (
+        <Sheet
+          center
+          title="对话权限"
+          close={() => open(false)}
+          foot={
+            <>
+              <button className="btn" onClick={() => open(false)}>
+                取消
+              </button>
+              {active && (
+                <button className="btn" onClick={() => void apply(false)}>
+                  撤销并切回普通对话
+                </button>
+              )}
+              <button
+                className="btn primary"
+                disabled={!folder || !choice || !!blocked}
+                onClick={() => void apply(true)}
+              >
+                {folder && access?.folderId === folder.id
+                  ? "更新快照"
+                  : "确认项目只读"}
+              </button>
+            </>
+          }
+        >
+          <div className="chat-access-options">
+            <strong>普通对话</strong>
+            <p>
+              只使用对话和主动添加的资料，不开放项目命令。切换权限或更新快照后，保留历史，新消息不自动带入上文。
+            </p>
+            <strong>项目只读</strong>
+            <p>
+              本地 Codex
+              可自动在快照中搜索、读取和运行分析命令。文件片段与命令结果可能发给模型。原目录变化后需手动更新。
+            </p>
+            {access && (
+              <small>
+                {access.path} · {access.account} ·{" "}
+                {new Date(access.captured).toLocaleString()} · 已复制{" "}
+                {access.files} 个文件，排除 {access.excluded} 项
+              </small>
+            )}
+            {project?.folders.map((f) => (
+              <label key={f.id}>
+                <input
+                  type="radio"
+                  name="project-root"
+                  checked={selected === f.id}
+                  disabled={!f.available || !!blocked}
+                  onChange={() => select(f.id)}
+                />
+                <span>
+                  {f.name}
+                  {f.id === project.primaryFolderId ? " · 主目录" : ""}
+                  {f.available ? "" : " · 不可用"}
+                  <small>{f.path}</small>
+                </span>
+              </label>
+            ))}
+            {project && !project.folders.some((f) => f.available) && (
+              <button className="link" onClick={manage}>
+                前往项目绑定源文件夹
+              </button>
+            )}
+            {(error || blocked) && <p role="alert">{error || blocked}</p>}
+            {!project && !error && <small>正在核对源文件夹…</small>}
+          </div>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+/** 跨段引用由用户选取文字，借用既有问答预览与发送前复核，不递归添加附件。 */
+export function AccessStatus({
+  access,
+  previous,
+  id,
+  projectId,
+  prior,
+  draft,
+  update,
+  report,
+  busy,
+}: Scope & {
+  prior?: ChatTurn;
+  draft: ChatDraft;
+  update: (draft: ChatDraft) => void;
+  report: (error: string) => void;
+  busy: boolean;
+}) {
+  const [file, preview] = useState<ChatFile>(),
+    [error, fail] = useState("");
+  /** 重新从引擎读取所选已完成问答。 */
+  async function quote() {
+    if (!id || !prior) return;
+    fail("");
+    try {
+      preview(
+        await window.hub.call({
+          op: "chatMentionRead",
+          projectId,
+          source: { kind: "对话", thread: id, turn: prior.id },
+        }),
+      );
+    } catch (e) {
+      report((e as Error).message);
+    }
+  }
+  /** 确认后才放入草稿，由用户检查并发送。 */
+  function choose(item: ChatFile) {
+    const files = draft.files;
+    const issue = attachmentIssue(
+      [...files, item],
+      draft.choice?.protocol === "codex",
+    );
+    if (issue) return fail(issue);
+    let slot = 1;
+    while (files.some((f) => f.slot === slot)) slot++;
+    update({ ...draft, files: [...files, { ...item, slot, chip: true }] });
+    preview(undefined);
+  }
+  if (!access && !previous && !prior) return null;
+  return (
+    <div className="chat-access-status">
+      {access && <FolderLock size={14} />}
+      <span title={access?.path}>
+        {access
+          ? access.name +
+            " · " +
+            new Date(access.captured).toLocaleString() +
+            " 快照 · " +
+            access.files +
+            " 个文件 · 排除 " +
+            access.excluded +
+            " 项 · " +
+            access.account
+          : previous
+            ? "上次为项目只读 · " + previous.name + "，请重新授权或切回普通对话"
+            : "已切回普通对话 · 新段不自动携带上文"}
+      </span>
+      {prior && (
+        <button className="link" disabled={busy} onClick={() => void quote()}>
+          引用上一轮
+        </button>
+      )}
+      {file && (
+        <MentionPreview
+          file={file}
+          choose={choose}
+          error={error}
+          close={() => preview(undefined)}
+        />
+      )}
+    </div>
+  );
+}
