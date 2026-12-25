@@ -452,7 +452,27 @@ export type ChatResources = {
   providers: { id: string; name: string; allowed: boolean; reason: string }[];
 };
 export type FolderHit = { ticket: string; title: string; hint: string };
+/** 可见记录只描述当时的快照，不能充当运行授权。 */
+export type ChatSnapshot = {
+  folderId: string;
+  name: string;
+  captured: number;
+  files: number;
+  excluded: number;
+};
+/** 当前窗口的临时授权，草稿在第一次发送时绑定真实会话。 */
+export type ChatReadAccess = ChatSnapshot & {
+  version: string;
+  projectId: string;
+  id?: string;
+  providerId: string;
+  account: string;
+  path: string;
+  segment: string;
+};
 export type ChatThread = {
+  segment?: string;
+  snapshot?: ChatSnapshot;
   id: string;
   title: string;
   projectId?: string | null;
@@ -501,6 +521,8 @@ export type ChatOperation = {
 };
 
 export type ChatTurn = {
+  segment?: string;
+  snapshot?: ChatSnapshot;
   id: string;
   time: number;
   input: PromptInput;
@@ -631,6 +653,38 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatSaveProjectInstructions"), id, revision: z.int().nonnegative(), text: z.string().max(20000).refine(t => !t.includes("\u0000")) }),
   z.strictObject({ op: z.literal("chatResourceIndex") }),
   z.strictObject({ op: z.literal("chatRead"), id }),
+  z.strictObject({
+    op: z.literal("chatAccessSet"),
+    id: id.optional(),
+    projectId: id,
+    folderId: id,
+    choice: chatChoice,
+    version: id.optional(),
+  }),
+  z.strictObject({
+    op: z.literal("chatAccessRevoke"),
+    id: id.optional(),
+    projectId: id,
+    version: id.optional(),
+  }),
+  z
+    .strictObject({
+      op: z.literal("chatProjectSend"),
+      id: id.optional(),
+      projectId: id,
+      version: id,
+      choice: chatChoice,
+      input: promptInput,
+      retry: id.optional(),
+      queueAfter: id.optional(),
+    })
+    .refine(
+      (m) =>
+        m.choice.protocol === "codex" &&
+        !m.input.tool &&
+        !m.input.skills?.length &&
+        (!m.input.codexMode || (m.input.codexMode === "plan" && m.choice.mode === "plan")),
+    ),
   z.strictObject({ op: z.literal("chatHistoryStats"), id }),
   z.strictObject({
     op: z.literal("chatProgress"), id,
@@ -698,6 +752,7 @@ export const chatRequests = [
     action: z.enum(["remove", "up", "down", "edit", "pause", "resume", "steer"]),
     text: z.string().max(100000).optional(), turnId: id.optional(),
   }),
+  z.strictObject({ op: z.literal("chatQueueTake"), id, item: id }),
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
@@ -714,6 +769,7 @@ export type ChatReplies = {
   chatTest: { streaming: boolean };
   chatPrices: ModelPrice[];
   chatList: {
+    readAccess?: ChatReadAccess[];
     threads: ChatThread[];
     projects: ChatProject[];
     running: string[];
@@ -727,6 +783,7 @@ export type ChatReplies = {
     thread: ChatThread;
     turns: ChatTurn[];
     queue?: {
+      revoked?: boolean;
       paused?: string;
       pending?: string;
       items: { id: string; text: string; files: string[]; model: string; steerable: boolean }[];
@@ -739,6 +796,10 @@ export type ChatReplies = {
   chatHistoryStats: { id: string; stats: ChatStats }[];
   chatProgress: ChatProgress | null;
   chatSend: string;
+  chatAccessSet: ChatReadAccess | null;
+  chatAccessRevoke: void;
+  chatProjectSend: string;
+  chatQueueTake: { choice: ChatChoice; input: PromptInput };
   chatFork: string;
   chatFolders: FolderProject[];
   chatFolderPick: ChatFolder[];

@@ -96,6 +96,10 @@ port.on("message", async ({ data: m }) => {
       port.postMessage({ kind: "stopped" });
       return;
     }
+    if (m.kind === "releaseProjectAccess") {
+      engine?.releaseProjectAccess();
+      return;
+    }
     if (m.kind === "resume") {
       engine.resume();
       return;

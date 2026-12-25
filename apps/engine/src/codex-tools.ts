@@ -11,6 +11,7 @@ import { directoryKey } from "./codex-directory";
 import type { Client } from "./codex";
 
 export type ToolAccess = {
+  project?: import("./project-snapshot").ProjectSnapshot;
   prefs: () => Prefs;
   /** 受控评审不能将匿名会话当作可稳定识别的账号。 */
   requireIdentity?: boolean;

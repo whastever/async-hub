@@ -522,11 +522,12 @@ export class Store {
   }
 
   /** 按 Orbit 轮次找最近的绑定，跨过中间的 HTTP 或隔离轮次，旧多线程会话从最后一次绑定续接。 */
-  latestNativeBinding(thread: string) {
+  latestNativeBinding(thread: string, segment?: string) {
     return this.rows<{ turn: string; choice: ChatTurn["choice"]; binding: NativeBinding }>(sql`
       SELECT json_object('turn',t.id,'choice',json_extract(t.data,'$.choice'),'binding',json(b.data)) AS data
       FROM codex_bindings b JOIN chat_turns t ON t.thread=b.thread AND t.id=b.turn
-      WHERE b.thread=${thread} ORDER BY t.rowid DESC LIMIT 1`)[0];
+      WHERE b.thread=${thread} AND json_extract(t.data,'$.segment') IS ${segment ?? null}
+      ORDER BY t.rowid DESC LIMIT 1`)[0];
   }
 
   /** 与对应轮次在同一事务内保存，分支保留原所有者以便首次续聊时原生分叉。 */
