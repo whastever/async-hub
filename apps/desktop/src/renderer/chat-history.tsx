@@ -18,12 +18,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import {
-  label,
-  type ChatProject,
-  type ChatThread,
-  type ChatReplies,
+import type {
+  ChatProject,
+  ChatThread,
+  ChatReplies,
 } from "../../../../packages/protocol/src";
+import { chatRelativeTime } from "./chat-time";
 import { Field, Icon, NativeSelect, Sheet } from "./components";
 import { ProjectEditor } from "./project-folders";
 
@@ -494,6 +494,7 @@ function ProjectMenu(props: ProjectActions) {
 
 type Props = {
   list: ChatList;
+  now: number;
   active?: string;
   activeProject?: string;
   archive: boolean;
@@ -508,6 +509,7 @@ type Props = {
 /** 侧栏只展示快捷入口；项目页负责完整列表和项目资料。全局搜索仍跨项目。 */
 export function ChatHistory({
   list,
+  now,
   active,
   activeProject,
   archive,
@@ -581,7 +583,7 @@ export function ChatHistory({
             <GitBranch size={14} />
           ) : null}
           <span>{t.title}</span>
-          <time>{label(t.updated)}</time>
+          <time>{chatRelativeTime(t.updated, now)}</time>
         </button>
         <ThreadMenu {...actions} thread={t} open={open} />
       </div>

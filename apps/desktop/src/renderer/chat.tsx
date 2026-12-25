@@ -51,7 +51,7 @@ export type ChatSession = {
   projectViews?: Map<string,ProjectViewState>;
 };
 type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
-type Props = { session: ChatSession; settings: () => void };
+type Props = { session: ChatSession; settings: () => void; now: number };
 const blank: ChatDraft = { text: "", files: [] };
 /** 既按会话也按当前项目隔离草稿。移动会话时旧项目的未发引用不会带入新归属。 */
 function conversationDraftKey(id:string,project?:string|null){return "thread:"+id+":"+(project??"")}
@@ -130,7 +130,7 @@ function useHistoryStats(thread: string | undefined, turns: ChatTurn[]) {
 }
 
 /** 会话索引和正文独立加载，快速切换时只展示当前会话的最新结果。 */
-export default function ChatPage({ session, settings }: Props) {
+export default function ChatPage({ session, settings, now }: Props) {
   const [list, setList] = useState<ChatReplies["chatList"]>({
     projects: [],
     threads: [],
@@ -553,6 +553,7 @@ export default function ChatPage({ session, settings }: Props) {
       {!hidden && !docked && (
         <ChatHistory
           list={list}
+          now={now}
           active={active}
           activeProject={projectView}
           archive={archive}
