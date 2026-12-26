@@ -5333,6 +5333,26 @@ test(
     assert.deepEqual(await finished(), { kind: "verify", revision: 1 });
     await f.send({ ...initial, id }, "第二次开发");
     assert.deepEqual(await finished(), { kind: "edit", revision: 2 });
+    const diff = { op: "chatDevelopmentDiff" as const, id, projectId, version: initial.version, revision: 2 };
+    assert(request.safeParse(diff).success);
+    assert(!request.safeParse({ ...diff, path: first }).success);
+    assert(!request.safeParse({ ...diff, detail: { scan: randomUUID(), index: -1 } }).success);
+    await assert.rejects(f.call({ ...diff, id: randomUUID() }));
+    await assert.rejects(f.call({ ...diff, projectId: randomUUID() }));
+    await assert.rejects(f.call({ ...diff, version: randomUUID() }));
+    await assert.rejects(f.call({ ...diff, revision: 1 }));
+    const list = await f.call(diff);
+    assert(list.kind === "list");
+    assert.deepEqual(list.changes.map(c => c.path), ["src/示例.ts"]);
+    const detail = { ...diff, detail: { scan: list.scan, index: 0 } };
+    const compared = await f.call(detail);
+    assert(compared.kind === "detail");
+    assert.equal(compared.baseline?.text, "选中版本");
+    // 模拟器的第 2 次写入属于验证轮，只有第 1、3 次编辑进入已保存版本。
+    assert.equal(compared.saved?.text, "改动3");
+    assert.equal(compared.original?.text, "选中版本");
+    assert.equal(describeAction(detail, compared, false), undefined);
+    assert(!JSON.stringify(await f.call({ op: "chatRead", id })).includes(list.scan));
     assert.deepEqual(seen, ["选中版本", "改动1", "改动1"]);
     assert.equal(dirs.size, 3);
     assert.equal(
@@ -5341,6 +5361,7 @@ test(
     );
     engine.releaseProjectAccess();
     await assert.rejects(engine.handle(verify, "desktop"), /失效/);
+    await assert.rejects(f.call(detail));
     // 重授只使用保存的源码和重新核实的规则，不会打开新增的超限文件。
     const large = join(first, "new.bin");
     fs.writeFileSync(large, "");
@@ -5353,6 +5374,10 @@ test(
     fs.unlinkSync(large);
     const review = await grant(id, undefined, "review");
     assert.notEqual(review.segment, next.segment);
+    await assert.rejects(f.call({ ...detail, version: review.version }));
+    const audited = await f.call({ ...diff, version: review.version });
+    assert(audited.kind === "list");
+    assert.deepEqual(audited.changes, list.changes);
     await assert.rejects(
       engine.handle({ ...verify, version: review.version }, "desktop"),
       /项目开发/,
@@ -5362,6 +5387,7 @@ test(
     const read = await f.authorize(id, review.version);
     assert.equal(read.development, undefined);
     assert.notEqual(read.segment, review.segment);
+    await assert.rejects(f.call({ ...diff, version: read.version }));
     assert.equal(seen.length, 3);
     engine.releaseProjectAccess();
   },

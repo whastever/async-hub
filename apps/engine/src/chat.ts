@@ -1419,6 +1419,9 @@ export class Chat {
       }
       case "chatSend":
         return this.send(m);
+      case "chatDevelopmentDiff":
+        if (this.jobs.has(m.id)) throw new Problem("请等待本轮结束后查看已保存差异");
+        return this.projectAccess.diff(m);
       case "chatAccessRevoke":
         return this.projectAccess.revoke(m);
       case "chatAccessSet":

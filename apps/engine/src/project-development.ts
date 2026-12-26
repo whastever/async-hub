@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { ProjectDiff, markFile, type FileMark } from "./project-diff";
+import { isDeepStrictEqual } from "node:util";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -66,9 +68,12 @@ function recordPath(plan: ReadPlan, scope: string, id: string) {
 }
 
 /** 版本指针绝不接受外部路径，损坏时禁止以空副本覆盖。 */
-function current(path: string) {
+function current(
+  path: string,
+  name: "current.json" | "baseline.json" = "current.json",
+) {
   if (!privateDirectory(path)) return;
-  const file = join(path, "current.json"),
+  const file = join(path, name),
     s = lstatSync(file, { throwIfNoEntry: false });
   if (!s) return;
   if (!s.isFile() || s.nlink !== 1 || s.size > 4096) throw new Problem(invalid);
@@ -113,6 +118,7 @@ async function freeze(
   from: string,
   to: string | undefined,
   signal: AbortSignal,
+  marks?: Map<string, FileMark>,
 ) {
   let left = snapshotBytes,
     files = 0,
@@ -149,12 +155,10 @@ async function freeze(
       const data = await bytes(p, stamp(s), left, signal);
       left -= data.length;
       files++;
-      hashes.push(
-        fingerprint([
-          relative(from, p),
-          createHash("sha256").update(data).digest("hex"),
-        ]),
-      );
+      const name = relative(from, p),
+        mark = markFile(data, stamp(s));
+      marks?.set(name, mark);
+      hashes.push(fingerprint([name, mark.hash]));
       if (dest) await writeFile(dest, data, { flag: "wx", mode: 0o600 });
     }
     if (
@@ -179,6 +183,9 @@ export class Development {
   private manifests = new Map<string, string>();
   private closed = false;
   private busy = false;
+  // 清单只属于这一份授权。刷新、开发、关窗和撤权都会废弃旧的读取任务。
+  private comparison?: { baseline: Version; files: ProjectDiff };
+  private reading?: AbortController;
   private sourceKey: string;
   private originalClose: () => void;
   private originalVerify: () => Promise<void>;
@@ -217,6 +224,7 @@ export class Development {
     this.originalClose = snapshot.close;
     snapshot.close = () => {
       this.closed = true;
+      this.invalidateDiff();
       if (!this.busy) this.cleanup();
     };
     this.sourceKey = snapshot.key;
@@ -425,6 +433,82 @@ export class Development {
     if (this.options.review) Object.assign(this.snapshot, sample);
     return sample;
   }
+  /** 作业切换后不再返回旧版本预览，也不长期持有文件正文。 */
+  private invalidateDiff() {
+    this.reading?.abort();
+    this.comparison = undefined;
+  }
+  /** 只审阅已保存版本。初始目录、运行中副本及一次性验证目录都不能替代基准。 */
+  async diff(revision: number, detail?: { scan: string; index: number }) {
+    const path = this.path,
+      saved = this.pointer;
+    if (!path || !saved)
+      throw new Problem("还没有已保存的版本，请先完成一轮开发");
+    if (this.closed || this.busy || revision !== saved.revision)
+      throw new Problem("请在本轮结束后重新打开已保存版本的差异");
+    this.reading?.abort();
+    const request = new AbortController();
+    this.reading = request;
+    const signal = request.signal;
+    try {
+      await this.originalVerify();
+      const baseline = current(path, "baseline.json");
+      if (
+        !baseline ||
+        baseline.revision !== 0 ||
+        baseline.scope !== this.scope ||
+        !isDeepStrictEqual(current(path), saved)
+      )
+        throw new Problem(invalid);
+      let result;
+      if (detail) {
+        if (
+          !this.comparison ||
+          !isDeepStrictEqual(baseline, this.comparison.baseline)
+        )
+          throw new Problem("差异清单已失效，请刷新");
+        result = await this.comparison.files.detail(detail, signal);
+      } else {
+        this.comparison = undefined;
+        /** 借用版本冻结校验，避免在未核验的目录上生成视图。 */
+        const tree = async (v: Version) => {
+          const root = join(path, v.token),
+            files = new Map<string, FileMark>();
+          const actual = await freeze(root, undefined, signal, files);
+          if (actual.digest !== v.digest || actual.files !== v.files)
+            throw new Problem(invalid);
+          return { root, files };
+        };
+        const first = await tree(baseline);
+        const compare = new ProjectDiff(
+          first,
+          saved.token === baseline.token ? first : await tree(saved),
+          this.plan.root.path,
+        );
+        result = await compare.list(signal);
+        signal.throwIfAborted();
+        this.comparison = { baseline, files: compare };
+      }
+      await this.originalVerify();
+      signal.throwIfAborted();
+      if (
+        this.closed ||
+        this.pointer !== saved ||
+        !isDeepStrictEqual(current(path), saved) ||
+        !isDeepStrictEqual(current(path, "baseline.json"), baseline)
+      )
+        throw new Problem(invalid);
+      return result;
+    } catch (e) {
+      if (this.reading === request) this.comparison = undefined;
+      if (signal.aborted) throw new Problem("差异读取已取消，请重新打开");
+      throw e instanceof Problem
+        ? e
+        : new Problem("文件不可读或已变化，请刷新差异");
+    } finally {
+      if (this.reading === request) this.reading = undefined;
+    }
+  }
   /** 只有模型完成、专用 CLI 退出、有效授权复查均成功的开发轮次才晋升为最新版本。 */
   async run(
     id: string,
@@ -440,6 +524,7 @@ export class Development {
       [...running].some((p) => contains(p, root) || contains(root, p))
     )
       throw new Problem("此目录或重叠目录仍有开发作业，请稍后重试");
+    this.invalidateDiff();
     this.busy = true;
     running.add(root);
     let stage: string | undefined;
