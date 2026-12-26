@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   lstatSync,
+  readdirSync,
   mkdtempSync,
   realpathSync,
   mkdirSync,
@@ -29,10 +30,10 @@ const path = join(dir, "source"),
   home = join(dir, "home"),
   file = join(path, "sample.txt");
 let app;
-/** 原生交换成功后向上层返回失败，模拟进度未登记的状态。 */
-async function interrupt() {
-  mkdirSync(path);
-  mkdirSync(home);
+/** 原生准备或交换成功后返回失败，模拟临时位或交换进度未登记。 */
+async function interrupt(gap = false) {
+  mkdirSync(path, { recursive: true });
+  mkdirSync(home, { recursive: true });
   writeFileSync(file, "original");
   const ino = lstatSync(file).ino,
     s = lstatSync(path, { bigint: true }),
@@ -64,7 +65,7 @@ async function interrupt() {
       id,
       (...args) => {
         const ok = step(...args);
-        return args[0] === 1 ? false : ok;
+        return args[0] === (gap ? 0 : 1) ? false : ok;
       },
     );
     await dev.run(id, false, signal, async (copy) =>
@@ -85,7 +86,14 @@ async function interrupt() {
       dev.publish(m, "accept:" + preview.ticket, () => {}),
       /中断/,
     );
-    assert.equal(readFileSync(file, "utf8"), "edited");
+    assert.equal(readFileSync(file, "utf8"), gap ? "original" : "edited");
+    if (gap) {
+      const slot = join(
+        path,
+        readdirSync(path).find((n) => n.startsWith(".orbit-write-")),
+      );
+      writeFileSync(slot, Buffer.from([0xe4, 0xb8]));
+    }
     return ino;
   } finally {
     snapshot.close();
@@ -138,7 +146,55 @@ try {
     await reopened.getByRole("button", { name: /待恢复回写/ }).count(),
     0,
   );
-  console.log("通过 · 中断入口、系统取消、确认、原件身份及重启后清单");
+  await app.close();
+  app = undefined;
+  const previous = await interrupt(true);
+  const slot = join(
+    path,
+    readdirSync(path).find((n) => n.startsWith(".orbit-write-")),
+  );
+  const kept = lstatSync(slot).ino;
+  const second = await openChat();
+  await app.evaluate(({ dialog }) => {
+    let archives = 0;
+    dialog.showMessageBox = async (_win, options) => {
+      if (options.defaultId !== 0 || options.cancelId !== 0)
+        throw Error("确认默认值错误");
+      if (options.message.includes("归档")) {
+        if (!options.detail.includes(".orbit-write-"))
+          throw Error("提醒未显示临时文件");
+        return { response: archives++ === 0 ? 0 : 1 };
+      }
+      if (!options.detail.includes("保留未登记临时文件"))
+        throw Error("未显示保留项");
+      return { response: 1 };
+    };
+  });
+  await second.getByRole("button", { name: /待恢复回写/ }).click();
+  const panel = second.getByRole("dialog", { name: "待恢复回写" });
+  await panel.getByRole("button", { name: "本机恢复" }).click();
+  const archive = panel.getByRole("button", { name: "已人工核对" });
+  await archive.click();
+  await panel.getByText(/已取消，保留提醒/).waitFor();
+  await archive.click();
+  await panel.getByText(/已归档提醒/).waitFor();
+  assert.equal(lstatSync(file).ino, previous);
+  assert.equal(lstatSync(slot).ino, kept);
+  assert.deepEqual(readFileSync(slot), Buffer.from([0xe4, 0xb8]));
+  await app.close();
+  app = undefined;
+  const final = await openChat();
+  assert.deepEqual(
+    await final.evaluate(() => window.hub.call({ op: "chatRecoveryList" })),
+    [],
+  );
+  assert.equal(
+    await final.getByRole("button", { name: /待恢复回写|待人工核对/ }).count(),
+    0,
+  );
+  console.log(
+    "通过 · 中断入口、系统取消、确认、原件身份、残缺临时位保留、归档取消和确认、重启清单",
+  );
 } finally {
   try {
     await app?.close();

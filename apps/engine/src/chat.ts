@@ -1268,7 +1268,10 @@ export class Chat {
         );
         return {
           ...(Object.keys(pending).length&&{pendingApprovals:pending}),
-          ...(this.projectAccess.recovery.count()&&{recoveryCount:this.projectAccess.recovery.count()}),
+          ...(this.projectAccess.recovery.count()&&{
+            recoveryCount:this.projectAccess.recovery.count()-this.projectAccess.recovery.reminders(),
+            reminderCount:this.projectAccess.recovery.reminders(),
+          }),
           ...(this.projectAccess.views().length&&{readAccess:this.projectAccess.views()}),
           threads: this.db.chatThreads(),
           projects: this.db.chatProjects().map(({ id, name, pinned }) => ({ id, name, pinned })),

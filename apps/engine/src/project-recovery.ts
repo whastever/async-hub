@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isAbsolute, join, dirname } from "node:path";
 import { realpathSync, readdirSync, lstatSync, unlinkSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -10,6 +11,7 @@ import { fingerprint } from "./agent-access";
 import { current, running, developmentDirectory } from "./project-development";
 import {
   readJournal,
+  savePrivate,
   readPrivate,
   witness,
   witnessPath,
@@ -48,7 +50,12 @@ function overlaps(a: string, b: string) {
 export class ProjectRecovery {
   private rows: Row[] = [];
   private cache = new Map<string, { key: string; rows: Row[] }>();
-  private pending?: { batch: string; write: ProjectWrite };
+  private pending?: { batch: string } & (
+    | { write: ProjectWrite }
+    | {
+        archive: { ticket: string; proof: string; until: number };
+      }
+  );
   private generation = 0;
   private active?: string;
   /** 只中止指定批次，不能用陈旧页面撤销另一项操作。 */
@@ -102,6 +109,7 @@ export class ProjectRecovery {
     const p = book?.pending;
     if (book?.kept)
       for (const e of book.kept) {
+        if (e.reviewed) continue;
         result.push({
           dir,
           view: {
@@ -240,6 +248,10 @@ export class ProjectRecovery {
   /** 列表计数不访问原项目，只有展开后才按已登记路径核对文件。 */
   count() {
     return this.rows.length;
+  }
+  /** 单独计数已完成批次的提醒，避免提示用户还有未恢复的原件。 */
+  reminders() {
+    return this.rows.filter((r) => r.view.status === "保留临时文件").length;
   }
   /** 原根身份和双向路径重叠均形成占用，人工提醒不阻断开发。 */
   private related(root: ProjectRoot) {
@@ -391,12 +403,71 @@ export class ProjectRecovery {
     this.pending = undefined;
     this.generation++;
   }
+  /** 仅确认已完结批次的人工提醒。保留审计记录，绝不访问或删除原目录中的文件。 */
+  private archive(
+    batch: string,
+    decision: string,
+    previous: typeof this.pending,
+  ) {
+    const rows = this.rows.filter((r) => r.view.batch === batch);
+    const row = rows[0];
+    if (rows.length !== 1 || row.view.status !== "保留临时文件" || this.active)
+      throw new Problem(unavailable);
+    const book = readJournal(row.dir);
+    const item = book?.kept?.find((e) => e.batch === batch && !e.reviewed);
+    if (!book || !item) throw new Problem(unavailable);
+    if (
+      book.pending ||
+      this.rows.some((r) => r.dir === row.dir && r.blocked) ||
+      [...running].some((p) => overlaps(p, item.root))
+    )
+      throw new Problem("请先结束开发并处理未决回写");
+    const proof = fingerprint([row.dir, book]);
+    if (decision === "preview") {
+      const ticket = randomUUID();
+      this.pending = {
+        batch,
+        archive: { ticket, proof, until: Date.now() + 120000 },
+      };
+      return {
+        ticket,
+        detail: [
+          item.root,
+          row.view.note,
+          "仅归档本条提醒，不会读取、修改或删除项目文件。",
+        ].join("\n"),
+      };
+    }
+    const prior =
+      previous?.batch === batch && "archive" in previous
+        ? previous.archive
+        : undefined;
+    if (!prior || prior.until < Date.now() || prior.proof !== proof)
+      throw new Problem(unavailable);
+    if (decision === "cancel:" + prior.ticket)
+      return { message: "已取消，保留提醒" };
+    if (decision !== "accept:" + prior.ticket) throw new Problem(unavailable);
+    item.reviewed = true;
+    savePrivate(join(row.dir, "write-v1.json"), {
+      book,
+      digest: fingerprint(book),
+    });
+    this.refresh();
+    return { message: "已归档提醒，未操作项目文件" };
+  }
   /** 仅恢复已登记批次或完成既定方向的收尾。票据由主进程私有通道返回。 */
   async submit(m: Action, decision: string) {
     const previous = this.pending,
       epoch = this.generation;
     this.pending = undefined;
     this.refresh();
+    if (m.action === "archive") {
+      try {
+        return this.archive(m.batch, decision, previous);
+      } catch (e) {
+        throw e instanceof Problem ? e : new Problem(unavailable);
+      }
+    }
     const rows = this.rows.filter(
       (r) => r.view.batch === m.batch && r.view.status !== "保留临时文件",
     );
@@ -410,7 +481,7 @@ export class ProjectRecovery {
     const write =
       decision === "preview"
         ? fresh
-        : previous?.batch === m.batch
+        : previous?.batch === m.batch && "write" in previous
           ? previous.write
           : undefined;
     if (
@@ -430,7 +501,12 @@ export class ProjectRecovery {
         )
           throw new Problem(unavailable);
       };
-      const result = await write.submit(m, undefined, decision, guard);
+      const result = await write.submit(
+        { ...m, action: m.action },
+        undefined,
+        decision,
+        guard,
+      );
       if ("ticket" in result) this.pending = { batch: m.batch, write };
       return result;
     } catch (e) {

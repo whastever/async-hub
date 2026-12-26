@@ -81,17 +81,23 @@ function classify(
   throw new Problem(invalid);
 }
 
-/** 准备完成但没有登记身份，原件必须按完整时间戳仍在原位，且从未获得交换许可。 */
-function unregistered(e: Entry, a?: DiskFile, b?: DiskFile) {
-  return !!(
-    b &&
-    e.started &&
-    !e.prepared &&
-    !e.moved &&
-    e.after !== undefined &&
-    same(a, e.before) &&
-    a?.stamp === e.before?.stamp
-  );
+/** 尚未获得交换许可的条目仅需要识别隐藏位是否存在，短写的字节也不能接管。 */
+function unknownSlot(e: Entry) {
+  return !!(e.started && !e.prepared && !e.moved && e.after !== undefined);
+}
+
+/** 再次中断后即使隐藏位已消失也必须沿用跳过决定，不能重新进入写入器。 */
+function preserve(
+  e: Entry,
+  a: DiskFile | undefined,
+  b: DiskFile | undefined,
+  p: RecordBook["pending"],
+) {
+  const decided = p?.skipping?.includes(e.path);
+  if (!decided && (p?.finish || !b || !unknownSlot(e))) return false;
+  if (!unknownSlot(e) || !same(a, e.before) || a?.stamp !== e.before?.stamp)
+    throw new Problem(invalid);
+  return true;
 }
 
 /** 会话私有写前记录。持久化的是恢复所需的原件和目标内容，绝不持久化执行许可。 */
@@ -227,14 +233,21 @@ export class ProjectWrite {
     const p = this.book.pending!;
     return p.items.map((e) => {
       try {
-        return withPair(this.root, e, (a, b) => {
-          if (
-            (!p.finish || p.skipping?.includes(e.path)) &&
-            unregistered(e, a, b)
-          )
-            return { path: e.path, state: "未登记临时文件 · 仅保留" };
-          return { path: e.path, state: classify(e, a, b, p.finish) };
-        });
+        return withPair(
+          this.root,
+          e,
+          (a, b) => {
+            if (preserve(e, a, b, p))
+              return {
+                path: e.path,
+                state: b
+                  ? "未登记临时文件 · 仅保留"
+                  : "临时位已缺失 · 原件不动",
+              };
+            return { path: e.path, state: classify(e, a, b, p.finish) };
+          },
+          unknownSlot(e),
+        );
       } catch {
         return { path: e.path, state: "待核实" };
       }
@@ -326,20 +339,22 @@ export class ProjectWrite {
       items = p.items;
     }
     const states = items.map((e) =>
-      withPair(this.root, e, (a, b) => ({
-        path: e.path,
-        parent: e.parent,
-        a,
-        b,
-        after: e.after,
-        state:
-          local &&
-          action.kind === "restore" &&
-          (!p?.finish || p.skipping?.includes(e.path)) &&
-          unregistered(e, a, b)
-            ? "保留临时位"
-            : classify(e, a, b, p?.finish),
-      })),
+      withPair(
+        this.root,
+        e,
+        (a, b) => ({
+          path: e.path,
+          parent: e.parent,
+          a,
+          b,
+          after: e.after,
+          state:
+            local && action.kind === "restore" && preserve(e, a, b, p)
+              ? "保留临时位"
+              : classify(e, a, b, p?.finish),
+        }),
+        local && unknownSlot(e),
+      ),
     );
     if (action.kind !== "restore" && states.some((s) => s.state === "外部变更"))
       throw new Problem(
@@ -356,7 +371,8 @@ export class ProjectWrite {
     const cleanup = "已进入收尾，仅清理确认过的临时位。";
     const resume = "仅处理尚未达到目标状态的文件。";
     const lines = items.map((e, i) => {
-      if (states[i].state === "保留临时位") return retain + e.path;
+      if (states[i].state === "保留临时位")
+        return (states[i].b ? retain : "临时位已缺失，原件不动  ") + e.path;
       if (p?.finish) return "仅核对收尾  " + e.path;
       if (states[i].state === "外部变更") return "保留外部改动  " + e.path;
       if (reverse && states[i].state !== "已写入") return "保留原件  " + e.path;
@@ -406,6 +422,11 @@ export class ProjectWrite {
       proof,
       detail,
       skipped,
+      slots: new Map(
+        states
+          .filter((s) => s.state === "保留临时位")
+          .map((s) => [s.path, s.b?.stamp]),
+      ),
       direction: reverse ? ("restore" as const) : ("continue" as const),
     };
   }
@@ -430,11 +451,8 @@ export class ProjectWrite {
       if (decision.startsWith("cancel:"))
         return { message: "已取消，本次没有写入" };
     }
-    const { items, proof, detail, skipped, direction } = await this.preflight(
-      m,
-      files,
-      AbortSignal.timeout(30000),
-    );
+    const { items, proof, detail, skipped, slots, direction } =
+      await this.preflight(m, files, AbortSignal.timeout(30000));
     guard();
     if (decision === "preview") {
       const ticket = randomUUID();
@@ -468,7 +486,7 @@ export class ProjectWrite {
       const markerStamp = p.owner
         ? stamp(lstatSync(marker, { bigint: true }))
         : undefined;
-      await this.execute(direction, () => {
+      const retained = await this.execute(direction, slots, () => {
         guard();
         if (
           this.fileStamp() !== this.savedStamp ||
@@ -478,10 +496,8 @@ export class ProjectWrite {
           throw new Problem(invalid);
       });
       return {
-        message: skipped.length
-          ? "已核对可恢复项，保留 " +
-            skipped.length +
-            " 个未登记临时文件，请人工核对"
+        message: retained
+          ? "已核对可恢复项，保留 " + retained + " 个未登记临时文件，请人工核对"
           : (m.op === "chatRecoverWrite" && m.action === "cleanup"
               ? "已完成回写清理"
               : direction === "restore"
@@ -544,6 +560,7 @@ export class ProjectWrite {
   /** 文件间让出事件循环处理撤权。整批核准方向落盘后才允许清理旧对象。 */
   private async execute(
     direction: NonNullable<Recovery["finish"]>,
+    slots: Map<string, string | undefined>,
     guard: () => void,
   ) {
     const p = this.book.pending!,
@@ -552,9 +569,15 @@ export class ProjectWrite {
     /** 未登记对象永不交给写入器，也不能成为后续基线。 */
     const checkSkipped = () => {
       for (const e of skipped)
-        withPair(this.root, e, (a, b) => {
-          if (!unregistered(e, a, b)) throw new Problem(invalid);
-        });
+        withPair(
+          this.root,
+          e,
+          (a, b) => {
+            if (!preserve(e, a, b, p) || b?.stamp !== slots.get(e.path))
+              throw new Problem(invalid);
+          },
+          true,
+        );
     };
     checkSkipped();
     const selected = p.items.filter((e) => !skipped.includes(e));
@@ -605,10 +628,11 @@ export class ProjectWrite {
           throw new Problem(invalid);
       });
     checkSkipped();
-    if (skipped.length)
+    const retained = skipped.filter((e) => slots.get(e.path) !== undefined);
+    if (retained.length)
       this.book.kept = [
         ...(this.book.kept ?? []),
-        ...skipped.map((e) => ({
+        ...retained.map((e) => ({
           batch: p.batch,
           root: this.root,
           path: e.path,
@@ -628,5 +652,6 @@ export class ProjectWrite {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
       }
     }
+    return retained.length;
   }
 }

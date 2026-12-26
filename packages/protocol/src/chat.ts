@@ -721,7 +721,7 @@ export const chatRequests = [
   z.strictObject({
     op: z.literal("chatRecoverWrite"),
     batch: z.uuid(),
-    action: z.enum(["restore", "cleanup"]),
+    action: z.enum(["restore", "cleanup", "archive"]),
   }),
   z.strictObject({op:z.literal("chatRecoveryList")}),
   z.strictObject({op:z.literal("chatRecoveryStop"),batch:z.uuid()}),
@@ -870,6 +870,7 @@ export type ChatReplies = {
     projects: ChatProject[];
     pendingApprovals?: Record<string, number>;
     recoveryCount?: number;
+    reminderCount?: number;
     running: string[];
     meta: ChatThreadMeta[];
   };
