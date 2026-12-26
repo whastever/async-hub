@@ -2,7 +2,7 @@ import type { MessageBoxOptions } from "electron";
 import { Problem } from "../../../../packages/protocol/src";
 
 type Confirmation = {
-  preview: () => Promise<{ ticket: string; detail: string }>;
+  preview: () => Promise<{ ticket: string; detail: string; direct?: boolean }>;
   current: () => boolean;
   show: (options: MessageBoxOptions) => Promise<{ response: number }>;
   submit: (action: string) => Promise<void>;
@@ -93,17 +93,23 @@ export class NativeDialogs {
     const controller = new AbortController();
     this.open.set(nonce, controller);
     try {
-      const { ticket, detail } = await dialog.preview();
+      const { ticket, detail, direct } = await dialog.preview();
       if (controller.signal.aborted || !dialog.current())
         throw new Problem("审批已失效");
       let response = 0;
       try {
         const result = await dialog.show({
           type: "question",
-          message: "允许本轮只读一个依赖文件？",
+          message: direct
+            ? "允许 Codex 执行以下请求？"
+            : "允许本轮只读一个依赖文件？",
           detail,
           signal: controller.signal,
-          buttons: ["拒绝本次", "仅本轮允许读取", "停止本轮"],
+          buttons: [
+            "拒绝本次",
+            direct ? "允许所示请求" : "仅本轮允许读取",
+            "停止本轮",
+          ],
           defaultId: 0,
           cancelId: 0,
           noLink: true,

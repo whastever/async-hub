@@ -215,7 +215,7 @@ export default function ChatPage({ session, settings, now }: Props) {
   /** 只持久化显式提交的消息，未提交草稿按项目或对话在当前窗口隔离。 */
   function update(value: ChatDraft) {
     if (
-      access?.development?.kind === "edit" &&
+      (access?.direct || access?.development?.kind === "edit") &&
       (value.choice?.mode === "plan" || value.codexMode)
     )
       return report("请先切换至只读审阅或项目只读，再进入计划");
@@ -570,7 +570,7 @@ export default function ChatPage({ session, settings, now }: Props) {
         choice.providerId !== access.providerId ||
         skills?.length ||
         tool ||
-        (access.development?.kind==="edit" && (codexMode || choice.mode==="plan")) ||
+        ((access.direct || access.development?.kind==="edit") && (codexMode || choice.mode==="plan")) ||
         (codexMode && codexMode !== "plan"))
     )
       return report("当前选择需要普通对话，请先切换权限");
