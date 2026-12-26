@@ -435,9 +435,33 @@ export function Timeline({
                       ? "只读审阅"
                       : t.status === "生成中"
                         ? "正在副本中开发"
-                        : t.status === "已完成" ? "本机开发副本 · 未回写" : "本轮未完成"}
+                        : t.status === "已完成" ? "本机开发副本 · 未回写" : "本轮未完成，执行结果请核对已保存版本"}
                   {" · v" + t.snapshot.development.revision}
                 </div>
+              )}
+              {!!t.nativeDecisions?.length && (
+                <details className="chat-decisions">
+                  <summary>
+                    原生审批 {t.nativeDecisions.length} ·{" "}
+                    {t.nativeDecisions.at(-1)?.decision}
+                  </summary>
+                  {t.nativeDecisions.map((item, i) => (
+                    <div key={i}>
+                      {new Date(item.time).toLocaleTimeString()} · {item.kind} ·{" "}
+                      {item.decision}
+                      {item.resolved
+                        ? " · 请求已结束"
+                        : item.decision === "已失效"
+                          ? ""
+                          : t.status === "生成中"
+                            ? " · 已答复，等待回执"
+                            : " · 未确认回执"}
+                    </div>
+                  ))}
+                  <small>
+                    审批仅记录权限决定，执行结果请查看工具状态。整条命令提权、联网和扩大写入范围均不开放。
+                  </small>
+                </details>
               )}
               <div className="chat-question">
                 <div className="chat-bubble">

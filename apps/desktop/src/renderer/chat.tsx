@@ -31,7 +31,7 @@ import {
 import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
-import { AccessMenu, AccessStatus } from "./chat-access";
+import { AccessMenu, AccessStatus, NativeApproval } from "./chat-access";
 import { ChatProjectPage,initialProjectView,type ProjectViewState } from "./chat-project";
 import { MessageQueue } from "./chat-queue";
 import { ChatModelControls, Composer, type ChatDraft } from "./chat-composer";
@@ -796,6 +796,9 @@ export default function ChatPage({ session, settings, now }: Props) {
                       : "今天想聊点什么？"}
                 </h2>
               </div>
+            )}
+            {thread && read?.thread.id===thread.id && !!read.nativeReviews?.length && (
+              <NativeApproval id={thread.id} requests={read.nativeReviews} folder={thread.snapshot?.name??"开发副本"} />
             )}
             {thread && read?.review && (
               <ToolApproval

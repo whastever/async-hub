@@ -577,7 +577,9 @@ export function ChatHistory({
           aria-current={active === t.id ? "page" : undefined}
           onClick={() => open(t)}
         >
-          {running.includes(t.id) ? (
+          {list.pendingApprovals?.[t.id] ? (
+            <strong className="chat-approval-count">待批 {list.pendingApprovals[t.id]}</strong>
+          ) : running.includes(t.id) ? (
             <Loading />
           ) : t.parentId ? (
             <GitBranch size={14} />
@@ -589,7 +591,7 @@ export function ChatHistory({
       </div>
     );
   }
-  /** 展开仅影响侧栏；全局搜索展示全部命中，而默认只预览最近三条未置顶会话。 */
+  /** 展开仅影响侧栏；全局搜索展示全部命中，而默认预览最近三条未置顶会话和所有待批项。 */
   function project(p: ChatProject) {
     const children = filtered.filter((t) => !t.pinned && t.projectId === p.id);
     if (
@@ -600,7 +602,8 @@ export function ChatHistory({
     )
       return null;
     const expanded = !(term ? searchCollapsed : collapsed).includes(p.id);
-    const preview = term ? children : children.slice(0, 3);
+    const preview = term ? children : children.filter((t, i) => i < 3 || list.pendingApprovals?.[t.id]);
+    const pending = children.reduce((n, t) => n + (list.pendingApprovals?.[t.id] ?? 0), 0);
     const count = threads.filter(
       (t) => t.projectId === p.id && !t.archived,
     ).length;
@@ -633,6 +636,9 @@ export function ChatHistory({
           >
             <Folder size={15} />
             <span>{p.name}</span>
+            {!expanded && pending > 0 && (
+              <strong className="chat-approval-count">待批 {pending}</strong>
+            )}
             {p.pinned && <Pin size={12} />}
           </button>
           <Icon
