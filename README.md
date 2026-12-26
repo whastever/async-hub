@@ -366,6 +366,8 @@ pnpm exec install-electron
 pnpm dev
 ```
 
+安装依赖时 `prepare` 会通过 Husky 注册 Git 钩子。普通提交使用 `type(scope): 中文描述`，例如 `docs(chat): 更新对话使用说明`。模块名必填，描述至少包含一个汉字。Git 提交时自动执行 [Commitlint 规则](./commitlint.config.mjs)，保留默认的合并等自动消息豁免。可用 `echo "feat(chat): 支持对话搜索" | pnpm exec commitlint` 手动验证。每个 worktree 都需要独立安装依赖，跳过安装脚本后可运行 `pnpm run prepare` 恢复钩子。
+
 开发模式下，修改 React 界面时 Vite 会重新挂载界面，未保存的表单会重置，后台引擎和内存消息保留。修改主进程、任务引擎或共享协议会触发 Electron 重新构建并启动。修改预加载脚本或 HTML 后，如窗口仍显示旧版，可关闭到托盘，再从托盘打开工作台。
 
 | 命令                | 用途                                                                       |
