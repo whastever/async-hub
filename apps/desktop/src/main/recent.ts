@@ -271,6 +271,9 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatHistoryStats":
     case "chatRead":
     case "chatProgress":
+    case "chatWorktrees":
+    case "chatWorktreeOpen":
+    case "chatWorktree":
     case "chatFolders":
     case "chatFolderPick":
     case "chatFolderDiscard":

@@ -1078,3 +1078,9 @@ main.chat-page {
 .chat-approval-count { color: var(--orange); font-size: 12px; flex: none; }
 .chat-decisions { font-size: 12px; color: var(--sub); margin-bottom: 8px; }
 .chat-decisions summary { cursor: pointer; }
+
+.chat-worktrees { display:grid; gap:8px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.chat-worktrees select, .chat-worktrees input:not([type="radio"]) { min-width:0; width:100%; }
+.chat-worktrees summary { cursor:pointer; font-size:12px; }
+.chat-worktrees pre { max-height:12em; white-space:pre-wrap; overflow:auto; overflow-wrap:anywhere; font-size:12px; }
+.chat-worktrees label span { min-width:0; }
