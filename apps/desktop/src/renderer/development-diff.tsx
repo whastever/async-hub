@@ -8,6 +8,7 @@ import type {
   DevelopmentDetail,
   DevelopmentFile,
 } from "../../../../packages/protocol/src";
+import {RecoveryInbox} from "./chat-recovery";
 import { Sheet } from "./components";
 import { developmentLines } from "./development-lines";
 import "./development-diff.css";
@@ -142,6 +143,8 @@ function Review({
             刷新差异
           </button>
         </div>
+        {list?.interrupted&&<p>此目录存在中断批次，原件可能仅部分写入。</p>}
+        {list?.interrupted&&<RecoveryInbox count={1} inline afterClose={()=>reload(n=>n+1)}/>}
         {notice && <p role="status">{notice}</p>}
         {busy && (
           <p role="status">正在核对文件或等待系统确认，请勿同时编辑原件…</p>
@@ -162,7 +165,7 @@ function Review({
               <p>请重新授权项目开发后处理。</p>
             ) : unknown ? (
               <p>
-                存在无法核实的文件，已暂停操作。请保留原件、开发副本及同目录隐藏临时文件。
+                存在无法核实的文件。请打开「待恢复回写」核对，保留原件、开发副本及同目录隐藏临时文件。
               </p>
             ) : (
               <div className="chat-project-diff-actions">

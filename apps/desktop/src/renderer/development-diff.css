@@ -1,3 +1,14 @@
+.chat-recovery-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 15px;
+  background: var(--soft);
+  color: var(--sub);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 dialog.wide:has(.chat-project-diff) {
   width: min(94vw, 78rem);
 }
