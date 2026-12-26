@@ -17,7 +17,7 @@
 
 | 任务 | 查阅内容 |
 | --- | --- |
-| [TASK_0017 对话的项目只读与项目开发权限](TASK_0017.md) | [M0 初测](TASK_0017.md#m0) · [补充验证](TASK_0017.md#m0-supplement) · [M1 项目只读](TASK_0017.md#m1) · [验证与限制](TASK_0017.md#m1-verification) · [本地集成](TASK_0017.md#m1-integration)。M1 已合入本地 `master`，M2 未启动 |
+| [TASK_0017 对话的项目只读与项目开发权限](TASK_0017.md) | [M0 初测](TASK_0017.md#m0) · [补充验证](TASK_0017.md#m0-supplement) · [M1 项目只读](TASK_0017.md#m1) · [验证与限制](TASK_0017.md#m1-verification) · [M1 本地集成](TASK_0017.md#m1-integration) · [M2.0 前置实验](TASK_0017.md#m2-0) · [M2.1 受控开发副本](TASK_0017.md#m2-1) · [本地集成](TASK_0017.md#m2-1-integration) · [清理](TASK_0017.md#m2-1-cleanup)。M2.1 已合入本地 `master`，临时工作区和分支已清理。M2.2 原生审批及后续回写未实施 |
 | [TASK_0016 启动与加载动画](TASK_0016.md) | 首屏就绪条件、统一图标、失败恢复与桌面验证 |
 | [TASK_0015 对话项目与资源数据管理](TASK_0015.md) | 项目五页签、多目录、显式指令与记忆、统一资源管理、数据与迁移 |
 | [TASK_0014 统一桌面搜索框](TASK_0014.md) | 搜索组件、智能体页头和桌面验证范围 |

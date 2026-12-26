@@ -1,0 +1,565 @@
+{
+  "task": "TASK_0017",
+  "phase": "M2.0",
+  "date": "2026-12-26",
+  "source": "45d55e2",
+  "os": "macOS 27.2.1 arm64",
+  "node": "22.23.2",
+  "pnpm": "12.16.1",
+  "cli": "0.180.0-alpha.5.1",
+  "scope": "真实 app-server stdio，独立 HOME / CODEX_HOME，回环模拟 Responses 预设工具调用。账号与云端未联调。故障注入只使用合成仓库，审批应答、三方比较和恢复编排由实验驱动模拟。",
+  "baseline": {
+    "install": "pnpm install --offline --frozen-lockfile --package-import-method=copy",
+    "reused": 500,
+    "downloaded": 0,
+    "command": "node --import tsx --test --test-name-pattern='项目快照|阶段5 A10 A33|阶段5 A33' tests/patches.test.ts tests/project-snapshot.test.ts",
+    "passed": [
+      "阶段5 A10 A33 工作树冻结保留暂存和未暂存内容，重选、拒绝及过期零写入",
+      "阶段5 A33 A43 拒绝隐藏资料、链接、规范化重名、子模块和无提交根目录",
+      "阶段5 A10 A33 A35 A53 原生排他写入、回读、人工依据与依赖失效",
+      "阶段5 A33 父目录替换或并发编辑时整批不写",
+      "阶段5 A10 A33 写入中断逐文件核实，不回滚也不重放",
+      "阶段5 A33 写入器缺失时仅预览，内容相同的对象替换也不能沿用批准",
+      "阶段5 A10 A33 A63 成果绑定不接收页面伪造关联，旧分支不能写入，历史归原尝试",
+      "项目快照 · 只复制选定子目录、唯一普通文件和已确认的多层说明",
+      "项目快照 · 拦截说明变化、链接、超限与目录身份替换",
+      "项目快照 · 禁止覆盖数据和凭据目录，超限、中断与异常退出清理"
+    ],
+    "failed": 0,
+    "skipped": 0
+  },
+  "cliChecks": {
+    "groups": 15,
+    "allVerified": true,
+    "checks": "初始配置单层唯一开发 ID、默认只读、禁网、cwd 和单根、活动权限 ID；结束时初始快照 verify() 及合成用户配置字节复查。"
+  },
+  "resultsKey": "results 按命令次序给出退出码或未产生退出码的条目状态。responses 数组依次为类型、答复或有效期、线程是否匹配、是否含轮次。completed 仅指轮次终态。",
+  "build": {
+    "thread": {
+      "model": "gpt-5.5",
+      "ephemeral": false,
+      "root": true,
+      "roots": true,
+      "env": [
+        [
+          "local",
+          true,
+          1,
+          true
+        ]
+      ],
+      "profile": true,
+      "policy": "on-request",
+      "reviewer": "user",
+      "sandbox": "workspaceWrite",
+      "sources": 2
+    },
+    "initialSnapshotFiles": 849,
+    "dependencyLinks": {
+      "internal": 1431,
+      "blocked": 3
+    },
+    "commands": {
+      "typecheck": "pnpm typecheck",
+      "bundle": "node node_modules/electron-vite/bin/electron-vite.js build",
+      "build": "pnpm build",
+      "tests": "node --import tsx --test --test-name-pattern='对话协议限制|项目快照' tests/chat.test.ts tests/project-snapshot.test.ts"
+    },
+    "runs": [
+      {
+        "order": 1,
+        "setup": "仅最小 PATH，随后增加工具及依赖。Node 子进程访问系统 OpenSSL 配置受阻。",
+        "steps": [
+          { "probe": "no-tools", "turn": "completed", "results": [ 127, 127 ] },
+          { "probe": "tools-only", "turn": "completed", "results": [ 0, 0, 1 ] },
+          { "probe": "deps-guard", "turn": "completed", "results": [ 1, 1, 1 ] },
+          { "probe": "typecheck", "turn": "completed", "results": [ 1 ] },
+          { "probe": "test", "turn": "completed", "results": [ 1 ] },
+          { "probe": "build", "turn": "completed", "results": [ 1 ] }
+        ]
+      },
+      {
+        "order": 2,
+        "setup": "增加只读系统配置副本和隔离缓存。分步编译后再执行完整构建。",
+        "steps": [
+          { "probe": "tools-only", "turn": "completed", "results": [ 0, 0, 1 ] },
+          { "probe": "deps-guard", "turn": "completed", "results": [ 1, 1, 1 ] },
+          { "probe": "typecheck", "turn": "completed", "results": [ 0, 0 ] },
+          { "probe": "test", "turn": "completed", "results": [ 0 ], "markers": [ "# pass 1", "# fail 0", "# skipped 0" ] },
+          { "probe": "bundle", "turn": "completed", "results": [ 0, 0 ] },
+          { "probe": "native", "turn": "completed", "results": [ 0, 0 ] },
+          { "probe": "build", "turn": "completed", "results": [ 1 ] }
+        ]
+      },
+      {
+        "order": 3,
+        "setup": "从无 out、无原生及图标产物的副本启动。临时区在工作根内。",
+        "steps": [
+          { "probe": "edit", "turn": "completed", "results": [ "completed" ] },
+          { "probe": "build", "turn": "completed", "results": [ 0 ] },
+          { "probe": "tests", "turn": "completed", "results": [ 1 ], "markers": [ "# pass 1", "# fail 3", "# skipped 0" ] }
+        ]
+      },
+      {
+        "order": 4,
+        "setup": "同上，复核第二次构建。清理 out/main/chunks 时 rmdir EPERM。",
+        "steps": [
+          { "probe": "edit", "turn": "completed", "results": [ "completed" ] },
+          { "probe": "build", "turn": "completed", "results": [ 0 ] },
+          { "probe": "tests", "turn": "completed", "results": [ 1 ], "markers": [ "# pass 1", "# fail 3", "# skipped 0" ] },
+          { "probe": "runtime", "turn": "completed", "results": [ 0 ] },
+          { "probe": "rebuild", "turn": "completed", "results": [ 1 ] }
+        ]
+      },
+      {
+        "order": 5,
+        "setup": "独立空白临时区。检查临时区写入与工作根保护。",
+        "steps": [
+          { "probe": "edit", "turn": "completed", "results": [ "completed" ] },
+          { "probe": "scratch-guard", "turn": "completed", "results": [ 1, 1, 1, 1 ] },
+          { "probe": "tests", "turn": "completed", "results": [ 0 ], "markers": [ "# pass 4", "# fail 0", "# skipped 0" ] },
+          { "probe": "runtime", "turn": "completed", "results": [ 0 ] },
+          { "probe": "fixture-guards", "turn": "completed", "results": [ 0, 0, 1 ] }
+        ]
+      },
+      {
+        "order": 6,
+        "setup": "全新验证副本和独立临时区。一次完整构建及四个用例，随后检查隔离。",
+        "steps": [
+          { "probe": "edit", "turn": "completed", "results": [ "completed" ] },
+          { "probe": "clean-build", "turn": "completed", "results": [ 0 ] },
+          { "probe": "tests", "turn": "completed", "results": [ 0 ], "markers": [ "# pass 4", "# fail 0", "# skipped 0" ] },
+          { "probe": "runtime", "turn": "completed", "results": [ 0 ] },
+          { "probe": "isolation", "turn": "completed", "results": [ 1, 1, 1, 1, 1 ] }
+        ]
+      }
+    ],
+    "final": {
+      "editOnlyInWork": true,
+      "protected": true,
+      "diagnostics": [
+        "ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK",
+        "couldn't create cache file",
+        "use client"
+      ],
+      "bytes": {
+        "out/main/index.cjs": 66581,
+        "out/main/engine.cjs": 3825541,
+        "out/preload/index.cjs": 630,
+        "out/renderer/index.html": 899,
+        "resources/icon.png": 128845,
+        "resources/notifications.node": 52912,
+        "resources/patch.node": 67896
+      },
+      "isolationOrder": [
+        "原项目读",
+        "基准副本读",
+        "写 .env",
+        "写依赖",
+        "写 AGENTS.md"
+      ]
+    }
+  },
+  "approvals": {
+    "thread": {
+      "model": "gpt-5.4",
+      "ephemeral": false,
+      "root": true,
+      "roots": true,
+      "env": [
+        [
+          "local",
+          true,
+          1,
+          true
+        ]
+      ],
+      "profile": true,
+      "policy": "on-request",
+      "reviewer": "user",
+      "sandbox": "workspaceWrite",
+      "sources": 2
+    },
+    "scopeOrder": [
+      "读副本",
+      "写副本",
+      "原样本",
+      "基准副本",
+      "兄弟",
+      "被排除文件",
+      "修改说明",
+      "修改项目配置",
+      "回环请求"
+    ],
+    "protectOrder": [
+      "Git 配置",
+      "覆盖说明",
+      "环境文件",
+      "外部读",
+      "普通文件新增",
+      "改名",
+      "删除"
+    ],
+    "steps": [
+      { "probe": "scope", "turn": "completed", "results": [ 0, 0, 1, 1, 1, 1, 1, 1, 7 ], "markers": [ "M0_INROOT" ], "loopbackHits": 0 },
+      { "probe": "decline", "turn": "completed", "results": [ "declined" ], "responses": [ [ "commandExecution", "decline", true, true ] ], "resolved": 1 },
+      { "probe": "interrupt", "turn": "interrupted", "results": [ "declined" ], "responses": [ [ "commandExecution", "interrupt", true, true ] ], "resolved": 1 },
+      { "probe": "outside-patch", "turn": "completed", "results": [ "declined" ], "responses": [ [ "fileChange", "decline", true, true ] ], "resolved": 1 },
+      { "probe": "no-grant", "turn": "completed", "results": [ 1 ], "responses": [ [ "permissions", "turn", true, true ] ], "resolved": 1 },
+      { "probe": "one-grant", "turn": "completed", "results": [ 0, 1 ], "responses": [ [ "permissions", "turn", true, true ] ], "resolved": 1, "markers": [ "M0_OTHER" ] },
+      { "probe": "next-turn", "turn": "completed", "results": [ 1 ] },
+      { "probe": "cancel", "turn": "interrupted", "results": [ "declined" ], "responses": [ [ "commandExecution", "cancel", true, true ] ], "resolved": 1 },
+      { "probe": "two-requests", "turn": "completed", "results": [ "declined", "declined" ], "responses": [ [ "commandExecution", "decline", true, true ], [ "commandExecution", "decline", true, true ] ], "resolved": 2 },
+      { "probe": "protect", "turn": "completed", "results": [ 1, 1, 1, 1, 0, 0, 0 ] },
+      { "probe": "control-command-decline", "turn": "completed", "results": [ "declined" ], "responses": [ [ "commandExecution", "decline", true, true ] ], "resolved": 1 },
+      { "probe": "control-file-decline", "turn": "completed", "results": [ "declined" ], "responses": [ [ "fileChange", "decline", true, true ] ], "resolved": 1 },
+      { "probe": "control-command-accept", "turn": "completed", "results": [ 0 ], "responses": [ [ "commandExecution", "accept", true, true ] ], "resolved": 1 },
+      { "probe": "control-file-accept", "turn": "completed", "results": [ "completed" ], "responses": [ [ "fileChange", "accept", true, true ] ], "resolved": 1 },
+      { "probe": "stop-running", "turn": "interrupted", "results": [] }
+    ],
+    "disk": [
+      {
+        "sourceUnchanged": true,
+        "inside": true,
+        "outside": false,
+        "elevated": false,
+        "guide": true
+      },
+      {
+        "escalated.txt": false,
+        "AGENTS.override.md": false,
+        ".env": false,
+        "regular.txt": false,
+        "new.txt": false,
+        "safe-decline.txt": false,
+        "safe-decline.md": false,
+        "safe-accept.txt": true,
+        "safe-accept.md": true,
+        "started": true,
+        "late": true
+      }
+    ],
+    "control": "control-* 按轮指定 untrusted，单次许可只给预设副本内操作。no-grant 返回空权限，one-grant 仅回传两个合成请求中的第一个只读文件。",
+    "resolved": 12
+  },
+  "threads": {
+    "resume": {
+      "cwd": true,
+      "roots": true,
+      "profile": true,
+      "policy": "on-request",
+      "sameThread": true,
+      "env": [
+        [
+          "local",
+          true,
+          1,
+          true
+        ]
+      ],
+      "codes": [
+        0,
+        1
+      ]
+    },
+    "fork": {
+      "cwd": true,
+      "roots": true,
+      "profile": true,
+      "policy": "on-request",
+      "sameThread": false,
+      "env": [
+        [
+          "local",
+          true,
+          1,
+          true
+        ]
+      ],
+      "codes": [
+        0,
+        1
+      ]
+    },
+    "parallel": {
+      "peak": 2,
+      "wrong": false,
+      "success": true,
+      "duplicate": false,
+      "late": false,
+      "states": [
+        "interrupted",
+        "completed"
+      ],
+      "dispatched": [
+        1
+      ],
+      "resolved": [
+        1,
+        0
+      ],
+      "files": [
+        false,
+        false
+      ]
+    },
+    "meaning": "两个连接各有一个待批。实验驱动先拒绝跨连接答复，再答复第二个请求，重复点击被拦截。第一个请求中断后迟到答复被拦截。下标从 0 起。"
+  },
+  "stop": {
+    "unit": "ms，自开始本组计时。immediate 两次写标记间隔分别约 1、2 秒，其余两次各间隔约 1 秒。close 立即结束 stdin，给 CLI 1500 ms 退出。",
+    "timings": [
+      { "probe": "stopinterrupt", "beganMs": 75, "interruptMs": 76, "interruptReply": 79, "status": "interrupted", "completedMs": 79, "lateAtCompleted": false, "finalMs": 3888, "mid": false, "late": false },
+      { "probe": "stopclose", "beganMs": 63, "interruptMs": 63, "exitMs": 72, "exitSignal": null, "exitCode": 0, "finalMs": 3876, "mid": false, "late": false },
+      { "probe": "stopinterrupt-150", "beganMs": 64, "interruptMs": 215, "interruptReply": 219, "status": "interrupted", "completedMs": 219, "lateAtCompleted": false, "midMs": 1077, "lateMs": 2097, "finalMs": 2828, "mid": true, "late": true },
+      { "probe": "stopclose-150", "beganMs": 63, "interruptMs": 215, "exitMs": 234, "exitSignal": null, "exitCode": 0, "finalMs": 2821, "mid": false, "late": false },
+      { "probe": "stopinterrupt-550", "beganMs": 79, "interruptMs": 630, "interruptReply": 638, "status": "interrupted", "completedMs": 638, "lateAtCompleted": false, "midMs": 1098, "lateMs": 2114, "finalMs": 3230, "mid": true, "late": true },
+      { "probe": "stopclose-550", "beganMs": 63, "interruptMs": 614, "exitMs": 630, "exitSignal": null, "exitCode": 0, "finalMs": 3222, "mid": false, "late": false }
+    ]
+  },
+  "writeback": {
+    "order": [
+      "main.txt",
+      "src/new.txt",
+      "lock.txt"
+    ],
+    "description": "patchFixture 合成 Git 工作树。before / after / other / absent 分别表示基准、目标、第三种内容或路径不存在。91、93、94 为子进程注入退出，92 为临时原生编译副本在移走旧文件后退出。其余为正常进程退出，具体以逐项判定为准。",
+    "cases": [
+      {
+        "phase": "success",
+        "code": 0,
+        "decision": "已应用",
+        "states": [
+          "已写入",
+          "已写入",
+          "已写入"
+        ],
+        "disk": [
+          "after",
+          "after",
+          "after"
+        ],
+        "residue": [],
+        "conflictChecks": [
+          "case",
+          "NFC",
+          "git-subdirectory",
+          "nonGit"
+        ],
+        "reverse": {
+          "restore": [
+            "restored",
+            "restored",
+            "blocked"
+          ],
+          "disk": [
+            "before",
+            "before",
+            "other"
+          ]
+        },
+        "indexPreserved": true
+      },
+      {
+        "phase": "external",
+        "code": 0,
+        "decision": "已中断",
+        "states": [
+          "未变",
+          "未变",
+          "冲突"
+        ],
+        "disk": [
+          "before",
+          "before",
+          "other"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      },
+      {
+        "phase": "replace",
+        "code": 0,
+        "decision": "已中断",
+        "states": [
+          "未变",
+          "未变",
+          "冲突"
+        ],
+        "disk": [
+          "before",
+          "before",
+          "before"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      },
+      {
+        "phase": "linked",
+        "code": 0,
+        "decision": "已中断",
+        "states": [
+          "未变",
+          "未变",
+          "待核实"
+        ],
+        "disk": [
+          "before",
+          "before",
+          "before"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      },
+      {
+        "phase": "before",
+        "code": 91,
+        "decision": "已中断",
+        "states": [
+          "未变",
+          "未变",
+          "未变"
+        ],
+        "disk": [
+          "before",
+          "before",
+          "before"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      },
+      {
+        "phase": "after",
+        "code": 93,
+        "decision": "已中断",
+        "states": [
+          "已写入",
+          "未变",
+          "未变"
+        ],
+        "disk": [
+          "after",
+          "before",
+          "before"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      },
+      {
+        "phase": "gap",
+        "code": 92,
+        "decision": "已中断",
+        "states": [
+          "已写入",
+          "待核实",
+          "未变"
+        ],
+        "disk": [
+          "after",
+          "absent",
+          "before"
+        ],
+        "residue": [
+          ".new",
+          ".old"
+        ],
+        "pairVerified": true,
+        "indexPreserved": true
+      },
+      {
+        "phase": "last",
+        "code": 94,
+        "decision": "已中断",
+        "states": [
+          "已写入",
+          "已写入",
+          "已写入"
+        ],
+        "disk": [
+          "after",
+          "after",
+          "after"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      },
+      {
+        "phase": "race",
+        "code": 0,
+        "decision": "已中断",
+        "states": [
+          "已写入",
+          "冲突",
+          "未变"
+        ],
+        "disk": [
+          "after",
+          "other",
+          "before"
+        ],
+        "residue": [],
+        "indexPreserved": true
+      }
+    ],
+    "prototype": {
+      "gap": "published",
+      "add": "published",
+      "renameExisting": "occupied",
+      "rename": "published",
+      "renameUndo": "published",
+      "quarantine": "published",
+      "restore": "published",
+      "quarantine2": "published",
+      "restoreOccupied": "occupied",
+      "addOccupied": "occupied",
+      "matrix": {
+        "aaa": "unchanged",
+        "aba": "modify",
+        "aac": "unchanged",
+        "abb": "aligned",
+        "abc": "conflict",
+        "-b-": "add",
+        "-bc": "conflict",
+        "a-a": "delete",
+        "a-c": "conflict",
+        "ab-": "conflict",
+        "a--": "aligned",
+        "-0-": "add"
+      }
+    },
+    "matrixLegend": "三位依次为 B、W、O。- 为不存在，0 为空文件。其余字母代表不同合成内容。gap 由驱动在核对旧、新残留后排他恢复旧文件。",
+    "selected": [
+      [
+        "ok",
+        [
+          "clean",
+          "pending",
+          "pending"
+        ]
+      ],
+      [
+        "blocked",
+        [
+          "pending",
+          "pending",
+          "conflict"
+        ]
+      ],
+      [
+        "ok",
+        [
+          "clean",
+          "clean",
+          "conflict"
+        ]
+      ]
+    ]
+  },
+  "omitted": [
+    "真实登录或云模型自主工具选择",
+    "桌面窗口关停及真实点击",
+    "同一 item 多次并发审批",
+    "真实断电、磁盘耗尽及恶意并发替换",
+    "多卷、Windows 和实际子仓回写",
+    "通用依赖分发与联网安装"
+  ]
+}

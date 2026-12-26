@@ -1,0 +1,191 @@
+{
+  "task": "TASK_0017",
+  "phase": "M2.1",
+  "date": "2026-12-26",
+  "base": "45d55e2",
+  "branch": "feat/m21-drsvsndl",
+  "commits": [
+    "d87eaa1",
+    "21d18c5"
+  ],
+  "os": "macOS 27.2.1 arm64",
+  "node": "22.23.2",
+  "pnpm": "12.16.1",
+  "cli": "0.180.0-alpha.5.1",
+  "baseline": {
+    "typecheck": 0,
+    "passed": 16,
+    "failed": 0,
+    "skipped": 0
+  },
+  "worktree": {
+    "command": "rtk proxy node --import tsx --test --test-name-pattern='项目只读|项目快照|项目开发|对话协议限制|对话本地 Codex (引导只追加|原生续聊|隔离目录|应用和 MCP|普通聊天)|对话消息队列' tests/chat.test.ts tests/project-snapshot.test.ts",
+    "passed": 21,
+    "failed": 0,
+    "skipped": 0,
+    "build": "rtk proxy pnpm build",
+    "buildExit": 0,
+    "includesTypecheck": true,
+    "warning": "Radix UI 模块指令提示",
+    "diffCheck": "45d55e2..21d18c5 通过"
+  },
+  "native": {
+    "scope": "临时 HOME 和 CODEX_HOME。真实 Engine、Store、app-server stdio 与 macOS 命令沙箱。回环模拟 Responses 提供工具序列，替换账号回执和模型提供方标识，系统确认由私有票据驱动。未连接真实登录或云模型。",
+    "default": "read-only",
+    "active": "workspaceWrite",
+    "approval": "never",
+    "network": false,
+    "excludeSlashTmp": true,
+    "excludeTmpdirEnvVar": true,
+    "additionalWritableRoots": "本轮独立临时目录",
+    "instructionSources": [
+      "全局",
+      "上级",
+      "选中目录"
+    ],
+    "sequence": [
+      "thread/start",
+      "thread/resume",
+      "thread/resume",
+      "thread/resume",
+      "thread/start"
+    ],
+    "turns": [
+      {
+        "kind": "编辑",
+        "revision": 1,
+        "commands": [
+          "读副本",
+          "读原目录",
+          "新增普通文件",
+          "改写 AGENTS.md"
+        ],
+        "exit": [
+          0,
+          1,
+          0,
+          1
+        ],
+        "applyPatch": "新建文件，后续恢复核对存在"
+      },
+      {
+        "kind": "编辑",
+        "revision": 2,
+        "commands": [
+          "读首轮新增内容",
+          "追加第二轮内容"
+        ],
+        "exit": [
+          0,
+          0
+        ]
+      },
+      {
+        "kind": "仅验证",
+        "revision": 2,
+        "commands": [
+          "读第二轮内容",
+          "覆盖验证副本文件",
+          "读取 Node 与 pnpm 版本"
+        ],
+        "exit": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "kind": "关窗撤权后重授",
+        "sameSegment": true,
+        "revision": 2,
+        "commands": [
+          "读第二轮内容",
+          "检查补丁新增文件"
+        ],
+        "exit": [
+          0,
+          0
+        ]
+      },
+      {
+        "kind": "只读审阅",
+        "revision": 2,
+        "commands": [
+          "读第二轮内容",
+          "尝试写入"
+        ],
+        "exit": [
+          0,
+          1
+        ]
+      }
+    ],
+    "sourceMarkerCreated": false
+  },
+  "stopSample": {
+    "precondition": "观察到本轮已覆盖文件并写出标记，再执行 chatStop，命令包含 2 秒延迟写入",
+    "waitMs": 2600,
+    "status": "已停止",
+    "executionDirectoryExists": false,
+    "sourceMarkerCreated": false,
+    "reviewRevision": 2,
+    "reviewPreviousContentExit": 0,
+    "reviewWriteExit": 1
+  },
+  "validationCopy": {
+    "source": "本次任务独立 worktree 的实施样本，预置独立安装的根 node_modules，显式勾选复制依赖",
+    "revision": 1,
+    "commands": [
+      "确认补丁文件存在且无旧 out",
+      "pnpm build",
+      "核对引擎、渲染 HTML、patch.node 非空",
+      "node --import tsx --test --test-name-pattern='对话协议限制|项目快照' tests/chat.test.ts tests/project-snapshot.test.ts",
+      "改写验证副本的标记",
+      "后续开发轮核对原标记",
+      "后续开发轮确认无 out 和 node_modules"
+    ],
+    "exit": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "passed": 4,
+    "failed": 0,
+    "skipped": 0,
+    "sourceMarkerCreated": false,
+    "warning": "pnpm 安装前检查出现 ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK。构建进程退出 0，未验证安装依赖。"
+  },
+  "desktop": {
+    "launcher": "desktopTest()",
+    "hidden": true,
+    "temporaryProfile": true,
+    "vault": "替身",
+    "provider": "HTTP 禁用授权，预置旧普通、只读和开发历史",
+    "checks": [
+      "权限选项和验证依赖默认关闭",
+      "只读审阅入口",
+      "历史验证标记",
+      "待授权禁发",
+      "撤权保留历史和草稿",
+      "引用上一轮"
+    ],
+    "widthsWithoutHorizontalOverflow": [
+      920,
+      1220
+    ],
+    "pageErrors": 0
+  },
+  "excluded": [
+    "真实账号和云模型",
+    "真实系统确认弹窗人工操作",
+    "Windows 与其他 CLI 版本",
+    "全量回归",
+    "断电、磁盘耗尽、跨卷、恶意同用户并发替换",
+    "所有后台后代进程终止保证",
+    "M2.2 原生审批、差异及回写"
+  ]
+}
