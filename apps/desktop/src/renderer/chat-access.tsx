@@ -12,6 +12,7 @@ import {
   type ChatTurn,
   type FolderProject,
 } from "../../../../packages/protocol/src";
+import { WorktreePicker } from "./chat-worktree";
 import { DevelopmentDiff } from "./development-diff";
 import { Sheet } from "./components";
 import { MentionPreview } from "./chat-mentions";
@@ -52,6 +53,10 @@ export function AccessMenu({
   const [mode, setMode] = useState<"read" | "develop" | "review" | "direct">(
     "direct",
   );
+  const [treeMode, setTreeMode] = useState(false);
+  const [tree, setTree] = useState("");
+  const [setup, setSetup] = useState("");
+  const [managing, setManaging] = useState(false);
   const [approval, setApproval] = useState<DirectApproval>("auto_review");
   const [preparing, prepare] = useState(false);
   const [deps, setDeps] = useState(false);
@@ -62,6 +67,9 @@ export function AccessMenu({
     open(true);
     const last = access ?? previous;
     const kind = last?.development?.kind;
+    setTreeMode(!!last?.worktree);
+    setTree(last?.worktree ?? "");
+    setSetup("");
     setApproval(
       access?.direct ?? (previous?.direct === "user" ? "user" : "auto_review"),
     );
@@ -92,6 +100,12 @@ export function AccessMenu({
       fail((e as Error).message);
     }
   }
+  /** 更换执行目录必须重新选择完全访问，初始化命令不能带到另一个工作树。 */
+  function changeTree(id: string) {
+    setTree(id);
+    setSetup("");
+    setApproval("auto_review");
+  }
   /** 确认取消时原权限和草稿均保留。只有新授权返回后才刷新状态。 */
   async function apply(read: boolean) {
     prepare(read && mode === "develop");
@@ -106,6 +120,8 @@ export function AccessMenu({
           ...target,
           ...(mode !== "read" && { mode }),
           ...(mode === "direct" && { approval }),
+          ...(mode === "direct" &&
+            treeMode && { worktree: tree, setup: setup.trim() || undefined }),
           ...(mode === "develop" && deps && { dependencies: true }),
           folderId: folder.id,
           choice,
@@ -133,7 +149,9 @@ export function AccessMenu({
           ? "准备开发副本…"
           : access
             ? access.direct
-              ? "当前工作区"
+              ? access.worktree
+                ? "Worktree"
+                : "当前工作区"
               : access.development?.kind === "edit"
                 ? "受控副本"
                 : access.development
@@ -162,6 +180,8 @@ export function AccessMenu({
               <button
                 className="btn primary"
                 disabled={
+                  managing ||
+                  (mode === "direct" && treeMode && !tree) ||
                   !folder ||
                   !choice ||
                   !!blocked ||
@@ -171,7 +191,9 @@ export function AccessMenu({
                 onClick={() => void apply(true)}
               >
                 {mode === "direct"
-                  ? "确认直接开发"
+                  ? treeMode
+                    ? "确认 Worktree 开发"
+                    : "确认直接开发"
                   : mode === "develop"
                     ? "确认副本开发"
                     : mode === "review"
@@ -195,10 +217,25 @@ export function AccessMenu({
             <div className="chat-access-modes">
               <button
                 className="btn"
-                aria-pressed={mode === "direct"}
-                onClick={() => setMode("direct")}
+                aria-pressed={mode === "direct" && !treeMode}
+                onClick={() => {
+                  setMode("direct");
+                  if (treeMode) changeTree("");
+                  setTreeMode(false);
+                }}
               >
                 当前工作区
+              </button>
+              <button
+                className="btn"
+                aria-pressed={mode === "direct" && treeMode}
+                onClick={() => {
+                  setMode("direct");
+                  if (!treeMode) changeTree("");
+                  setTreeMode(true);
+                }}
+              >
+                Worktree
               </button>
               <button
                 className="btn"
@@ -226,10 +263,35 @@ export function AccessMenu({
             </div>
             {mode === "direct" ? (
               <>
-                <p>
-                  直接修改原文件，停止或失败不会回滚。仅用于可信项目，Codex
-                  可读取项目外文件，部分临时目录也可写入。
-                </p>
+                {treeMode ? (
+                  <>
+                    <p>
+                      独立工作目录，共享 Git
+                      元数据。切回本地不会移交修改，撤权不会删除文件。分离 HEAD
+                      上的提交请先用分支保留。
+                    </p>
+                    {folder && (
+                      <WorktreePicker
+                        key={folder.id}
+                        projectId={projectId}
+                        folderId={folder.id}
+                        value={tree}
+                        choose={changeTree}
+                        setup={setup}
+                        setSetup={setSetup}
+                        busy={managing}
+                        setBusy={setManaging}
+                        active={access?.worktree}
+                        blocked={!!blocked}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <p>
+                    直接修改原文件，停止或失败不会回滚。仅用于可信项目，Codex
+                    可读取项目外文件，部分临时目录也可写入。
+                  </p>
+                )}
                 {previous?.development && <p>副本成果仍保留，不会自动回写。</p>}
                 <strong>如何批准 Codex 操作？</strong>
                 <div className="chat-access-modes">
@@ -317,7 +379,7 @@ export function AccessMenu({
                   disabled={!f.available || !!blocked}
                   onChange={() => {
                     select(f.id);
-                    setApproval("auto_review");
+                    changeTree("");
                   }}
                 />
                 <span>
@@ -409,7 +471,7 @@ export function AccessStatus({
           ? [
               access.name,
               approvalLabels[access.direct],
-              "修改立即生效",
+              access.worktree ? "独立目录 · 未自动合并" : "修改立即生效",
               access.account,
             ].join(" · ")
           : access?.development
@@ -438,7 +500,9 @@ export function AccessStatus({
                 access.account
               : previous
                 ? (previous.direct
-                    ? "上次为当前工作区 · "
+                    ? previous.worktree
+                      ? "上次为 "
+                      : "上次为当前工作区 · "
                     : previous.development
                       ? "上次开发版本 v" + previous.development.revision + " · "
                       : "上次为项目只读 · ") +

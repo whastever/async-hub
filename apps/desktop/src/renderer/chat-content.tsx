@@ -418,7 +418,7 @@ export function Timeline({
             <section key={t.id} className="chat-turn" aria-label="对话轮次">
               {t.segment !== turns[index - 1]?.segment && (
                 <div className="chat-segment">
-                  {t.snapshot?.direct ? "当前工作区 · " + t.snapshot.name : t.snapshot?.development
+                  {t.snapshot?.direct ? t.snapshot.worktree ? t.snapshot.name : "当前工作区 · " + t.snapshot.name : t.snapshot?.development
                     ? (t.snapshot.development.kind === "review" ? "只读审阅" : "项目开发") + " · " + t.snapshot.name
                     : t.snapshot
                       ? "项目只读 · " + t.snapshot.name + " · " +
@@ -429,7 +429,7 @@ export function Timeline({
               )}
               {t.snapshot?.direct && (
                 <div className="chat-segment">
-                  {approvalLabels[t.snapshot.direct]} · {t.status === "已完成" ? "直接修改原文件" : "已落盘的修改不会自动撤销"}
+                  {approvalLabels[t.snapshot.direct]} · {t.status === "已完成" ? t.snapshot.worktree ? "修改保留在工作树" : "直接修改原文件" : "已落盘的修改不会自动撤销"}
                 </div>
               )}
               {t.snapshot?.development && (

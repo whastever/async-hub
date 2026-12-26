@@ -140,7 +140,7 @@ function emit(kind: string, id?: string) {
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
 type WorkerResult<T extends Request, P> = T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
-  : T extends { op: "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" }
+  : T extends { op: "chatWorktree" | "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" }
     ? P extends "preview"
       ? { ticket: string; detail: string; direct?: boolean }
       : Result<T>
@@ -591,6 +591,20 @@ async function perform(cmd: Request) {
     }
   }
 }
+/** 将工作树的创建、清理和执行授权分开说明，完全访问始终突出权限范围。 */
+function projectConfirmation(cmd: Extract<Request, { op: "chatWorktree" | "chatAccessSet" }>) {
+  if (cmd.op === "chatWorktree")
+    return cmd.action.kind === "create" ? "创建独立 Git Worktree？" : "清理整个 Worktree 目录？";
+  if (cmd.mode === "direct") {
+    if (cmd.approval === "full") return "允许 Codex 完全访问电脑和互联网？";
+    if (cmd.worktree) return cmd.setup ? "初始化并授权此 Worktree？" : "授权 Codex 在此 Worktree 开发？";
+    return "允许 Codex 直接修改当前工作区？";
+  }
+  if (cmd.mode === "develop") return "允许 Codex 在独立项目副本中开发？";
+  if (cmd.mode === "review") return "允许 Codex 只读审阅已保存的开发版本？";
+  return "允许 Codex 读取这个项目快照？";
+}
+
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
   if (cmd.op === "localFonts") return { data: await listLocalFonts() };
@@ -725,7 +739,12 @@ async function dispatch(cmd: Request) {
     });
     return { data: undefined };
   }
-  if (cmd.op === "chatAccessSet") {
+  if (cmd.op === "chatWorktreeOpen") {
+    const path = await call(cmd);
+    if (await shell.openPath(path)) throw new Problem("无法打开工作树目录");
+    return { data: path };
+  }
+  if (cmd.op === "chatWorktree" || cmd.op === "chatAccessSet") {
     const source = worker,
       target = win;
     if (!source || !target) throw new Problem("请打开主窗口");
@@ -733,18 +752,7 @@ async function dispatch(cmd: Request) {
     const preview = await call(cmd, "preview");
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
-    const accepted = await confirmDesktop(
-      cmd.mode === "direct"
-        ? cmd.approval === "full"
-          ? "允许 Codex 完全访问电脑和互联网？"
-          : "允许 Codex 直接修改当前工作区？"
-        : cmd.mode === "develop"
-        ? "允许 Codex 在独立项目副本中开发？"
-        : cmd.mode === "review"
-          ? "允许 Codex 只读审阅已保存的开发版本？"
-          : "允许 Codex 读取这个项目快照？",
-      preview.detail,
-    );
+    const accepted = await confirmDesktop(projectConfirmation(cmd), preview.detail);
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
     return {
