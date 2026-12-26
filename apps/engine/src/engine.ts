@@ -1025,6 +1025,10 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if (m.op === "chatDevelopmentPublish") {
+      if (!selectedPath) throw new Problem("回写仅允许由桌面主窗口确认");
+      return this.chat.projectAccess.publish(m, selectedPath);
+    }
     if (m.op === "chatNativeDecision") {
       if (!selectedPath) throw new Problem("原生审批仅允许由桌面主窗口发起");
       return this.chat.nativeDecision(m, selectedPath);

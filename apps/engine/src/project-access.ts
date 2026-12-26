@@ -1,3 +1,5 @@
+import { writeStep } from "./project-write-files";
+import type { PublishRequest } from "./project-write";
 import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
 import { tmpdir } from "node:os";
@@ -56,6 +58,7 @@ export class ProjectAccess {
     private mutable: (id: string) => void,
     private stop: (id: string) => void,
     private changed: (id: string) => void,
+    private patchAddon?: string,
   ) {
     recoverSnapshots(dirname(dirname(db.codexRoot())));
   }
@@ -188,7 +191,7 @@ export class ProjectAccess {
                     : "以当前项目内容建立独立基准。",
                   dev.review
                     ? "只读审阅已保存版本。查看差异时会在本机读取对应的当前原件，不允许修改。"
-                    : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。查看差异时会在本机读取对应的当前原件，不会写回原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
+                    : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。查看差异时会在本机读取对应原件。仅在逐文件选择并另行系统确认后才回写原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
                   ...Object.values(dev.tools)
                     .filter(Boolean)
                     .map((t) => "复制本机工具或配置：" + t!.path),
@@ -216,7 +219,7 @@ export class ProjectAccess {
       const snapshot = await captureProject(plan, scope, signal, !!dev?.prior);
       staged = snapshot;
       const development = dev
-        ? new Development(snapshot, plan, dev, m.id)
+        ? new Development(snapshot, plan, dev, m.id, writeStep(this.patchAddon))
         : undefined;
       await development?.prepare(signal);
       const sample = development
@@ -341,6 +344,18 @@ export class ProjectAccess {
     const result = await grant.development.diff(m.revision, m.detail);
     if (this.require(target) !== grant) throw new Problem(expired);
     return result;
+  }
+  /** 模型、只读授权、草稿及其他会话都不能代替当前开发授权。 */
+  async publish(m: PublishRequest, decision: string) {
+    const grant = this.get(m);
+    if (!grant?.development || grant.view.id !== m.id || grant.view.development?.kind !== "edit")
+      throw new Problem(expired);
+    const verify = () => {
+      this.mutable(m.id);
+      if (this.require({...m, choice: grant.choice}) !== grant) throw new Problem(expired);
+    };
+    verify();
+    return grant.development.publish(m, decision, verify);
   }
   /** 草稿只有成功写入对话之后才转移所有权。 */
   bind(grant: Grant, id: string) {

@@ -152,6 +152,7 @@ export class Chat {
         if (job?.project) this.stop(id, job.turn.id);
       },
       (id) => this.host.chatChanged?.("chat", id),
+      host.patchAddon,
     );
     // 仅旧配置复用常驻进程，显式绑定的认证在实际使用时才开短连接。
     const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex" && !p.codexAuthId);
@@ -1424,6 +1425,7 @@ export class Chat {
         return this.projectAccess.diff(m);
       case "chatAccessRevoke":
         return this.projectAccess.revoke(m);
+      case "chatDevelopmentPublish":
       case "chatAccessSet":
       case "chatProjectSend":
         throw new Problem("项目权限仅允许由桌面主窗口发起");

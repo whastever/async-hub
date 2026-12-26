@@ -10,11 +10,17 @@ import {
   type DevelopmentFile,
   type DevelopmentList,
 } from "../../../packages/protocol/src";
+import { allowed, parentKey } from "./project-write-files";
 import { bytes, contains, sensitive, skip, stamp } from "./project-snapshot";
 
 export type FileMark = { hash: string; stamp: string; size: number };
 type Tree = { root: string; files: Map<string, FileMark> };
-type Compared = { change: DevelopmentChange; original?: FileMark };
+export type Anchor = { path: string; hash?: string; stamp?: string };
+type Compared = {
+  change: DevelopmentChange;
+  original?: FileMark;
+  parent?: string;
+};
 const stale = "文件或开发版本已变化，请刷新差异";
 const unsafe = "原件包含链接、特殊文件、目录占位或不可访问的路径";
 const large = "原件超过本次核对的读取上限";
@@ -114,13 +120,15 @@ export class ProjectDiff {
     private baseline: Tree,
     private saved: Tree,
     private root: string,
+    private anchors = new Map<string, Anchor>(),
+    private fallback: string[] = [],
   ) {}
 
   /** 核对各路径的三方内容，同时识别唯一且非空的同内容移动候选。 */
   async list(signal: AbortSignal): Promise<DevelopmentList> {
     const b = this.baseline.files,
       w = this.saved.files;
-    const names = new Set([...b.keys(), ...w.keys()]);
+    const names = new Set([...b.keys(), ...w.keys(), ...this.anchors.keys()]);
     const aliases = new Map<string, string | null>();
     const moved = new Map<string, DevelopmentChange[]>();
     for (const path of names) {
@@ -132,11 +140,20 @@ export class ProjectDiff {
       signal.throwIfAborted();
       const before = b.get(path),
         after = w.get(path);
-      if (before?.hash === after?.hash) continue;
+      const anchor = this.anchors.get(path);
+      if (
+        before?.hash === after?.hash &&
+        (!anchor || anchor.hash === after?.hash)
+      )
+        continue;
       const change: DevelopmentChange = {
         path: redact(path),
         index: this.rows.length,
-        kind: !before ? "新增" : !after ? "删除" : "修改",
+        kind: !(anchor && anchor.hash !== after?.hash ? anchor.hash : before)
+          ? "新增"
+          : !after
+            ? "删除"
+            : "修改",
         state: "待核实",
       };
       const row: Compared = { change };
@@ -150,7 +167,7 @@ export class ProjectDiff {
         change.issue = ambiguous;
         continue;
       }
-      if (!before || !after) {
+      if ((!before || !after) && !anchor) {
         const file = before ?? after!;
         if (file.size) {
           const group = moved.get(file.hash) ?? [];
@@ -165,9 +182,32 @@ export class ProjectDiff {
         change.state =
           row.original?.hash === after?.hash
             ? "已一致"
-            : row.original?.hash === before?.hash
-              ? "待审阅"
-              : "冲突";
+            : anchor
+              ? row.original?.hash === anchor.hash &&
+                row.original?.stamp === anchor.stamp
+                ? "待审阅"
+                : "冲突"
+              : row.original?.hash === before?.hash
+                ? "待审阅"
+                : "冲突";
+        if (change.state === "待审阅") {
+          if (!allowed(path, this.fallback))
+            change.blocked = "受保护的文件名或路径";
+          else if (
+            Math.max(
+              before?.size ?? 0,
+              after?.size ?? 0,
+              source?.mark.size ?? 0,
+            ) > previewLimit
+          )
+            change.blocked = "超过 128 KiB";
+          else
+            try {
+              row.parent = parentKey(this.root, path);
+            } catch {
+              change.blocked = "需要已存在且可写的原目录";
+            }
+        }
       } catch (e) {
         signal.throwIfAborted();
         change.issue =
@@ -185,6 +225,40 @@ export class ProjectDiff {
       checked: Date.now(),
       changes: this.rows.map((r) => r.change),
     };
+  }
+
+  /** 预览和批准时均复核三方内容，页面无权提供要写入的字节。 */
+  async selection(scan: string, indices: number[], signal: AbortSignal) {
+    const items = [];
+    for (const index of indices) {
+      const row = this.rows[index];
+      if (!row?.parent || row.change.state !== "待审阅" || row.change.blocked)
+        throw new Problem("所选文件存在冲突或不支持回写，请刷新");
+      const { baseline, original, saved, issue } = await this.detail(
+        { scan, index },
+        signal,
+      );
+      if (
+        issue ||
+        [baseline, original, saved].some((f) => f && f.text === undefined)
+      )
+        throw new Problem("只能回写可完整查看的普通文本");
+      items.push({
+        path: row.change.path,
+        parent: row.parent,
+        stamp: row.original?.stamp,
+        before: original?.text,
+        after: saved?.text,
+      });
+    }
+    // 可能改名按两项处理，避免先移走源文件。
+    return items.sort(
+      (a, b) => Number(a.after === undefined) - Number(b.after === undefined),
+    );
+  }
+  /** 当前清单是否仍属于提交请求。 */
+  accepts(scan: string) {
+    return scan === this.scan;
   }
 
   /** 使用引擎本轮清单中的序号定位文件，拒绝客户端路径和旧清单。 */

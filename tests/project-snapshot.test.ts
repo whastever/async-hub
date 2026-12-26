@@ -1,5 +1,11 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  writeStep,
+  type WriteStep,
+} from "../apps/engine/src/project-write-files";
+import type { PublishRequest } from "../apps/engine/src/project-write";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -313,7 +319,7 @@ async function reviewFixture(
   for (const [name, data] of Object.entries(original))
     writeFileSync(join(f.path, name), data);
   /** 模拟关闭后重新授权同一开发目录。 */
-  async function open() {
+  async function open(writer: WriteStep | undefined = nativeWrite) {
     const plan = f.plan(),
       snapshot = await f.copy();
     const dev = new Development(
@@ -321,6 +327,7 @@ async function reviewFixture(
       plan,
       { ...developmentPlan(plan, "review-test", id, false, false), tools: {} },
       id,
+      writer,
     );
     t.after(() => snapshot.close());
     await dev.prepare(signal);
@@ -561,3 +568,316 @@ test("项目开发差异 · 大小写别名、疑似敏感路径均不能展开�
     assert.equal(detail.original, undefined);
   }
 });
+const nativeWrite = writeStep(join(process.cwd(), "resources/patch.node"));
+const macWrite = { skip: process.platform !== "darwin" };
+
+/** 通过真实已保存版本获取当前清单，不向发布端传递测试夹具的文件路径。 */
+async function publishSelection(
+  dev: Development,
+  names: string[] | "continue" | "restore",
+  revision = 1,
+) {
+  const list = await dev.diff(revision);
+  assert(list.kind === "list" && list.writable);
+  const action: PublishRequest["action"] = Array.isArray(names)
+    ? {
+        kind: "apply",
+        indices: names.map((path) =>
+          list.changes.findIndex((c) => c.path === path),
+        ),
+      }
+    : { kind: names, batch: list.recovery!.batch };
+  const m: PublishRequest = {
+    op: "chatDevelopmentPublish",
+    id: randomUUID(),
+    projectId: randomUUID(),
+    version: randomUUID(),
+    revision,
+    scan: list.scan,
+    action,
+  };
+  const send = (decision: string) => dev.publish(m, decision, () => {});
+  const preview = await send("preview");
+  assert("ticket" in preview);
+  return {
+    list,
+    confirm: () => send("accept:" + preview.ticket),
+    cancel: () => send("cancel:" + preview.ticket),
+  };
+}
+
+test(
+  "项目开发回写 · 部分发布、连续修改、改回初始基准、空文件和改名两端不触碰索引",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "A", b: "B", old: "move" }, (cwd) => {
+      writeFileSync(join(cwd, "a"), "A2");
+      writeFileSync(join(cwd, "b"), "B2");
+      writeFileSync(join(cwd, "empty"), "");
+      renameSync(join(cwd, "old"), join(cwd, "new"));
+    });
+    const file = join(f.path, "a"),
+      index = join(f.repo, ".git", "index");
+    writeFileSync(index, "keep");
+    const first = await publishSelection(f.dev, ["a", "old", "new", "empty"]);
+    await first.confirm();
+    assert.equal(readFileSync(file, "utf8"), "A2");
+    assert.equal(readFileSync(join(f.path, "b"), "utf8"), "B");
+    assert.equal(readFileSync(join(f.path, "new"), "utf8"), "move");
+    assert(!existsSync(join(f.path, "old")));
+    assert.equal(lstatSync(join(f.path, "empty")).size, 0);
+    assert.equal(lstatSync(join(f.path, "empty")).mode & 0o777, 0o600);
+    await assert.rejects(first.confirm);
+    await f.dev.run(f.id, false, f.signal, async (copy) =>
+      writeFileSync(join(copy.cwd, "a"), "A"),
+    );
+    const next = await publishSelection(await f.open(), ["a", "b"], 2);
+    assert.equal(
+      next.list.changes.find((c) => c.path === "a")?.state,
+      "待审阅",
+    );
+    await next.confirm();
+    assert.equal(readFileSync(file, "utf8"), "A");
+    assert.equal(readFileSync(index, "utf8"), "keep");
+    assert(!readdirSync(f.path).some((s) => s.startsWith(".orbit-")));
+  },
+);
+
+test(
+  "项目开发回写 · 取消、换对象、硬链接、父目录替换、敏感和超限文本均不能越过整批预检",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "A", b: "B" }, (cwd) => {
+      for (const name of ["a", "b", "RULES.md"])
+        writeFileSync(join(cwd, name), "changed");
+      writeFileSync(join(cwd, "large"), "a".repeat(131073));
+      writeFileSync(join(cwd, "binary"), "\0");
+      writeFileSync(join(cwd, "secret.txt"), "api_key=sk-" + "a".repeat(32));
+      mkdirSync(join(cwd, "sub"));
+      writeFileSync(join(cwd, "sub", "c"), "C");
+    });
+    const a = join(f.path, "a"),
+      b = join(f.path, "b"),
+      sub = join(f.path, "sub");
+    for (const name of ["RULES.md", "large", "binary", "secret.txt", "sub/c"])
+      await assert.rejects(publishSelection(f.dev, ["a", name]));
+    const cancel = await publishSelection(f.dev, ["a"]);
+    await cancel.cancel();
+    await assert.rejects(cancel.confirm);
+    const replaced = await publishSelection(f.dev, ["a", "b"]);
+    renameSync(b, b + "0");
+    writeFileSync(b, "B");
+    await assert.rejects(replaced.confirm);
+    const linked = await publishSelection(f.dev, ["a", "b"]);
+    linkSync(b, b + "1");
+    await assert.rejects(linked.confirm);
+    mkdirSync(sub);
+    const changed = await publishSelection(f.dev, ["a", "sub/c"]);
+    renameSync(sub, sub + "0");
+    mkdirSync(sub);
+    await assert.rejects(changed.confirm);
+    const revoked = await publishSelection(f.dev, ["a"]);
+    f.dev.snapshot.close();
+    await assert.rejects(revoked.confirm);
+    assert.equal(readFileSync(a, "utf8"), "A");
+    assert(!existsSync(join(sub, "c")));
+  },
+);
+
+test(
+  "项目开发回写 · 子进程真实交换后未登记退出，重新授权仅核对，逆序恢复原对象",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "A", b: "B" }, (cwd) => {
+      for (const n of ["a", "b"]) writeFileSync(join(cwd, n), "changed");
+    });
+    const a = join(f.path, "a"),
+      ino = lstatSync(a).ino;
+    f.dev.snapshot.close();
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "-e",
+        `
+    const {Development,developmentPlan}=require("./apps/engine/src/project-development.ts");
+    const {captureProject}=require("./apps/engine/src/project-snapshot.ts");
+    const {plan,id}=JSON.parse(process.argv[1]);
+    const writer=require("./resources/patch.node").step;
+    (async()=>{
+      const signal=AbortSignal.timeout(10000);
+      const snap=await captureProject(plan,"test",signal,true);
+      const dev=new Development(snap,plan,{...developmentPlan(plan,"review-test",id,false,false),tools:{}},id,(...args)=>{
+        const result=writer(...args);
+        if(result && args[0]===1)process.exit(73);
+        return result;
+      });
+      await dev.prepare(signal);
+      const {scan}=await dev.diff(1);
+      const m={revision:1,scan,action:{kind:"apply",indices:[0,1]}};
+      const preview=await dev.publish(m,"preview",()=>{});
+      await dev.publish(m,"accept:"+preview.ticket,()=>{});
+    })().catch(e=>{console.error(e);process.exit(1)});
+  `,
+        JSON.stringify({ plan: f.plan(), id: f.id }),
+      ],
+      { encoding: "utf8", timeout: 15000 },
+    );
+    assert.equal(child.status, 73, child.stderr);
+    const reopened = await f.open();
+    await assert.rejects(
+      reopened.run(f.id, false, f.signal, async () => {}),
+      /中断/,
+    );
+    const restore = await publishSelection(reopened, "restore");
+    assert.deepEqual(
+      restore.list.recovery?.items.map((i) => i.state),
+      ["已写入", "未写入"],
+    );
+    assert.equal(readFileSync(a, "utf8"), "changed");
+    assert.equal(readFileSync(join(f.path, "b"), "utf8"), "B");
+    await restore.confirm();
+    assert.equal(lstatSync(a).ino, ino);
+    assert.equal(readFileSync(a, "utf8"), "A");
+    assert(!readdirSync(f.path).some((s) => s.startsWith(".orbit-")));
+  },
+);
+
+test(
+  "项目开发回写 · 中断后继续不重复新增，删除恢复拒绝外部占位和临时位替换",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { old: "source" }, (cwd) =>
+      renameSync(join(cwd, "old"), join(cwd, "new")),
+    );
+    let count = 0;
+    const fail = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      return args[0] === 1 && ++count === 2 ? false : ok;
+    });
+    const attempt = await publishSelection(fail, ["old", "new"]);
+    await assert.rejects(attempt.confirm, /中断/);
+    const dev = await f.open(),
+      old = join(f.path, "old"),
+      next = join(f.path, "new");
+    const restore = await publishSelection(dev, "restore");
+    writeFileSync(old, "external");
+    await assert.rejects(restore.confirm);
+    assert.equal(readFileSync(old, "utf8"), "external");
+    rmSync(old);
+    const slot = join(
+      f.path,
+      readdirSync(f.path).find((s) => s.startsWith(".orbit-write-"))!,
+    );
+    renameSync(slot, slot + "0");
+    writeFileSync(slot, "source");
+    await assert.rejects(publishSelection(dev, "continue"));
+    rmSync(slot);
+    renameSync(slot + "0", slot);
+    const inode = lstatSync(next).ino;
+    await (await publishSelection(dev, "continue")).confirm();
+    assert.equal(lstatSync(next).ino, inode);
+    assert(!existsSync(old) && !existsSync(slot));
+  },
+);
+
+test(
+  "项目开发回写 · 发布中未开始的文件被外部编辑，停止后仅恢复已发布项",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "A", b: "B", c: "C" }, (cwd) => {
+      for (const n of ["a", "b", "c"]) writeFileSync(join(cwd, n), "changed");
+    });
+    const dev = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      if (args[0] === 1) writeFileSync(join(f.path, "b"), "external");
+      return ok;
+    });
+    const batch = await publishSelection(dev, ["a", "b", "c"]);
+    await assert.rejects(batch.confirm, /中断/);
+    const next = await f.open();
+    await assert.rejects(publishSelection(next, "continue"), /外部改动/);
+    const restore = await publishSelection(next, "restore");
+    assert.deepEqual(
+      restore.list.recovery?.items.map((i) => i.state),
+      ["已写入", "外部变更", "未写入"],
+    );
+    await restore.confirm();
+    assert.deepEqual(
+      ["a", "b", "c"].map((n) => readFileSync(join(f.path, n), "utf8")),
+      ["A", "external", "C"],
+    );
+    const diff = await next.diff(1);
+    assert(diff.kind === "list");
+    assert.equal(diff.changes.find((c) => c.path === "b")?.state, "冲突");
+  },
+);
+
+test(
+  "项目开发回写 · 关窗在文件间撤权，继续时收尾中断只能核实清理",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "A", b: "B" }, (cwd) => {
+      for (const n of ["a", "b"]) writeFileSync(join(cwd, n), "changed");
+    });
+    const dev = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      if (args[0] === 1) dev.snapshot.close();
+      return ok;
+    });
+    const batch = await publishSelection(dev, ["a", "b"]);
+    await assert.rejects(batch.confirm, /中断/);
+    assert.equal(readFileSync(join(f.path, "b"), "utf8"), "B");
+    const restart = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      return args[0] === 2 ? false : ok;
+    });
+    const next = await publishSelection(restart, "continue");
+    await assert.rejects(next.confirm, /中断/);
+    const clean = await f.open();
+    await assert.rejects(publishSelection(clean, "restore"));
+    const final = await publishSelection(clean, "continue");
+    assert.equal(final.list.recovery?.finish, "continue");
+    await final.confirm();
+    assert(!readdirSync(f.path).some((s) => s.startsWith(".orbit-")));
+    assert.equal(readFileSync(join(f.path, "b"), "utf8"), "changed");
+  },
+);
+
+test(
+  "项目开发回写 · 新增和删除反向恢复，不清理身份未登记的临时位",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { old: "source" }, (cwd) =>
+      renameSync(join(cwd, "old"), join(cwd, "new")),
+    );
+    const old = join(f.path, "old"),
+      ino = lstatSync(old).ino;
+    const fail = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      return args[0] === 1 && args[2] === "old" ? false : ok;
+    });
+    await assert.rejects(
+      (await publishSelection(fail, ["old", "new"])).confirm,
+      /中断/,
+    );
+    await (await publishSelection(await f.open(), "restore")).confirm();
+    assert.equal(lstatSync(old).ino, ino);
+    assert(!existsSync(join(f.path, "new")));
+    const interrupted = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      return args[0] === 0 ? false : ok;
+    });
+    await assert.rejects(
+      (await publishSelection(interrupted, ["new"])).confirm,
+      /中断/,
+    );
+    const check = await f.open(),
+      list = await check.diff(1);
+    assert(list.kind === "list" && list.recovery?.items[0].state === "待核实");
+    await assert.rejects(publishSelection(check, "restore"));
+    await assert.rejects(publishSelection(check, "continue"));
+    assert(readdirSync(f.path).some((s) => s.startsWith(".orbit-")));
+  },
+);
