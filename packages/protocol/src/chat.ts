@@ -482,6 +482,7 @@ export type DevelopmentChange = {
   state: "待审阅" | "已一致" | "冲突" | "待核实";
   // 只有两端内容相同且唯一时才提示可能改名，保留各自的原件核对结果。
   peer?: number;
+  blocked?: string;
   issue?: string;
 };
 export type DevelopmentFile = {
@@ -494,6 +495,12 @@ export type DevelopmentList = {
   scan: string;
   checked: number;
   changes: DevelopmentChange[];
+  writable?: boolean;
+  recovery?: {
+    batch: string;
+    finish?: "continue" | "restore";
+    items: { path: string; state: "未写入" | "已准备" | "已写入" | "外部变更" | "待核实" }[];
+  };
 };
 export type DevelopmentDetail = {
   kind: "detail";
@@ -701,6 +708,14 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatResourceIndex") }),
   z.strictObject({ op: z.literal("chatRead"), id }),
   z.strictObject({
+    op: z.literal("chatDevelopmentPublish"),
+    id, projectId: id, version: id, revision: z.int().nonnegative(), scan: id,
+    action: z.union([
+      z.strictObject({ kind: z.literal("apply"), indices: z.array(z.int().nonnegative()).min(1).max(24).refine(a => new Set(a).size === a.length) }),
+      z.strictObject({ kind: z.enum(["continue", "restore"]), batch: id }),
+    ]),
+  }),
+  z.strictObject({
     op: z.literal("chatDevelopmentDiff"),
     id,
     projectId: id,
@@ -864,6 +879,7 @@ export type ChatReplies = {
   chatAccessSet: ChatReadAccess | null;
   chatAccessRevoke: void;
   chatDevelopmentDiff: DevelopmentList | DevelopmentDetail;
+  chatDevelopmentPublish: { message: string };
   chatProjectSend: string;
   chatQueueTake: { choice: ChatChoice; input: PromptInput };
   chatFork: string;

@@ -44,6 +44,7 @@ const input = { text: "生成示例", files: [] };
 function fixture(t: TestContext, file = ":memory:") {
   const vault = new Map<string, { key: string; target: string }>();
   const host: Host = {
+    patchAddon: join(process.cwd(), "resources/patch.node"),
     refresh: () => assert.fail("不应刷新工作台"),
     notify: () => assert.fail("不应推送对话"),
     open: () => assert.fail("不应打开外部链接"),
@@ -5352,6 +5353,18 @@ test(
     assert.equal(compared.saved?.text, "改动3");
     assert.equal(compared.original?.text, "选中版本");
     assert.equal(describeAction(detail, compared, false), undefined);
+    const publish = { ...diff, op:"chatDevelopmentPublish" as const, scan:list.scan, action:{kind:"apply" as const,indices:[0]} };
+    assert(!request.safeParse({...publish,approve:true}).success);
+    assert(!request.safeParse({...publish,path:first}).success);
+    assert(!request.safeParse({...publish,action:{kind:"apply",indices:[0,0]}}).success);
+    await assert.rejects(f.call(publish),/主窗口/);
+    await assert.rejects(engine.handle({...publish,version:randomUUID()},"preview"));
+    await assert.rejects(engine.handle({...publish,id:randomUUID()},"preview"));
+    await assert.rejects(engine.handle({...publish,scan:randomUUID()},"preview"));
+    const approval = await engine.handle(publish,"preview") as {ticket:string;detail:string};
+    assert(approval.ticket && approval.detail.includes("src/示例.ts"));
+    assert(!approval.detail.includes("改动3"));
+    assert.equal(describeAction(publish, {message:"取消"}, false),undefined);
     assert(!JSON.stringify(await f.call({ op: "chatRead", id })).includes(list.scan));
     assert.deepEqual(seen, ["选中版本", "改动1", "改动1"]);
     assert.equal(dirs.size, 3);
@@ -5362,6 +5375,7 @@ test(
     engine.releaseProjectAccess();
     await assert.rejects(engine.handle(verify, "desktop"), /失效/);
     await assert.rejects(f.call(detail));
+    await assert.rejects(engine.handle(publish,"accept:"+approval.ticket));
     // 重授只使用保存的源码和重新核实的规则，不会打开新增的超限文件。
     const large = join(first, "new.bin");
     fs.writeFileSync(large, "");
@@ -5378,6 +5392,8 @@ test(
     const audited = await f.call({ ...diff, version: review.version });
     assert(audited.kind === "list");
     assert.deepEqual(audited.changes, list.changes);
+    assert.equal(audited.writable,false);
+    await assert.rejects(engine.handle({...publish,version:review.version,scan:audited.scan},"preview"));
     await assert.rejects(
       engine.handle({ ...verify, version: review.version }, "desktop"),
       /项目开发/,
@@ -5390,6 +5406,55 @@ test(
     await assert.rejects(f.call({ ...diff, version: read.version }));
     assert.equal(seen.length, 3);
     engine.releaseProjectAccess();
+  },
+);
+
+test(
+  "项目开发回写 · 普通目录仅接受同一清单的主进程确认，拒绝错配与重复答复",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { engine, call, send, selection, projectId, first, state } = await readFixture(t);
+    state.trustedRoot = first;
+    const cmd = { ...selection, mode: "develop" as const };
+    const approval = await engine.handle(cmd, "preview") as { ticket: string };
+    const grant = await engine.handle(cmd, "accept:" + approval.ticket) as ChatReadAccess;
+    state.developStep = (cwd) => {
+      fs.writeFileSync(join(cwd, "src", "示例.ts"), "开发成果");
+      fs.writeFileSync(join(cwd, "new.txt"), "未选内容");
+    };
+    const id = await send(grant, "开发");
+    for (let i = 0; i < 1000; i++) {
+      const turn = (await call({ op: "chatRead", id })).turns.at(-1)!;
+      if (turn.status !== "生成中") {
+        assert.equal(turn.status, "已完成", turn.error);
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const diff = { op: "chatDevelopmentDiff" as const, id, projectId, version: grant.version, revision: 1 };
+    /** 经引擎协议重取清单和桌面确认票据。 */
+    async function prepare() {
+      const list = await call(diff);
+      assert(list.kind === "list" && list.writable);
+      const index = list.changes.find(c => c.path === "src/示例.ts")!.index;
+      const apply = { ...diff, op: "chatDevelopmentPublish" as const, scan: list.scan,
+        action: { kind: "apply" as const, indices: [index] } };
+      const preview = await engine.handle(apply, "preview") as { ticket: string; detail: string };
+      assert(preview.detail.includes(first) && !preview.detail.includes("new.txt"));
+      return { apply, decision: "accept:" + preview.ticket };
+    }
+    const wrong = await prepare();
+    await assert.rejects(engine.handle({ ...wrong.apply, action: { kind: "apply", indices: [0] } }, wrong.decision));
+    assert(!fs.existsSync(join(first, "new.txt")));
+    const { apply, decision } = await prepare();
+    const result = await engine.handle(apply, decision) as { message: string };
+    assert.match(result.message, /已完成回写/);
+    assert.equal(fs.readFileSync(join(first, "src", "示例.ts"), "utf8"), "开发成果");
+    assert(!fs.existsSync(join(first, "new.txt")));
+    await assert.rejects(engine.handle(apply, decision));
+    const after = await call(diff);
+    assert(after.kind === "list" && !after.recovery);
+    assert.deepEqual(after.changes.map(c => c.state), ["待审阅", "已一致"]);
   },
 );
 

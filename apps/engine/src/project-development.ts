@@ -1,3 +1,5 @@
+import { ProjectWrite, type PublishRequest } from "./project-write";
+import type { WriteStep } from "./project-write-files";
 import { ProjectDiff, markFile, type FileMark } from "./project-diff";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -20,6 +22,7 @@ import { fingerprint } from "./agent-access";
 import {
   bytes,
   contains,
+  readPlan,
   sensitive,
   skip,
   stamp,
@@ -184,7 +187,11 @@ export class Development {
   private closed = false;
   private busy = false;
   // 清单只属于这一份授权。刷新、开发、关窗和撤权都会废弃旧的读取任务。
-  private comparison?: { baseline: Version; files: ProjectDiff };
+  private comparison?: {
+    baseline: Version;
+    files: ProjectDiff;
+    write: ProjectWrite;
+  };
   private reading?: AbortController;
   private sourceKey: string;
   private originalClose: () => void;
@@ -198,6 +205,7 @@ export class Development {
     private plan: ReadPlan,
     readonly options: ReturnType<typeof developmentPlan>,
     id?: string,
+    private writer?: WriteStep,
   ) {
     this.scope = fingerprint([
       "dev-v1",
@@ -480,14 +488,24 @@ export class Development {
           return { root, files };
         };
         const first = await tree(baseline);
+        const write = new ProjectWrite(
+          path,
+          this.plan,
+          saved.token,
+          this.scope,
+          this.writer,
+        );
         const compare = new ProjectDiff(
           first,
           saved.token === baseline.token ? first : await tree(saved),
           this.plan.root.path,
+          write.anchors(),
+          this.plan.account.fallback,
         );
         result = await compare.list(signal);
+        write.describe(result, !this.options.review);
         signal.throwIfAborted();
-        this.comparison = { baseline, files: compare };
+        this.comparison = { baseline, files: compare, write };
       }
       await this.originalVerify();
       signal.throwIfAborted();
@@ -507,6 +525,57 @@ export class Development {
         : new Problem("文件不可读或已变化，请刷新差异");
     } finally {
       if (this.reading === request) this.reading = undefined;
+    }
+  }
+  /** 预览与执行都与开发作业互斥，系统对话框等待期间仅保留本清单的一次性票据。 */
+  async publish(m: PublishRequest, decision: string, verify: () => void) {
+    const path = this.path,
+      saved = this.pointer,
+      scan = this.comparison;
+    const root = this.plan.root.path;
+    if (
+      !path ||
+      !saved ||
+      !scan ||
+      !scan.files.accepts(m.scan) ||
+      this.options.review ||
+      this.closed ||
+      this.busy ||
+      this.reading ||
+      m.revision !== saved.revision ||
+      [...running].some((p) => contains(p, root) || contains(root, p))
+    )
+      throw new Problem("开发授权或清单已失效，或目录仍在使用，请重新核对");
+    this.busy = true;
+    running.add(root);
+    /** 每个文件边界都让撤权、目录和版本变化优先。 */
+    const guard = () => {
+      verify();
+      if (
+        this.closed ||
+        this.comparison !== scan ||
+        !isDeepStrictEqual(current(path), saved) ||
+        !isDeepStrictEqual(current(path, "baseline.json"), scan.baseline) ||
+        !isDeepStrictEqual(
+          readPlan(this.plan.root, this.plan.account, this.plan.base),
+          this.plan,
+        )
+      )
+        throw new Problem(invalid);
+    };
+    try {
+      await this.originalVerify();
+      guard();
+      return await scan.write.submit(m, scan.files, decision, guard);
+    } catch (e) {
+      throw e instanceof Problem
+        ? e
+        : new Problem("回写预检或记录失败，请刷新核对原件和恢复状态");
+    } finally {
+      if (decision !== "preview") this.invalidateDiff();
+      this.busy = false;
+      running.delete(root);
+      if (this.closed) this.cleanup();
     }
   }
   /** 只有模型完成、专用 CLI 退出、有效授权复查均成功的开发轮次才晋升为最新版本。 */
@@ -531,6 +600,15 @@ export class Development {
     try {
       await this.originalVerify();
       await this.bind(id, signal);
+      if (
+        new ProjectWrite(
+          this.path!,
+          this.plan,
+          this.pointer!.token,
+          this.scope,
+        ).pending()
+      )
+        throw new Problem("上次回写中断，请先在查看差异中核对和处理");
       stage = mkdtempSync(join(this.temp, "turn-"));
       const copy = await this.stage(join(stage, "root"), verification, signal);
       await generate(copy);
