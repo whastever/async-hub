@@ -1,3 +1,5 @@
+import { detectTools } from "./project-toolchain";
+import { homedir, tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -47,6 +49,7 @@ function table(obj: Record<string, unknown>): string {
 }
 /** 进程默认只读。开发轮单独启用请求通道，仍禁止联网与整条命令提权。 */
 export function readPolicy(snapshot: ProjectSnapshot) {
+  if (snapshot.direct) return directPolicy(snapshot, snapshot.direct);
   const dev = snapshot.execution,
     cwd = snapshot.cwd;
   const approvalPolicy = dev ? "on-request" : "never";
@@ -193,7 +196,8 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       })
       .safeParse(
         // 运行中的审批由生成循环接收，不在检查过程中另开读循环。
-        receivedConfig ?? (await client.call("config/read", { cwd, includeLayers: true })),
+        receivedConfig ??
+          (await client.call("config/read", { cwd, includeLayers: true })),
       );
     if (!result.success) throw new ReadScopeError(rejected);
     const { config, layers } = result.data;
@@ -367,6 +371,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
   return {
     args,
     common,
+    start: { ...common, environments },
     turn: { ...common, environments },
     check,
     validate,
@@ -374,3 +379,230 @@ export function readPolicy(snapshot: ProjectSnapshot) {
   };
 }
 export type ReadPolicy = ReturnType<typeof readPolicy>;
+
+/** 原生工作区使用 CLI 内建沙箱。线程用 sandbox，轮次继承它，只显式更新审核人和环境。 */
+function directPolicy(
+  snapshot: ProjectSnapshot,
+  direct: NonNullable<ProjectSnapshot["direct"]>,
+) {
+  const { cwd, account } = snapshot;
+  const full = direct.approval === "full";
+  const approvalsReviewer = full ? "user" : direct.approval;
+  const approvalPolicy = full ? "never" : "on-request";
+  const environments = [
+    { environmentId: "local", cwd, runtimeWorkspaceRoots: [cwd] },
+  ];
+  const controls = {
+    cwd,
+    runtimeWorkspaceRoots: [cwd],
+    approvalPolicy,
+    approvalsReviewer,
+  };
+  const common = {
+    ...controls,
+    sandbox: full ? "danger-full-access" : "workspace-write",
+    permissions: undefined,
+  };
+  const { node, pnpm } = detectTools(cwd);
+  const env = {
+    PATH: [
+      ...(node ? [dirname(node.path)] : []),
+      ...(pnpm ? [dirname(pnpm.path)] : []),
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      minimalEnv.PATH,
+    ].join(":"),
+    LANG: minimalEnv.LANG,
+    HOME: homedir(),
+    TMPDIR: tmpdir(),
+  };
+  const off = [
+    "apps",
+    "hooks",
+    "plugins",
+    "multi_agent",
+    "multi_agent_v2",
+    "shell_snapshot",
+    "memories",
+  ];
+  const args = [
+    ...isolationArgs({ disabled: account.disabled }),
+    ...[
+      "features.shell_tool=true",
+      "features.unified_exec=true",
+      "features.request_permissions_tool=true",
+      "allow_login_shell=false",
+      'web_search="disabled"',
+      'shell_environment_policy.inherit="none"',
+      "shell_environment_policy.set=" + table(env),
+      ...off
+        .filter((k) => !["apps", "hooks", "plugins"].includes(k))
+        .map((k) => "features." + k + "=false"),
+    ].flatMap((flag) => ["-c", flag]),
+  ];
+  const invalid =
+    "Codex 当前工作区、沙箱或审批方式不匹配，请检查项目配置后重新授权";
+  /** 在线程可能自动写入信任记录之前，检查既有信任及各层冲突。 */
+  async function check(client: Client, received?: unknown) {
+    try {
+      await snapshot.verify();
+    } catch {
+      throw new ReadScopeError("工作区目录或说明已变化，请重新授权");
+    }
+    if (
+      client.identity !== account.key ||
+      client.home !== account.home ||
+      client.cliVersion !== supportedCLI
+    )
+      throw new ReadScopeError("Codex 身份或版本已变化，请重新授权");
+    const projects = z
+      .record(z.string(), z.object({ trust_level: z.string().nullish() }))
+      .nullish();
+    const parsed = z
+      .object({
+        config: z.object({
+          projects,
+          features: z.record(z.string(), z.unknown()),
+          shell_environment_policy: z.object({
+            inherit: z.literal("none"),
+            set: z.record(z.string(), z.string()),
+          }),
+          allow_login_shell: z.literal(false),
+          web_search: z.literal("disabled"),
+          mcp_servers: z
+            .record(z.string(), z.object({ enabled: z.boolean().optional() }))
+            .nullish(),
+          project_root_markers: z.tuple([z.literal(".git")]).nullish(),
+          project_doc_max_bytes: z.literal(account.maxBytes),
+          project_doc_fallback_filenames: z.array(z.string()).nullish(),
+          sandbox_workspace_write: z
+            .object({
+              writable_roots: z.array(z.string()).nullish(),
+              network_access: z.boolean().nullish(),
+            })
+            .nullish(),
+        }),
+        layers: z
+          .array(
+            z.object({
+              name: z.object({ type: z.string() }),
+              version: z.string(),
+              config: z.object({ projects }),
+            }),
+          )
+          .min(1),
+      })
+      .safeParse(
+        received ??
+          (await client.call("config/read", { cwd, includeLayers: true })),
+      );
+    if (!parsed.success) throw new ReadScopeError(invalid);
+    const { config, layers } = parsed.data;
+    const root = direct.trust[0];
+    // 实测 CLI 会为仅有上级信任的子目录补写用户配置，两处都需预先确认。
+    if (
+      [root, cwd].some(
+        (p) =>
+          config.projects?.[p]?.trust_level !== "trusted" ||
+          !layers.some(
+            (l) =>
+              l.name.type === "user" &&
+              l.config.projects?.[p]?.trust_level === "trusted",
+          ),
+      ) ||
+      direct.trust.some((p) =>
+        layers.some(
+          (l) =>
+            l.config.projects?.[p] &&
+            l.config.projects[p].trust_level !== "trusted",
+        ),
+      )
+    )
+      throw new ReadScopeError(
+        "请先在 Codex 信任项目根和当前目录，并核对沿途信任设置：" +
+          [...new Set([root, cwd])].join("、"),
+      );
+    const current = JSON.stringify(layers.map((l) => [l.name.type, l.version]));
+    if (
+      (direct.configVersion !== undefined &&
+        direct.configVersion !== current) ||
+      (!full &&
+        (config.sandbox_workspace_write?.writable_roots?.length ||
+          config.sandbox_workspace_write?.network_access)) ||
+      !isDeepStrictEqual(config.shell_environment_policy.set, env) ||
+      !isDeepStrictEqual(
+        config.project_doc_fallback_filenames ?? [],
+        account.fallback,
+      ) ||
+      Object.values(config.mcp_servers ?? {}).some(
+        (m) => m.enabled !== false,
+      ) ||
+      off.some((k) => config.features[k] !== false) ||
+      config.features.request_permissions_tool !== true ||
+      config.features.shell_tool !== true ||
+      config.features.unified_exec !== true
+    )
+      throw new ReadScopeError(invalid);
+    direct.configVersion = current;
+  }
+  const sandbox = full
+    ? z.object({ type: z.literal("dangerFullAccess") })
+    : z.object({
+        type: z.literal("workspaceWrite"),
+        networkAccess: z.literal(false),
+        writableRoots: z.array(z.never()),
+      });
+  const settings = z.object({
+    cwd: z.literal(cwd),
+    modelProvider: z.literal("openai"),
+    approvalPolicy: z.literal(approvalPolicy),
+    approvalsReviewer: z.literal(approvalsReviewer),
+    activePermissionProfile: z.null().optional(),
+  });
+  /** 发送正文前确认真实执行根、沙箱、项目说明和审核人，无自动降级。 */
+  function validate(response: unknown, model: string) {
+    const r = settings
+      .extend({
+        model: z.literal(model),
+        sandbox,
+        isolatedDynamicTools: z.literal(false).optional(),
+        runtimeWorkspaceRoots: z.tuple([z.literal(cwd)]),
+        instructionSources: z.array(z.string()),
+        thread: z.object({
+          id: z.string().min(1),
+          ephemeral: z.literal(false),
+          environments: z.unknown(),
+        }),
+      })
+      .safeParse(response);
+    if (
+      !r.success ||
+      !isDeepStrictEqual(r.data.thread.environments, environments) ||
+      !isDeepStrictEqual(r.data.instructionSources, snapshot.sources)
+    )
+      throw new ReadScopeError(invalid);
+    return r.data.thread.id;
+  }
+  /** 运行中的账号、环境或审批策略变化立即中断。 */
+  function notification(
+    method: string | undefined,
+    params?: Record<string, unknown>,
+  ) {
+    if (method === "account/updated") throw new ReadScopeError(invalid);
+    if (method !== "thread/settings/updated") return;
+    const r = settings
+      .extend({ sandboxPolicy: sandbox, environments: z.unknown() })
+      .safeParse(params?.threadSettings);
+    if (!r.success || !isDeepStrictEqual(r.data.environments, environments))
+      throw new ReadScopeError(invalid);
+  }
+  return {
+    args,
+    common,
+    start: { ...common, environments },
+    turn: { ...controls, environments },
+    check,
+    validate,
+    notification,
+  };
+}

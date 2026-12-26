@@ -452,8 +452,17 @@ export type ChatResources = {
   providers: { id: string; name: string; allowed: boolean; reason: string }[];
 };
 export type FolderHit = { ticket: string; title: string; hint: string };
-/** 可见记录只描述当时的快照，不能充当运行授权。 */
+/** 当前工作区的审批方式与旧副本权限独立。 */
+export const directApproval = z.enum(["auto_review", "user", "full"]);
+export type DirectApproval = z.infer<typeof directApproval>;
+export const approvalLabels = {
+  auto_review: "帮我批准",
+  user: "请求批准",
+  full: "完全访问权限",
+} as const;
+/** direct 仅标记上次工作位置与审批方式，不自动授予新窗口写权限。 */
 export type ChatSnapshot = {
+  direct?: DirectApproval;
   // 缺省沿用 M1。版本号是用户可见的本地成果标识，不能用于重新授权。
   development?: { revision: number; kind: "edit" | "verify" | "review" };
   folderId: string;
@@ -575,10 +584,20 @@ export type ChatOperation = {
 export type NativeDecision = {
   time: number;
   kind: "命令提权" | "网络访问" | "文件写入" | "附加权限";
-  decision: "已拦截" | "已拒绝" | "已允许本轮只读" | "已失效";
+  decision:
+    | "已允许本次"
+    | "已允许本轮"
+    | "自动批准"
+    | "自动拒绝"
+    | "评审未完成"
+    | "已拦截"
+    | "已拒绝"
+    | "已允许本轮只读"
+    | "已失效";
   resolved: boolean;
 };
 export type NativeReview = {
+  direct?: boolean;
   nonce: string;
   turnId: string;
   files: string[];
@@ -744,7 +763,8 @@ export const chatRequests = [
   }),
   z.strictObject({
     op: z.literal("chatAccessSet"),
-    mode: z.enum(["develop", "review"]).optional(),
+    mode: z.enum(["develop", "review", "direct"]).optional(),
+    approval: directApproval.optional(),
     dependencies: z.boolean().optional(),
     id: id.optional(),
     projectId: id,

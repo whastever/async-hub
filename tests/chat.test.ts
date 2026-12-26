@@ -11,6 +11,7 @@ import { PassThrough } from "node:stream";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { running as activeProjects } from "../apps/engine/src/project-development";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as tick } from "node:timers/promises";
 import { ChatUpdates } from "../apps/engine/src/chat-updates";
@@ -157,6 +158,7 @@ function mockCodex(t: TestContext) {
     nativeResults: [] as unknown[],
     extraSource: false,
     configDrift: false,
+    changedProjectConfig: false,
     login: true,
     // 仅在绑定认证的用例中按临时目录返回独立身份。
     identities: new Map<string, string>(),
@@ -194,6 +196,8 @@ function mockCodex(t: TestContext) {
     skillEnabled: true,
     strictRead: false,
     trustedRoot: "",
+    directCommand: false,
+    wrongReviewer: false,
     // 模拟原生工具只在本次请求收到的 cwd 下执行。
     developStep: undefined as undefined | ((cwd: string) => void),
     skillPath: join(tmpdir(), "example", "SKILL.md"),
@@ -226,10 +230,39 @@ function mockCodex(t: TestContext) {
       function configTable(prefix: string) {
         return JSON.parse(args.find(a => a.startsWith(prefix))!.slice(prefix.length).replaceAll('"=', '":'));
       }
-      const env = dev && configTable("shell_environment_policy.set=");
+      const direct = !profile && args.includes("features.shell_tool=true");
+      const env = (dev || direct) && configTable("shell_environment_policy.set=");
       let checked = 0;
       /** 为只读新建、恢复、分叉还原本机已确认的执行环境。 */
       function scope(params: Record<string, unknown>) {
+        if (direct)
+          return {
+            cwd: params.cwd,
+            runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
+            approvalsReviewer: state.wrongReviewer
+              ? "user"
+              : params.approvalsReviewer,
+            thread: {
+              id: threadId,
+              ephemeral: false,
+              environments: [
+                {
+                  environmentId: "local",
+                  cwd: params.cwd,
+                  runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
+                },
+              ],
+            },
+            sandbox:
+              params.sandbox === "danger-full-access"
+                ? { type: "dangerFullAccess" }
+                : {
+                    type: "workspaceWrite",
+                    writableRoots: state.projectConflict ? ["/unexpected"] : [],
+                    networkAccess: false,
+                  },
+            instructionSources: state.extraSource ? ["unexpected"] : [],
+          };
         if (!profile) return {};
         const { cwd, runtimeWorkspaceRoots, approvalsReviewer } = params;
         return {
@@ -305,6 +338,38 @@ function mockCodex(t: TestContext) {
           });
         if (method === "environment/status")
           return write({ id, result: { status: "ready" } });
+        if (method === "config/read" && direct) {
+          const projects = { [state.trustedRoot]: { trust_level: "trusted" } };
+          const features = Object.fromEntries(
+            args
+              .filter((a) => /^features\..+=(false|true)$/.test(a))
+              .map((a) => [a.split(".")[1].split("=")[0], a.endsWith("=true")]),
+          );
+          return write({
+            id,
+            result: {
+              config: {
+                projects,
+                features,
+                project_doc_max_bytes: 32768,
+                allow_login_shell: false,
+                web_search: "disabled",
+                shell_environment_policy: { inherit: "none", set: env },
+              },
+              layers: [
+                {
+                  name: { type: "user" },
+                  version: state.changedProjectConfig
+                    ? "changed"
+                    : state.configDrift
+                      ? String(++checked)
+                      : "ok",
+                  config: { projects },
+                },
+              ],
+            },
+          });
+        }
         if (method === "config/read" && profile) {
           const field = "permissions." + profile + ".filesystem=";
           const filesystem = JSON.parse(
@@ -562,7 +627,7 @@ function mockCodex(t: TestContext) {
           return write({id,result:{data:state.tips.get(threadId) ? [{id:state.tips.get(threadId),status:"completed"}] : []}});
         if (method === "turn/start") {
           assert.equal(params.threadId,threadId);
-          if (dev) state.developStep?.(params.cwd);
+          if (dev || direct) state.developStep?.(params.cwd);
           if (state.rejectStart) return write({ id, error: { code: -1 } });
           turnId = randomUUID();
           state.tips.set(threadId,turnId);
@@ -610,6 +675,20 @@ function mockCodex(t: TestContext) {
         }
         if (method && method !== "turn/start") return write({ id, result: {} });
         if (method) write({ id, result: { turn: { id: turnId } } });
+        if (direct && method && state.directCommand)
+          return write({
+            id: "native",
+            method: "item/commandExecution/requestApproval",
+            params: {
+              threadId,
+              turnId,
+              itemId,
+              startedAtMs: Date.now(),
+              cwd: params.cwd,
+              command: "echo synthetic-command",
+              availableDecisions: ["accept", "cancel"],
+            },
+          });
         if (dev && method && state.requestDependency)
           return write({
             id: "native",
@@ -5665,6 +5744,10 @@ for (const legacy of [false,true]) test(
     stub.mock.restore();
     engine.releaseProjectAccess();
     assert.equal(fs.readFileSync(file, "utf8"), "A1");
+    await assert.rejects(
+      engine.handle({ ...f.selection, mode: "direct" }, "preview"),
+      /中断的回写/,
+    );
     if(legacy){
       const baseDir=join(f.root,"data");
       const dir=join(baseDir,fs.readdirSync(baseDir).find(n=>n.startsWith("orbit-dev-v1-"))!);
@@ -5794,5 +5877,248 @@ for (const legacy of [false,true]) test(
     assert.deepEqual(await call({ op: "chatRecoveryList" }), []);
     await call(del);
     await call({ op: "chatRemoveProject", id: projectId });
+  },
+);
+
+/** 用实际系统确认的两步协议授权，模型只拿到经引擎核实的目录。 */
+async function directFixture(t: TestContext) {
+  const f = await readFixture(t);
+  const { state, engine, selection, first } = f;
+  state.trustedRoot = first;
+  const select = { ...selection, mode: "direct" as const };
+  /** 同一个真实会话可换审批人，每次都需要新预览票据。 */
+  async function enable(
+    approval?: "full" | "user" | "auto_review",
+    id?: string,
+    version?: string,
+  ) {
+    const q = { ...select, approval, id, version };
+    const p = (await engine.handle(q, "preview")) as {
+      ticket: string;
+      detail: string;
+    };
+    assert.ok(p.detail.includes(first));
+    assert.match(p.detail, /不会回滚/);
+    return (await engine.handle(q, "accept:" + p.ticket)) as ChatReadAccess;
+  }
+  return { ...f, enable, select };
+}
+
+test(
+  "当前工作区 · 默认自动审批，真实 cwd、续聊、换档分段、降为只读及撤销不删除原件",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const {
+      enable,
+      first,
+      send,
+      end,
+      state,
+      messages,
+      authorize,
+      engine,
+      projectId,
+      db,
+      call,
+    } = await directFixture(t);
+    const target = join(first, "current.txt");
+    fs.writeFileSync(target, "user");
+    state.developStep = (cwd) => {
+      assert.equal(cwd, first);
+      fs.appendFileSync(join(cwd, "current.txt"), "!");
+    };
+    state.events = [
+      {
+        method: "item/autoApprovalReview/completed",
+        params: {
+          reviewId: "one",
+          review: { status: "approved", riskLevel: "low" },
+          action: { type: "command" },
+        },
+      },
+    ];
+    const g = await enable();
+    assert.equal(g.direct, "auto_review");
+    assert.equal(g.development, undefined);
+    const id = await send(g, "编辑");
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(turn.nativeDecisions?.[0].decision, "自动批准");
+    assert.equal(fs.readFileSync(target, "utf8"), "user!");
+    const start = messages.findLast((x) => x.method === "thread/start")!.params;
+    assert.equal(start.sandbox, "workspace-write");
+    assert.equal(start.approvalsReviewer, "auto_review");
+    assert.match(String(start.developerInstructions), /真实工作区/);
+    assert.equal(start.cwd, first);
+    assert.ok(!JSON.stringify(db.chatThread(id)).includes(first));
+    state.events = [];
+    const manual = await enable("user", id, g.version);
+    assert.equal(manual.segment, g.segment);
+    await assert.rejects(send({ ...g, id }, "旧版"), /失效/);
+    await send(manual, "继续");
+    const resumed = await end(id);
+    assert.equal(resumed.status, "已完成", resumed.error);
+    assert.equal(
+      messages.findLast((x) => x.method === "thread/resume")?.params
+        .approvalsReviewer,
+      "user",
+    );
+    const full = await enable("full", id, manual.version);
+    assert.notEqual(full.segment, g.segment);
+    await send(full, "完全访问");
+    const final = await end(id);
+    assert.equal(final.status, "已完成", final.error);
+    assert.equal(
+      messages.findLast((x) => x.method === "thread/start")?.params.sandbox,
+      "danger-full-access",
+    );
+    assert.equal(
+      messages.findLast((x) => x.method === "turn/start")?.params
+        .approvalPolicy,
+      "never",
+    );
+    const read = await authorize(id, full.version);
+    assert.equal(read.direct, undefined);
+    assert.notEqual(read.segment, full.segment);
+    await call({
+      op: "chatAccessRevoke",
+      id,
+      projectId,
+      version: read.version,
+    });
+    engine.releaseProjectAccess();
+    assert.equal(fs.readFileSync(target, "utf8"), "user!!!");
+  },
+);
+
+test(
+  "当前工作区 · 授权后出现重叠写入则发轮前停止，关窗重开不会恢复完全访问",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { enable, first, send, end, engine, call, messages } =
+      await directFixture(t);
+    const full = await enable("full");
+    const nested = join(first, "sub");
+    activeProjects.add(nested);
+    let id: string;
+    try {
+      id = await send(full, "原件被占用");
+      const turn = await end(id);
+      assert.equal(turn.status, "失败");
+      assert.match(turn.error ?? "", /仍在使用/);
+      assert.ok(!messages.some((x) => x.method === "turn/start"));
+    } finally {
+      activeProjects.delete(nested);
+    }
+    engine.releaseProjectAccess();
+    const history = await call({ op: "chatRead", id });
+    assert.equal(history.thread.snapshot?.direct, "full");
+    await assert.rejects(send({ ...full, id }, "旧权限失效"), /失效|授权/);
+    const grant = await enable(undefined, id);
+    assert.equal(grant.direct, "auto_review");
+    assert.notEqual(grant.segment, full.segment);
+    await send(grant, "继续工作");
+    assert.equal((await end(id)).status, "已完成");
+    assert.equal(
+      messages.findLast((x) => x.method === "thread/start")?.params.sandbox,
+      "workspace-write",
+    );
+  },
+);
+
+test(
+  "当前工作区 · 未信任、越权参数及完全访问换票在建线程前拒绝",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { state, enable, selection, select, engine, messages } =
+      await directFixture(t);
+    assert.equal(
+      request.safeParse({ ...select, approval: "invalid" }).success,
+      false,
+    );
+    await assert.rejects(
+      engine.handle({ ...selection, approval: "full" }, "preview"),
+      /仅当前工作区/,
+    );
+    const p = (await engine.handle(select, "preview")) as { ticket: string };
+    await assert.rejects(
+      engine.handle({ ...select, approval: "full" }, "accept:" + p.ticket),
+      /失效/,
+    );
+    state.trustedRoot = "";
+    await assert.rejects(enable(), /信任/);
+    assert(!messages.some((x) => x.method === "thread/start"));
+  },
+);
+
+for (const fault of [
+  "wrongReviewer",
+  "projectConflict",
+  "configDrift",
+  "changedProjectConfig",
+  "extraSource",
+] as const)
+  test(
+    "当前工作区 · 正文发送前阻断 " + fault,
+    { skip: process.platform !== "darwin" },
+    async (t) => {
+      const f = await directFixture(t);
+      const g = await f.enable();
+      f.state[fault] = true;
+      const id = await f.send(g, "不得发送");
+      assert.equal((await f.end(id)).status, "失败");
+      assert(!f.messages.some((x) => x.method === "turn/start"));
+      assert.equal((await f.call({ op: "chatList" })).readAccess, undefined);
+    },
+  );
+
+test(
+  "当前工作区 · 人工审批系统确认、命令不入历史、重放及关窗后失效",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { enable, state, send, engine, call, end } = await directFixture(t);
+    const g = await enable("user");
+    state.directCommand = true;
+    const id = await send(g, "运行");
+    /** 等待审批占位，不将窗口提供的参数当授权。 */
+    async function preview() {
+      for (let i = 0; i < 300; i++) {
+        const r = await call({ op: "chatRead", id });
+        const req = r.nativeReviews?.[0];
+        if (req) {
+          assert.equal(req.direct, true);
+          assert(!JSON.stringify(req).includes("synthetic-command"));
+          const q = {
+            op: "chatNativeDecision" as const,
+            id,
+            turnId: req.turnId,
+            nonce: req.nonce,
+            file: 0,
+          };
+          const p = (await engine.handle(q, "preview")) as {
+            ticket: string;
+            detail: string;
+            direct?: boolean;
+          };
+          assert(p.direct);
+          assert.match(p.detail, /synthetic-command/);
+          return () => engine.handle(q, "accept:" + p.ticket);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw Error("未收到人工审批");
+    }
+    const accept = await preview();
+    await accept();
+    const done = await end(id);
+    assert.equal(done.status, "已完成", done.error);
+    assert.equal(done.nativeDecisions?.[0].decision, "已允许本次");
+    assert(!JSON.stringify(done).includes("synthetic-command"));
+    await assert.rejects(accept());
+    await send({ ...g, id }, "再次运行");
+    const late = await preview();
+    engine.releaseProjectAccess();
+    await assert.rejects(late());
+    assert.deepEqual(state.nativeResults, [{ decision: "accept" }]);
   },
 );

@@ -1,8 +1,10 @@
+import { runDirect } from "./project-direct";
 import { fingerprint } from "./agent-access";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   Problem,
+  directApproval,
   type KnowledgeSource,
   type ToolReview,
   type CodexTool,
@@ -53,6 +55,7 @@ const segmentRecord = z
     segment: z.uuid().optional(),
     snapshot: z
       .strictObject({
+        direct: directApproval.optional(),
         development: z.strictObject({
           revision: z.int().nonnegative(),
           kind: z.enum(["edit", "review", "verify"]),
@@ -65,7 +68,7 @@ const segmentRecord = z
       })
       .optional(),
   })
-  .refine((value) => !value.snapshot || !!value.segment);
+  .refine((value) => !value.snapshot || (!!value.segment && !(value.snapshot.direct && value.snapshot.development)));
 type QueueItem = { id: string; send: Send; project?: ProjectSend };
 type Queue = {
   items: QueueItem[];
@@ -443,7 +446,7 @@ export class Chat {
     // 编辑切换后的第一轮也必须沿用目标段的权限提示，不能回到上段自动补历史。
     const inherited = turns[index];
     // 开发版本按对话独立保存，分支不能暗示继承原对话的成果或其可写上下文。
-    const detached = inherited.snapshot && (!source.projectId || !!inherited.snapshot.development);
+    const detached = inherited.snapshot && (!source.projectId || !!inherited.snapshot.direct || !!inherited.snapshot.development);
     this.db.tx(() => {
       this.db.putChatThread({
         ...source,
@@ -695,7 +698,7 @@ export class Chat {
     if (project?.verify && grant?.view.development?.kind !== "edit")
       throw new Problem("请先授权项目开发");
     if (
-      grant?.view.development?.kind === "edit" &&
+      (grant?.view.direct || grant?.view.development?.kind === "edit") &&
       (input.codexMode || choice.mode !== "chat")
     )
       throw new Problem("请先切换至只读审阅再进入计划");
@@ -780,7 +783,9 @@ export class Chat {
     const history = all.filter((t) => t.segment === thread.segment);
     if (
       history.some((t) => !!t.snapshot !== !!grant ||
+        !!t.snapshot?.direct !== !!grant?.view.direct ||
         !!t.snapshot?.development !== !!grant?.view.development) ||
+      thread.snapshot?.direct !== grant?.view.direct ||
       thread.snapshot?.development?.kind !== grant?.view.development?.kind ||
       !!thread.snapshot !== !!grant
     )
@@ -980,7 +985,7 @@ export class Chat {
           prefs: () => this.db.settings(),
           project: copy,
           recheck,
-          native: copy?.execution
+          native: copy?.execution || copy?.direct
             ? {
                 turnId: turn.id,
                 deadline,
@@ -1022,6 +1027,8 @@ export class Chat {
           throw new ReadScopeError("开发授权已变化");
         this.db.putChatThread({ ...thread, snapshot: grant.snapshot.info });
         if (!job.verify) turn.snapshot = { ...grant.snapshot.info };
+      } else if (grant?.snapshot.direct) {
+        await runDirect(grant.plan.root, this.projectAccess.recovery, () => execute(grant.snapshot));
       } else await execute(grant?.snapshot);
       job.binding = updates?.binding;
       if (job.binding && job.project)
@@ -1031,7 +1038,9 @@ export class Chat {
       turn.status = "失败";
       invalidScope = e instanceof ReadScopeError;
       turn.error = job.native && signal.aborted
-        ? "本轮超时，原生审批已失效。请核对已保存版本后再试"
+        ? job.project?.view.direct
+          ? "本轮已中断，请核对工作区中的实际修改"
+          : "本轮超时，原生审批已失效。请核对已保存版本后再试"
         : failure(e, signal);
     }
     // 主动停止已同步保存结果，晚到的旧请求不得覆盖重试或已关闭的库。
@@ -1138,6 +1147,11 @@ export class Chat {
     const result = job.native.decide(m.nonce, m.file, action);
     if (result) {
       const g = job.project.view;
+      if (g.direct)
+        return {
+          ...result,
+          detail: [g.account, job.turn.choice.model, g.path, result.detail].join("\n\n"),
+        };
       return {
         ...result,
         detail: [

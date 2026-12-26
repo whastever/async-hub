@@ -1,3 +1,4 @@
+import { running } from "../apps/engine/src/project-development";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -161,6 +162,10 @@ test(
     const p = await preview();
     assert(p.canWrite);
     const cmd = { op: "patchDecide" as const, ticket: p.ticket, approve: true };
+    // 使用同一目录时，直接开发的执行锁在首次写入之前阻断补丁。
+    running.add(root);
+    try { await assert.rejects(call(cmd,p.target),/工作区正在开发/); }
+    finally { running.delete(root); }
     const log = await call(cmd, p.target);
     assert.deepEqual(
       log.files.map((x) => x.state),

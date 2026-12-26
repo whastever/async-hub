@@ -1,3 +1,4 @@
+import { directWorkspace, directWarning } from "./project-direct";
 import { writeStep } from "./project-write-files";
 import type { PublishRequest } from "./project-write";
 import { randomUUID } from "node:crypto";
@@ -86,7 +87,12 @@ export class ProjectAccess {
     if (m.id) this.mutable(m.id);
     const thread = m.id ? this.db.chatThread(m.id) : undefined;
     const provider = this.check(m.choice);
-    if (m.mode === "develop" && m.choice.mode !== "chat")
+    if (m.approval && m.mode !== "direct")
+      throw new Problem("仅当前工作区支持选择审批方式");
+    if (
+      (m.mode === "develop" || m.mode === "direct") &&
+      m.choice.mode !== "chat"
+    )
       throw new Problem("请先退出计划再授权项目开发");
     if (m.dependencies && m.mode !== "develop")
       throw new Problem("仅开发验证可使用独立依赖");
@@ -145,8 +151,8 @@ export class ProjectAccess {
     const active = this.grants.get(key);
     const downgrade =
       !preview &&
-      m.mode !== "develop" &&
-      active?.view.development?.kind === "edit" &&
+      (active?.view.direct ||
+        (m.mode !== "develop" && active?.view.development?.kind === "edit")) &&
       active.view.version === m.version
         ? active
         : undefined;
@@ -166,7 +172,7 @@ export class ProjectAccess {
         provider.codexAuthId,
       ]);
       const authorize = () => {
-        if (m.mode !== "develop") return;
+        if (m.mode !== "develop" && m.mode !== "direct") return;
         if (
           [...running].some(
             (path) => contains(path, root.path) || contains(root.path, path),
@@ -175,20 +181,25 @@ export class ProjectAccess {
           throw new Problem("目录仍在使用，请稍后再试");
         this.recovery.check(
           root,
-          m.id ? recordPath(plan, scope, m.id) : undefined,
+          m.mode === "develop" && m.id
+            ? recordPath(plan, scope, m.id)
+            : undefined,
           "authorize",
         );
       };
       authorize();
-      const dev = m.mode
-        ? developmentPlan(
-            plan,
-            scope,
-            m.id,
-            m.mode === "review",
-            !!m.dependencies,
-          )
-        : undefined;
+      const direct =
+        m.mode === "direct" ? (m.approval ?? "auto_review") : undefined;
+      const dev =
+        m.mode && !direct
+          ? developmentPlan(
+              plan,
+              scope,
+              m.id,
+              m.mode === "review",
+              !!m.dependencies,
+            )
+          : undefined;
       const digest = fingerprint([
         dev,
         m,
@@ -208,33 +219,35 @@ export class ProjectAccess {
               " · ",
             ),
             root.path,
-            ...(dev
-              ? [
-                  dev.prior
-                    ? "将载入本机保存的开发版本 v" +
-                      dev.prior.revision +
-                      "，不自动同步原目录变化。"
-                    : "以当前项目内容建立独立基准。",
-                  dev.review
-                    ? "只读审阅已保存版本。查看差异时会在本机读取对应的当前原件，不允许修改。"
-                    : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。查看差异时会在本机读取对应原件。仅在逐文件选择并另行系统确认后才回写原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
-                  ...Object.values(dev.tools)
-                    .filter(Boolean)
-                    .map((t) => "复制本机工具或配置：" + t!.path),
-                  ...(dev.deps
-                    ? [
-                        "另复制源目录 node_modules（上限 512 MiB），验证轮次只读使用。开发轮次可另行审批单个包清单或类型声明，仅本轮可读。依赖代码和输出也可能发给模型。",
-                      ]
-                    : []),
-                ]
-              : [
-                  "仅为当前窗口的本对话复制此目录及其子目录（上限 64 MiB）。Codex 可自动在 Orbit 私有只读副本中运行分析命令，不逐次询问。命令禁止写入项目和联网。跳过链接、隐藏资料、常见凭据、依赖和生成目录。文件名过滤无法排除所有敏感内容。",
-                ]),
+            ...(direct
+              ? [directWarning(direct)]
+              : dev
+                ? [
+                    dev.prior
+                      ? "将载入本机保存的开发版本 v" +
+                        dev.prior.revision +
+                        "，不自动同步原目录变化。"
+                      : "以当前项目内容建立独立基准。",
+                    dev.review
+                      ? "只读审阅已保存版本。查看差异时会在本机读取对应的当前原件，不允许修改。"
+                      : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。查看差异时会在本机读取对应原件。仅在逐文件选择并另行系统确认后才回写原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
+                    ...Object.values(dev.tools)
+                      .filter(Boolean)
+                      .map((t) => "复制本机工具或配置：" + t!.path),
+                    ...(dev.deps
+                      ? [
+                          "另复制源目录 node_modules（上限 512 MiB），验证轮次只读使用。开发轮次可另行审批单个包清单或类型声明，仅本轮可读。依赖代码和输出也可能发给模型。",
+                        ]
+                      : []),
+                  ]
+                : [
+                    "仅为当前窗口的本对话复制此目录及其子目录（上限 64 MiB）。Codex 可自动在 Orbit 私有只读副本中运行分析命令，不逐次询问。命令禁止写入项目和联网。跳过链接、隐藏资料、常见凭据、依赖和生成目录。文件名过滤无法排除所有敏感内容。",
+                  ]),
             rules.length
               ? "一并读取以下说明文件（含所列上级及全局规则）\n" +
                 rules.join("\n")
               : "未发现自动加载的项目说明。",
-            dev
+            dev || direct
               ? "仅授权当前窗口和对话。文件片段与命令结果可能发送给所选账号的模型并留在原生历史。"
               : "文件片段和命令结果可能发送给所选账号的模型。快照不会自动更新，更新或切换范围会开始新上下文。关窗或撤销后清理副本，已发送内容仍可能留在原生历史。",
           ].join("\n\n"),
@@ -242,7 +255,9 @@ export class ProjectAccess {
       }
       if (digest !== expected) throw new Problem(expired);
       // 续用版本时只重建说明文件，原项目新增、超限的源码不应影响已保存成果。
-      const snapshot = await captureProject(plan, scope, signal, !!dev?.prior);
+      const snapshot = direct
+        ? directWorkspace(plan, scope, direct)
+        : await captureProject(plan, scope, signal, !!dev?.prior);
       staged = snapshot;
       const development = dev
         ? new Development(
@@ -297,7 +312,11 @@ export class ProjectAccess {
           ? this.db.latestNativeBinding(thread.id, thread.segment)
           : undefined;
       const resume =
-        !m.version &&
+        (!m.version ||
+          (direct &&
+            active?.view.direct &&
+            direct !== "full" &&
+            active.view.direct !== "full")) &&
         prior?.binding.projectKey === snapshot.key &&
         thread?.snapshot?.folderId === root.id;
       const segment = resume ? thread!.segment! : randomUUID();
@@ -354,7 +373,8 @@ export class ProjectAccess {
       grant.downgrading ||
       grant.view.version !== m.version ||
       grant.view.projectId !== m.projectId ||
-      (grant.view.development?.kind === "edit" && m.choice.mode !== "chat") ||
+      ((grant.view.direct || grant.view.development?.kind === "edit") &&
+        m.choice.mode !== "chat") ||
       !sameDestination(grant.choice, m.choice)
     )
       throw new Problem(expired);
@@ -389,8 +409,11 @@ export class ProjectAccess {
     if (this.require(target) !== grant) throw new Problem(expired);
     if (result.kind === "list" && this.recovery.interrupted(grant.plan.root)) {
       result.interrupted = true;
-      if (result.recovery && this.recovery.hasPeer(grant.plan.root,result.recovery.batch))
-        result.recovery.localOnly=true;
+      if (
+        result.recovery &&
+        this.recovery.hasPeer(grant.plan.root, result.recovery.batch)
+      )
+        result.recovery.localOnly = true;
     }
     return result;
   }

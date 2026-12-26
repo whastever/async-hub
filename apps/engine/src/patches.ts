@@ -1,3 +1,5 @@
+import { running } from "./project-development";
+import { contains } from "./project-snapshot";
 import { randomUUID } from "node:crypto";
 import { join, dirname } from "node:path";
 import { existsSync } from "node:fs";
@@ -292,6 +294,9 @@ export class Patches {
     if (approve && (!this.apply || confirmation !== view.target))
       throw new Problem("需要原生确认且当前平台支持安全应用");
     if (this.writing) throw new Problem("另一个补丁正在应用");
+    const locked = approve ? repository(this.db, base.repo).path : undefined;
+    if (locked && [...running].some(p => contains(p, locked) || contains(locked, p)))
+      throw new Problem("当前工作区正在开发或恢复，请稍后重新确认");
     this.proposals.delete(ticket);
     const inputs = base.files.map((f) => ({
       path: f.path,
@@ -317,10 +322,11 @@ export class Patches {
       })),
     };
     this.save(log);
-    if (!approve) return log;
+    if (!locked) return log;
+    running.add(locked);
     this.writing = true;
     try {
-      const root = repository(this.db, base.repo).path;
+      const root = locked;
       const current = await snapshot(
         root,
         inputs.map((f) => f.path),
@@ -378,6 +384,7 @@ export class Patches {
           : "本地对象不可用或写入中断，请逐项核实";
       // 失败后逐项回读，不尝试以旧内容覆盖现状。
     } finally {
+      running.delete(locked);
       this.writing = false;
     }
     return this.reconcile(log);

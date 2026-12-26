@@ -21,7 +21,7 @@ const ids = {
 const empty = { permissions: {}, scope: "turn" };
 
 /** 使用真实临时目录和复制清单，替身只负责传输、用户确认和账号配置回读。 */
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, direct?: "user" | "auto_review") {
   const cwd = fs.realpathSync.native(
     fs.mkdtempSync(join(tmpdir(), "native-test-")),
   );
@@ -65,7 +65,7 @@ async function fixture(t: TestContext) {
   const session = new NativeApprovals(
     "thread",
     "turn",
-    { cwd, execution },
+    direct ? { cwd, direct:{approval:direct,trust:[cwd]} } : { cwd, execution },
     host,
     {
       request: (m) => checks.push(m),
@@ -443,4 +443,104 @@ test("项目开发回写 · 长清单逐页完整展示，任何一页取消都�
     if (cancel < 0) assert.deepEqual(pages.join("\n").split("\n"), lines);
     else assert.equal(pages.length, cancel + 1);
   }
+});
+
+test("当前工作区 · 单次网络、文件和本轮额外路径均要求系统确认，不能扩大到会话", async (t) => {
+  const f = await fixture(t, "user");
+  const { session, cwd } = f;
+  const network = {
+    method: "item/commandExecution/requestApproval",
+    id: 1,
+    params: {
+      ...ids,
+      cwd,
+      networkApprovalContext: { protocol: "https", host: "example.invalid" },
+      availableDecisions: ["accept", "cancel"],
+    },
+  };
+  await session.receive(network);
+  const pending = session.views()[0];
+  const prompt = session.decide(pending.nonce, 0, "preview")!;
+  assert.match(prompt.detail, /example.invalid/);
+  session.decide(pending.nonce, 0, "reject:" + prompt.ticket);
+  assert.deepEqual(f.sent, [{ id: 1, result: { decision: "cancel" } }]);
+  await session.receive({
+    method: "item/started",
+    params: {
+      ...ids,
+      item: {
+        id: "patch",
+        type: "fileChange",
+        changes: [{ path: f.a, kind: { type: "update" } }],
+      },
+    },
+  });
+  await session.receive({
+    id: 2,
+    method: "item/fileChange/requestApproval",
+    params: { ...ids, itemId: "patch" },
+  });
+  f.choose();
+  await f.reply(1);
+  await f.reply(2);
+  assert.deepEqual(f.sent[1], { id: 2, result: { decision: "accept" } });
+  const permissions = { fileSystem: { read: [f.a], write: [f.b] } };
+  await f.ask(3, permissions);
+  f.choose();
+  await f.reply(3);
+  await f.reply(4);
+  assert.deepEqual(f.sent[2], {
+    id: 3,
+    result: { permissions, scope: "turn" },
+  });
+  await f.ask(4, { fileSystem: { hidden: true } });
+  assert.deepEqual(f.sent[3], { id: 4, result: empty });
+  assert.equal(session.views().length, 0);
+});
+test("当前工作区 · 自动评审区分拒绝与失败，过滤重复、错轮次和敏感数据", async (t) => {
+  const f = await fixture(t, "auto_review");
+  for (const [reviewId, status, riskLevel, turnId] of [
+    ["0", "approved", "low", "old"],
+    ["1", "approved", "low", "turn"],
+    ["1", "approved", "low", "turn"],
+    ["2", "denied", "high", "turn"],
+    ["3", "denied", null, "turn"],
+    ["4", "timedOut", null, "turn"],
+  ]) {
+    await f.session.receive({
+      method: "item/autoApprovalReview/completed",
+      params: {
+        ...ids,
+        turnId,
+        reviewId,
+        action: { type: "command", command: "private" },
+        review: { status, riskLevel, rationale: "private" },
+      },
+    });
+  }
+  assert.deepEqual(
+    f.log.map((x) => x.decision),
+    ["自动批准", "自动拒绝", "评审未完成", "评审未完成"],
+  );
+  assert(!JSON.stringify(f.log).includes("private"));
+  await f.ask(7, { fileSystem: { read: [f.a] } });
+  assert.deepEqual(f.sent, [{ id: 7, result: empty }]);
+});
+test("当前工作区 · 不能批准未完整展示的命令或迟到的身份复查", async (t) => {
+  const f = await fixture(t, "user");
+  for (const command of ["echo secret=private", "x".repeat(1500)]) {
+    await f.session.receive({
+      id: command.length,
+      method: "item/commandExecution/requestApproval",
+      params: { ...ids, cwd: f.cwd, command },
+    });
+    assert.equal(f.session.views().length, 0);
+  }
+  await f.ask(3, { network: { enabled: true } });
+  f.choose();
+  await f.reply(1);
+  f.state.identity = false;
+  await assert.rejects(f.reply(2));
+  assert.equal(f.sent.length, 2);
+  assert(f.sent.every((x) => JSON.stringify(x).includes("decline")));
 });
