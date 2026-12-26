@@ -1,18 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
-  closeSync,
-  constants,
-  fsyncSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
+  readJournal,
+  savePrivate,
+  syncDir,
+  witnessPath,
+  type RecordBook,
+  type Entry,
+  type Binding,
+} from "./project-journal";
 import { setImmediate } from "node:timers/promises";
-import { z } from "zod";
+
 import {
   Problem,
   redact,
@@ -28,47 +27,18 @@ import {
   type DiskFile,
   type WriteStep,
 } from "./project-write-files";
-import type { ReadPlan } from "./project-snapshot";
+import { stamp, type ReadPlan } from "./project-snapshot";
 
 export type PublishRequest = Extract<
   ChatRequest,
   { op: "chatDevelopmentPublish" }
 >;
-const disk = z.strictObject({
-  object: z.string(),
-  text: z.string(),
-  stamp: z.string(),
-});
-const item = z.strictObject({
-  path: z.string(),
-  parent: z.string(),
-  slot: z.string().regex(/^\.orbit-write-[0-9a-f-]{36}$/),
-  before: disk.optional(),
-  after: z.string().optional(),
-  prepared: disk.optional(),
-  started: z.boolean().optional(),
-  moved: z.boolean().optional(),
-});
-const journal = z.strictObject({
-  scope: z.string(),
-  anchors: z.array(
-    z.strictObject({
-      path: z.string(),
-      hash: z.string().optional(),
-      stamp: z.string().optional(),
-    }),
-  ),
-  pending: z
-    .strictObject({
-      batch: z.uuid(),
-      token: z.uuid(),
-      items: z.array(item).min(1).max(24),
-      finish: z.enum(["continue", "restore"]).optional(),
-    })
-    .optional(),
-});
-type RecordBook = z.infer<typeof journal>;
-type Entry = z.infer<typeof item>;
+type LocalRequest = {
+  op: "chatRecoverWrite";
+  batch: string;
+  action: "restore" | "cleanup";
+};
+type Submission = PublishRequest | LocalRequest;
 type Recovery = NonNullable<DevelopmentList["recovery"]>;
 type State = Recovery["items"][number]["state"];
 const invalid = "回写记录或现场无法核实，请保留原件、隐藏临时文件和开发副本";
@@ -109,17 +79,34 @@ function classify(
   throw new Problem(invalid);
 }
 
+/** 准备完成但没有登记身份，原件必须按完整时间戳仍在原位，且从未获得交换许可。 */
+function unregistered(e: Entry, a?: DiskFile, b?: DiskFile) {
+  return !!(
+    b &&
+    e.started &&
+    !e.prepared &&
+    !e.moved &&
+    e.after !== undefined &&
+    same(a, e.before) &&
+    a?.stamp === e.before?.stamp
+  );
+}
+
 /** 会话私有写前记录。持久化的是恢复所需的原件和目标内容，绝不持久化执行许可。 */
 export class ProjectWrite {
   private file: string;
   private root: string;
   private book: RecordBook;
   private digest: string;
+  // 文件边界仅复查版本戳，避免每项重新读取整份日志正文。
+  private savedStamp?: string;
   private approval?: { ticket: string; proof: string; until: number };
   /** 从引擎推导的记录目录载入，损坏时不能以空记录替代。 */
   constructor(
     private dir: string,
-    private plan: ReadPlan,
+    private plan: Pick<ReadPlan, "root"> & {
+      account: Pick<ReadPlan["account"], "fallback">;
+    },
     private token: string,
     scope: string,
     private writer?: WriteStep,
@@ -128,45 +115,41 @@ export class ProjectWrite {
     this.root = plan.root.path;
     const key = fingerprint([scope, dir]);
     this.book = this.read(key);
+    this.savedStamp = this.fileStamp();
     this.digest = fingerprint(this.book);
   }
   /** 拒绝链接、异主、未知结构和与本会话无关的恢复材料。 */
   private read(scope: string): RecordBook {
     try {
-      const s = lstatSync(this.file, { throwIfNoEntry: false });
-      if (!s) return { scope, anchors: [] };
-      if (
-        !s.isFile() ||
-        s.nlink !== 1 ||
-        s.uid !== process.getuid!() ||
-        s.mode & 0o077 ||
-        s.size > 96 * 1024 * 1024
-      )
-        throw Error();
-      const fd = openSync(
-        this.file,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
-      let raw;
-      try {
-        const opened = fstatSync(fd);
-        if (
-          opened.dev !== s.dev ||
-          opened.ino !== s.ino ||
-          opened.size !== s.size ||
-          opened.nlink !== 1
-        )
-          throw Error();
-        raw = JSON.parse(readFileSync(fd, "utf8"));
-      } finally {
-        closeSync(fd);
-      }
-      if (raw.digest !== fingerprint(raw.book)) throw Error();
-      const book = journal.parse(raw.book);
+      const book = readJournal(this.dir) ?? { scope, anchors: [] };
       if (book.scope !== scope) throw Error();
       const p = book.pending;
       if (p) {
-        if (p.token !== this.token) throw Error();
+        if (!p.owner && p.skipping) throw new Problem(invalid);
+        if (
+          p.token !== this.token ||
+          (p.owner &&
+            (p.owner.root.identity !== this.plan.root.identity ||
+              p.owner.root.path !== this.root ||
+              p.owner.root.id !== this.plan.root.id))
+        )
+          throw Error();
+        if (
+          p.skipping &&
+          (p.finish === "continue" ||
+            p.skipping.some(
+              (path) =>
+                !p.items.some(
+                  (e) =>
+                    e.path === path &&
+                    e.started &&
+                    !e.prepared &&
+                    !e.moved &&
+                    e.after !== undefined,
+                ),
+            ))
+        )
+          throw Error();
         distinct(p.items.map((e) => e.path));
         if (new Set(p.items.map((e) => e.slot)).size !== p.items.length)
           throw Error();
@@ -188,30 +171,52 @@ export class ProjectWrite {
       throw new Problem(invalid);
     }
   }
+  /** 日志在文件之间被替换或删除时禁止用内存进度重建。 */
+  private fileStamp() {
+    const s = lstatSync(this.file, { bigint: true, throwIfNoEntry: false });
+    return s ? stamp(s) : undefined;
+  }
   /** 写全、同步、原子替换、同步父目录后才能进入下一步。 */
   private save() {
-    const tmp = join(this.dir, randomUUID() + ".journal");
-    const fd = openSync(tmp, "wx", 0o600);
-    try {
-      writeFileSync(
-        fd,
-        JSON.stringify({ book: this.book, digest: fingerprint(this.book) }),
-      );
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, this.file);
-    const dir = openSync(
-      this.dir,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-    );
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    if (this.fileStamp() !== this.savedStamp) throw new Problem(invalid);
     this.digest = fingerprint(this.book);
+    savePrivate(this.file, { book: this.book, digest: this.digest });
+    this.savedStamp = this.fileStamp();
+  }
+  /** 同一文件中先落盘批次和绑定，再建立外部占用标记，二者完成前不接触原件。 */
+  private register(owner: Binding) {
+    const p = this.book.pending!;
+    p.owner = owner;
+    this.save();
+    savePrivate(witnessPath(this.dir), {
+      batch: p.batch,
+      scope: this.book.scope,
+      token: p.token,
+      owner,
+    });
+  }
+  /** 只有通过原授权精确定位并验证过的旧记录才能补登记。 */
+  adopt(owner: Binding) {
+    const p = this.book.pending;
+    if (p && !p.owner) this.register(owner);
+  }
+  /** 本地恢复列表仅返回文件名、状态和可用动作，绝不返回正文。 */
+  inspect() {
+    const p = this.book.pending!;
+    return p.items.map((e) => {
+      try {
+        return withPair(this.root, e, (a, b) => {
+          if (
+            (!p.finish || p.skipping?.includes(e.path)) &&
+            unregistered(e, a, b)
+          )
+            return { path: e.path, state: "未登记临时文件 · 仅保留" };
+          return { path: e.path, state: classify(e, a, b, p.finish) };
+        });
+      } catch {
+        return { path: e.path, state: "待核实" };
+      }
+    });
   }
   /** 只更新成功回写过的路径，删除后的缺失也有独立基线。 */
   anchors() {
@@ -245,21 +250,34 @@ export class ProjectWrite {
   }
   /** 两次整批核对都从冻结清单取值，用户确认等待期间不能替换原件或选择集合。 */
   private async preflight(
-    m: PublishRequest,
-    files: ProjectDiff,
+    m: Submission,
+    files: ProjectDiff | undefined,
     signal: AbortSignal,
   ) {
     if (
-      !files.accepts(m.scan) ||
+      (m.op === "chatDevelopmentPublish" && !files?.accepts(m.scan)) ||
       !this.writer ||
       this.digest !== fingerprint(this.read(this.book.scope))
     )
       throw new Problem(stale);
-    const action = m.action,
-      p = this.book.pending;
+    const p = this.book.pending;
+    const local = m.op === "chatRecoverWrite";
+    if (
+      local &&
+      (!p?.owner ||
+        p.batch !== m.batch ||
+        !!p.finish !== (m.action === "cleanup"))
+    )
+      throw new Problem(stale);
+    const action = local
+      ? { kind: p?.finish ?? ("restore" as const), batch: m.batch }
+      : m.action;
+    if (p?.skipping && !local)
+      throw new Problem("请从待恢复回写中继续本地处置");
     let items: Entry[];
     if (action.kind === "apply") {
       if (p) throw new Problem("请先处理上次中断的回写");
+      if (local || !files) throw new Problem(stale);
       const selection = await files.selection(m.scan, action.indices, signal);
       distinct(selection.map((e) => e.path));
       items = selection.map((s) => {
@@ -291,17 +309,32 @@ export class ProjectWrite {
         a,
         b,
         after: e.after,
-        state: classify(e, a, b, p?.finish),
+        state:
+          local &&
+          action.kind === "restore" &&
+          (!p?.finish || p.skipping?.includes(e.path)) &&
+          unregistered(e, a, b)
+            ? "保留临时位"
+            : classify(e, a, b, p?.finish),
       })),
     );
     if (action.kind !== "restore" && states.some((s) => s.state === "外部变更"))
       throw new Problem(
         "未写入的文件已有外部改动，只能恢复已发布项并保留外部改动",
       );
+    const skipped = states
+      .filter((s) => s.state === "保留临时位")
+      .map((s) => s.path);
+    if (p?.skipping && fingerprint(p.skipping) !== fingerprint(skipped))
+      throw new Problem(stale);
     const proof = fingerprint([m, this.digest, states]);
     const reverse = action.kind === "restore";
     const lines = items.map((e, i) => {
+      if (states[i].state === "保留临时位")
+        return "原件不动，保留未登记临时文件  " + e.path;
+      if (p?.finish) return "仅核对收尾  " + e.path;
       if (states[i].state === "外部变更") return "保留外部改动  " + e.path;
+      if (reverse && states[i].state !== "已写入") return "保留原件  " + e.path;
       const create = !e.before,
         remove = e.after === undefined;
       const verb = reverse
@@ -319,7 +352,11 @@ export class ProjectWrite {
     });
     const detail = [
       this.root,
-      "开发版本 v" + m.revision + " · 共 " + items.length + " 项",
+      "开发版本 v" +
+        (local ? p!.owner!.revision : m.revision) +
+        " · 共 " +
+        items.length +
+        " 项",
       ...lines,
       p?.finish
         ? "已进入收尾，仅清理确认过的临时位。"
@@ -336,12 +373,18 @@ export class ProjectWrite {
       /[\p{Zl}\p{Zp}]/u.test(this.root)
     )
       throw new Problem("无法完整展示确认信息，请检查目录或减少文件数");
-    return { items, proof, detail };
+    return {
+      items,
+      proof,
+      detail,
+      skipped,
+      direction: reverse ? ("restore" as const) : ("continue" as const),
+    };
   }
   /** 票据仅存活于当前扫描，任何答复均先消费再验证。 */
   async submit(
-    m: PublishRequest,
-    files: ProjectDiff,
+    m: Submission,
+    files: ProjectDiff | undefined,
     decision: string,
     guard: () => void,
   ) {
@@ -359,7 +402,7 @@ export class ProjectWrite {
       if (decision.startsWith("cancel:"))
         return { message: "已取消，本次没有写入" };
     }
-    const { items, proof, detail } = await this.preflight(
+    const { items, proof, detail, skipped, direction } = await this.preflight(
       m,
       files,
       AbortSignal.timeout(30000),
@@ -373,20 +416,52 @@ export class ProjectWrite {
     if (proof !== approval?.proof || approval.until < Date.now())
       throw new Problem(stale);
     if (!this.book.pending) {
+      if (m.op !== "chatDevelopmentPublish") throw new Problem(stale);
       this.book.pending = { batch: randomUUID(), token: this.token, items };
+      this.register({
+        root: this.plan.root,
+        projectId: m.projectId,
+        id: m.id,
+        revision: m.revision,
+        fallback: this.plan.account.fallback,
+      });
+    }
+    const p = this.book.pending;
+    if (p.owner && !existsSync(witnessPath(this.dir))) {
+      if (p.items.some((e) => e.started)) throw new Problem(invalid);
+      this.register(p.owner);
+    }
+    if (skipped.length && !this.book.pending.skipping) {
+      this.book.pending.skipping = skipped;
       this.save();
     }
-    const direction = m.action.kind === "restore" ? "restore" : "continue";
     try {
-      await this.execute(direction, guard);
+      const marker = witnessPath(this.dir);
+      const markerStamp = p.owner
+        ? stamp(lstatSync(marker, { bigint: true }))
+        : undefined;
+      await this.execute(direction, () => {
+        guard();
+        if (
+          this.fileStamp() !== this.savedStamp ||
+          (markerStamp &&
+            stamp(lstatSync(marker, { bigint: true })) !== markerStamp)
+        )
+          throw new Problem(invalid);
+      });
       return {
-        message:
-          (direction === "restore"
-            ? "恢复完成，未写入的外部改动已保留"
-            : "已完成回写") +
-          " · " +
-          items.length +
-          " 项",
+        message: skipped.length
+          ? "已核对可恢复项，保留 " +
+            skipped.length +
+            " 个未登记临时文件，请人工核对"
+          : (m.op === "chatRecoverWrite" && m.action === "cleanup"
+              ? "已完成回写清理"
+              : direction === "restore"
+                ? "恢复完成，未写入的外部改动已保留"
+                : "已完成回写") +
+            " · " +
+            items.length +
+            " 项",
       };
     } catch {
       throw new Problem(
@@ -445,7 +520,17 @@ export class ProjectWrite {
   ) {
     const p = this.book.pending!,
       reverse = direction === "restore";
-    const order = reverse ? [...p.items].reverse() : p.items;
+    const skipped = p.items.filter((e) => p.skipping?.includes(e.path));
+    /** 未登记对象永不交给写入器，也不能成为后续基线。 */
+    const checkSkipped = () => {
+      for (const e of skipped)
+        withPair(this.root, e, (a, b) => {
+          if (!unregistered(e, a, b)) throw new Problem(invalid);
+        });
+    };
+    checkSkipped();
+    const selected = p.items.filter((e) => !skipped.includes(e));
+    const order = reverse ? [...selected].reverse() : selected;
     if (!p.finish) {
       for (const e of order) {
         await setImmediate();
@@ -457,6 +542,7 @@ export class ProjectWrite {
           if ((classify(e, a, b) === "已写入") === reverse)
             throw new Problem(invalid);
         });
+      checkSkipped();
       p.finish = direction;
       this.save();
     }
@@ -490,8 +576,29 @@ export class ProjectWrite {
         )
           throw new Problem(invalid);
       });
+    checkSkipped();
+    if (skipped.length)
+      this.book.kept = [
+        ...(this.book.kept ?? []),
+        ...skipped.map((e) => ({
+          batch: p.batch,
+          root: this.root,
+          path: e.path,
+          slot: e.slot,
+        })),
+      ];
     this.book.anchors = [...anchors.values()];
+    this.book.completed = p.batch;
     this.book.pending = undefined;
     this.save();
+    if (p.owner) {
+      const marker = witnessPath(this.dir);
+      try {
+        unlinkSync(marker);
+        syncDir(dirname(marker));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      }
+    }
   }
 }

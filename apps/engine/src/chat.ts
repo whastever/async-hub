@@ -1268,6 +1268,7 @@ export class Chat {
         );
         return {
           ...(Object.keys(pending).length&&{pendingApprovals:pending}),
+          ...(this.projectAccess.recovery.count()&&{recoveryCount:this.projectAccess.recovery.count()}),
           ...(this.projectAccess.views().length&&{readAccess:this.projectAccess.views()}),
           threads: this.db.chatThreads(),
           projects: this.db.chatProjects().map(({ id, name, pinned }) => ({ id, name, pinned })),
@@ -1343,6 +1344,7 @@ export class Chat {
       case "chatFolderRead":
         return this.folders.read(m.projectId, m.ticket);
       case "chatProject": {
+        if(m.id&&m.folders)this.projectAccess.recovery.protect(m.id,undefined,new Set(m.folders.selected));
         const id=this.folders.save(m);
         const folders = this.project(id).folders ?? [];
         this.projectAccess.detach(id, new Set(folders.map((f) => f.id)));
@@ -1350,6 +1352,7 @@ export class Chat {
         return id;
       }
       case "chatRemoveProject": {
+        this.projectAccess.recovery.protect(m.id);
         const {threads,removeStamp}=this.projectState(m.id);
         if(m.stamp&&m.stamp!==removeStamp)throw new Problem("项目范围已变化，请重新打开确认");
         threads.forEach(t=>this.mutable(t.id));
@@ -1399,6 +1402,7 @@ export class Chat {
       }
       case "chatDelete":
         this.mutable(m.id);
+        this.projectAccess.recovery.protect(undefined,m.id);
         if(m.expected){
           const t=this.db.chatThread(m.id),meta=this.db.chatThreadMeta().find(x=>x.id===m.id);
           const branches=this.db.chatThreads().filter(x=>x.parentId===m.id).length;

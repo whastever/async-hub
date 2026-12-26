@@ -5,11 +5,10 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
-  lstatSync,
-  mkdirSync,
+  readdirSync,
   mkdtempSync,
-  readFileSync,
-  realpathSync,
+  linkSync,
+  unlinkSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -35,6 +34,13 @@ import {
   prepareTools,
 } from "./project-toolchain";
 
+import {
+  createPrivate,
+  privateDirectory,
+  readPrivate,
+  syncDir,
+  witnessPath,
+} from "./project-journal";
 const saved = z.strictObject({
   token: z.uuid(),
   revision: z.int().nonnegative(),
@@ -48,22 +54,8 @@ const invalid = "开发成果或目录身份已变化，请保留原副本并重
 const excluded = (name: string) =>
   skip.test(name) || sensitive.test(name) || /[\p{Cc}\p{Cf}]/u.test(name);
 
-/** 仅使用引擎推导的工作区路径，基础目录和版本目录都不能是链接。 */
-function privateDirectory(path: string) {
-  const s = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!s) return false;
-  if (
-    !s.isDirectory() ||
-    realpathSync.native(path) !== path ||
-    s.uid !== BigInt(process.getuid!()) ||
-    (s.mode & 0o077n) !== 0n
-  )
-    throw new Problem(invalid);
-  return true;
-}
-
 /** 授权不持久化。相同项目的不同会话、目录和账号互不继承开发成果。 */
-function recordPath(plan: ReadPlan, scope: string, id: string) {
+export function recordPath(plan: ReadPlan, scope: string, id: string) {
   return join(
     plan.base,
     "orbit-dev-v1-" + fingerprint([scope, id, plan.root.id, plan.account.key]),
@@ -71,19 +63,45 @@ function recordPath(plan: ReadPlan, scope: string, id: string) {
 }
 
 /** 版本指针绝不接受外部路径，损坏时禁止以空副本覆盖。 */
-function current(
+export function current(
   path: string,
   name: "current.json" | "baseline.json" = "current.json",
 ) {
   if (!privateDirectory(path)) return;
-  const file = join(path, name),
-    s = lstatSync(file, { throwIfNoEntry: false });
-  if (!s) return;
-  if (!s.isFile() || s.nlink !== 1 || s.size > 4096) throw new Problem(invalid);
-  const result = saved.safeParse(JSON.parse(readFileSync(file, "utf8")));
-  if (!result.success || !privateDirectory(join(path, result.data.token)))
+  try {
+    const data = readPrivate(join(path, name), 4096);
+    if (data === undefined) return;
+    const result = saved.parse(data);
+    if (!privateDirectory(join(path, result.token))) throw Error();
+    return result;
+  } catch {
+    throw new Problem("开发版本指针损坏，请保留本地副本并核对");
+  }
+}
+
+/** 仅接受旧版首次保存留下的唯一初始版本及同作用域的临时指针。 */
+function initial(path: string) {
+  if (!privateDirectory(path)) return;
+  const names = readdirSync(path);
+  if (!names.length) return;
+  const baseline = current(path, "baseline.json");
+  if (!baseline || baseline.revision !== 0 || existsSync(witnessPath(path)))
     throw new Problem(invalid);
-  return result.data;
+  for (const name of names) {
+    if (name === "baseline.json" || name === baseline.token) continue;
+    if (!/^[0-9a-f-]{36}\.json$/.test(name)) throw new Problem(invalid);
+    const pointer = saved.safeParse(readPrivate(join(path, name), 4096));
+    if (
+      !pointer.success ||
+      pointer.data.token + ".json" !== name ||
+      pointer.data.revision !== 0 ||
+      pointer.data.scope !== baseline.scope ||
+      (pointer.data.token === baseline.token &&
+        !isDeepStrictEqual(pointer.data, baseline))
+    )
+      throw new Problem(invalid);
+  }
+  return baseline;
 }
 
 /** 授权前只读取受保护的版本摘要和工具安装位置，不枚举项目源码或依赖。 */
@@ -110,7 +128,17 @@ export function developmentPlan(
     );
   const trust = [plan.root.path];
   while (trust.length < plan.levels) trust.unshift(dirname(trust[0]));
-  const prior = id ? current(recordPath(plan, scope, id)) : undefined;
+  let prior: Version | undefined;
+  if (id) {
+    const path = recordPath(plan, scope, id);
+    try {
+      prior = current(path) ?? initial(path);
+    } catch (e) {
+      throw e instanceof Problem
+        ? e
+        : new Problem("无法读取本地开发版本，请检查目录权限及副本完整性");
+    }
+  }
   if (review && !prior) throw new Problem("该对话在此目录没有已保存的开发版本");
   const tools = review ? {} : detectTools(plan.root.path);
   return { prior, tools, trust, scope, review, deps };
@@ -122,6 +150,7 @@ async function freeze(
   to: string | undefined,
   signal: AbortSignal,
   marks?: Map<string, FileMark>,
+  durable = false,
 ) {
   let left = snapshotBytes,
     files = 0,
@@ -162,8 +191,14 @@ async function freeze(
         mark = markFile(data, stamp(s));
       marks?.set(name, mark);
       hashes.push(fingerprint([name, mark.hash]));
-      if (dest) await writeFile(dest, data, { flag: "wx", mode: 0o600 });
+      if (dest)
+        await writeFile(dest, data, {
+          flag: "wx",
+          mode: 0o600,
+          flush: durable,
+        });
     }
+    if (target && durable) syncDir(target);
     if (
       stamp(await lstat(path, { bigint: true })) !== stamp(meta) ||
       (await realpath(path)) !== path
@@ -175,7 +210,7 @@ async function freeze(
 }
 
 /** 同一引擎内，重叠目录的开发和验证不并发。只读快照不占写入位置。 */
-const running = new Set<string>();
+export const running = new Set<string>();
 
 /** 每轮独立执行；只把重新复制并校验过的源码版本留给下一轮。 */
 export class Development {
@@ -206,6 +241,7 @@ export class Development {
     readonly options: ReturnType<typeof developmentPlan>,
     id?: string,
     private writer?: WriteStep,
+    private checkAccess?: (dir: string | undefined, batch?: string) => void,
   ) {
     this.scope = fingerprint([
       "dev-v1",
@@ -285,22 +321,85 @@ export class Development {
       this.refresh();
     }
   }
+  /** 仅在授权后校验旧版副本的完整内容，排他补齐缺失指针。 */
+  async repairInitial(signal: AbortSignal) {
+    const path = this.path,
+      p = this.pointer;
+    if (!path || !p || current(path)) return;
+    try {
+      if (p.revision !== 0 || !isDeepStrictEqual(initial(path), p))
+        throw new Problem(invalid);
+      const copy = await freeze(join(path, p.token), undefined, signal);
+      signal.throwIfAborted();
+      if (
+        copy.digest !== p.digest ||
+        copy.files !== p.files ||
+        this.closed ||
+        !isDeepStrictEqual(initial(path), p)
+      )
+        throw new Problem(invalid);
+      // 排他硬链接只用于两个私有指针，异常退出时旧 session 会在读版本前回收。
+      const tmp = join(this.temp, randomUUID() + ".journal");
+      createPrivate(tmp, p);
+      try {
+        linkSync(tmp, join(path, "current.json"));
+      } finally {
+        unlinkSync(tmp);
+      }
+      syncDir(path);
+    } catch (e) {
+      throw e instanceof Problem
+        ? e
+        : new Problem("无法补齐本地开发副本，请保留原目录并检查权限和磁盘空间");
+    }
+  }
+  /** 旧版记录需要原开发授权及精确版本匹配后才能补登记。 */
+  adopt(id: string, projectId: string) {
+    if (
+      !this.path ||
+      !this.pointer ||
+      this.options.review ||
+      !isDeepStrictEqual(current(this.path), this.pointer)
+    )
+      return;
+    const write = new ProjectWrite(
+      this.path,
+      this.plan,
+      this.pointer.token,
+      this.scope,
+      this.writer,
+    );
+    write.adopt({
+      id,
+      projectId,
+      root: this.plan.root,
+      revision: this.pointer.revision,
+      fallback: this.plan.account.fallback,
+    });
+  }
   /** 基准和最新版本分别保存，首次发送后才把草稿绑定真实会话。 */
   private async bind(id: string, signal: AbortSignal) {
     const path = (this.path ??= recordPath(this.plan, this.options.scope, id));
-    if (!privateDirectory(path)) mkdirSync(path, { mode: 0o700 });
-    if (current(path)?.token !== this.pointer?.token)
-      throw new Problem(invalid);
-    if (!this.pointer) await this.save(this.originalCwd, signal);
+    try {
+      await this.repairInitial(signal);
+      if (current(path)?.token !== this.pointer?.token)
+        throw new Problem(invalid);
+      if (!this.pointer) await this.save(this.originalCwd, signal);
+    } catch (e) {
+      throw e instanceof Problem
+        ? e
+        : new Problem("本地开发副本初始化失败，请检查磁盘空间和目录权限后重试");
+    }
   }
   /** 原子替换小型版本指针，任何失败保留上一个可恢复的完整版本。 */
   private async save(from: string, signal: AbortSignal) {
     const path = this.path!,
       token = randomUUID(),
-      target = join(path, token);
-    const prev = this.pointer;
+      prev = this.pointer;
+    const staging = prev ? path : mkdtempSync(join(this.temp, "initial-"));
+    const target = join(staging, token);
     try {
-      const copy = await freeze(from, target, signal);
+      const copy = await freeze(from, target, signal, undefined, !prev);
       await this.originalVerify();
       signal.throwIfAborted();
       if (this.closed || current(path)?.token !== prev?.token)
@@ -313,14 +412,23 @@ export class Development {
         revision: prev ? prev.revision + 1 : 0,
         scope: this.scope,
       };
-      const file = join(path, token + ".json");
-      writeFileSync(file, JSON.stringify(p), { flag: "wx", mode: 0o600 });
-      if (!prev)
-        writeFileSync(join(path, "baseline.json"), JSON.stringify(p), {
-          flag: "wx",
-          mode: 0o600,
-        });
-      renameSync(file, join(path, "current.json"));
+      if (!prev) {
+        createPrivate(join(staging, "baseline.json"), p);
+        createPrivate(join(staging, "current.json"), p);
+        syncDir(staging);
+        // 同一引擎已持有根目录互斥。仅兼容旧版遗留的空目录，绝不替换已保存版本。
+        if (privateDirectory(path) && readdirSync(path).length)
+          throw new Problem(invalid);
+        signal.throwIfAborted();
+        renameSync(staging, path);
+        syncDir(dirname(path));
+      } else {
+        const file = join(path, token + ".json");
+        createPrivate(file, p);
+        renameSync(file, join(path, "current.json"));
+        this.pointer = p;
+        syncDir(path);
+      }
       this.pointer = p;
       this.refresh();
       if (prev?.revision)
@@ -331,7 +439,7 @@ export class Development {
         }
     } finally {
       if (this.pointer?.token !== token)
-        rmSync(target, { recursive: true, force: true });
+        rmSync(prev ? target : staging, { recursive: true, force: true });
     }
   }
   /** 在单独目录重建上级说明顺序。运行时只能触达 W、说明副本、工具和临时区。 */
@@ -546,6 +654,8 @@ export class Development {
       [...running].some((p) => contains(p, root) || contains(root, p))
     )
       throw new Problem("开发授权或清单已失效，或目录仍在使用，请重新核对");
+    const batch = m.action.kind === "apply" ? undefined : m.action.batch;
+    this.checkAccess?.(path, batch);
     this.busy = true;
     running.add(root);
     /** 每个文件边界都让撤权、目录和版本变化优先。 */
@@ -566,6 +676,7 @@ export class Development {
     try {
       await this.originalVerify();
       guard();
+      this.checkAccess?.(path, batch);
       return await scan.write.submit(m, scan.files, decision, guard);
     } catch (e) {
       throw e instanceof Problem
@@ -593,6 +704,7 @@ export class Development {
       [...running].some((p) => contains(p, root) || contains(root, p))
     )
       throw new Problem("此目录或重叠目录仍有开发作业，请稍后重试");
+    this.checkAccess?.(this.path);
     this.invalidateDiff();
     this.busy = true;
     running.add(root);

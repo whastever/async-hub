@@ -1,3 +1,4 @@
+import {createRequire} from "node:module";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -146,6 +147,7 @@ function mockCodex(t: TestContext) {
   const messages: { method: string; params: Record<string, unknown> }[] = [];
   const state = {
     projectHome: "",
+    cliVersion: "0.180.0-alpha.5.1",
     projectConflict: false,
     truncateGuides: false,
     permissionRequest: false,
@@ -290,7 +292,7 @@ function mockCodex(t: TestContext) {
           return write({
             id,
             result: {
-              userAgent: "test/0.180.0-alpha.5.1",
+              userAgent: "test/"+state.cliVersion,
               codexHome: state.projectHome,
             },
           });
@@ -5581,5 +5583,195 @@ test(
     assert.equal(stopped.nativeDecisions?.[0].decision, "已失效");
     assert.equal(state.nativeResults.length, 1);
     assert.equal(fs.readFileSync(join(sample, "package.json"), "utf8"), "{}");
+  },
+);
+
+/** 注入第一次真实交换后的失败，保留同一 SQLite 和项目现场，从独立的引擎实例检查。 */
+test(
+  "项目开发回写 · 重启后保护删除、移除、解绑、重叠根和移动，离线恢复不依赖身份或 CLI",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const f = await readFixture(t);
+    const { state, engine, first, selected, projectId } = f;
+    const file = join(first, "a.txt");
+    fs.writeFileSync(file, "A0");
+    fs.writeFileSync(join(first, "b.txt"), "B0");
+    const ino = fs.lstatSync(file).ino;
+    state.trustedRoot = first;
+    /** 仅模拟主进程持有预览回执。 */
+    async function authorize(
+      e: Engine,
+      pid = projectId,
+      folder = selected[0],
+      id?: string,
+    ) {
+      const m = {
+        ...f.selection,
+        mode: "develop" as const,
+        projectId: pid,
+        folderId: folder,
+        id,
+      };
+      const { ticket } = (await e.handle(m, "preview")) as { ticket: string };
+      return (await e.handle(m, "accept:" + ticket)) as ChatReadAccess;
+    }
+    const addon = createRequire(join(process.cwd(), "package.json"))(
+      f.host.patchAddon!,
+    ) as { step: import("../apps/engine/src/project-write-files").WriteStep };
+    const original = addon.step;
+    const stub = t.mock.method(
+      addon,
+      "step",
+      (...args: Parameters<typeof original>) => {
+        const result = original(...args);
+        return args[0] === 1 ? false : result;
+      },
+    );
+    const grant = await authorize(engine);
+    state.developStep = (cwd) => {
+      fs.writeFileSync(join(cwd, "a.txt"), "A1");
+      fs.writeFileSync(join(cwd, "b.txt"), "B1");
+    };
+    const id = await f.send(grant, "开发");
+    for (let i = 0; i < 1500; i++) {
+      const turn = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
+      if (turn.status !== "生成中") {
+        assert.equal(turn.status, "已完成", turn.error);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const target = { id, projectId, version: grant.version, revision: 1 };
+    const list = await f.call({ ...target, op: "chatDevelopmentDiff" });
+    assert(list.kind === "list");
+    const apply = {
+      ...target,
+      op: "chatDevelopmentPublish" as const,
+      scan: list.scan,
+      action: { kind: "apply" as const, indices: [0, 1] },
+    };
+    const { ticket } = (await engine.handle(apply, "preview")) as {
+      ticket: string;
+    };
+    await assert.rejects(engine.handle(apply, "accept:" + ticket), /中断/);
+    stub.mock.restore();
+    engine.releaseProjectAccess();
+    assert.equal(fs.readFileSync(file, "utf8"), "A1");
+    const reopened = fixture(t, join(f.root, "data", "temp.sqlite"));
+    const { call, engine: e } = reopened;
+    const [row] = await call({ op: "chatRecoveryList" });
+    assert.equal(row.status, "待恢复");
+    assert.equal(row.count, 2);
+    assert(!JSON.stringify(row).includes("A1"));
+    assert.equal((await call({ op: "chatList" })).recoveryCount, 1);
+    const del = { op: "chatDelete" as const, id };
+    await assert.rejects(call(del), /待恢复/);
+    await assert.rejects(
+      call({ op: "chatRemoveProject", id: projectId }),
+      /待恢复/,
+    );
+    await assert.rejects(
+      call({
+        op: "chatProject",
+        id: projectId,
+        name: "合成项目",
+        pinned: false,
+        folders: {
+          draft: randomUUID(),
+          previous: selected,
+          selected: [selected[1]],
+        },
+      }),
+      /待恢复/,
+    );
+    await call({ op: "chatUpdate", id, data: { projectId: null } });
+    await assert.rejects(call(del), /待恢复/);
+    await call({ op: "chatUpdate", id, data: { projectId } });
+    await assert.rejects(authorize(e), /待恢复/);
+    const originalGrant = await authorize(e, projectId, selected[0], id);
+    const resumed = await call({
+      ...target,
+      version: originalGrant.version,
+      op: "chatDevelopmentDiff",
+    });
+    assert(resumed.kind === "list" && resumed.recovery?.batch === row.batch);
+    const continuation = {
+      ...target,
+      version: originalGrant.version,
+      op: "chatDevelopmentPublish" as const,
+      scan: resumed.scan,
+      action: { kind: "continue" as const, batch: row.batch },
+    };
+    const check = (await e.handle(continuation, "preview")) as {
+      ticket: string;
+    };
+    state.trustedRoot = "";
+    await assert.rejects(
+      e.handle(continuation, "accept:" + check.ticket),
+      /信任/,
+    );
+    assert.equal(fs.readFileSync(join(first, "b.txt"), "utf8"), "B0");
+    state.trustedRoot = first;
+    e.releaseProjectAccess();
+    // 同项目不同文件同样不能从半写入目录建立新基准。跨项目测试父根和子根两种方向。
+    for (const root of [first, join(first, "src")]) {
+      const draft = randomUUID();
+      const [bound] = await call(
+        { op: "chatFolderPick", draft, single: false },
+        [root],
+      );
+      const pid = await call({
+        op: "chatProject",
+        name: "其他" + draft,
+        pinned: false,
+        folders: { draft, previous: [], selected: [bound.id] },
+      });
+      await assert.rejects(authorize(e, pid, bound.id), /待恢复/);
+    }
+    state.trustedRoot = f.second;
+    await authorize(e, projectId, selected[1]);
+    e.releaseProjectAccess();
+    state.trustedRoot = first;
+    state.identities.set(process.env.CODEX_HOME ?? "", "changed");
+    await assert.rejects(authorize(e, projectId, selected[0], id), /待恢复/);
+    state.identities.set(process.env.CODEX_HOME ?? "", "account");
+    state.cliVersion = "0.181.0";
+    await assert.rejects(authorize(e, projectId, selected[0], id), /CLI/);
+    state.login = false;
+    state.trustedRoot = "";
+    fs.writeFileSync(join(first, "AGENTS.md"), "变更说明");
+    const before = f.messages.length;
+    const local = {
+      op: "chatRecoverWrite" as const,
+      batch: row.batch,
+      action: "restore" as const,
+    };
+    assert(!request.safeParse({ ...local, path: first }).success);
+    await assert.rejects(call(local), /桌面/);
+    await assert.rejects(e.handle({ ...local, action: "cleanup" }, "preview"));
+    const preview = async () =>
+      (await e.handle(local, "preview")) as { ticket: string; detail: string };
+    const cancelled = await preview();
+    assert(
+      cancelled.detail.includes(first) && !cancelled.detail.includes("A1"),
+    );
+    await e.handle(local, "cancel:" + cancelled.ticket);
+    await assert.rejects(e.handle(local, "accept:" + cancelled.ticket));
+    const stale = await preview();
+    e.releaseProjectAccess();
+    await assert.rejects(e.handle(local, "accept:" + stale.ticket));
+    const stopped = await preview();
+    await call({ op: "chatRecoveryStop", batch: row.batch });
+    await assert.rejects(e.handle(local, "accept:" + stopped.ticket));
+    assert.equal(fs.readFileSync(file, "utf8"), "A1");
+    const approved = await preview();
+    await e.handle(local, "accept:" + approved.ticket);
+    await assert.rejects(e.handle(local, "accept:" + approved.ticket));
+    assert.equal(f.messages.length, before);
+    assert.equal(fs.lstatSync(file).ino, ino);
+    assert.equal(fs.readFileSync(file, "utf8"), "A0");
+    assert.deepEqual(await call({ op: "chatRecoveryList" }), []);
+    await call(del);
+    await call({ op: "chatRemoveProject", id: projectId });
   },
 );

@@ -490,12 +490,23 @@ export type DevelopmentFile = {
   text?: string;
   reason?: string;
 };
+/** 本机中断摘要不携带正文、账号、授权或私有日志位置。 */
+export type RecoveryView = {
+  batch: string;
+  root?: string;
+  count: number;
+  revision?: number;
+  status: "待恢复" | "待清理" | "待核实" | "保留临时文件";
+  note?: string;
+  items?: {path: string; state: string}[];
+};
 export type DevelopmentList = {
   kind: "list";
   scan: string;
   checked: number;
   changes: DevelopmentChange[];
   writable?: boolean;
+  interrupted?: boolean;
   recovery?: {
     batch: string;
     finish?: "continue" | "restore";
@@ -708,6 +719,13 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatResourceIndex") }),
   z.strictObject({ op: z.literal("chatRead"), id }),
   z.strictObject({
+    op: z.literal("chatRecoverWrite"),
+    batch: z.uuid(),
+    action: z.enum(["restore", "cleanup"]),
+  }),
+  z.strictObject({op:z.literal("chatRecoveryList")}),
+  z.strictObject({op:z.literal("chatRecoveryStop"),batch:z.uuid()}),
+  z.strictObject({
     op: z.literal("chatDevelopmentPublish"),
     id, projectId: id, version: id, revision: z.int().nonnegative(), scan: id,
     action: z.union([
@@ -851,6 +869,7 @@ export type ChatReplies = {
     threads: ChatThread[];
     projects: ChatProject[];
     pendingApprovals?: Record<string, number>;
+    recoveryCount?: number;
     running: string[];
     meta: ChatThreadMeta[];
   };
@@ -878,6 +897,9 @@ export type ChatReplies = {
   chatSend: string;
   chatAccessSet: ChatReadAccess | null;
   chatAccessRevoke: void;
+  chatRecoveryList: RecoveryView[];
+  chatRecoveryStop: void;
+  chatRecoverWrite: { message: string };
   chatDevelopmentDiff: DevelopmentList | DevelopmentDetail;
   chatDevelopmentPublish: { message: string };
   chatProjectSend: string;

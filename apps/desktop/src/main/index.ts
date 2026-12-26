@@ -140,7 +140,7 @@ function emit(kind: string, id?: string) {
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
 type WorkerResult<T extends Request, P> = T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
-  : T extends { op: "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" }
+  : T extends { op: "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" }
     ? P extends "preview"
       ? { ticket: string; detail: string }
       : Result<T>
@@ -700,10 +700,10 @@ async function dispatch(cmd: Request) {
       ),
     };
   }
-  if (cmd.op === "chatDevelopmentPublish") {
+  if (cmd.op === "chatDevelopmentPublish" || cmd.op==="chatRecoverWrite") {
     const source = worker, target = win;
     if (!source || !target || target.isDestroyed()) throw new Problem("请打开主窗口");
-    const label = cmd.action.kind === "restore" ? "恢复回写前状态" :
+    const label = cmd.op==="chatRecoverWrite" ? (cmd.action==="cleanup"?"完成已确认的回写清理":"在本机恢复回写前状态") : cmd.action.kind === "restore" ? "恢复回写前状态" :
       cmd.action.kind === "continue" ? "继续回写" : "写回原项目";
     const data = await nativeDialogs.publish(label, {
       current: () => worker === source && win === target && !target.isDestroyed() && !quitting,
