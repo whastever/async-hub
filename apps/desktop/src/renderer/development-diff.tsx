@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { GitCompareArrows, RefreshCw } from "lucide-react";
 import type {
+  ChatRequest,
   DevelopmentList,
   DevelopmentChange,
   DevelopmentDetail,
@@ -11,6 +12,7 @@ import { Sheet } from "./components";
 import { developmentLines } from "./development-lines";
 import "./development-diff.css";
 
+type Action = Extract<ChatRequest, { op: "chatDevelopmentPublish" }>["action"];
 type Target = {
   id: string;
   version: string;
@@ -61,6 +63,8 @@ function Review({
 }) {
   const [list, show] = useState<DevelopmentList>(),
     [error, fail] = useState(""),
+    [busy, wait] = useState(false),
+    [notice, inform] = useState(""),
     [refresh, reload] = useState(0);
   const { id, version, revision, projectId } = target;
   useEffect(() => {
@@ -79,8 +83,39 @@ function Review({
       active = false;
     };
   }, [id, version, revision, projectId, refresh]);
+  /** 只提交清单序号，成功、取消和异常均重新核对磁盘并清空选择。 */
+  async function submit(action: Action) {
+    if (!list?.writable || busy) return;
+    wait(true);
+    inform("");
+    try {
+      const result = await window.hub.call({
+        op: "chatDevelopmentPublish",
+        ...target,
+        scan: list.scan,
+        action,
+      });
+      inform(result.message);
+    } catch (e) {
+      inform(e instanceof Error ? e.message : "请刷新核对回写状态");
+    } finally {
+      show(undefined);
+      wait(false);
+      reload((n) => n + 1);
+    }
+  }
+  const recovery = list?.recovery;
+  const external = recovery?.items.some((item) => item.state === "外部变更");
+  const unknown = recovery?.items.some((item) => item.state === "待核实");
   return (
-    <Sheet title="开发差异" wide center close={close}>
+    <Sheet
+      title="开发差异"
+      wide
+      center
+      close={() => {
+        if (!busy) close();
+      }}
+    >
       <div className="chat-project-diff">
         <div className="chat-project-diff-head">
           <div>
@@ -88,20 +123,75 @@ function Review({
               {folder} · v{revision}
             </strong>
             <p>
-              仅查看已保存的文件变更，不写回原项目。
+              {list?.writable
+                ? "仅回写所选文件，需另行系统确认。"
+                : "仅查看已保存的文件变更，不写回原项目。"}
               {list &&
                 "核对时间 " + new Date(list.checked).toLocaleTimeString()}
             </p>
           </div>
           <button
             className="btn"
-            onClick={() => reload((n) => n + 1)}
-            disabled={!list && !error}
+            onClick={() => {
+              inform("");
+              reload((n) => n + 1);
+            }}
+            disabled={busy || (!list && !error)}
           >
             <RefreshCw size={14} />
             刷新差异
           </button>
         </div>
+        {notice && <p role="status">{notice}</p>}
+        {busy && (
+          <p role="status">正在核对文件或等待系统确认，请勿同时编辑原件…</p>
+        )}
+        {recovery && (
+          <div className="chat-project-recovery">
+            <strong>
+              上次回写中断 · {recovery.finish ? "待完成清理" : "请核对每项状态"}
+            </strong>
+            <ul>
+              {recovery.items.map((item) => (
+                <li key={item.path}>
+                  {item.state} · <bdi>{item.path}</bdi>
+                </li>
+              ))}
+            </ul>
+            {!list?.writable ? (
+              <p>请重新授权项目开发后处理。</p>
+            ) : unknown ? (
+              <p>
+                存在无法核实的文件，已暂停操作。请保留原件、开发副本及同目录隐藏临时文件。
+              </p>
+            ) : (
+              <div className="chat-project-diff-actions">
+                {external && (
+                  <p>未写入项已有外部变更，仅恢复已发布项，保留外部改动。</p>
+                )}
+                {(["continue", "restore"] as const).map((kind) =>
+                  (external && kind === "continue") ||
+                  (recovery.finish && recovery.finish !== kind) ? null : (
+                    <button
+                      key={kind}
+                      disabled={busy}
+                      className="btn"
+                      onClick={() =>
+                        void submit({ kind, batch: recovery.batch })
+                      }
+                    >
+                      {recovery.finish
+                        ? "完成清理"
+                        : kind === "continue"
+                          ? "继续回写"
+                          : "恢复回写前状态"}
+                    </button>
+                  ),
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {error ? (
           <p role="alert">{error}</p>
         ) : !list ? (
@@ -109,7 +199,9 @@ function Review({
         ) : !list.changes.length ? (
           <p role="status">开发副本与初始基准没有文件内容差异。</p>
         ) : (
-          <Changes key={list.scan} {...{ list, target }} />
+          <fieldset disabled={busy}>
+            <Changes key={list.scan} {...{ list, target, submit }} />
+          </fieldset>
         )}
       </div>
     </Sheet>
@@ -119,7 +211,17 @@ function Review({
 const filters = ["全部", "冲突", "待核实", "待审阅", "已一致"] as const;
 const batch = 80;
 /** 以文件为单位筛选。关联改名两端仍分别显示各自与当前原件的差异。 */
-function Changes({ list, target }: { list: DevelopmentList; target: Target }) {
+function Changes({
+  list,
+  target,
+  submit,
+}: {
+  list: DevelopmentList;
+  target: Target;
+  submit: (action: Action) => Promise<void>;
+}) {
+  const [chosen, choose] = useState<number[]>([]);
+  const editable = list.writable && !list.recovery;
   const [state, filter] = useState<string>("全部"),
     [query, search] = useState(""),
     [selected, select] = useState<number>(),
@@ -180,6 +282,35 @@ function Changes({ list, target }: { list: DevelopmentList; target: Target }) {
           </button>
         ))}
       </div>
+      {editable && (
+        <div className="chat-project-diff-actions">
+          <button
+            className="btn primary"
+            disabled={!chosen.length}
+            onClick={() => void submit({ kind: "apply", indices: chosen })}
+          >
+            写回原项目 · {chosen.length}
+          </button>
+          {chosen.length ? (
+            <>
+              <button className="link" onClick={() => choose([])}>
+                清空选择
+              </button>
+              <details>
+                <summary>已选文件（含筛选外）</summary>
+                {chosen.map((index) => (
+                  <p key={index}>
+                    {list.changes[index].kind} ·{" "}
+                    <bdi>{list.changes[index].path}</bdi>
+                  </p>
+                ))}
+              </details>
+            </>
+          ) : (
+            <small>请逐件核对后勾选，每批最多 24 项。</small>
+          )}
+        </div>
+      )}
       {!current ? (
         <p role="status">没有匹配的文件。</p>
       ) : (
@@ -193,6 +324,7 @@ function Changes({ list, target }: { list: DevelopmentList; target: Target }) {
               >
                 <bdi>{c.path}</bdi>
                 <small>
+                  {chosen.includes(c.index) ? "✓ 已选 · " : ""}
                   {c.kind}
                   {c.peer !== undefined ? " · 可能改名" : ""} ·{" "}
                   <strong data-state={c.state}>{c.state}</strong>
@@ -209,6 +341,20 @@ function Changes({ list, target }: { list: DevelopmentList; target: Target }) {
             key={current.index}
             {...{ list, target, follow }}
             change={current}
+            pick={
+              editable
+                ? {
+                    checked: chosen.includes(current.index),
+                    full: chosen.length >= 24,
+                    toggle: () =>
+                      choose((items) =>
+                        items.includes(current.index)
+                          ? items.filter((i) => i !== current.index)
+                          : [...items, current.index],
+                      ),
+                  }
+                : undefined
+            }
           />
         </div>
       )}
@@ -221,16 +367,18 @@ function FileView({
   list,
   target,
   change,
+  pick,
   follow,
 }: {
   list: DevelopmentList;
   target: Target;
   change: DevelopmentChange;
+  pick?: { checked: boolean; full: boolean; toggle: () => void };
   follow: (index: number) => void;
 }) {
   const [result, show] = useState<DevelopmentDetail>(),
     [error, fail] = useState(""),
-    [original, compare] = useState(false);
+    [original, compare] = useState(!!pick && change.state === "待审阅");
   const { id, version, revision, projectId } = target;
   const { index, peer } = change;
   useEffect(() => {
@@ -259,6 +407,29 @@ function FileView({
       <strong>
         <bdi>{change.path}</bdi>
       </strong>
+      {pick &&
+        change.state === "待审阅" &&
+        (change.blocked ? (
+          <small>{change.blocked}，无法回写。</small>
+        ) : (
+          result &&
+          !result.issue &&
+          ![result.original, result.baseline, result.saved].some(
+            (file) => file?.reason,
+          ) && (
+            <label>
+              <input
+                type="checkbox"
+                checked={pick.checked}
+                disabled={!pick.checked && pick.full}
+                onChange={pick.toggle}
+              />
+              选择回写 · {change.kind}
+              {change.kind === "删除" ? "原文件" : ""}
+              {peer !== undefined ? "（仅此路径）" : ""}
+            </label>
+          )
+        ))}
       {peer !== undefined && (
         <button className="link" onClick={() => follow(peer)}>
           同内容，可能改名 · 查看{change.kind === "新增" ? "原" : "新"}路径{" "}
@@ -267,7 +438,7 @@ function FileView({
       )}
       {change.state === "冲突" && (
         <p className="chat-project-diff-warning">
-          原件与基准、副本均不同，请核对外部改动。
+          原件与回写基线不符，请核对外部改动。此项不能覆盖。
         </p>
       )}
       {change.issue && (
