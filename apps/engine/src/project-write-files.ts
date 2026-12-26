@@ -94,6 +94,8 @@ export function withPair<T>(
     temp: DiskFile | undefined,
     step: (writer: WriteStep, op: 0 | 1 | 2, text?: string) => boolean | bigint,
   ) => T,
+  // 未知临时位只核对对象和时间戳，不能解码、认领或传入原生写入器。
+  preserveSlot = false,
 ) {
   const { path, parent, slot } = entry,
     folder = dirname(join(root, path)),
@@ -129,6 +131,14 @@ export function withPair<T>(
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
       handles.push(fd);
+      if (preserveSlot && leaf === slot) {
+        if (
+          stamp(s) !== stamp(fstatSync(fd, { bigint: true })) ||
+          stamp(s) !== stamp(lstatSync(p, { bigint: true }))
+        )
+          throw new Problem(conflict);
+        return { fd, file: { text: "", stamp: stamp(s), object: identity(s) } };
+      }
       const data = Buffer.alloc(Number(s.size) + 1);
       if (
         stamp(s) !== stamp(fstatSync(fd, { bigint: true })) ||
@@ -150,7 +160,8 @@ export function withPair<T>(
     const a = read(name),
       b = read(slot);
     return use(a.file, b.file, (writer, op, text) => {
-      if (parentKey(root, path) !== parent) throw new Problem(conflict);
+      if (preserveSlot || parentKey(root, path) !== parent)
+        throw new Problem(conflict);
       const result = writer(
         op,
         dir,

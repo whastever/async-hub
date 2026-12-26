@@ -703,7 +703,7 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "chatDevelopmentPublish" || cmd.op==="chatRecoverWrite") {
     const source = worker, target = win;
     if (!source || !target || target.isDestroyed()) throw new Problem("请打开主窗口");
-    const label = cmd.op==="chatRecoverWrite" ? (cmd.action==="cleanup"?"完成已确认的回写清理":"在本机恢复回写前状态") : cmd.action.kind === "restore" ? "恢复回写前状态" :
+    const label = cmd.op==="chatRecoverWrite" ? (cmd.action==="archive"?"已人工核对，归档此提醒":cmd.action==="cleanup"?"完成已确认的回写清理":"在本机恢复回写前状态") : cmd.action.kind === "restore" ? "恢复回写前状态" :
       cmd.action.kind === "continue" ? "继续回写" : "写回原项目";
     const data = await nativeDialogs.publish(label, {
       current: () => worker === source && win === target && !target.isDestroyed() && !quitting,

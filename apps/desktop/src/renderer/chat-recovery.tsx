@@ -7,15 +7,17 @@ import "./development-diff.css";
 /** 入口不依赖当前项目、会话或登录；最后一项完成后仍保留结果，直到用户关窗。 */
 export function RecoveryInbox({
   count,
+  reminders = 0,
   inline = false,
   afterClose,
 }: {
   count: number;
+  reminders?: number;
   inline?: boolean;
   afterClose?: () => void;
 }) {
   const [opened, setOpened] = useState(false);
-  if (!count && !opened) return null;
+  if (!count && !reminders && !opened) return null;
   return (
     <>
       <div
@@ -24,7 +26,9 @@ export function RecoveryInbox({
         }
       >
         <button type="button" className="link" onClick={() => setOpened(true)}>
-          待恢复回写{!inline && " · " + count}
+          {count > 0 && "待恢复回写" + (inline ? "" : " · " + count)}
+          {reminders > 0 &&
+            (count > 0 ? " / " : "") + "待人工核对 · " + reminders}
         </button>
         {!inline && <span>请先核对中断批次或保留的临时文件。</span>}
       </div>
@@ -74,7 +78,12 @@ function RecoveryPanel({ close }: { close: () => void }) {
       const result = await window.hub.call({
         op: "chatRecoverWrite",
         batch: row.batch,
-        action: row.status === "待清理" ? "cleanup" : "restore",
+        action:
+          row.status === "保留临时文件"
+            ? "archive"
+            : row.status === "待清理"
+              ? "cleanup"
+              : "restore",
       });
       report(result.message);
     } catch (e) {
@@ -144,6 +153,19 @@ function RecoveryPanel({ close }: { close: () => void }) {
                   </li>
                 ))}
               </ul>
+            )}
+            {row.status === "保留临时文件" && (
+              <div className="chat-project-diff-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!!busy}
+                  onClick={() => void submit(row)}
+                >
+                  已人工核对
+                </button>
+                <span>仅归档提醒，不删除文件。</span>
+              </div>
             )}
             {(row.status === "待恢复" || row.status === "待清理") && (
               <div className="chat-project-diff-actions">

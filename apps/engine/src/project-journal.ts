@@ -57,6 +57,7 @@ export const journal = z.strictObject({
     .array(
       z.strictObject({
         batch: z.uuid(),
+        reviewed: z.literal(true).optional(),
         root: z.string(),
         path: z.string(),
         slot: z.string().regex(/^\.orbit-write-[0-9a-f-]{36}$/),

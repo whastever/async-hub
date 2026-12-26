@@ -698,7 +698,7 @@ export default function ChatPage({ session, settings, now }: Props) {
           </>}
           <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
         </div>
-        <RecoveryInbox count={list.recoveryCount??0}/>
+        <RecoveryInbox count={list.recoveryCount??0} reminders={list.reminderCount}/>
         {error && (
           <div className="chat-warning" role="alert">
             {error}

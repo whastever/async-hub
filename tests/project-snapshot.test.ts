@@ -1190,51 +1190,86 @@ test(
   },
 );
 
-test(
-  "项目开发回写 · 本机恢复再次中断后按磁盘恢复，未登记新增空文件不删除",
-  macWrite,
-  async (t) => {
-    const f = await reviewFixture(t, { a: "a", b: "b" }, (cwd) => {
-      writeFileSync(join(cwd, "a"), "a1");
-      writeFileSync(join(cwd, "b"), "b1");
-      writeFileSync(join(cwd, "c"), "");
-    });
-    const dev = await f.open((...args) => {
-      const result = nativeWrite!(...args);
-      return args[0] === 0 && args[2] === "c" ? false : result;
-    });
-    await assert.rejects(
-      (await publishSelection(dev, ["a", "b", "c"])).confirm,
-      /中断/,
-    );
-    const recovery = recoveryFixture(t, f.base);
-    const cmd = {
-      op: "chatRecoverWrite" as const,
-      batch: recovery.list()[0].batch,
-      action: "restore" as const,
-    };
-    const preview = await recovery.submit(cmd, "preview");
-    assert("ticket" in preview);
-    const accepted = recovery.submit(cmd, "accept:" + preview.ticket);
-    setImmediate(() => recovery.close());
-    await assert.rejects(accepted, /中断/);
-    const list = recovery.list();
-    assert.equal(list[0].status, "待恢复");
-    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a1");
-    await (
-      await recoveryAction(recovery)
-    )();
-    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a");
-    assert.equal(readFileSync(join(f.path, "b"), "utf8"), "b");
-    assert(!existsSync(join(f.path, "c")));
-    const slots = readdirSync(f.path).filter((n) =>
-      n.startsWith(".orbit-write-"),
-    );
-    assert.equal(slots.length, 1);
-    assert.equal(lstatSync(join(f.path, slots[0])).size, 0);
-    assert.equal(recovery.list()[0].status, "保留临时文件");
-  },
-);
+for (const mode of ["空文件", "缺失", "残缺"] as const)
+  test(
+    "项目开发回写 · 本机恢复再次中断后按磁盘恢复，未登记临时位" + mode,
+    macWrite,
+    async (t) => {
+      const f = await reviewFixture(t, { a: "a", b: "b" }, (cwd) => {
+        writeFileSync(join(cwd, "a"), "a1");
+        writeFileSync(join(cwd, "b"), "b1");
+        writeFileSync(join(cwd, "c"), "");
+      });
+      const dev = await f.open((...args) => {
+        const result = nativeWrite!(...args);
+        return args[0] === 0 && args[2] === "c" ? false : result;
+      });
+      await assert.rejects(
+        (await publishSelection(dev, ["a", "b", "c"])).confirm,
+        /中断/,
+      );
+      const recovery = recoveryFixture(t, f.base);
+      const cmd = {
+        op: "chatRecoverWrite" as const,
+        batch: recovery.list()[0].batch,
+        action: "restore" as const,
+      };
+      const preview = await recovery.submit(cmd, "preview");
+      assert("ticket" in preview);
+      const accepted = recovery.submit(cmd, "accept:" + preview.ticket);
+      setImmediate(() => recovery.close());
+      await assert.rejects(accepted, /中断/);
+      const list = recovery.list();
+      assert.equal(list[0].status, "待恢复");
+      assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a1");
+      const original = join(
+        f.path,
+        readdirSync(f.path).find(
+          (n) =>
+            n.startsWith(".orbit-write-") && !lstatSync(join(f.path, n)).size,
+        )!,
+      );
+      const stale = await recoveryAction(recovery);
+      if (mode === "缺失") rmSync(original);
+      if (mode === "残缺") writeFileSync(original, Buffer.from([0xe4, 0xb8]));
+      if (mode !== "空文件") await assert.rejects(stale, /清单/);
+      const check = recoveryFixture(t, f.base);
+      const [row] = check.list();
+      assert.equal(row.status, "待恢复");
+      assert.match(row.items![2].state, mode === "缺失" ? /缺失/ : /仅保留/);
+      await (
+        await recoveryAction(check)
+      )();
+      assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a");
+      assert.equal(readFileSync(join(f.path, "b"), "utf8"), "b");
+      assert(!existsSync(join(f.path, "c")));
+      const slots = readdirSync(f.path).filter((n) =>
+        n.startsWith(".orbit-write-"),
+      );
+      if (mode === "缺失") {
+        assert.deepEqual(slots, []);
+        assert.deepEqual(recovery.list(), []);
+        return;
+      }
+      assert.equal(slots.length, 1);
+      const bytes =
+        mode === "残缺" ? Buffer.from([0xe4, 0xb8]) : Buffer.alloc(0);
+      assert.deepEqual(readFileSync(original), bytes);
+      assert.equal(recovery.list()[0].status, "保留临时文件");
+      const archive = { ...cmd, action: "archive" as const };
+      const cancel = await recovery.submit(archive, "preview");
+      assert("ticket" in cancel);
+      await recovery.submit(archive, "cancel:" + cancel.ticket);
+      assert.equal(recovery.reminders(), 1);
+      await assert.rejects(recovery.submit(archive, "accept:" + cancel.ticket));
+      const accept = await recovery.submit(archive, "preview");
+      assert("ticket" in accept);
+      await recovery.submit(archive, "accept:" + accept.ticket);
+      await assert.rejects(recovery.submit(archive, "accept:" + accept.ticket));
+      assert.deepEqual(recoveryFixture(t, f.base).list(), []);
+      assert.deepEqual(readFileSync(original), bytes);
+    },
+  );
 
 for (const finish of [false, true])
   test(
