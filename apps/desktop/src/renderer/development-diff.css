@@ -22,6 +22,30 @@ dialog.wide:has(.chat-project-diff) {
   overflow-wrap: anywhere;
   font-size: 13px;
 }
+.chat-project-diff fieldset {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.chat-project-recovery {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+}
+.chat-project-recovery ul,
+.chat-project-diff-actions details[open] {
+  max-height: 20vh;
+  overflow: auto;
+  max-width: 100%;
+}
+.chat-project-diff-actions summary {
+  cursor: pointer;
+}
 .chat-project-diff-head {
   justify-content: space-between;
 }

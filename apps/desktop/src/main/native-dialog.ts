@@ -23,6 +23,48 @@ export class NativeDialogs {
     this.open.clear();
   }
 
+  /** 同一窗口只呈现一份回写清单，用户必须明确选择第二个按钮。 */
+  async publish(
+    label: string,
+    dialog: Omit<Confirmation, "submit"> & {
+      submit: (action: string) => Promise<{ message: string }>;
+    },
+  ) {
+    const key = "development-publish";
+    if (this.open.has(key)) throw new Problem("请先处理已打开的回写确认");
+    const controller = new AbortController();
+    this.open.set(key, controller);
+    try {
+      const { ticket, detail } = await dialog.preview();
+      if (controller.signal.aborted || !dialog.current())
+        throw new Problem("回写窗口已变化，请重新核对");
+      let answer = 0;
+      try {
+        answer = (
+          await dialog.show({
+            type: "warning",
+            message: label + "？",
+            detail,
+            signal: controller.signal,
+            buttons: ["取消", label],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+        ).response;
+      } catch {
+        // 系统弹窗异常时仍消费票据，不能保留可执行答复。
+      }
+      if (controller.signal.aborted || !dialog.current())
+        throw new Problem("回写窗口已变化，请重新核对");
+      return await dialog.submit(
+        (answer === 1 ? "accept:" : "cancel:") + ticket,
+      );
+    } finally {
+      if (this.open.get(key) === controller) this.open.delete(key);
+    }
+  }
+
   /** 默认拒绝，只有系统明确返回允许才能发送绑定所选文件的批准票据。 */
   async confirm(nonce: string, dialog: Confirmation) {
     if (this.open.has(nonce)) throw new Problem("请先处理已打开的确认窗口");

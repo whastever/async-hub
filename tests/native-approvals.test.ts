@@ -357,3 +357,56 @@ test("原生审批 · 主进程默认拒绝，弹窗失败、关窗、单笔撤�
   }
   assert.equal(actions.length, 5);
 });
+
+test("项目开发回写 · 系统弹窗默认取消，关窗后不提交迟到确认", async () => {
+  const dialogs = new NativeDialogs(),
+    answers: string[] = [];
+  const fixture = {
+    current: () => true,
+    preview: async () => ({ ticket: "single-use", detail: "原目录与文件清单" }),
+    submit: async (action: string) => {
+      answers.push(action);
+      return { message: "处理完成" };
+    },
+  };
+  for (const response of [0, 1, 2]) {
+    await dialogs.publish("写回原项目", {
+      ...fixture,
+      show: async (options) => {
+        assert.equal(options.defaultId, 0);
+        assert.equal(options.cancelId, 0);
+        assert.deepEqual(options.buttons, ["取消", "写回原项目"]);
+        assert.equal(options.detail, "原目录与文件清单");
+        return { response };
+      },
+    });
+  }
+  await dialogs.publish("继续回写", {
+    ...fixture,
+    show: async () => {
+      throw Error();
+    },
+  });
+  await assert.rejects(
+    dialogs.publish("恢复回写前状态", {
+      ...fixture,
+      show: async (options) => {
+        await assert.rejects(
+          dialogs.publish("继续回写", {
+            ...fixture,
+            show: async () => ({ response: 1 }),
+          }),
+        );
+        dialogs.close();
+        assert(options.signal?.aborted);
+        return { response: 1 };
+      },
+    }),
+  );
+  assert.deepEqual(answers, [
+    "cancel:single-use",
+    "accept:single-use",
+    "cancel:single-use",
+    "cancel:single-use",
+  ]);
+});
