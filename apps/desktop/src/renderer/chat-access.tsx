@@ -45,11 +45,19 @@ export function AccessMenu({
     [project, setProject] = useState<FolderProject>(),
     [selected, select] = useState("");
   const [error, fail] = useState("");
+  const [mode, setMode] = useState<"read" | "develop" | "review">("read");
+  const [preparing, prepare] = useState(false);
+  const [deps, setDeps] = useState(false);
   const folder = project?.folders.find((f) => f.available && f.id === selected);
   const active = !!access || !!previous;
   /** 旧目录与主目录都不可用时，要求显式选择，不能替换成第一个可用项。 */
   async function show() {
     open(true);
+    const kind = access?.development?.kind ?? previous?.development?.kind;
+    setMode(
+      kind === "edit" ? "develop" : kind === "review" ? "review" : "read",
+    );
+    setDeps(!!access?.dependencies);
     setProject(undefined);
     fail("");
     select("");
@@ -69,6 +77,7 @@ export function AccessMenu({
   }
   /** 确认取消时原权限和草稿均保留。只有新授权返回后才刷新状态。 */
   async function apply(read: boolean) {
+    prepare(read && mode === "develop");
     submit(true);
     report("");
     open(false);
@@ -78,6 +87,8 @@ export function AccessMenu({
         await window.hub.call({
           op: "chatAccessSet",
           ...target,
+          ...(mode !== "read" && { mode }),
+          ...(mode === "develop" && deps && { dependencies: true }),
           folderId: folder.id,
           choice,
         });
@@ -86,6 +97,7 @@ export function AccessMenu({
       report((e as Error).message);
     } finally {
       await refresh();
+      prepare(false);
       submit(false);
     }
   }
@@ -99,7 +111,17 @@ export function AccessMenu({
         title="对话权限与源文件夹"
         onClick={() => void show()}
       >
-        {access ? "项目只读" : previous ? "待授权" : "普通对话"}
+        {preparing
+          ? "准备开发副本…"
+          : access
+            ? access.development?.kind === "edit"
+              ? "项目开发"
+              : access.development
+                ? "只读审阅"
+                : "项目只读"
+            : previous
+              ? "待授权"
+              : "普通对话"}
         <ChevronDown size={13} />
       </button>
       {opened && (
@@ -119,12 +141,23 @@ export function AccessMenu({
               )}
               <button
                 className="btn primary"
-                disabled={!folder || !choice || !!blocked}
+                disabled={
+                  !folder ||
+                  !choice ||
+                  !!blocked ||
+                  (mode === "develop" && choice.mode === "plan")
+                }
                 onClick={() => void apply(true)}
               >
-                {folder && access?.folderId === folder.id
-                  ? "更新快照"
-                  : "确认项目只读"}
+                {mode === "develop"
+                  ? "确认项目开发"
+                  : mode === "review"
+                    ? "确认只读审阅"
+                    : folder &&
+                        access?.folderId === folder.id &&
+                        !access.development
+                      ? "更新快照"
+                      : "确认项目只读"}
               </button>
             </>
           }
@@ -134,11 +167,67 @@ export function AccessMenu({
             <p>
               只使用对话和主动添加的资料，不开放项目命令。切换权限或更新快照后，保留历史，新消息不自动带入上文。
             </p>
-            <strong>项目只读</strong>
-            <p>
-              本地 Codex
-              可自动在快照中搜索、读取和运行分析命令。文件片段与命令结果可能发给模型。原目录变化后需手动更新。
-            </p>
+            <strong>执行权限</strong>
+            <div className="chat-access-modes">
+              <button
+                className="btn"
+                aria-pressed={mode === "read"}
+                onClick={() => setMode("read")}
+              >
+                项目只读
+              </button>
+              <button
+                className="btn"
+                aria-pressed={mode === "develop"}
+                onClick={() => setMode("develop")}
+              >
+                项目开发
+              </button>
+              {id && (
+                <button
+                  className="btn"
+                  aria-pressed={mode === "review"}
+                  onClick={() => setMode("review")}
+                >
+                  只读审阅
+                </button>
+              )}
+            </div>
+            {mode === "develop" ? (
+              <>
+                <p>
+                  在独立副本中自动编辑、运行离线命令。成功后在本机保留最新源码，停止或失败会放弃本轮修改。同一对话和账号重新授权原目录可继续开发。不会写回原项目。请保留对话和目录绑定，删除后无法在此恢复。
+                </p>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={deps}
+                    onChange={(e) => setDeps(e.target.checked)}
+                  />
+                  <span>
+                    为验证副本复制本地依赖
+                    <small>
+                      可选，仅复制根目录
+                      node_modules，须为独立安装且不含硬链接。最多 512
+                      MiB。不会安装依赖。
+                    </small>
+                  </span>
+                </label>
+                {choice?.mode === "plan" && (
+                  <p role="alert">请先退出计划模式。</p>
+                )}
+              </>
+            ) : mode === "review" ? (
+              <p>
+                以只读权限查看此对话在所选目录最后保存的开发版本，可进入计划。不会修改开发成果。
+              </p>
+            ) : (
+              <p>
+                本地 Codex
+                可自动在快照中搜索、读取和运行分析命令。文件片段与命令结果可能发给模型。原目录变化后需手动更新。
+              </p>
+            )}
+            <strong>源文件夹</strong>
             {access && (
               <small>
                 {access.path} · {access.account} ·{" "}
@@ -188,7 +277,11 @@ export function AccessStatus({
   update,
   report,
   busy,
+  verify,
+  toggle,
 }: Scope & {
+  verify: boolean;
+  toggle: () => void;
   prior?: ChatTurn;
   draft: ChatDraft;
   update: (draft: ChatDraft) => void;
@@ -231,20 +324,49 @@ export function AccessStatus({
     <div className="chat-access-status">
       {access && <FolderLock size={14} />}
       <span title={access?.path}>
-        {access
-          ? access.name +
-            " · " +
-            new Date(access.captured).toLocaleString() +
-            " 快照 · " +
-            access.files +
-            " 个文件 · 排除 " +
-            access.excluded +
-            " 项 · " +
-            access.account
-          : previous
-            ? "上次为项目只读 · " + previous.name + "，请重新授权或切回普通对话"
-            : "已切回普通对话 · 新段不自动携带上文"}
+        {access?.development
+          ? [
+              access.name,
+              "v" + access.development.revision,
+              access.development.kind === "edit"
+                ? verify
+                  ? "本轮仅验证 · 临时修改不保留"
+                  : "本机副本 · 不写回"
+                : "只读审阅",
+              access.toolchain,
+              access.dependencies && "含验证依赖",
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : access
+            ? access.name +
+              " · " +
+              new Date(access.captured).toLocaleString() +
+              " 快照 · " +
+              access.files +
+              " 个文件 · 排除 " +
+              access.excluded +
+              " 项 · " +
+              access.account
+            : previous
+              ? (previous.development
+                  ? "上次开发版本 v" + previous.development.revision + " · "
+                  : "上次为项目只读 · ") +
+                previous.name +
+                "，请重新授权或切回普通对话"
+              : "已切回普通对话 · 新段不自动携带上文"}
       </span>
+      {access?.development?.kind === "edit" && (
+        <button
+          className="link"
+          aria-pressed={verify}
+          disabled={busy}
+          onClick={toggle}
+          title="下一条消息使用单独的验证副本，构建和测试结果不改开发版本"
+        >
+          {verify ? "取消仅验证" : "本轮仅验证"}
+        </button>
+      )}
       {prior && (
         <button className="link" disabled={busy} onClick={() => void quote()}>
           引用上一轮

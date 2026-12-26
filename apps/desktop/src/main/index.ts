@@ -298,7 +298,7 @@ function openWindow(run?: string) {
         cancelId: 1,
         title: productName,
         message: "关闭窗口后，任务仍会运行",
-        detail: `关闭窗口会中止项目只读生成并撤销目录授权。可从系统托盘重新打开工作台。选择“退出 ${productName}”可停止后台调度。`,
+        detail: `关闭窗口会中止项目生成并撤销目录授权，保留已保存的开发成果。可从系统托盘重新打开工作台。选择“退出 ${productName}”可停止后台调度。`,
       });
       if (choice !== 0) return e.preventDefault();
       hinted = true;
@@ -701,7 +701,11 @@ async function dispatch(cmd: Request) {
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
     const accepted = await confirmDesktop(
-      "允许 Codex 读取这个项目快照？",
+      cmd.mode === "develop"
+        ? "允许 Codex 在独立项目副本中开发？"
+        : cmd.mode === "review"
+          ? "允许 Codex 只读审阅已保存的开发版本？"
+          : "允许 Codex 读取这个项目快照？",
       preview.detail,
     );
     if (worker !== source || target !== win || target.isDestroyed())

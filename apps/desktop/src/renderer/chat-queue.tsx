@@ -48,7 +48,7 @@ export function MessageQueue({ id, queue, turnId, recover }: {
       {!queue.revoked && <button disabled={locked} onClick={() => void act(queue.items[0].id, "resume")}>继续排队</button>}
     </div>}
     {queue.items.map((item, index) => {
-      const title = [item.text, ...item.files].filter(Boolean).join(" · ");
+      const title = [item.verify && "仅验证", item.text, ...item.files].filter(Boolean).join(" · ");
       if (queue.revoked)
         return (
           <div key={item.id} className="queue-row">

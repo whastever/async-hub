@@ -418,9 +418,25 @@ export function Timeline({
             <section key={t.id} className="chat-turn" aria-label="对话轮次">
               {t.segment !== turns[index - 1]?.segment && (
                 <div className="chat-segment">
-                  {t.snapshot ? "项目只读 · " + t.snapshot.name + " · " +
-                    new Date(t.snapshot.captured).toLocaleString() + " 快照" : "普通对话"}
+                  {t.snapshot?.development
+                    ? (t.snapshot.development.kind === "review" ? "只读审阅" : "项目开发") + " · " + t.snapshot.name
+                    : t.snapshot
+                      ? "项目只读 · " + t.snapshot.name + " · " +
+                        new Date(t.snapshot.captured).toLocaleString() + " 快照"
+                      : "普通对话"}
                   {" · 本段不自动携带上文"}
+                </div>
+              )}
+              {t.snapshot?.development && (
+                <div className="chat-segment">
+                  {t.snapshot.development.kind === "verify"
+                    ? "临时验证 · 变更不保留"
+                    : t.snapshot.development.kind === "review"
+                      ? "只读审阅"
+                      : t.status === "生成中"
+                        ? "正在副本中开发"
+                        : t.status === "已完成" ? "本机开发副本 · 未回写" : "本轮未完成"}
+                  {" · v" + t.snapshot.development.revision}
                 </div>
               )}
               <div className="chat-question">
