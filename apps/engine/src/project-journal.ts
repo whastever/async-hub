@@ -75,6 +75,8 @@ export const journal = z.strictObject({
       batch: z.uuid(),
       token: z.uuid(),
       owner: binding.optional(),
+      // 仅原授权补登记旧记录时存在。普通已开始的批次丢失凭据必须继续封存。
+      migrating: z.literal(true).optional(),
       skipping: z.array(z.string()).optional(),
       items: z.array(item).min(1).max(24),
       finish: z.enum(["continue", "restore"]).optional(),

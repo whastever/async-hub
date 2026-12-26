@@ -1388,6 +1388,7 @@ export class Chat {
         if (m.data.projectId) this.project(m.data.projectId);
         const moving="projectId" in m.data && (t.projectId??null)!==(m.data.projectId??null);
         if (m.data.archived || moving) this.mutable(m.id);
+        if (moving) this.projectAccess.recovery.protect(undefined,m.id,undefined,true);
         if ((m.data.archived || moving) && t.projectId)
           this.projectAccess.release(
             { id: t.id, projectId: t.projectId },

@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   readJournal,
+  readPrivate,
   savePrivate,
   syncDir,
   witnessPath,
@@ -125,7 +127,7 @@ export class ProjectWrite {
       if (book.scope !== scope) throw Error();
       const p = book.pending;
       if (p) {
-        if (!p.owner && p.skipping) throw new Problem(invalid);
+        if (!p.owner && (p.skipping || p.migrating)) throw new Problem(invalid);
         if (
           p.token !== this.token ||
           (p.owner &&
@@ -198,7 +200,27 @@ export class ProjectWrite {
   /** 只有通过原授权精确定位并验证过的旧记录才能补登记。 */
   adopt(owner: Binding) {
     const p = this.book.pending;
-    if (p && !p.owner) this.register(owner);
+    if (!p || (p.owner && !p.migrating)) return;
+    if (p.owner && !isDeepStrictEqual(p.owner, owner))
+      throw new Problem(invalid);
+    // 先持久化迁移意图。若凭据已存在，必须精确匹配，不能覆盖可疑或损坏的占用记录。
+    if (!p.migrating) {
+      p.owner = owner;
+      p.migrating = true;
+      this.save();
+    }
+    const path = witnessPath(this.dir);
+    const expected = {
+      batch: p.batch,
+      scope: this.book.scope,
+      token: p.token,
+      owner,
+    };
+    const prior = readPrivate(path, 1024 * 1024);
+    if (prior === undefined) savePrivate(path, expected);
+    else if (!isDeepStrictEqual(prior, expected)) throw new Problem(invalid);
+    delete p.migrating;
+    this.save();
   }
   /** 本地恢复列表仅返回文件名、状态和可用动作，绝不返回正文。 */
   inspect() {
@@ -261,6 +283,7 @@ export class ProjectWrite {
     )
       throw new Problem(stale);
     const p = this.book.pending;
+    if (p?.migrating) throw new Problem("请在原会话完成旧记录补登记");
     const local = m.op === "chatRecoverWrite";
     if (
       local &&

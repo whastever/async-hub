@@ -1062,7 +1062,21 @@ test(
     assert.equal(recovery.list()[0].status, "待核实");
     await assert.rejects(recoveryAction(recovery));
     const reopened = await f.open();
-    reopened.adopt(f.id, randomUUID());
+    const projectId = randomUUID();
+    // 磁盘占位使凭据写入失败。撤去故障后，仍只能经原授权继续补登记。
+    mkdirSync(witnessPath(dir));
+    assert.throws(() => reopened.adopt(f.id, projectId));
+    rmSync(witnessPath(dir), { recursive: true });
+    assert(readJournal(dir)!.pending!.migrating);
+    const resumed = recoveryFixture(t, f.base);
+    assert.equal(resumed.list()[0].status, "待核实");
+    await assert.rejects(recoveryAction(resumed));
+    resumed.check(f.root, dir, "authorize");
+    const retry = await f.open();
+    assert.throws(() => retry.adopt(randomUUID(), projectId));
+    retry.adopt(f.id, projectId);
+    retry.adopt(f.id, projectId);
+    assert(!readJournal(dir)!.pending!.migrating);
     assert.equal(recovery.list()[0].status, "待恢复");
     await (
       await recoveryAction(recovery)
@@ -1305,5 +1319,100 @@ for (const finish of [false, true])
       assert.equal(r.list().length, 0);
       for (const n of names)
         assert.equal(readFileSync(join(f.path, n), "utf8"), finish ? "B" : "A");
+    },
+  );
+
+for (const conflict of [false, true])
+  test(
+    "项目开发回写 · 双旧批次" +
+      (conflict ? "同文件必须人工核对" : "不同文件可串行恢复"),
+    macWrite,
+    async (t) => {
+      const f = source(t),
+        signal = AbortSignal.timeout(20000);
+      const records: { dev: Development; id: string; dir: string }[] = [];
+      for (const name of ["a", "b"])
+        writeFileSync(join(f.path, name), "original");
+      const inodes = ["a", "b"].map((n) => lstatSync(join(f.path, n)).ino);
+      // 旧版本没有跨会话开发锁。第二个副本以首批交换后的真实目录为基准。
+      for (const [i, name] of ["a", conflict ? "a" : "b"].entries()) {
+        const id = randomUUID(),
+          plan = f.plan(),
+          snap = await f.copy();
+        t.after(() => snap.close());
+        const dev = new Development(
+          snap,
+          plan,
+          { ...developmentPlan(plan, "test", id, false, false), tools: {} },
+          id,
+          (...args) => {
+            const ok = nativeWrite!(...args);
+            return args[0] === 1 ? false : ok;
+          },
+        );
+        await dev.run(id, false, signal, async (copy) =>
+          writeFileSync(join(copy.cwd, name), "edited" + i),
+        );
+        await assert.rejects(
+          (await publishSelection(dev, [name])).confirm,
+          /中断/,
+        );
+        const dir = join(
+          f.base,
+          readdirSync(f.base).find(
+            (n) =>
+              n.startsWith("orbit-dev-v1-") &&
+              !records.some((r) => r.dir === join(f.base, n)),
+          )!,
+        );
+        const book = readJournal(dir)!;
+        delete book.pending!.owner;
+        savePrivate(join(dir, "write-v1.json"), {
+          book,
+          digest: fingerprint(book),
+        });
+        rmSync(witnessPath(dir));
+        records.push({ dev, id, dir });
+      }
+      const r = recoveryFixture(t, f.base);
+      assert.equal(r.list().length, 2);
+      assert.throws(() => r.check(f.root, undefined, "authorize"));
+      for (const { dev, id, dir } of records) {
+        r.check(f.root, dir, "authorize");
+        dev.adopt(id, randomUUID());
+        assert.throws(() => r.check(f.root, dir));
+        assert.throws(() =>
+          r.check(f.root, dir, readJournal(dir)!.pending!.batch),
+        );
+      }
+      if (conflict) {
+        for (const row of r.list()) {
+          assert.equal(row.status, "待核实");
+          assert.match(row.note!, /同一文件/);
+          await assert.rejects(
+            r.submit(
+              { op: "chatRecoverWrite", batch: row.batch, action: "restore" },
+              "preview",
+            ),
+            /同一文件/,
+          );
+        }
+        assert.equal(readFileSync(join(f.path, "a"), "utf8"), "edited1");
+      } else {
+        assert(r.list().every((row) => row.status === "待恢复"));
+        await (
+          await recoveryAction(r)
+        )();
+        assert.equal(r.list().length, 1);
+        assert.throws(() => r.check(f.root));
+        await (
+          await recoveryAction(r)
+        )();
+        r.check(f.root);
+        assert.deepEqual(
+          ["a", "b"].map((n) => lstatSync(join(f.path, n)).ino),
+          inodes,
+        );
+      }
     },
   );

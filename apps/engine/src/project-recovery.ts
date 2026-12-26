@@ -7,7 +7,7 @@ import {
   type RecoveryView,
 } from "../../../packages/protocol/src";
 import { fingerprint } from "./agent-access";
-import { current, running } from "./project-development";
+import { current, running, developmentDirectory } from "./project-development";
 import {
   readJournal,
   readPrivate,
@@ -31,6 +31,10 @@ type Row = {
   token?: string;
   scope?: string;
   blocked?: boolean;
+  migrating?: boolean;
+  targets?: string[];
+  // 只用于阻止移除最后入口，不参与授权、版本选择和本机恢复。
+  origin?: Pick<Binding, "id" | "projectId" | "root">;
 };
 const unavailable = "本地回写材料或目录身份无法核实，请保留原件和隐藏文件";
 const occupied = "目录有中断的回写，请先打开「待恢复回写」核对处理";
@@ -60,6 +64,23 @@ export class ProjectRecovery {
     const base = dirname(dirname(db.codexRoot()));
     this.base = isAbsolute(base) ? realpathSync.native(base) : base;
     this.refresh();
+  }
+  /** 以旧版目录指纹验证唯一归属。路径或同名项目本身不能证明会话身份。 */
+  private origin(dir: string, identity: string | undefined) {
+    const origins = this.db.developmentOrigins();
+    for (const project of this.db.chatProjects()) {
+      for (const root of project.folders ?? []) {
+        if (root.identity !== identity) continue;
+        for (const o of origins) {
+          const scope = fingerprint([project.id, o.provider, o.host, o.auth]);
+          if (
+            developmentDirectory(this.base, scope, o.id, root.id, o.account) ===
+            dir
+          )
+            return { id: o.id, projectId: project.id, root };
+        }
+      }
+    }
   }
   /** 缺少映射的旧日志仅按原父目录对象标记占用，不用目录名推断发布权限。 */
   private inspect(dir: string): Row[] {
@@ -109,7 +130,8 @@ export class ProjectRecovery {
     }
     const owner = p?.owner ?? mark?.owner;
     const mismatch =
-      (!!p?.owner && !mark && p.items.some((e) => e.started)) ||
+      (!!p?.migrating && !p.owner) ||
+      (!!p?.owner && !p.migrating && !mark && p.items.some((e) => e.started)) ||
       (!!mark &&
         (!p ||
           mark.batch !== p.batch ||
@@ -119,8 +141,10 @@ export class ProjectRecovery {
     const identity =
       p?.items[0].parent.split("/").slice(0, 3).join("/") ??
       owner?.root.identity;
+    const origin = owner ? undefined : this.origin(dir, identity);
     const root =
       owner?.root ??
+      origin?.root ??
       this.db
         .chatProjects()
         .flatMap((x) => x.folders ?? [])
@@ -132,11 +156,16 @@ export class ProjectRecovery {
       root: root?.path,
       count: p?.items.length ?? 0,
       revision: owner?.revision,
-      status: blocked || !owner ? "待核实" : p?.finish ? "待清理" : "待恢复",
+      status:
+        blocked || !owner || p?.migrating
+          ? "待核实"
+          : p?.finish
+            ? "待清理"
+            : "待恢复",
       note: blocked
         ? unavailable
-        : !owner
-          ? "旧记录缺少绑定，请从原会话重新授权原目录后核对。"
+        : !owner || p?.migrating
+          ? "旧记录尚未完成登记，请从原会话重新授权原目录后核对。"
           : undefined,
     };
     result.push({
@@ -145,6 +174,16 @@ export class ProjectRecovery {
       owner,
       identity,
       blocked,
+      origin,
+      migrating: p?.migrating,
+      // 跨父子根比较完整路径，包含隐藏位，避免两批引用同一备份。
+      targets:
+        owner &&
+        p?.items.flatMap((e) =>
+          [e.path, join(dirname(e.path), e.slot)].map((path) =>
+            join(owner.root.path, path).normalize("NFC").toLowerCase(),
+          ),
+        ),
       token: p?.token,
       scope: book?.scope,
     });
@@ -202,25 +241,50 @@ export class ProjectRecovery {
   count() {
     return this.rows.length;
   }
-  /** 保存、选择和执行前共用。只给本批次在原位置重新授权和处置的例外。 */
+  /** 原根身份和双向路径重叠均形成占用，人工提醒不阻断开发。 */
+  private related(root: ProjectRoot) {
+    return this.rows.filter(
+      (row) =>
+        row.view.status !== "保留临时文件" &&
+        (row.owner?.root.identity === root.identity ||
+          row.identity === root.identity ||
+          (row.view.root && overlaps(row.view.root, root.path))),
+    );
+  }
+  /** 旧批次在原作用域补登记不操作原件。开发、继续发布始终受其他目录占用限制。 */
   check(root: ProjectRoot, dir?: string, batch?: string) {
     this.refresh();
-    for (const row of this.rows) {
-      if (row.view.status === "保留临时文件") continue;
-      if (
-        row.owner?.root.identity !== root.identity &&
-        row.identity !== root.identity &&
-        (!row.view.root || !overlaps(row.view.root, root.path))
-      )
-        continue;
-      if (
-        !row.blocked &&
-        row.dir === dir &&
-        row.identity === root.identity &&
-        (batch === "authorize" || row.view.batch === batch)
-      )
-        continue;
-      throw new Problem(occupied);
+    const rows = this.related(root);
+    if (!rows.length) return;
+    const own = rows.find(
+      (row) =>
+        row.dir === dir && !row.blocked && row.identity === root.identity,
+    );
+    if (own && batch === "authorize" && (!own.owner || own.migrating)) return;
+    if (
+      own &&
+      !own.migrating &&
+      rows.length === 1 &&
+      (batch === "authorize" || own.view.batch === batch)
+    )
+      return;
+    throw new Problem(occupied);
+  }
+  /** 本机逆向或既定清理可逐批解锁。先核实其他批次的绑定和目标，不猜测相同文件的写入顺序。 */
+  private localConflict(row: Row) {
+    if (!row.owner || !row.targets) return unavailable;
+    for (const other of this.related(row.owner.root)) {
+      if (other === row) continue;
+      if (other.blocked) return unavailable;
+      if (!other.owner || other.migrating || !other.targets)
+        return "重叠目录还有旧回写，请先在各原会话重新授权原目录，完成补登记后重新核对。";
+      try {
+        this.open(other);
+      } catch {
+        return unavailable;
+      }
+      if (other.targets.some((a) => row.targets!.some((b) => overlaps(a, b))))
+        return "多笔回写涉及同一文件，无法确认写入顺序。请保留原件、隐藏文件和开发副本，人工核对各批次。";
     }
   }
   /** 仅查询是否存在重叠批次，用于只读审阅提示。 */
@@ -233,20 +297,42 @@ export class ProjectRecovery {
     }
   }
   /** 即使没有活跃授权也阻止删除、解绑、替换未决批次所依赖的入口。 */
-  protect(projectId?: string, id?: string, remaining?: Set<string>) {
+  protect(
+    projectId?: string,
+    id?: string,
+    remaining?: Set<string>,
+    moving = false,
+  ) {
     this.refresh();
     for (const row of this.rows) {
       if (row.view.status === "保留临时文件") continue;
-      if (row.owner) {
+      const binding = row.owner ?? row.origin;
+      if (binding) {
         if (
           id
-            ? row.owner.id === id
-            : row.owner.projectId === projectId &&
-              !remaining?.has(row.owner.root.id)
+            ? !moving && binding.id === id
+            : binding.projectId === projectId &&
+              !remaining?.has(binding.root.id)
         )
           throw new Problem(occupied);
       } else {
-        const project = id ? this.db.chatThread(id).projectId : projectId;
+        const thread = id ? this.db.chatThread(id) : undefined;
+        const project = thread?.projectId ?? projectId;
+        // 无法反查的旧记录不能随移出丢失。允许从外部移回原项目再次核对。
+        if (
+          !moving &&
+          thread &&
+          this.db
+            .chatProjects()
+            .some((p) =>
+              p.folders?.some(
+                (f) =>
+                  f.identity === row.identity &&
+                  f.id === thread.snapshot?.folderId,
+              ),
+            )
+        )
+          throw new Problem(occupied);
         if (
           this.db
             .chatProjects()
@@ -262,7 +348,7 @@ export class ProjectRecovery {
   /** 本地入口重新检查同用户私有版本、绑定、作用域和父目录，完全不建立模型连接。 */
   private open(row: Row) {
     const o = row.owner;
-    if (row.blocked || !o || !projectRootAvailable(o.root))
+    if (row.blocked || row.migrating || !o || !projectRootAvailable(o.root))
       throw new Problem(unavailable);
     const pointer = current(row.dir);
     if (
@@ -286,9 +372,12 @@ export class ProjectRecovery {
   list(): RecoveryView[] {
     this.refresh();
     return this.rows.map((row) => {
-      if (!row.owner || row.blocked) return row.view;
+      if (!row.owner || row.blocked || row.migrating) return row.view;
       try {
         const items = this.open(row).inspect();
+        const conflict = this.localConflict(row);
+        if (conflict)
+          return { ...row.view, status: "待核实", items, note: conflict };
         if (items.some((i) => i.state === "待核实"))
           return { ...row.view, status: "待核实", items, note: unavailable };
         return { ...row.view, items };
@@ -315,7 +404,8 @@ export class ProjectRecovery {
       root = row?.owner?.root;
     if (rows.length !== 1 || !root || !row.owner)
       throw new Problem(unavailable);
-    this.check(root, row.dir, m.batch);
+    const conflict = this.localConflict(row);
+    if (conflict) throw new Problem(conflict);
     const fresh = this.open(row);
     const write =
       decision === "preview"
