@@ -1025,6 +1025,13 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if(m.op==="chatRecoveryStop")return this.chat.projectAccess.recovery.stop(m.batch);
+    if(m.op==="chatRecoveryList")return this.chat.projectAccess.recovery.list();
+    if(m.op==="chatRecoverWrite"){
+      if(!selectedPath)throw new Problem("恢复仅允许由桌面主窗口确认");
+      try{return await this.chat.projectAccess.recovery.submit(m,selectedPath)}
+      finally{this.host.chatChanged?.("chat",m.batch)}
+    }
     if (m.op === "chatDevelopmentPublish") {
       if (!selectedPath) throw new Problem("回写仅允许由桌面主窗口确认");
       return this.chat.projectAccess.publish(m, selectedPath);

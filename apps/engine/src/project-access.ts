@@ -14,12 +14,19 @@ import type { Store, StoredProvider } from "./store";
 import type { CodexAccounts } from "./codex-accounts";
 import { fingerprint } from "./agent-access";
 import { readIdentity, verifyProject } from "./codex";
-import { Development, developmentPlan } from "./project-development";
+import { ProjectRecovery } from "./project-recovery";
+import {
+  Development,
+  developmentPlan,
+  recordPath,
+  running,
+} from "./project-development";
 import { projectRootAvailable } from "./project-folders";
 import {
   captureProject,
   readPlan,
   recoverSnapshots,
+  contains,
   type ProjectSnapshot,
   type ReadPlan,
 } from "./project-snapshot";
@@ -32,6 +39,8 @@ export type Grant = {
   snapshot: ProjectSnapshot;
   plan: ReadPlan;
   development?: Development;
+  // 续写前用原受控样本复核 CLI 用户、信任和权限，不把原目录交给模型。
+  sample?: ProjectSnapshot;
   // 用户已确认降权时，阻止旧授权在只读预检过程中继续派发。
   downgrading?: boolean;
 };
@@ -43,6 +52,7 @@ function owner(m: Target) {
 
 /** 只有引擎持有快照与确认票据。主窗口销毁会中止所有进行中的准备并清理快照。 */
 export class ProjectAccess {
+  readonly recovery: ProjectRecovery;
   private grants = new Map<string, Grant>();
   // 仅在有授权时检查目录身份，原目录内容变更仍由用户显式更新。
   private watcher?: NodeJS.Timeout;
@@ -61,6 +71,7 @@ export class ProjectAccess {
     private patchAddon?: string,
   ) {
     recoverSnapshots(dirname(dirname(db.codexRoot())));
+    this.recovery = new ProjectRecovery(db, patchAddon);
   }
   /** 只向当前桌面窗口提供展示信息，原生线程身份和快照路径留在引擎。 */
   views() {
@@ -154,6 +165,21 @@ export class ProjectAccess {
         provider.host,
         provider.codexAuthId,
       ]);
+      const authorize = () => {
+        if (m.mode !== "develop") return;
+        if (
+          [...running].some(
+            (path) => contains(path, root.path) || contains(root.path, path),
+          )
+        )
+          throw new Problem("目录仍在使用，请稍后再试");
+        this.recovery.check(
+          root,
+          m.id ? recordPath(plan, scope, m.id) : undefined,
+          "authorize",
+        );
+      };
+      authorize();
       const dev = m.mode
         ? developmentPlan(
             plan,
@@ -219,7 +245,14 @@ export class ProjectAccess {
       const snapshot = await captureProject(plan, scope, signal, !!dev?.prior);
       staged = snapshot;
       const development = dev
-        ? new Development(snapshot, plan, dev, m.id, writeStep(this.patchAddon))
+        ? new Development(
+            snapshot,
+            plan,
+            dev,
+            m.id,
+            writeStep(this.patchAddon),
+            (dir, batch) => this.recovery.check(root, dir, batch),
+          )
         : undefined;
       await development?.prepare(signal);
       const sample = development
@@ -250,6 +283,15 @@ export class ProjectAccess {
         ]) !== digest
       )
         throw new Problem(expired);
+      authorize();
+      if (development && m.mode === "develop" && m.id) {
+        await development.repairInitial(signal);
+        signal.throwIfAborted();
+        this.resolve(m);
+        authorize();
+        development.adopt(m.id, project.id);
+        this.recovery.refresh();
+      }
       const prior =
         thread?.snapshot && thread.segment
           ? this.db.latestNativeBinding(thread.id, thread.segment)
@@ -286,6 +328,7 @@ export class ProjectAccess {
         choice: m.choice,
         plan,
         development,
+        sample: development ? sample : undefined,
       });
       this.watcher ??= setInterval(
         () => this.invalidate((g) => !projectRootAvailable(g.plan.root)),
@@ -338,24 +381,53 @@ export class ProjectAccess {
   /** 仅接受当前授权的会话、项目和版本，读取结束后再次确认没有撤权或换档。 */
   async diff(m: Extract<ChatRequest, { op: "chatDevelopmentDiff" }>) {
     const grant = this.get(m);
-    if (!grant?.development || grant.view.id !== m.id) throw new Problem(expired);
+    if (!grant?.development || grant.view.id !== m.id)
+      throw new Problem(expired);
     const target = { ...m, choice: grant.choice };
     this.require(target);
     const result = await grant.development.diff(m.revision, m.detail);
     if (this.require(target) !== grant) throw new Problem(expired);
+    if (result.kind === "list" && this.recovery.interrupted(grant.plan.root))
+      result.interrupted = true;
     return result;
   }
   /** 模型、只读授权、草稿及其他会话都不能代替当前开发授权。 */
   async publish(m: PublishRequest, decision: string) {
     const grant = this.get(m);
-    if (!grant?.development || grant.view.id !== m.id || grant.view.development?.kind !== "edit")
+    if (
+      !grant?.development ||
+      grant.view.id !== m.id ||
+      grant.view.development?.kind !== "edit"
+    )
       throw new Problem(expired);
     const verify = () => {
       this.mutable(m.id);
-      if (this.require({...m, choice: grant.choice}) !== grant) throw new Problem(expired);
+      if (this.require({ ...m, choice: grant.choice }) !== grant)
+        throw new Problem(expired);
     };
     verify();
-    return grant.development.publish(m, decision, verify);
+    try {
+      if (m.action.kind === "continue" && !decision.startsWith("cancel:")) {
+        const sample = grant.sample;
+        if (!sample) throw new Problem(expired);
+        const p = this.check(grant.choice);
+        try {
+          await this.accounts.use(p.codexAuthId, () =>
+            verifyProject(sample, AbortSignal.timeout(30000)),
+          );
+        } catch {
+          this.suspend(grant);
+          throw new Problem(
+            "继续回写需要重新核对 Codex 身份和信任。可从待恢复回写进行本机恢复",
+          );
+        }
+        verify();
+      }
+      return await grant.development.publish(m, decision, verify);
+    } finally {
+      this.recovery.refresh();
+      this.changed(m.id);
+    }
   }
   /** 草稿只有成功写入对话之后才转移所有权。 */
   bind(grant: Grant, id: string) {
@@ -427,6 +499,7 @@ export class ProjectAccess {
   }
   /** 主窗口和引擎退出均不恢复未发送的项目请求。 */
   close() {
+    this.recovery.close();
     for (const value of this.pending.values()) value.controller.abort();
     this.pending.clear();
     for (const grant of this.grants.values()) this.release(grant.view, false);

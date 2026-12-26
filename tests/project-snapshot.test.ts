@@ -1,3 +1,7 @@
+import {ProjectRecovery} from "../apps/engine/src/project-recovery";
+import {Store} from "../apps/engine/src/store";
+import {readJournal,savePrivate,witnessPath} from "../apps/engine/src/project-journal";
+import {fingerprint} from "../apps/engine/src/agent-access";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -715,7 +719,7 @@ test(
       });
       await dev.prepare(signal);
       const {scan}=await dev.diff(1);
-      const m={revision:1,scan,action:{kind:"apply",indices:[0,1]}};
+      const m={op:"chatDevelopmentPublish",id,projectId:crypto.randomUUID(),version:crypto.randomUUID(),revision:1,scan,action:{kind:"apply",indices:[0,1]}};
       const preview=await dev.publish(m,"preview",()=>{});
       await dev.publish(m,"accept:"+preview.ticket,()=>{});
     })().catch(e=>{console.error(e);process.exit(1)});
@@ -879,5 +883,336 @@ test(
     await assert.rejects(publishSelection(check, "restore"));
     await assert.rejects(publishSelection(check, "continue"));
     assert(readdirSync(f.path).some((s) => s.startsWith(".orbit-")));
+  },
+);
+
+/** 复用同一数据库根，重新发现磁盘现场，不传原开发授权。 */
+function recoveryFixture(t: TestContext, base: string) {
+  const db = new Store(join(base, "hub.sqlite"));
+  t.after(() => db.close());
+  return new ProjectRecovery(db, join(process.cwd(), "resources/patch.node"));
+}
+
+/** 用两次独立核对模拟系统确认，不把票据交给页面。 */
+async function recoveryAction(
+  recovery: ProjectRecovery,
+  action: "restore" | "cleanup" = "restore",
+) {
+  const row = recovery.list().find((r) => r.status !== "保留临时文件")!;
+  const cmd = { op: "chatRecoverWrite" as const, action, batch: row.batch };
+  const preview = await recovery.submit(cmd, "preview");
+  assert("ticket" in preview);
+  return () => recovery.submit(cmd, "accept:" + preview.ticket);
+}
+
+for (const pos of [1, 2])
+  test(
+    "项目开发回写 · 第" + pos + "项准备后未登记，仅恢复已交换项并保留未知位",
+    macWrite,
+    async (t) => {
+      const f = await reviewFixture(t, { a: "A0", b: "B0" }, (cwd) => {
+        for (const n of ["a", "b"]) writeFileSync(join(cwd, n), "new");
+      });
+      const inode = lstatSync(join(f.path, "a")).ino;
+      let count = 0;
+      const dev = await f.open((...args) => {
+        const r = nativeWrite!(...args);
+        return args[0] === 0 && ++count === pos ? false : r;
+      });
+      await assert.rejects(
+        (await publishSelection(dev, ["a", "b"])).confirm,
+        /中断/,
+      );
+      const recovery = recoveryFixture(t, f.base);
+      const slot = join(
+        f.path,
+        readdirSync(f.path).find(
+          (s) =>
+            s.startsWith(".orbit-write-") &&
+            readFileSync(join(f.path, s), "utf8") === "new",
+        )!,
+      );
+      const [row] = recovery.list();
+      assert.match(row.items![pos - 1].state, /未登记/);
+      assert.throws(
+        () => recovery.check({ ...f.root, path: f.repo, identity: "parent" }),
+        /待恢复/,
+      );
+      assert.throws(
+        () =>
+          recovery.check({
+            ...f.root,
+            path: join(f.path, "child"),
+            identity: "child",
+          }),
+        /待恢复/,
+      );
+      assert.doesNotThrow(() =>
+        recovery.check({
+          ...f.root,
+          path: f.path + "-other",
+          identity: "other",
+        }),
+      );
+      // 预览后替换成同内容对象，旧确认无效，新确认也不能接管替身。
+      const before = await recoveryAction(recovery);
+      renameSync(slot, join(f.dir, "changed"));
+      writeFileSync(slot, "new");
+      const replacement = lstatSync(slot).ino;
+      await assert.rejects(before, /清单/);
+      const approve = await recoveryAction(recovery);
+      await approve();
+      assert.equal(lstatSync(slot).ino, replacement);
+      assert.equal(lstatSync(join(f.path, "a")).ino, inode);
+      assert.equal(readFileSync(join(f.path, "b"), "utf8"), "B0");
+      assert.equal(recovery.list()[0].status, "保留临时文件");
+      assert.doesNotThrow(() => recovery.check(f.root));
+    },
+  );
+
+test(
+  "项目开发回写 · 未登记项原件被同内容替换时拒绝整批恢复",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "a", b: "b" }, (cwd) => {
+      for (const n of ["a", "b"]) writeFileSync(join(cwd, n), "new");
+    });
+    const dev = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      return args[0] === 0 && args[2] === "b" ? false : ok;
+    });
+    await assert.rejects(
+      (await publishSelection(dev, ["a", "b"])).confirm,
+      /中断/,
+    );
+    const recovery = recoveryFixture(t, f.base);
+    const confirm = await recoveryAction(recovery);
+    renameSync(join(f.path, "b"), join(f.dir, "old"));
+    writeFileSync(join(f.path, "b"), "b");
+    await assert.rejects(confirm);
+    assert.equal(recovery.list()[0].status, "待核实");
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "new");
+  },
+);
+
+test(
+  "项目开发回写 · 收尾只沿原方向清理，完成标记与丢失日志分开核对",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "a" }, (cwd) =>
+      writeFileSync(join(cwd, "a"), "new"),
+    );
+    const dev = await f.open((...args) =>
+      args[0] === 2 ? false : nativeWrite!(...args),
+    );
+    await assert.rejects((await publishSelection(dev, ["a"])).confirm, /中断/);
+    const recovery = recoveryFixture(t, f.base);
+    const dir = join(
+      f.base,
+      readdirSync(f.base).find((s) => s.startsWith("orbit-dev-v1-"))!,
+    );
+    const file = join(dir, "write-v1.json"),
+      marker = witnessPath(dir),
+      raw = readFileSync(marker);
+    assert.equal(recovery.list()[0].status, "待清理");
+    await assert.rejects(recoveryAction(recovery, "restore"));
+    renameSync(file, join(f.dir, "hold"));
+    assert.equal(recovery.list()[0].status, "待核实");
+    assert.throws(() => recovery.check(f.root), /待恢复/);
+    renameSync(join(f.dir, "hold"), file);
+    await (
+      await recoveryAction(recovery, "cleanup")
+    )();
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "new");
+    writeFileSync(marker, raw, { mode: 0o600 });
+    assert.deepEqual(recovery.list(), []);
+    assert(!existsSync(marker));
+  },
+);
+
+test(
+  "项目开发回写 · 旧日志不凭路径自动接管，原作用域授权后可补登记并恢复",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "a" }, (cwd) =>
+      writeFileSync(join(cwd, "a"), "new"),
+    );
+    const dev = await f.open((...args) => {
+      const ok = nativeWrite!(...args);
+      return args[0] === 1 ? false : ok;
+    });
+    await assert.rejects((await publishSelection(dev, ["a"])).confirm, /中断/);
+    const dir = join(
+      f.base,
+      readdirSync(f.base).find((s) => s.startsWith("orbit-dev-v1-"))!,
+    );
+    const book = readJournal(dir)!;
+    delete book.pending!.owner;
+    savePrivate(join(dir, "write-v1.json"), {
+      book,
+      digest: fingerprint(book),
+    });
+    renameSync(witnessPath(dir), join(f.dir, "marker"));
+    const recovery = recoveryFixture(t, f.base);
+    assert.equal(recovery.list()[0].status, "待核实");
+    await assert.rejects(recoveryAction(recovery));
+    const reopened = await f.open();
+    reopened.adopt(f.id, randomUUID());
+    assert.equal(recovery.list()[0].status, "待恢复");
+    await (
+      await recoveryAction(recovery)
+    )();
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a");
+  },
+);
+
+test(
+  "项目开发 · 首次发布前后真实退出、旧基准修复与损坏拒绝",
+  macWrite,
+  async (t) => {
+    const f = source(t),
+      signal = AbortSignal.timeout(20000),
+      id = randomUUID();
+    writeFileSync(join(f.path, "a"), "original");
+    /** 分别中止在整目录发布前、后，模拟新版本进程重启。 */
+    function crash(code: number) {
+      const script = `
+     const fs=require("node:fs"),rename=fs.renameSync;
+     const {plan,id,code}=JSON.parse(process.argv[1]);
+     fs.renameSync=(a,b)=>{
+       if(!b.includes("/orbit-dev-v1-"))return rename(a,b);
+       if(code===74)process.exit(code);
+       rename(a,b);
+       process.exit(code);
+     };
+     require("node:module").syncBuiltinESMExports();
+     const {Development,developmentPlan}=require("./apps/engine/src/project-development.ts");
+     const {captureProject}=require("./apps/engine/src/project-snapshot.ts");
+     (async()=>{
+       const signal=AbortSignal.timeout(10000);
+       const snap=await captureProject(plan,"test",signal);
+       const dev=new Development(snap,plan,{...developmentPlan(plan,"init",id,false,false),tools:{}},id);
+       await dev.run(id,false,signal,async()=>{throw Error("不应调用模型")});
+     })().catch(e=>{console.error(e);process.exit(1)});
+   `;
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "-e",
+          script,
+          JSON.stringify({ plan: f.plan(), id, code }),
+        ],
+        { encoding: "utf8", timeout: 15000 },
+      );
+      assert.equal(child.status, code, child.stderr);
+      recoverSnapshots(f.base);
+    }
+    crash(74);
+    assert.deepEqual(readdirSync(f.base), []);
+    crash(75);
+    const plan = f.plan(),
+      options = () => developmentPlan(plan, "init", id, false, false);
+    assert.equal(options().prior?.revision, 0);
+    const dir = join(f.base, readdirSync(f.base)[0]),
+      file = join(dir, "current.json");
+    const initial = options().prior!;
+    renameSync(file, join(dir, initial.token + ".json"));
+    const dev = new Development(
+      await f.copy(),
+      plan,
+      { ...options(), tools: {} },
+      id,
+    );
+    t.after(() => dev.snapshot.close());
+    await dev.repairInitial(signal);
+    await dev.repairInitial(signal);
+    assert.equal(options().prior?.revision, 0);
+    await dev.run(id, false, signal, async (copy) =>
+      writeFileSync(join(copy.cwd, "a"), "changed"),
+    );
+    assert.equal(options().prior?.revision, 1);
+    const before = readdirSync(dir);
+    writeFileSync(file, "{");
+    assert.throws(options, /指针/);
+    assert.deepEqual(readdirSync(dir), before);
+    renameSync(file, join(f.dir, "invalid"));
+    assert.throws(options, /成果/);
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "original");
+  },
+);
+
+test(
+  "项目开发回写 · 已登记未交换可继续，确认期间同路径换根不得恢复",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "A" }, (cwd) =>
+      writeFileSync(join(cwd, "a"), "A1"),
+    );
+    const dev = await f.open((...args) =>
+      args[0] === 1 ? false : nativeWrite!(...args),
+    );
+    await assert.rejects((await publishSelection(dev, ["a"])).confirm, /中断/);
+    const recovery = recoveryFixture(t, f.base);
+    assert.equal(recovery.list()[0].items?.[0].state, "已准备");
+    const action = await recoveryAction(recovery);
+    const moved = join(f.dir, "original-root");
+    renameSync(f.path, moved);
+    mkdirSync(f.path);
+    writeFileSync(join(f.path, "a"), "replacement");
+    await assert.rejects(action);
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "replacement");
+    renameSync(f.path, join(f.dir, "replacement"));
+    renameSync(moved, f.path);
+    await (await publishSelection(await f.open(), "continue")).confirm();
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "A1");
+    assert.deepEqual(recovery.list(), []);
+  },
+);
+
+test(
+  "项目开发回写 · 本机恢复再次中断后按磁盘恢复，未登记新增空文件不删除",
+  macWrite,
+  async (t) => {
+    const f = await reviewFixture(t, { a: "a", b: "b" }, (cwd) => {
+      writeFileSync(join(cwd, "a"), "a1");
+      writeFileSync(join(cwd, "b"), "b1");
+      writeFileSync(join(cwd, "c"), "");
+    });
+    const dev = await f.open((...args) => {
+      const result = nativeWrite!(...args);
+      return args[0] === 0 && args[2] === "c" ? false : result;
+    });
+    await assert.rejects(
+      (await publishSelection(dev, ["a", "b", "c"])).confirm,
+      /中断/,
+    );
+    const recovery = recoveryFixture(t, f.base);
+    const cmd = {
+      op: "chatRecoverWrite" as const,
+      batch: recovery.list()[0].batch,
+      action: "restore" as const,
+    };
+    const preview = await recovery.submit(cmd, "preview");
+    assert("ticket" in preview);
+    const accepted = recovery.submit(cmd, "accept:" + preview.ticket);
+    setImmediate(() => recovery.close());
+    await assert.rejects(accepted, /中断/);
+    const list = recovery.list();
+    assert.equal(list[0].status, "待恢复");
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a1");
+    await (
+      await recoveryAction(recovery)
+    )();
+    assert.equal(readFileSync(join(f.path, "a"), "utf8"), "a");
+    assert.equal(readFileSync(join(f.path, "b"), "utf8"), "b");
+    assert(!existsSync(join(f.path, "c")));
+    const slots = readdirSync(f.path).filter((n) =>
+      n.startsWith(".orbit-write-"),
+    );
+    assert.equal(slots.length, 1);
+    assert.equal(lstatSync(join(f.path, slots[0])).size, 0);
+    assert.equal(recovery.list()[0].status, "保留临时文件");
   },
 );
