@@ -474,6 +474,34 @@ export type ChatReadAccess = ChatSnapshot & {
   path: string;
   segment: string;
 };
+/** 差异只投影已保存的文件，序号仅在同一份审阅清单中有效。 */
+export type DevelopmentChange = {
+  index: number;
+  path: string;
+  kind: "新增" | "修改" | "删除";
+  state: "待审阅" | "已一致" | "冲突" | "待核实";
+  // 只有两端内容相同且唯一时才提示可能改名，保留各自的原件核对结果。
+  peer?: number;
+  issue?: string;
+};
+export type DevelopmentFile = {
+  size: number;
+  text?: string;
+  reason?: string;
+};
+export type DevelopmentList = {
+  kind: "list";
+  scan: string;
+  checked: number;
+  changes: DevelopmentChange[];
+};
+export type DevelopmentDetail = {
+  kind: "detail";
+  baseline?: DevelopmentFile;
+  original?: DevelopmentFile;
+  saved?: DevelopmentFile;
+  issue?: string;
+};
 export type ChatThread = {
   segment?: string;
   snapshot?: ChatSnapshot;
@@ -673,6 +701,14 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatResourceIndex") }),
   z.strictObject({ op: z.literal("chatRead"), id }),
   z.strictObject({
+    op: z.literal("chatDevelopmentDiff"),
+    id,
+    projectId: id,
+    version: id,
+    revision: z.int().nonnegative(),
+    detail: z.strictObject({ scan: id, index: z.int().nonnegative() }).optional(),
+  }),
+  z.strictObject({
     op: z.literal("chatAccessSet"),
     mode: z.enum(["develop", "review"]).optional(),
     dependencies: z.boolean().optional(),
@@ -827,6 +863,7 @@ export type ChatReplies = {
   chatSend: string;
   chatAccessSet: ChatReadAccess | null;
   chatAccessRevoke: void;
+  chatDevelopmentDiff: DevelopmentList | DevelopmentDetail;
   chatProjectSend: string;
   chatQueueTake: { choice: ChatChoice; input: PromptInput };
   chatFork: string;

@@ -187,8 +187,8 @@ export class ProjectAccess {
                       "，不自动同步原目录变化。"
                     : "以当前项目内容建立独立基准。",
                   dev.review
-                    ? "只读审阅已保存版本，不允许修改。"
-                    : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。不会写回原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
+                    ? "只读审阅已保存版本。查看差异时会在本机读取对应的当前原件，不允许修改。"
+                    : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。查看差异时会在本机读取对应的当前原件，不会写回原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
                   ...Object.values(dev.tools)
                     .filter(Boolean)
                     .map((t) => "复制本机工具或配置：" + t!.path),
@@ -331,6 +331,16 @@ export class ProjectAccess {
     )
       throw new Problem(expired);
     return grant;
+  }
+  /** 仅接受当前授权的会话、项目和版本，读取结束后再次确认没有撤权或换档。 */
+  async diff(m: Extract<ChatRequest, { op: "chatDevelopmentDiff" }>) {
+    const grant = this.get(m);
+    if (!grant?.development || grant.view.id !== m.id) throw new Problem(expired);
+    const target = { ...m, choice: grant.choice };
+    this.require(target);
+    const result = await grant.development.diff(m.revision, m.detail);
+    if (this.require(target) !== grant) throw new Problem(expired);
+    return result;
   }
   /** 草稿只有成功写入对话之后才转移所有权。 */
   bind(grant: Grant, id: string) {

@@ -300,3 +300,264 @@ test("项目开发 · 验证依赖只保留闭合相对链接并拒绝共享文�
     /硬链接/,
   );
 });
+
+/** 根据真实开发副本创建可恢复的审阅对象，不启动 Codex 或访问真实项目。 */
+async function reviewFixture(
+  t: TestContext,
+  original: Record<string, string>,
+  edit: (cwd: string) => void,
+) {
+  const f = source(t),
+    id = randomUUID(),
+    signal = AbortSignal.timeout(15000);
+  for (const [name, data] of Object.entries(original))
+    writeFileSync(join(f.path, name), data);
+  /** 模拟关闭后重新授权同一开发目录。 */
+  async function open() {
+    const plan = f.plan(),
+      snapshot = await f.copy();
+    const dev = new Development(
+      snapshot,
+      plan,
+      { ...developmentPlan(plan, "review-test", id, false, false), tools: {} },
+      id,
+    );
+    t.after(() => snapshot.close());
+    await dev.prepare(signal);
+    return dev;
+  }
+  const dev = await open();
+  await dev.run(id, false, signal, async (copy) => edit(copy.cwd));
+  return { ...f, id, signal, dev, open };
+}
+
+test("项目开发差异 · 三方十二种状态，区分空文件与缺失，排除原件独有改动", async (t) => {
+  const states = [
+    "aaa",
+    "aba",
+    "aac",
+    "abb",
+    "abc",
+    "-b-",
+    "-bc",
+    "a-a",
+    "a-c",
+    "ab-",
+    "a--",
+    "-0-",
+  ];
+  const original = Object.fromEntries(
+    states.filter((k) => k[0] !== "-").map((k) => [k, k[0]]),
+  );
+  const f = await reviewFixture(t, original, (cwd) => {
+    for (const key of states) {
+      if (key[1] === "-") rmSync(join(cwd, key));
+      else writeFileSync(join(cwd, key), key[1] === "0" ? "" : key[1]);
+    }
+  });
+  for (const key of states) {
+    if (key[2] === "-") rmSync(join(f.path, key), { force: true });
+    else writeFileSync(join(f.path, key), key[2]);
+  }
+  const index = join(f.repo, ".git", "index");
+  writeFileSync(index, "unchanged");
+  const list = await f.dev.diff(1);
+  assert(list.kind === "list");
+  assert.deepEqual(
+    Object.fromEntries(list.changes.map((c) => [c.path, c.kind + c.state])),
+    {
+      aba: "修改待审阅",
+      abb: "修改已一致",
+      abc: "修改冲突",
+      "-b-": "新增待审阅",
+      "-bc": "新增冲突",
+      "a-a": "删除待审阅",
+      "a-c": "删除冲突",
+      "ab-": "修改冲突",
+      "a--": "删除已一致",
+      "-0-": "新增待审阅",
+    },
+  );
+  for (const change of list.changes) {
+    const detail = await f.dev.diff(1, {
+      scan: list.scan,
+      index: change.index,
+    });
+    assert(detail.kind === "detail");
+    const [b, w, o] = [...change.path].map((c) =>
+      c === "-" ? undefined : c === "0" ? "" : c,
+    );
+    assert.deepEqual(
+      [detail.baseline?.text, detail.saved?.text, detail.original?.text],
+      [b, w, o],
+    );
+    assert.equal(existsSync(join(f.path, change.path)), o !== undefined);
+    if (o !== undefined)
+      assert.equal(readFileSync(join(f.path, change.path), "utf8"), o);
+  }
+  assert.equal(readFileSync(index, "utf8"), "unchanged");
+  assert(!JSON.stringify(list).includes(f.dir));
+});
+
+test("项目开发差异 · 仅关联唯一非空同内容改名，隐藏敏感、二进制及超限正文", async (t) => {
+  const f = await reviewFixture(
+    t,
+    { old: "move", a: "dup", b: "dup" },
+    (cwd) => {
+      renameSync(join(cwd, "old"), join(cwd, "new"));
+      renameSync(join(cwd, "a"), join(cwd, "c"));
+      rmSync(join(cwd, "b"));
+      writeFileSync(join(cwd, "binary"), Buffer.from([0, 255]));
+      writeFileSync(join(cwd, "oversize"), "x".repeat(131073));
+      writeFileSync(join(cwd, "settings"), "password = synthetic-value");
+      writeFileSync(join(cwd, ".env"), "excluded");
+      writeFileSync(join(cwd, "ignored.key"), "excluded");
+    },
+  );
+  const list = await f.dev.diff(1);
+  assert(list.kind === "list");
+  assert.equal(list.changes.length, 8);
+  for (const c of list.changes) {
+    if (c.path === "old" || c.path === "new")
+      assert.equal(
+        list.changes[c.peer!].path,
+        c.path === "old" ? "new" : "old",
+      );
+    else assert.equal(c.peer, undefined);
+    if (!["binary", "oversize", "settings"].includes(c.path)) continue;
+    const file = await f.dev.diff(1, { scan: list.scan, index: c.index });
+    assert(file.kind === "detail");
+    assert.equal(file.saved?.text, undefined);
+    assert(file.saved?.reason);
+    assert(!JSON.stringify(file).includes("synthetic-value"));
+  }
+});
+
+test("项目开发差异 · 原件链接、跨层链接、目录占位与新增硬链接不能进入详情", async (t) => {
+  const f = await reviewFixture(t, {}, (cwd) => {
+    for (const name of ["dir", "hard", "link"])
+      writeFileSync(join(cwd, name), "new");
+    mkdirSync(join(cwd, "sub"));
+    writeFileSync(join(cwd, "sub", "outside"), "new");
+  });
+  const outside = join(f.dir, "outside");
+  writeFileSync(outside, "private-marker");
+  mkdirSync(join(f.path, "dir"));
+  linkSync(outside, join(f.path, "hard"));
+  symlinkSync(outside, join(f.path, "link"));
+  symlinkSync(f.dir, join(f.path, "sub"));
+  const list = await f.dev.diff(1);
+  assert(list.kind === "list");
+  assert.equal(list.changes.length, 4);
+  for (const c of list.changes) {
+    assert.equal(c.state, "待核实");
+    const detail = await f.dev.diff(1, { scan: list.scan, index: c.index });
+    assert(detail.kind === "detail");
+    assert(detail.issue);
+    assert.equal(detail.original, undefined);
+    assert.equal(detail.saved?.text, "new");
+    assert(!JSON.stringify(detail).includes("private-marker"));
+  }
+});
+
+test("项目开发差异 · 同内容替换、伪造序号、并发刷新、后台作业、撤权和基准损坏禁止复用", async (t) => {
+  const f = await reviewFixture(t, { file: "old" }, (cwd) =>
+    writeFileSync(join(cwd, "file"), "next"),
+  );
+  const list = await f.dev.diff(1);
+  assert(list.kind === "list");
+  const file = join(f.path, "file");
+  renameSync(file, join(f.path, "saved"));
+  writeFileSync(file, "old");
+  await assert.rejects(f.dev.diff(1, { scan: list.scan, index: 0 }), /刷新/);
+  await assert.rejects(f.dev.diff(2));
+  const older = f.dev.diff(1),
+    newer = f.dev.diff(1);
+  await assert.rejects(older);
+  const latest = await newer;
+  assert(latest.kind === "list");
+  await assert.rejects(f.dev.diff(1, { scan: list.scan, index: 0 }));
+  const fresh = await f.dev.diff(1);
+  assert(fresh.kind === "list");
+  await assert.rejects(f.dev.diff(1, { scan: fresh.scan, index: 100 }));
+  await f.dev.run(f.id, true, f.signal, async (copy) => {
+    writeFileSync(join(copy.cwd, "file"), "temporary");
+    await assert.rejects(f.dev.diff(1));
+  });
+  const pending = f.dev.diff(1);
+  f.dev.snapshot.close();
+  await assert.rejects(pending);
+  const restored = await f.open();
+  const after = await restored.diff(1);
+  assert(after.kind === "list");
+  const details = await restored.diff(1, { scan: after.scan, index: 0 });
+  assert(details.kind === "detail");
+  assert.equal(details.saved?.text, "next");
+  const dir = join(
+    f.base,
+    readdirSync(f.base).find((n) => n.startsWith("orbit-dev-v1-"))!,
+  );
+  const baseline = JSON.parse(readFileSync(join(dir, "baseline.json"), "utf8"));
+  writeFileSync(join(dir, baseline.token, "file"), "changed");
+  await assert.rejects(restored.diff(1), /成果/);
+  assert.equal(readFileSync(file, "utf8"), "old");
+});
+
+test("项目开发差异 · 还原基准内容后清单为空，不计入验证轮和生成物", async (t) => {
+  const f = await reviewFixture(t, { file: "old" }, (cwd) =>
+    writeFileSync(join(cwd, "file"), "new"),
+  );
+  await f.dev.run(f.id, false, f.signal, async (copy) => {
+    writeFileSync(join(copy.cwd, "file"), "old");
+    mkdirSync(join(copy.cwd, "dist"));
+    writeFileSync(join(copy.cwd, "dist", "bundle"), "ignored");
+  });
+  const list = await f.dev.diff(2);
+  assert(list.kind === "list");
+  assert.deepEqual(list.changes, []);
+});
+
+test("项目开发差异 · 未变更版本可查看空清单，指针被替换后不得继续读取", async (t) => {
+  const f = await reviewFixture(t, { file: "old" }, () => {});
+  const list = await f.dev.diff(0);
+  assert(list.kind === "list");
+  assert.deepEqual(list.changes, []);
+  await f.dev.run(f.id, false, f.signal, async (copy) => {
+    writeFileSync(join(copy.cwd, "file"), "new");
+  });
+  const changed = await f.dev.diff(1);
+  assert(changed.kind === "list");
+  const dir = join(
+    f.base,
+    readdirSync(f.base).find((n) => n.startsWith("orbit-dev-v1-"))!,
+  );
+  const pointer = join(dir, "baseline.json");
+  const record = JSON.parse(readFileSync(pointer, "utf8"));
+  writeFileSync(pointer, JSON.stringify({ ...record, files: 0 }));
+  await assert.rejects(f.dev.diff(1, { scan: changed.scan, index: 0 }), /失效/);
+  await assert.rejects(f.dev.diff(1), /成果/);
+});
+
+test("项目开发差异 · 大小写别名、疑似敏感路径均不能展开或误报为无冲突", async (t) => {
+  const f = await reviewFixture(t, { "Case.ts": "old" }, (cwd) => {
+    rmSync(join(cwd, "Case.ts"));
+    writeFileSync(join(cwd, "case.ts"), "new");
+    writeFileSync(join(cwd, "password=synthetic"), "sensitive");
+  });
+  const list = await f.dev.diff(1);
+  assert(list.kind === "list");
+  assert.equal(list.changes.length, 3);
+  assert(!JSON.stringify(list).includes("synthetic"));
+  for (const change of list.changes) {
+    assert.equal(change.state, "待核实");
+    const detail = await f.dev.diff(1, {
+      scan: list.scan,
+      index: change.index,
+    });
+    assert(detail.kind === "detail");
+    assert(detail.issue);
+    assert.equal(detail.baseline, undefined);
+    assert.equal(detail.saved, undefined);
+    assert.equal(detail.original, undefined);
+  }
+});
