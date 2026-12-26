@@ -56,9 +56,26 @@ const excluded = (name: string) =>
 
 /** 授权不持久化。相同项目的不同会话、目录和账号互不继承开发成果。 */
 export function recordPath(plan: ReadPlan, scope: string, id: string) {
-  return join(
+  return developmentDirectory(
     plan.base,
-    "orbit-dev-v1-" + fingerprint([scope, id, plan.root.id, plan.account.key]),
+    scope,
+    id,
+    plan.root.id,
+    plan.account.key,
+  );
+}
+
+/** 兼容旧记录只复算目录名，匹配结果不可用于授予读写权限。 */
+export function developmentDirectory(
+  base: string,
+  scope: string,
+  id: string,
+  folder: string,
+  account: string,
+) {
+  return join(
+    base,
+    "orbit-dev-v1-" + fingerprint([scope, id, folder, account]),
   );
 }
 

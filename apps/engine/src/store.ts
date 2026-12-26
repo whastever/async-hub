@@ -516,6 +516,16 @@ export class Store {
         AND json_extract(t.data,'$.stats.contextTokens') IS NULL
         AND json_extract(t.data,'$.elapsedMs') IS NOT NULL`);
   }
+  /** 旧日志没有会话编号。仅投影重算版本目录所需的本机历史字段，跨分段和移动保留。 */
+  developmentOrigins() {
+    return this.rows<{id:string; account:string; provider:string; host:string; auth:string|null}>(sql`
+      SELECT DISTINCT json_object('id',b.thread,'account',json_extract(b.data,'$.account'),
+        'provider',json_extract(t.data,'$.choice.providerId'),'host',json_extract(t.data,'$.choice.host'),
+        'auth',json_extract(t.data,'$.choice.codexAuthId')) AS data
+      FROM codex_bindings b JOIN chat_turns t ON t.thread=b.thread AND t.id=b.turn
+      WHERE json_extract(b.data,'$.projectKey') IS NOT NULL`);
+  }
+
   /** 原生定位只保存在本机，不能由窗口、导入文件或供应商指定。 */
   nativeBinding(thread: string, turn: string) {
     return this.rows<NativeBinding>(sql`SELECT data FROM codex_bindings WHERE thread=${thread} AND turn=${turn}`)[0];

@@ -1,3 +1,5 @@
+import {readJournal,savePrivate,witnessPath} from "../apps/engine/src/project-journal";
+import {fingerprint} from "../apps/engine/src/agent-access";
 import {createRequire} from "node:module";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -5593,8 +5595,8 @@ test(
 );
 
 /** 注入第一次真实交换后的失败，保留同一 SQLite 和项目现场，从独立的引擎实例检查。 */
-test(
-  "项目开发回写 · 重启后保护删除、移除、解绑、重叠根和移动，离线恢复不依赖身份或 CLI",
+for (const legacy of [false,true]) test(
+  legacy ? "项目开发回写 · 旧批次移出仍保护原会话且允许删除无关会话" : "项目开发回写 · 重启后保护删除、移除、解绑、重叠根和移动，离线恢复不依赖身份或 CLI",
   { skip: process.platform !== "darwin" },
   async (t) => {
     const f = await readFixture(t);
@@ -5663,10 +5665,23 @@ test(
     stub.mock.restore();
     engine.releaseProjectAccess();
     assert.equal(fs.readFileSync(file, "utf8"), "A1");
+    if(legacy){
+      const baseDir=join(f.root,"data");
+      const dir=join(baseDir,fs.readdirSync(baseDir).find(n=>n.startsWith("orbit-dev-v1-"))!);
+      const book=readJournal(dir)!;
+      delete book.pending!.owner;
+      savePrivate(join(dir,"write-v1.json"),{book,digest:fingerprint(book)});
+      fs.unlinkSync(witnessPath(dir));
+    }
     const reopened = fixture(t, join(f.root, "data", "temp.sqlite"));
     const { call, engine: e } = reopened;
     const [row] = await call({ op: "chatRecoveryList" });
-    assert.equal(row.status, "待恢复");
+    assert.equal(row.status, legacy ? "待核实" : "待恢复");
+    if(legacy){
+      const other=randomUUID();
+      reopened.db.putChatThread({...reopened.db.chatThread(id),id:other});
+      await call({op:"chatDelete",id:other});
+    }
     assert.equal(row.count, 2);
     assert(!JSON.stringify(row).includes("A1"));
     assert.equal((await call({ op: "chatList" })).recoveryCount, 1);
