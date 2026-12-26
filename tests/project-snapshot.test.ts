@@ -1,11 +1,16 @@
-import {ProjectRecovery} from "../apps/engine/src/project-recovery";
-import {Store} from "../apps/engine/src/store";
-import {readJournal,savePrivate,witnessPath} from "../apps/engine/src/project-journal";
-import {fingerprint} from "../apps/engine/src/agent-access";
+import { ProjectRecovery } from "../apps/engine/src/project-recovery";
+import { Store } from "../apps/engine/src/store";
+import {
+  readJournal,
+  savePrivate,
+  witnessPath,
+} from "../apps/engine/src/project-journal";
+import { fingerprint } from "../apps/engine/src/agent-access";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  withPair,
   writeStep,
   type WriteStep,
 } from "../apps/engine/src/project-write-files";
@@ -1216,3 +1221,89 @@ test(
     assert.equal(recovery.list()[0].status, "保留临时文件");
   },
 );
+
+for (const finish of [false, true])
+  test(
+    "项目开发回写 · 新批次保留确认容量，存量长清单可" +
+      (finish ? "继续并清理" : "逆向恢复"),
+    macWrite,
+    async (t) => {
+      const f = source(t),
+        id = randomUUID(),
+        signal = AbortSignal.timeout(20000);
+      const total =
+        1790 -
+        [
+          f.path,
+          "开发版本 v1 · 共 24 项",
+          "会改变原项目工作树，删除也可能涉及未跟踪文件。逐件执行，可能部分完成，不修改 Git 暂存区。",
+        ].join("\n").length -
+        24 * 5;
+      const names = Array.from(
+        { length: 24 },
+        (_, i) =>
+          String(i).padStart(2, "0") +
+          "a".repeat(Math.floor(total / 24) - 6 + Number(i < total % 24)) +
+          ".txt",
+      );
+      for (const n of names) writeFileSync(join(f.path, n), "A");
+      const plan = f.plan(),
+        snap = await f.copy();
+      t.after(() => snap.close());
+      let fail = 1;
+      const dev = new Development(
+        snap,
+        plan,
+        { ...developmentPlan(plan, "test", id, false, false), tools: {} },
+        id,
+        (...args) => {
+          const ok = nativeWrite!(...args);
+          return args[0] === fail ? false : ok;
+        },
+      );
+      await dev.run(id, false, signal, async (copy) => {
+        for (const n of names) writeFileSync(join(copy.cwd, n), "B");
+      });
+      await assert.rejects(publishSelection(dev, names), /减少文件/);
+      const r = recoveryFixture(t, f.base);
+      assert.equal(r.list().length, 0);
+      await assert.rejects(
+        (await publishSelection(dev, names.slice(0, 1))).confirm,
+        /中断/,
+      );
+      // 补入未开始的真实文件，重建旧版本允许发布的 1790 字符批次。
+      const dir = join(
+        f.base,
+        readdirSync(f.base).find((n) => n.startsWith("orbit-dev-v1-"))!,
+      );
+      const book = readJournal(dir)!,
+        items = book.pending!.items;
+      for (const path of names.slice(1)) {
+        const e = {
+          path,
+          parent: items[0].parent,
+          slot: ".orbit-write-" + randomUUID(),
+          after: "B",
+        };
+        items.push({ ...e, before: withPair(f.path, e, (a) => a) });
+      }
+      savePrivate(join(dir, "write-v1.json"), {
+        book,
+        digest: fingerprint(book),
+      });
+      if (finish) {
+        fail = 2;
+        await assert.rejects(
+          (await publishSelection(dev, "continue")).confirm,
+          /中断/,
+        );
+        assert.equal(r.list()[0].status, "待清理");
+      }
+      await (
+        await recoveryAction(r, finish ? "cleanup" : "restore")
+      )();
+      assert.equal(r.list().length, 0);
+      for (const n of names)
+        assert.equal(readFileSync(join(f.path, n), "utf8"), finish ? "B" : "A");
+    },
+  );

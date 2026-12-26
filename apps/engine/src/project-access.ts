@@ -407,7 +407,7 @@ export class ProjectAccess {
     };
     verify();
     try {
-      if (m.action.kind === "continue" && !decision.startsWith("cancel:")) {
+      if (m.action.kind !== "restore" && !decision.startsWith("cancel:")) {
         const sample = grant.sample;
         if (!sample) throw new Problem(expired);
         const p = this.check(grant.choice);
@@ -418,7 +418,7 @@ export class ProjectAccess {
         } catch {
           this.suspend(grant);
           throw new Problem(
-            "继续回写需要重新核对 Codex 身份和信任。可从待恢复回写进行本机恢复",
+            "回写需要重新核对 Codex 身份和信任。可从待恢复回写进行本机恢复",
           );
         }
         verify();

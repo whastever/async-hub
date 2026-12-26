@@ -329,9 +329,11 @@ export class ProjectWrite {
       throw new Problem(stale);
     const proof = fingerprint([m, this.digest, states]);
     const reverse = action.kind === "restore";
+    const retain = "原件不动，保留未登记临时文件  ";
+    const cleanup = "已进入收尾，仅清理确认过的临时位。";
+    const resume = "仅处理尚未达到目标状态的文件。";
     const lines = items.map((e, i) => {
-      if (states[i].state === "保留临时位")
-        return "原件不动，保留未登记临时文件  " + e.path;
+      if (states[i].state === "保留临时位") return retain + e.path;
       if (p?.finish) return "仅核对收尾  " + e.path;
       if (states[i].state === "外部变更") return "保留外部改动  " + e.path;
       if (reverse && states[i].state !== "已写入") return "保留原件  " + e.path;
@@ -358,17 +360,20 @@ export class ProjectWrite {
         items.length +
         " 项",
       ...lines,
-      p?.finish
-        ? "已进入收尾，仅清理确认过的临时位。"
-        : p
-          ? "仅处理尚未达到目标状态的文件。"
-          : "",
+      p?.finish ? cleanup : p ? resume : "",
       "会改变原项目工作树，删除也可能涉及未跟踪文件。逐件执行，可能部分完成，不修改 Git 暂存区。",
     ]
       .filter(Boolean)
       .join("\n");
+    // 新批次逐件串行准备，至多一件未登记。其余各行按最长的外部变更文案留量。
+    // 旧批次无法缩小选择，由主进程按完整行分页，仍只确认和预检一次整批。
+    const reserve =
+      1 +
+      Math.max(cleanup.length, resume.length) +
+      (retain.length - "修改  ".length) +
+      (items.length - 1) * ("保留外部改动  ".length - "修改  ".length);
     if (
-      detail.length > 1800 ||
+      (!p && detail.length + reserve > 1800) ||
       redact(this.root) !== this.root ||
       /[\p{Zl}\p{Zp}]/u.test(this.root)
     )

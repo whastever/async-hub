@@ -410,3 +410,37 @@ test("项目开发回写 · 系统弹窗默认取消，关窗后不提交迟到�
     "cancel:single-use",
   ]);
 });
+
+test("项目开发回写 · 长清单逐页完整展示，任何一页取消都不能批准整批", async () => {
+  const dialogs = new NativeDialogs();
+  const lines = Array.from(
+    { length: 24 },
+    (_, i) => "还原修改  " + i + "x".repeat(200),
+  );
+  for (const cancel of [0, 1, 2, -1]) {
+    const pages: string[] = [],
+      answers: string[] = [];
+    await dialogs.publish("本机恢复", {
+      current: () => true,
+      preview: async () => ({ ticket: "one", detail: lines.join("\n") }),
+      show: async (o) => {
+        assert.equal(o.defaultId, 0);
+        assert.equal(o.cancelId, 0);
+        assert(o.detail && o.detail.length <= 1800);
+        assert.equal(
+          o.buttons?.[1],
+          pages.length === 2 ? "本机恢复" : "下一页",
+        );
+        pages.push(o.detail);
+        return { response: pages.length - 1 === cancel ? 0 : 1 };
+      },
+      submit: async (a) => {
+        answers.push(a);
+        return { message: "完成" };
+      },
+    });
+    assert.deepEqual(answers, [cancel < 0 ? "accept:one" : "cancel:one"]);
+    if (cancel < 0) assert.deepEqual(pages.join("\n").split("\n"), lines);
+    else assert.equal(pages.length, cancel + 1);
+  }
+});
