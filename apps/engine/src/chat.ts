@@ -53,6 +53,10 @@ const segmentRecord = z
     segment: z.uuid().optional(),
     snapshot: z
       .strictObject({
+        development: z.strictObject({
+          revision: z.int().nonnegative(),
+          kind: z.enum(["edit", "review", "verify"]),
+        }).optional(),
         folderId: z.uuid(),
         name: z.string().min(1),
         captured: z.int().nonnegative(),
@@ -70,6 +74,7 @@ type Queue = {
   revoked?: boolean;
 };
 type Job = {
+  verify?: boolean;
   project?: Grant;
   updates?: ChatUpdates;
   steerReady?: boolean;
@@ -435,7 +440,8 @@ export class Chat {
     const id = randomUUID();
     // 编辑切换后的第一轮也必须沿用目标段的权限提示，不能回到上段自动补历史。
     const inherited = turns[index];
-    const detached = inherited.snapshot && !source.projectId;
+    // 开发版本按对话独立保存，分支不能暗示继承原对话的成果或其可写上下文。
+    const detached = inherited.snapshot && (!source.projectId || !!inherited.snapshot.development);
     this.db.tx(() => {
       this.db.putChatThread({
         ...source,
@@ -547,7 +553,7 @@ export class Chat {
   /** 只把当前权限段能原样接收的文本送给该轮，避免静默丢弃技能、附件或模型设置。 */
   private steerable(job: Job | undefined, item: QueueItem) {
     const { input, choice } = item.send;
-    return !!job?.updates?.steer && choice.mode === "chat" && job.project?.view.version === item.project?.version &&
+    return !!job?.updates?.steer && !job.verify && !item.project?.verify && choice.mode === "chat" && job.project?.view.version === item.project?.version &&
       sameDestination(job.turn.choice, choice) && job.turn.choice.model === choice.model &&
       job.turn.choice.effort === choice.effort && !input.files.length &&
       !input.skills?.length && !input.codexMode && !input.tool &&
@@ -562,6 +568,7 @@ export class Chat {
       paused: queue.paused, pending: queue.pending, revoked: queue.revoked,
       items: queue.items.map(item => ({
         id: item.id, text: item.send.input.text, model: item.send.choice.model,
+        ...(item.project?.verify && { verify: true }),
         files: item.send.input.files.map(file => file.name),
         steerable: this.steerable(job, item),
       })),
@@ -683,6 +690,13 @@ export class Chat {
   ) {
     const { choice, input } = m;
     const grant = project ? this.projectAccess.require(project) : undefined;
+    if (project?.verify && grant?.view.development?.kind !== "edit")
+      throw new Problem("请先授权项目开发");
+    if (
+      grant?.view.development?.kind === "edit" &&
+      (input.codexMode || choice.mode !== "chat")
+    )
+      throw new Problem("请先切换至只读审阅再进入计划");
     if (
       !grant &&
       ((m.id && this.db.chatThread(m.id).snapshot) ||
@@ -690,7 +704,7 @@ export class Chat {
           m.projectId &&
           this.projectAccess.get({ projectId: m.projectId })))
     )
-      throw new Problem("请先重新授权项目只读，或明确切回普通对话");
+      throw new Problem("请先重新授权项目权限，或明确切回普通对话");
     const p = this.checkChoice(choice);
     if (
       input.tool &&
@@ -763,7 +777,9 @@ export class Chat {
       throw new Problem("历史权限信息异常，请新建对话");
     const history = all.filter((t) => t.segment === thread.segment);
     if (
-      history.some((t) => !!t.snapshot !== !!grant) ||
+      history.some((t) => !!t.snapshot !== !!grant ||
+        !!t.snapshot?.development !== !!grant?.view.development) ||
+      thread.snapshot?.development?.kind !== grant?.view.development?.kind ||
       !!thread.snapshot !== !!grant
     )
       throw new Problem("历史权限段不一致，请新建对话");
@@ -772,7 +788,12 @@ export class Chat {
       if (issue) throw new Problem(issue);
     }
     const last = history.at(-1);
-    if (m.retry && (last?.id !== m.retry || last.status === "已完成"))
+    if (
+      m.retry &&
+      (last?.id !== m.retry ||
+        last.status === "已完成" ||
+        !!project?.verify !== (last.snapshot?.development?.kind === "verify"))
+    )
       throw new Problem("该消息已变化，请重新打开对话");
     const prior = history.findLast((t) => t.status === "已完成");
     if (
@@ -784,7 +805,13 @@ export class Chat {
     const turn: ChatTurn = {
       ...(thread.segment && {
         segment: thread.segment,
-        snapshot: thread.snapshot,
+        snapshot:
+          project?.verify && thread.snapshot?.development
+            ? {
+                ...thread.snapshot,
+                development: { ...thread.snapshot.development, kind: "verify" },
+              }
+            : thread.snapshot,
       }),
       id: randomUUID(),
       time: now,
@@ -814,6 +841,7 @@ export class Chat {
       turn,
       revision: 0,
       project: grant,
+      verify: project?.verify,
     };
     if (telegram) {
       /** 解绑或关闭对话模式时，只停止该私聊当前发起的轮次。 */
@@ -926,7 +954,8 @@ export class Chat {
         : undefined;
       if (protocol !== "codex") recheck?.();
       route = { ...access, protocol, auth };
-      await this.accounts.use(provider.codexAuthId,()=>generate(
+      // 验证轮次和开发轮次都使用独立副本，原始基准不能直接交由可写线程。
+      const execute = (copy?: Grant["snapshot"]) => this.accounts.use(provider.codexAuthId,()=>generate(
         route!,
         turn.choice,
         history,
@@ -944,13 +973,24 @@ export class Chat {
         this.db.settings().codexItems,
         {
           prefs: () => this.db.settings(),
-          project: job.project?.snapshot,
+          project: copy,
           recheck,
           approve: (tool, args, signal) =>
             this.approve(id, job, tool, args, signal),
         },
         updates,
       ));
+      const grant = job.project;
+      if (grant?.development && grant.view.development?.kind === "edit") {
+        await grant.development.run(id, !!job.verify, signal, execute);
+        signal.throwIfAborted();
+        Object.assign(grant.view, grant.snapshot.info);
+        const thread = this.db.chatThread(id);
+        if (thread.segment !== grant.view.segment)
+          throw new ReadScopeError("开发授权已变化");
+        this.db.putChatThread({ ...thread, snapshot: grant.snapshot.info });
+        if (!job.verify) turn.snapshot = { ...grant.snapshot.info };
+      } else await execute(grant?.snapshot);
       job.binding = updates?.binding;
       if (job.binding && job.project)
         job.binding.projectKey = job.project.snapshot.key;
@@ -1312,7 +1352,7 @@ export class Chat {
         return this.projectAccess.revoke(m);
       case "chatAccessSet":
       case "chatProjectSend":
-        throw new Problem("项目只读仅允许由桌面主窗口发起");
+        throw new Problem("项目权限仅允许由桌面主窗口发起");
       case "chatQueue":
       case "chatQueueTake":
         return this.changeQueue(m);

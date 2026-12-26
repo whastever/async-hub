@@ -12,6 +12,7 @@ import type { Store, StoredProvider } from "./store";
 import type { CodexAccounts } from "./codex-accounts";
 import { fingerprint } from "./agent-access";
 import { readIdentity, verifyProject } from "./codex";
+import { Development, developmentPlan } from "./project-development";
 import { projectRootAvailable } from "./project-folders";
 import {
   captureProject,
@@ -28,8 +29,11 @@ export type Grant = {
   choice: ChatChoice;
   snapshot: ProjectSnapshot;
   plan: ReadPlan;
+  development?: Development;
+  // 用户已确认降权时，阻止旧授权在只读预检过程中继续派发。
+  downgrading?: boolean;
 };
-const expired = "项目只读授权已失效，请重新确认目录";
+const expired = "项目授权已失效，请重新确认目录";
 /** 草稿使用项目内唯一的输入框，首次发送后只允许通过真实会话取用。 */
 function owner(m: Target) {
   return m.id ?? "draft:" + m.projectId;
@@ -68,12 +72,16 @@ export class ProjectAccess {
     if (m.id) this.mutable(m.id);
     const thread = m.id ? this.db.chatThread(m.id) : undefined;
     const provider = this.check(m.choice);
+    if (m.mode === "develop" && m.choice.mode !== "chat")
+      throw new Problem("请先退出计划再授权项目开发");
+    if (m.dependencies && m.mode !== "develop")
+      throw new Problem("仅开发验证可使用独立依赖");
     if (
       provider.protocol !== "codex" ||
       m.choice.protocol !== "codex" ||
       provider.allowProjects === false
     )
-      throw new Problem("项目只读需要允许项目使用的本地 Codex");
+      throw new Problem("项目只读或开发需要允许项目使用的本地 Codex");
     if (
       (thread && (thread.projectId !== m.projectId || thread.archived)) ||
       this.get(m)?.view.version !== m.version
@@ -120,6 +128,15 @@ export class ProjectAccess {
       AbortSignal.timeout(120000),
     ]);
     let staged: ProjectSnapshot | undefined;
+    const active = this.grants.get(key);
+    const downgrade =
+      !preview &&
+      m.mode !== "develop" &&
+      active?.view.development?.kind === "edit" &&
+      active.view.version === m.version
+        ? active
+        : undefined;
+    if (downgrade) downgrade.downgrading = true;
     try {
       const { root, project, thread, provider } = this.resolve(m);
       const base = dirname(dirname(this.db.codexRoot()));
@@ -128,7 +145,23 @@ export class ProjectAccess {
       );
       signal.throwIfAborted();
       const plan = readPlan(root, account, isAbsolute(base) ? base : tmpdir());
+      const scope = fingerprint([
+        project.id,
+        provider.id,
+        provider.host,
+        provider.codexAuthId,
+      ]);
+      const dev = m.mode
+        ? developmentPlan(
+            plan,
+            scope,
+            m.id,
+            m.mode === "review",
+            !!m.dependencies,
+          )
+        : undefined;
       const digest = fingerprint([
+        dev,
         m,
         plan,
         project.name,
@@ -146,34 +179,65 @@ export class ProjectAccess {
               " · ",
             ),
             root.path,
-            "仅为当前窗口的本对话复制此目录及其子目录（上限 64 MiB）。Codex 可自动在 Orbit 私有只读副本中运行分析命令，不逐次询问。命令禁止写入项目和联网。跳过链接、隐藏资料、常见凭据、依赖和生成目录。文件名过滤无法排除所有敏感内容。",
+            ...(dev
+              ? [
+                  dev.prior
+                    ? "将载入本机保存的开发版本 v" +
+                      dev.prior.revision +
+                      "，不自动同步原目录变化。"
+                    : "以当前项目内容建立独立基准。",
+                  dev.review
+                    ? "只读审阅已保存版本，不允许修改。"
+                    : "在独立副本内自动修改和执行离线命令，不逐次询问。验证另建临时副本。不会写回原项目。成功轮次在本机私有目录保留基准和最新源码，关窗撤权不删除。失败或停止放弃该轮修改。源码限 64 MiB，排除隐藏资料、链接、常见凭据、依赖和生成目录。文件名过滤不能识别全部敏感内容。",
+                  ...Object.values(dev.tools)
+                    .filter(Boolean)
+                    .map((t) => "复制本机工具或配置：" + t!.path),
+                  ...(dev.deps
+                    ? [
+                        "另复制源目录 node_modules（上限 512 MiB），仅供验证轮次只读使用。依赖代码和输出也可能发给模型。",
+                      ]
+                    : []),
+                ]
+              : [
+                  "仅为当前窗口的本对话复制此目录及其子目录（上限 64 MiB）。Codex 可自动在 Orbit 私有只读副本中运行分析命令，不逐次询问。命令禁止写入项目和联网。跳过链接、隐藏资料、常见凭据、依赖和生成目录。文件名过滤无法排除所有敏感内容。",
+                ]),
             rules.length
               ? "一并读取以下说明文件（含所列上级及全局规则）\n" +
                 rules.join("\n")
               : "未发现自动加载的项目说明。",
-            "文件片段和命令结果可能发送给所选账号的模型。快照不会自动更新，更新或切换范围会开始新上下文。关窗或撤销后清理副本，已发送内容仍可能留在原生历史。",
+            dev
+              ? "仅授权当前窗口和对话。文件片段与命令结果可能发送给所选账号的模型并留在原生历史。"
+              : "文件片段和命令结果可能发送给所选账号的模型。快照不会自动更新，更新或切换范围会开始新上下文。关窗或撤销后清理副本，已发送内容仍可能留在原生历史。",
           ].join("\n\n"),
         };
       }
       if (digest !== expected) throw new Problem(expired);
-      const snapshot = await captureProject(
-        plan,
-        fingerprint([
-          project.id,
-          provider.id,
-          provider.host,
-          provider.codexAuthId,
-        ]),
-        signal,
-      );
+      // 续用版本时只重建说明文件，原项目新增、超限的源码不应影响已保存成果。
+      const snapshot = await captureProject(plan, scope, signal, !!dev?.prior);
       staged = snapshot;
+      const development = dev
+        ? new Development(snapshot, plan, dev, m.id)
+        : undefined;
+      await development?.prepare(signal);
+      const sample = development
+        ? await development.preflight(signal)
+        : snapshot;
       await this.accounts.use(provider.codexAuthId, () =>
-        verifyProject(snapshot, signal),
+        verifyProject(sample, signal),
       );
       signal.throwIfAborted();
       const fresh = this.resolve(m);
       if (
         fingerprint([
+          dev
+            ? developmentPlan(
+                readPlan(fresh.root, account, plan.base),
+                scope,
+                m.id,
+                dev.review,
+                dev.deps,
+              )
+            : undefined,
           m,
           readPlan(fresh.root, account, plan.base),
           fresh.project.name,
@@ -194,6 +258,14 @@ export class ProjectAccess {
       const segment = resume ? thread!.segment! : randomUUID();
       const view: ChatReadAccess = {
         ...snapshot.info,
+        ...(dev &&
+          !dev.review && {
+            toolchain:
+              [dev.tools.node && "Node", dev.tools.pnpm && "pnpm"]
+                .filter(Boolean)
+                .join(" + ") || "系统命令",
+            dependencies: dev.deps,
+          }),
         version: randomUUID(),
         id: m.id,
         projectId: m.projectId,
@@ -205,7 +277,13 @@ export class ProjectAccess {
       if (thread)
         this.db.putChatThread({ ...thread, segment, snapshot: snapshot.info });
       const previous = this.grants.get(key);
-      this.grants.set(key, { view, snapshot, choice: m.choice, plan });
+      this.grants.set(key, {
+        view,
+        snapshot,
+        choice: m.choice,
+        plan,
+        development,
+      });
       this.watcher ??= setInterval(
         () => this.invalidate((g) => !projectRootAvailable(g.plan.root)),
         2000,
@@ -216,6 +294,8 @@ export class ProjectAccess {
       return view;
     } finally {
       staged?.close();
+      // 已确认降权即不可再使用旧写许可。新授权成功时，suspend 会识别已替换的对象。
+      if (downgrade) this.suspend(downgrade);
       if ((!preview || !pending.digest) && this.pending.get(key) === pending)
         this.pending.delete(key);
     }
@@ -225,8 +305,10 @@ export class ProjectAccess {
     const grant = this.get(m);
     if (
       !grant ||
+      grant.downgrading ||
       grant.view.version !== m.version ||
       grant.view.projectId !== m.projectId ||
+      (grant.view.development?.kind === "edit" && m.choice.mode !== "chat") ||
       !sameDestination(grant.choice, m.choice)
     )
       throw new Problem(expired);

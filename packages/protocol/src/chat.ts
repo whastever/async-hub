@@ -454,6 +454,8 @@ export type ChatResources = {
 export type FolderHit = { ticket: string; title: string; hint: string };
 /** 可见记录只描述当时的快照，不能充当运行授权。 */
 export type ChatSnapshot = {
+  // 缺省沿用 M1。版本号是用户可见的本地成果标识，不能用于重新授权。
+  development?: { revision: number; kind: "edit" | "verify" | "review" };
   folderId: string;
   name: string;
   captured: number;
@@ -462,6 +464,8 @@ export type ChatSnapshot = {
 };
 /** 当前窗口的临时授权，草稿在第一次发送时绑定真实会话。 */
 export type ChatReadAccess = ChatSnapshot & {
+  toolchain?: string;
+  dependencies?: boolean;
   version: string;
   projectId: string;
   id?: string;
@@ -655,6 +659,8 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatRead"), id }),
   z.strictObject({
     op: z.literal("chatAccessSet"),
+    mode: z.enum(["develop", "review"]).optional(),
+    dependencies: z.boolean().optional(),
     id: id.optional(),
     projectId: id,
     folderId: id,
@@ -670,6 +676,7 @@ export const chatRequests = [
   z
     .strictObject({
       op: z.literal("chatProjectSend"),
+      verify: z.boolean().optional(),
       id: id.optional(),
       projectId: id,
       version: id,
@@ -786,7 +793,7 @@ export type ChatReplies = {
       revoked?: boolean;
       paused?: string;
       pending?: string;
-      items: { id: string; text: string; files: string[]; model: string; steerable: boolean }[];
+      items: { id: string; text: string; files: string[]; model: string; verify?: boolean; steerable: boolean }[];
     };
     review?: ToolReview;
     revision?: number;
