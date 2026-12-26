@@ -55,6 +55,7 @@ const segmentRecord = z
     segment: z.uuid().optional(),
     snapshot: z
       .strictObject({
+        worktree: z.uuid().optional(),
         direct: directApproval.optional(),
         development: z.strictObject({
           revision: z.int().nonnegative(),
@@ -68,7 +69,9 @@ const segmentRecord = z
       })
       .optional(),
   })
-  .refine((value) => !value.snapshot || (!!value.segment && !(value.snapshot.direct && value.snapshot.development)));
+  .refine(({ snapshot, segment }) =>
+    !snapshot || (!!segment && (!snapshot.worktree || !!snapshot.direct) && !(snapshot.direct && snapshot.development)),
+  );
 type QueueItem = { id: string; send: Send; project?: ProjectSend };
 type Queue = {
   items: QueueItem[];
@@ -783,8 +786,10 @@ export class Chat {
     const history = all.filter((t) => t.segment === thread.segment);
     if (
       history.some((t) => !!t.snapshot !== !!grant ||
+        t.snapshot?.worktree !== grant?.view.worktree ||
         !!t.snapshot?.direct !== !!grant?.view.direct ||
         !!t.snapshot?.development !== !!grant?.view.development) ||
+      thread.snapshot?.worktree !== grant?.view.worktree ||
       thread.snapshot?.direct !== grant?.view.direct ||
       thread.snapshot?.development?.kind !== grant?.view.development?.kind ||
       !!thread.snapshot !== !!grant

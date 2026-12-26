@@ -1032,6 +1032,12 @@ export class Engine {
       try{return await this.chat.projectAccess.recovery.submit(m,selectedPath)}
       finally{this.host.chatChanged?.("chat",m.batch)}
     }
+    if (m.op === "chatWorktrees") return this.chat.projectAccess.worktrees.list(m);
+    if (m.op === "chatWorktreeOpen") return this.chat.projectAccess.worktrees.open(m);
+    if (m.op === "chatWorktree") {
+      if (!selectedPath) throw new Problem("Worktree 操作仅允许由桌面主窗口确认");
+      return this.chat.projectAccess.worktrees.manage(m, selectedPath);
+    }
     if (m.op === "chatDevelopmentPublish") {
       if (!selectedPath) throw new Problem("回写仅允许由桌面主窗口确认");
       return this.chat.projectAccess.publish(m, selectedPath);

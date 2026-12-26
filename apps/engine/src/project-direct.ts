@@ -16,7 +16,7 @@ import {
 import type { ProjectRoot } from "./store";
 
 /** 首次授权和切换时在系统窗口展示真实范围，不把完全访问当成普通审批人的变化。 */
-export function directWarning(mode: DirectApproval) {
+export function directWarning(mode: DirectApproval, tree = false) {
   const range =
     mode === "full"
       ? "完全访问会解除工作区沙箱限制，允许读写电脑上的其他文件及联网，无需逐次批准。"
@@ -25,9 +25,11 @@ export function directWarning(mode: DirectApproval) {
           ? "需要批准的操作将交给你确认。"
           : "额外操作可由 Codex 自动评审并放行，包括在沙箱外执行命令。");
   return (
-    "当前工作区 · " +
+    (tree ? "Worktree · " : "当前工作区 · ") +
     approvalLabels[mode] +
-    "\n直接修改真实文件并执行项目命令，不建立副本。停止或失败不会回滚。只对可信项目授权。\n" +
+    (tree
+      ? "\n在独立工作树中执行命令，停止或失败不会回滚。请核对工作树内的规则和项目脚本。\n"
+      : "\n直接修改真实文件并执行项目命令，不建立副本。停止或失败不会回滚。只对可信项目授权。\n") +
     range
   );
 }

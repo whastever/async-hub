@@ -338,7 +338,9 @@ function mockCodex(t: TestContext) {
           });
         if (method === "environment/status")
           return write({ id, result: { status: "ready" } });
+        if(method==="command/exec")return write({id,result:{exitCode:params.command.at(-1)==="exit 9"?9:0}});
         if (method === "config/read" && direct) {
+          const session=args.some(a=>a.startsWith("projects="))?configTable("projects="):{};
           const projects = { [state.trustedRoot]: { trust_level: "trusted" } };
           const features = Object.fromEntries(
             args
@@ -349,7 +351,7 @@ function mockCodex(t: TestContext) {
             id,
             result: {
               config: {
-                projects,
+                projects:{...projects,...session},
                 features,
                 project_doc_max_bytes: 32768,
                 allow_login_shell: false,
@@ -357,6 +359,7 @@ function mockCodex(t: TestContext) {
                 shell_environment_policy: { inherit: "none", set: env },
               },
               layers: [
+                {name:{type:"sessionFlags"},version:"session",config:{projects:session}},
                 {
                   name: { type: "user" },
                   version: state.changedProjectConfig
@@ -6120,5 +6123,273 @@ test(
     engine.releaseProjectAccess();
     await assert.rejects(late());
     assert.deepEqual(state.nativeResults, [{ decision: "accept" }]);
+  },
+);
+
+/** 独立 Git 真仓库，Codex 账号和系统确认使用替身，所有写操作仅作用于测试临时目录。 */
+async function worktreeFixture(t: TestContext) {
+  const f = await readFixture(t);
+  f.state.trustedRoot = f.first;
+  /** 对每次 Git 调用限制本机配置和身份，避免沿用用户签名、钩子或凭据。 */
+  function git(cwd: string, ...args: string[]) {
+    return childProcess
+      .execFileSync(
+        "/usr/bin/git",
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "-c",
+          "core.hooksPath=/dev/null",
+          ...args,
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: {
+            HOME: f.root,
+            PATH: "/usr/bin:/bin",
+            GIT_CONFIG_NOSYSTEM: "1",
+          },
+        },
+      )
+      .trim();
+  }
+  git(f.first, "init", "-qb", "main");
+  fs.writeFileSync(join(f.first, ".gitignore"), ".env\n");
+  git(f.first, "add", ".");
+  git(f.first, "commit", "-qm", "base");
+  fs.writeFileSync(join(f.first, "local"), "staged");
+  git(f.first, "add", "local");
+  const target = { projectId: f.projectId, folderId: f.selection.folderId };
+  const create = {
+    op: "chatWorktree" as const,
+    ...target,
+    action: { kind: "create" as const },
+  };
+  /** 工作树变更必须经过主进程的私有预览和同一张票据。 */
+  async function confirm(worktree?: string) {
+    const q = worktree
+      ? { ...create, action: { kind: "remove" as const, worktree } }
+      : create;
+    const p = (await f.engine.handle(q, "preview")) as {
+      ticket: string;
+      detail: string;
+    };
+    assert.ok(p.detail.includes(f.first));
+    return () => f.engine.handle(q, "accept:" + p.ticket) as Promise<string>;
+  }
+  /** 每次读取都复查真实的工作树登记。 */
+  async function list() {
+    return f.call({ op: "chatWorktrees", ...target });
+  }
+  const tree = await (await confirm())();
+  const path = (await list()).items.find((i) => i.id === tree)!.path;
+  const selection = { ...f.selection, mode: "direct" as const, worktree: tree };
+  /** 应用层以新确认票据绑定命令、目录和审批档。 */
+  async function access(
+    setup?: string,
+    id?: string,
+    version?: string,
+    worktree: string | undefined = tree,
+  ) {
+    const q = {
+      ...selection,
+      setup,
+      id,
+      version,
+      worktree: worktree || undefined,
+    };
+    const preview = (await f.engine.handle(q, "preview")) as {
+      ticket: string;
+      detail: string;
+    };
+    if (setup) assert.ok(preview.detail.includes(setup));
+    return (await f.engine.handle(
+      q,
+      "accept:" + preview.ticket,
+    )) as ChatReadAccess;
+  }
+  return { ...f, git, tree, path, access, confirm, list, target, create };
+}
+
+const macWorktree = { skip: process.platform !== "darwin" };
+test(
+  "轻量 Worktree · 分离检出、真实工作目录、脚本退出码、转回本地与重授权",
+  macWorktree,
+  async (t) => {
+    const f = await worktreeFixture(t);
+    const { path, git, tree, first, access, messages } = f;
+    assert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+    assert.equal(git(first, "branch", "--list"), "* main");
+    assert.ok(!fs.existsSync(join(path, "local")));
+    await assert.rejects(access("exit 9"), /退出码 9/);
+    assert.ok(fs.existsSync(path));
+    const g = await access("echo ok");
+    assert.equal(g.path, path);
+    assert.equal(g.worktree, tree);
+    assert.equal(g.direct, "auto_review");
+    const setup = messages.findLast((m) => m.method === "command/exec")!.params;
+    assert.deepEqual(setup.sandboxPolicy, {
+      type: "workspaceWrite",
+      networkAccess: false,
+      writableRoots: [path],
+      excludeSlashTmp: true,
+      excludeTmpdirEnvVar: true,
+    });
+    assert.equal(setup.cwd, path);
+    f.state.developStep = (cwd) => {
+      assert.equal(cwd, path);
+      fs.writeFileSync(join(cwd, "new"), "result");
+    };
+    const id = await f.send(g, "编辑");
+    // 工作树每轮需对照真实 Git 登记，等候实际终态而非只等模拟 RPC 的事件循环。
+    const deadline = Date.now() + 10000;
+    let done = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
+    while (done.status === "生成中" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      done = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
+    }
+    assert.equal(done.status, "已完成", done.error);
+    assert.equal(done.snapshot?.worktree, tree);
+    assert.equal(
+      messages.findLast((m) => m.method === "thread/start")!.params.cwd,
+      path,
+    );
+    assert.equal(git(first, "diff", "--cached", "--name-only"), "local");
+    assert.ok(!fs.existsSync(join(first, "new")));
+    assert.match((await f.list()).items[0].changes!.join(","), /new/);
+    const local = await access(undefined, id, g.version, "");
+    assert.equal(local.path, first);
+    assert.notEqual(g.segment, local.segment);
+    await assert.rejects(f.send({ ...g, id }, "过期"), /失效/);
+    f.engine.releaseProjectAccess();
+    const resumed = await access(undefined, id);
+    assert.equal(resumed.path, path);
+    assert.equal(fs.readFileSync(join(path, "new"), "utf8"), "result");
+    assert.equal(messages.filter((m) => m.method === "command/exec").length, 2);
+  },
+);
+
+test(
+  "轻量 Worktree · 伪造、换票、撤回信任及目录替换不能授予开发权限",
+  macWorktree,
+  async (t) => {
+    const f = await worktreeFixture(t);
+    assert(!request.safeParse({ ...f.create, path: f.first }).success);
+    await assert.rejects(f.call(f.create), /桌面主窗口/);
+    await assert.rejects(
+      f.access(undefined, undefined, undefined, randomUUID()),
+      /变化/,
+    );
+    await assert.rejects(
+      f.engine.handle(
+        { ...f.selection, mode: "direct", setup: "echo invalid" },
+        "preview",
+      ),
+      /Worktree/,
+    );
+    const q = { ...f.selection, mode: "direct" as const, worktree: f.tree };
+    const p = (await f.engine.handle(q, "preview")) as { ticket: string };
+    await assert.rejects(
+      f.engine.handle({ ...q, setup: "echo changed" }, "accept:" + p.ticket),
+      /失效/,
+    );
+    f.state.trustedRoot = "";
+    await assert.rejects(f.access(), /信任/);
+    assert(
+      !f.messages.some(
+        (m) => m.method === "command/exec" || m.method === "thread/start",
+      ),
+    );
+    fs.renameSync(f.path, f.path + "-saved");
+    fs.symlinkSync(f.first, f.path);
+    await assert.rejects(f.access(), /变化/);
+    await assert.rejects(f.confirm(f.tree), /变化/);
+    assert.equal(f.git(f.first, "diff", "--cached", "--name-only"), "local");
+  },
+);
+
+test(
+  "轻量 Worktree · 待确认期间新增忽略文件、未跟踪、已修改及活跃授权均禁止移除",
+  macWorktree,
+  async (t) => {
+    const f = await worktreeFixture(t);
+    await f.access();
+    await assert.rejects(f.confirm(f.tree), /使用/);
+    f.engine.releaseProjectAccess();
+    for (const name of [".env", "draft", "src/示例.ts"]) {
+      const file = join(f.path, name);
+      const confirm = await f.confirm(f.tree);
+      fs.writeFileSync(file, "keep");
+      await assert.rejects(confirm(), /保留/);
+      assert.equal(fs.readFileSync(file, "utf8"), "keep");
+      if (name.startsWith("src")) fs.writeFileSync(file, "选中版本");
+      else fs.unlinkSync(file);
+    }
+    f.git(f.path, "update-index", "--assume-unchanged", "src/示例.ts");
+    await assert.rejects(f.confirm(f.tree), /跳过检查/);
+    f.git(f.path, "update-index", "--no-assume-unchanged", "src/示例.ts");
+    const remove = await f.confirm(f.tree);
+    await remove();
+    await assert.rejects(remove(), /变化/);
+    assert.equal(fs.existsSync(f.path), false);
+    assert.deepEqual((await f.list()).items, []);
+  },
+);
+
+test(
+  "轻量 Worktree · 切走后的分离提交仍受保护，建立分支保留后仅移除工作树",
+  macWorktree,
+  async (t) => {
+    const { tree, git, first, path, confirm } = await worktreeFixture(t);
+    fs.writeFileSync(join(path, "result"), "saved");
+    git(path, "add", "result");
+    git(path, "commit", "-qm", "detached");
+    const tip = git(path, "rev-parse", "HEAD");
+    await assert.rejects(confirm(tree), /保留的提交/);
+    git(path, "switch", "--detach", "-q", "main");
+    await assert.rejects(confirm(tree), /保留的提交/);
+    git(path, "branch", "saved", tip);
+    await (
+      await confirm(tree)
+    )();
+    assert.equal(git(first, "rev-parse", "saved"), tip);
+    assert.equal(git(first, "show", "saved:result"), "saved");
+    assert.equal(git(first, "diff", "--cached", "--name-only"), "local");
+  },
+);
+
+test(
+  "轻量 Worktree · 指定起始分支只取提交，确认期间分支移动即失效，拒绝非法参数",
+  macWorktree,
+  async (t) => {
+    const f = await worktreeFixture(t);
+    const { first, git, engine } = f;
+    git(first, "branch", "topic");
+    git(first, "commit", "-qm", "next");
+    const q = {
+      ...f.create,
+      action: { kind: "create" as const, branch: "topic" },
+    };
+    assert.deepEqual((await f.list()).branches, ["main", "topic"]);
+    await assert.rejects(
+      engine.handle(
+        { ...q, action: { ...q.action, branch: "--help" } },
+        "preview",
+      ),
+      /起始分支/,
+    );
+    const p = (await engine.handle(q, "preview")) as { ticket: string };
+    const id = await engine.handle(q, "accept:" + p.ticket);
+    const item = (await f.list()).items.find((i) => i.id === id)!;
+    assert.equal(item.head, git(first, "rev-parse", "topic"));
+    assert.notEqual(item.head, git(first, "rev-parse", "HEAD"));
+    assert.equal(git(item.path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+    const p2 = (await engine.handle(q, "preview")) as { ticket: string };
+    git(first, "branch", "-f", "topic", "HEAD");
+    await assert.rejects(engine.handle(q, "accept:" + p2.ticket), /变化/);
+    assert.equal((await f.list()).items.length, 2);
   },
 );

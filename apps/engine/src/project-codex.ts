@@ -427,6 +427,10 @@ function directPolicy(
   ];
   const args = [
     ...isolationArgs({ disabled: account.disabled }),
+    // 仅覆盖受管树的精确路径，来源和显式拒绝仍从原始配置层核验。
+    ...(direct.source
+      ? ["-c", "projects=" + table({ [cwd]: { trust_level: "trusted" } })]
+      : []),
     ...[
       "features.shell_tool=true",
       "features.unified_exec=true",
@@ -501,16 +505,17 @@ function directPolicy(
     const root = direct.trust[0];
     // 实测 CLI 会为仅有上级信任的子目录补写用户配置，两处都需预先确认。
     if (
-      [root, cwd].some(
+      (direct.source ? [direct.source, cwd] : [root, cwd]).some(
         (p) =>
           config.projects?.[p]?.trust_level !== "trusted" ||
           !layers.some(
             (l) =>
-              l.name.type === "user" &&
+              l.name.type ===
+                (direct.source && p === cwd ? "sessionFlags" : "user") &&
               l.config.projects?.[p]?.trust_level === "trusted",
           ),
       ) ||
-      direct.trust.some((p) =>
+      [...direct.trust, ...(direct.source ? [direct.source] : [])].some((p) =>
         layers.some(
           (l) =>
             l.config.projects?.[p] &&
@@ -519,8 +524,13 @@ function directPolicy(
       )
     )
       throw new ReadScopeError(
-        "请先在 Codex 信任项目根和当前目录，并核对沿途信任设置：" +
-          [...new Set([root, cwd])].join("、"),
+        direct.source
+          ? "请先在 Codex 信任来源仓库，核对工作树是否被明确拒绝：" +
+              direct.source +
+              "、" +
+              cwd
+          : "请先在 Codex 信任项目根和当前目录，并核对沿途信任设置：" +
+              [...new Set([root, cwd])].join("、"),
       );
     const current = JSON.stringify(layers.map((l) => [l.name.type, l.version]));
     if (

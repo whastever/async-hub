@@ -28,7 +28,7 @@ const excluded = new Set([
 const unavailable = "源文件夹已移动、被替换或不可读，请在资源管理中重新绑定";
 
 /** 同路径重建、替换为链接或挂载其他卷后，不继承上一次选择。 */
-function identity(path: string) {
+export function identity(path: string) {
   const info = lstatSync(path, { bigint: true });
   if (!info.isDirectory() || realpathSync.native(path) !== path) throw Error();
   accessSync(path, constants.R_OK | constants.X_OK);
