@@ -171,6 +171,8 @@ export default function ChatPage({ session, settings, now }: Props) {
   const access = list.readAccess?.find(
     (g) => g.id === active && g.projectId === inProject,
   );
+  const [verifyVersion, setVerifyVersion] = useState<string>();
+  const verify = !!access && verifyVersion === access.version;
   const suspended = !!thread?.snapshot && !access;
   const segment = access?.segment ?? thread?.segment;
   const context = turns.filter((t) => t.segment === segment);
@@ -211,6 +213,11 @@ export default function ChatPage({ session, settings, now }: Props) {
 
   /** 只持久化显式提交的消息，未提交草稿按项目或对话在当前窗口隔离。 */
   function update(value: ChatDraft) {
+    if (
+      access?.development?.kind === "edit" &&
+      (value.choice?.mode === "plan" || value.codexMode)
+    )
+      return report("请先切换至只读审阅或项目只读，再进入计划");
     if (
       access &&
       ((choice && value.choice && !sameDestination(choice, value.choice)) ||
@@ -460,6 +467,9 @@ export default function ChatPage({ session, settings, now }: Props) {
             id,
             projectId: access.projectId,
             version: access.version,
+            ...(access.development?.kind === "edit" && {
+              verify: retry ? retry.snapshot?.development?.kind === "verify" : verify,
+            }),
             choice,
             input,
             retry: retry?.id,
@@ -476,6 +486,7 @@ export default function ChatPage({ session, settings, now }: Props) {
             retry: regenerate ? undefined : retry?.id,
             confirmHistory,
           });
+      if (verify) setVerifyVersion(undefined);
       if (!retry) {
         // 发送回填内容后仍保留浏览前暂存的草稿，失败时继续显示待发内容。
         if (draft.recall) session.drafts.set(key, draft.recall.original);
@@ -537,7 +548,7 @@ export default function ChatPage({ session, settings, now }: Props) {
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
   function send(retry?: ChatTurn, outgoing = draft) {
     if (busy || (running && retry)) return;
-    if (suspended) return report("请重新确认项目只读权限或切回普通对话");
+    if (suspended) return report("请重新确认项目权限或切回普通对话");
     if (retry && (retry.segment !== segment || (access && retry.status==="已完成")))
       return void fork(retry,true);
     if(!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
@@ -558,6 +569,7 @@ export default function ChatPage({ session, settings, now }: Props) {
         choice.providerId !== access.providerId ||
         skills?.length ||
         tool ||
+        (access.development?.kind==="edit" && (codexMode || choice.mode==="plan")) ||
         (codexMode && codexMode !== "plan"))
     )
       return report("当前选择需要普通对话，请先切换权限");
@@ -848,14 +860,14 @@ export default function ChatPage({ session, settings, now }: Props) {
                   ) : (
                     <button
                       className="chat-plan"
-                      title="查看项目只读的使用条件"
+                      title="查看项目只读和开发的使用条件"
                       onClick={() =>
                         report(
                           !list.projects.length
-                            ? "要使用项目只读，请先在对话列表新建项目并绑定源文件夹"
+                            ? "要使用项目只读或开发，请先在对话列表新建项目并绑定源文件夹"
                             : active
-                              ? "要使用项目只读，请先在此对话的更多菜单里选择「移动到项目」"
-                              : "要使用项目只读，请先在顶部选择对话项目",
+                              ? "要使用项目只读或开发，请先在此对话的更多菜单里选择「移动到项目」"
+                              : "要使用项目只读或开发，请先在顶部选择对话项目",
                         )
                       }
                     >
@@ -884,6 +896,8 @@ export default function ChatPage({ session, settings, now }: Props) {
                         access={access}
                         previous={thread?.snapshot}
                         prior={priorTurn}
+                        verify={verify}
+                        toggle={()=>setVerifyVersion(verify?undefined:access?.version)}
                         draft={{ ...draft, choice }}
                         {...{ update, report, busy }}
                       />

@@ -331,7 +331,7 @@ export function ThreadMenu({
               (meta?.attachments ?? 0) +
               " 份本机附件副本，" +
               branches +
-              " 条独立分支保留。不能撤回已经发给供应商的内容。",
+              " 条独立分支保留。不能撤回已经发给供应商的内容。若有开发副本，本机会保留文件，但删除后无法通过对话恢复。",
             submit: () =>
               call({
                 op: "chatDelete",
@@ -426,7 +426,7 @@ export function useProjectActions({
           d.threadCount +
           " 条对话（含 " +
           d.archivedCount +
-          " 条归档）及附件和磁盘原件。会话转为无项目，独立分支不删除；重建同名项目不会继承授权。",
+          " 条归档）及附件和磁盘原件。会话转为无项目，独立分支不删除；重建同名项目不会继承授权。若有开发副本，文件会保留，但不能通过新项目继续开发。",
         submit: () =>
           call({ op: "chatRemoveProject", id: p.id, stamp: d.removeStamp }),
       });
