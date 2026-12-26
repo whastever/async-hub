@@ -510,6 +510,7 @@ export type DevelopmentList = {
   recovery?: {
     batch: string;
     finish?: "continue" | "restore";
+    localOnly?: boolean;
     items: { path: string; state: "未写入" | "已准备" | "已写入" | "外部变更" | "待核实" }[];
   };
 };

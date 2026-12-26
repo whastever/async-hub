@@ -161,7 +161,9 @@ function Review({
                 </li>
               ))}
             </ul>
-            {!list?.writable ? (
+            {recovery.localOnly ? (
+              <p>请打开「待恢复回写」，核对重叠批次或未登记的临时文件后在本机处理。</p>
+            ) : !list?.writable ? (
               <p>请重新授权项目开发后处理。</p>
             ) : unknown ? (
               <p>

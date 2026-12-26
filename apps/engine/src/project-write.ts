@@ -29,7 +29,7 @@ import {
   type DiskFile,
   type WriteStep,
 } from "./project-write-files";
-import { stamp, type ReadPlan } from "./project-snapshot";
+import { contains, stamp, type ReadPlan } from "./project-snapshot";
 
 export type PublishRequest = Extract<
   ChatRequest,
@@ -228,6 +228,67 @@ export class ProjectWrite {
     delete p.migrating;
     this.save();
   }
+  /** 只认可连续的两次修改。前一批的新对象必须是后一批原件，两个隐藏位和现存对象均须可核实。 */
+  private follows(e: Entry, prior: ProjectWrite, old: Entry) {
+    if (
+      this.book.pending?.finish === "continue" ||
+      prior.book.pending?.finish ||
+      !old.started ||
+      !e.started ||
+      !old.before ||
+      !old.prepared ||
+      !e.before ||
+      !e.prepared ||
+      !same(e.before, old.prepared) ||
+      join(this.root, e.path) !== join(prior.root, old.path)
+    )
+      return false;
+    return withPair(prior.root, old, (current, backup) => {
+      if (!same(backup, old.before)) return false;
+      return withPair(this.root, e, (a, b) => {
+        // 已逆向交换但尚未清理时，当前目标已是前一批的新对象。
+        const state = classify(e, a, b, this.book.pending?.finish);
+        return (
+          same(current, a) &&
+          (state === "已写入" ||
+            state === "已准备" ||
+            (state === "未写入" && this.book.pending?.finish === "restore"))
+        );
+      });
+    });
+  }
+  /** 原件与隐藏位都参与重叠判定。别名、目录嵌套和不一致的先后顺序均不允许自动推断。 */
+  relation(peer: ProjectWrite) {
+    const current = this.book.pending,
+      prior = peer.book.pending;
+    if (!current || !prior) throw new Problem(invalid);
+    let order: "独立" | "先恢复本批" | "先恢复另一批" | "冲突" = "独立";
+    /** 同时比较父子项目中指向同一原件的相对路径和临时位。 */
+    const paths = (root: string, e: Entry) =>
+      [join(root, e.path), join(root, dirname(e.path), e.slot)].map((p) =>
+        p.normalize("NFC").toLowerCase(),
+      );
+    for (const e of current.items) {
+      const left = paths(this.root, e);
+      for (const old of prior.items) {
+        const right = paths(peer.root, old);
+        for (const [i, a] of left.entries())
+          for (const [j, b] of right.entries()) {
+            if (!contains(a, b) && !contains(b, a)) continue;
+            if (i || j || a !== b) return "冲突";
+            const next = this.follows(e, peer, old)
+              ? "先恢复本批"
+              : peer.follows(old, this, e)
+                ? "先恢复另一批"
+                : "冲突";
+            if (next === "冲突" || (order !== "独立" && order !== next))
+              return "冲突";
+            order = next;
+          }
+      }
+    }
+    return order;
+  }
   /** 本地恢复列表仅返回文件名、状态和可用动作，绝不返回正文。 */
   inspect() {
     const p = this.book.pending!;
@@ -269,6 +330,7 @@ export class ProjectWrite {
     list.recovery = {
       batch: p.batch,
       finish: p.finish,
+      localOnly: !!p.skipping,
       items: p.items.map((e) => {
         try {
           return {

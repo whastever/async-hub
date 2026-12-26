@@ -387,8 +387,11 @@ export class ProjectAccess {
     this.require(target);
     const result = await grant.development.diff(m.revision, m.detail);
     if (this.require(target) !== grant) throw new Problem(expired);
-    if (result.kind === "list" && this.recovery.interrupted(grant.plan.root))
+    if (result.kind === "list" && this.recovery.interrupted(grant.plan.root)) {
       result.interrupted = true;
+      if (result.recovery && this.recovery.hasPeer(grant.plan.root,result.recovery.batch))
+        result.recovery.localOnly=true;
+    }
     return result;
   }
   /** 模型、只读授权、草稿及其他会话都不能代替当前开发授权。 */

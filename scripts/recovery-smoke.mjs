@@ -99,7 +99,48 @@ async function interrupt(gap = false) {
     snapshot.close();
   }
 }
-/** 系统弹窗替身只允许本次批次，第一次取消、第二次明确同意。 */
+/** 把第一笔真实交换扩展为旧版可接受的 1790 字符批次，剩余各项尚未开始。 */
+function legacySelection() {
+  const { readJournal, savePrivate } = load(
+    "../apps/engine/src/project-journal.ts",
+  );
+  const { fingerprint } = load("../apps/engine/src/agent-access.ts");
+  const { withPair } = load("../apps/engine/src/project-write-files.ts");
+  const record = join(
+    test.profile,
+    readdirSync(test.profile).find((n) => n.startsWith("orbit-dev-v1-")),
+  );
+  const book = readJournal(record),
+    items = book.pending.items;
+  const total =
+    1790 -
+    [
+      path,
+      "开发版本 v1 · 共 24 项",
+      "修改  sample.txt",
+      "会改变原项目工作树，删除也可能涉及未跟踪文件。逐件执行，可能部分完成，不修改 Git 暂存区。",
+    ].join("\n").length -
+    23 * 5;
+  for (let i = 0; i < 23; i++) {
+    const name =
+      String(i).padStart(2, "0") +
+      "x".repeat(Math.floor(total / 23) - 6 + Number(i < total % 23)) +
+      ".txt";
+    writeFileSync(join(path, name), "initial");
+    const item = {
+      path: name,
+      parent: items[0].parent,
+      slot: ".orbit-write-" + randomUUID(),
+      after: "next",
+    };
+    items.push({ ...item, before: withPair(path, item, (a) => a) });
+  }
+  savePrivate(join(record, "write-v1.json"), {
+    book,
+    digest: fingerprint(book),
+  });
+}
+/** 每次重启均在临时配置中打开隐藏的对话窗口。 */
 async function openChat() {
   app = await test.launch();
   const page = await app.firstWindow();
@@ -110,17 +151,27 @@ async function openChat() {
 }
 try {
   const ino = await interrupt();
+  legacySelection();
   const page = await openChat();
   await app.evaluate(({ dialog }) => {
-    let attempts = 0;
+    let attempts = 0,
+      pages = 0;
     dialog.showMessageBox = async (_win, options) => {
       if (
         options.defaultId !== 0 ||
         options.cancelId !== 0 ||
-        !options.detail.includes("sample.txt") ||
+        options.detail.length > 1800 ||
         options.detail.includes("original")
       )
         throw Error("恢复确认内容异常");
+      if (options.buttons[1] === "下一页") {
+        if (pages++ !== 0 || !options.detail.includes("sample.txt"))
+          throw Error("缺少首项");
+        return { response: 1 };
+      }
+      if (pages !== 1 || !options.detail.includes("可能部分完成"))
+        throw Error("未完整核对清单");
+      pages = 0;
       return { response: attempts++ === 0 ? 0 : 1 };
     };
   });
@@ -193,7 +244,7 @@ try {
     0,
   );
   console.log(
-    "通过 · 中断入口、系统取消、确认、原件身份、残缺临时位保留、归档取消和确认、重启清单",
+    "通过 · 中断入口、旧长清单分页、系统取消、确认、原件身份、残缺临时位保留、归档取消和确认、重启清单",
   );
 } finally {
   try {

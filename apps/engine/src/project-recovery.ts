@@ -34,7 +34,6 @@ type Row = {
   scope?: string;
   blocked?: boolean;
   migrating?: boolean;
-  targets?: string[];
   // 只用于阻止移除最后入口，不参与授权、版本选择和本机恢复。
   origin?: Pick<Binding, "id" | "projectId" | "root">;
 };
@@ -51,7 +50,7 @@ export class ProjectRecovery {
   private rows: Row[] = [];
   private cache = new Map<string, { key: string; rows: Row[] }>();
   private pending?: { batch: string } & (
-    | { write: ProjectWrite }
+    | { write: ProjectWrite; peers: string }
     | {
         archive: { ticket: string; proof: string; until: number };
       }
@@ -184,14 +183,6 @@ export class ProjectRecovery {
       blocked,
       origin,
       migrating: p?.migrating,
-      // 跨父子根比较完整路径，包含隐藏位，避免两批引用同一备份。
-      targets:
-        owner &&
-        p?.items.flatMap((e) =>
-          [e.path, join(dirname(e.path), e.slot)].map((path) =>
-            join(owner.root.path, path).normalize("NFC").toLowerCase(),
-          ),
-        ),
       token: p?.token,
       scope: book?.scope,
     });
@@ -283,21 +274,37 @@ export class ProjectRecovery {
     throw new Problem(occupied);
   }
   /** 本机逆向或既定清理可逐批解锁。先核实其他批次的绑定和目标，不猜测相同文件的写入顺序。 */
-  private localConflict(row: Row) {
-    if (!row.owner || !row.targets) return unavailable;
-    for (const other of this.related(row.owner.root)) {
+  private localReview(row: Row, write: ProjectWrite) {
+    const peers: string[] = [];
+    let note: string | undefined;
+    for (const other of this.related(row.owner!.root)) {
       if (other === row) continue;
-      if (other.blocked) return unavailable;
-      if (!other.owner || other.migrating || !other.targets)
-        return "重叠目录还有旧回写，请先在各原会话重新授权原目录，完成补登记后重新核对。";
-      try {
-        this.open(other);
-      } catch {
-        return unavailable;
-      }
-      if (other.targets.some((a) => row.targets!.some((b) => overlaps(a, b))))
-        return "多笔回写涉及同一文件，无法确认写入顺序。请保留原件、隐藏文件和开发副本，人工核对各批次。";
+      if (other.blocked) throw new Problem(unavailable);
+      if (!other.owner || other.migrating)
+        throw new Problem(
+          "重叠目录还有旧回写，请先在各原会话重新授权原目录，完成补登记后重新核对。",
+        );
+      const peer = this.open(other);
+      const relation = write.relation(peer);
+      if (relation === "冲突")
+        throw new Problem(
+          "多笔回写涉及同一文件，无法确认写入顺序。请保留原件、隐藏文件和开发副本，人工核对各批次。",
+        );
+      if (relation === "先恢复另一批")
+        throw new Problem(
+          "同一文件存在后续修改。请先在待恢复回写中核对并恢复后写入的批次。",
+        );
+      if (relation === "先恢复本批")
+        note = "已核实同一文件的连续修改。请先处理本批，完成后再核对较早批次。";
+      peers.push(
+        fingerprint([other.dir, this.cache.get(other.dir)?.key, relation]),
+      );
     }
+    return { note, proof: fingerprint(peers.sort()) };
+  }
+  /** 差异预览只展示当前批次，其他批次也占用目录时需从统一清单核对先后关系。 */
+  hasPeer(root: ProjectRoot, batch: string) {
+    return this.related(root).some((row) => row.view.batch !== batch);
   }
   /** 仅查询是否存在重叠批次，用于只读审阅提示。 */
   interrupted(root: ProjectRoot) {
@@ -386,13 +393,22 @@ export class ProjectRecovery {
     return this.rows.map((row) => {
       if (!row.owner || row.blocked || row.migrating) return row.view;
       try {
-        const items = this.open(row).inspect();
-        const conflict = this.localConflict(row);
-        if (conflict)
-          return { ...row.view, status: "待核实", items, note: conflict };
+        const write = this.open(row);
+        const items = write.inspect();
+        let note: string | undefined;
+        try {
+          note = this.localReview(row, write).note;
+        } catch (e) {
+          return {
+            ...row.view,
+            status: "待核实",
+            items,
+            note: e instanceof Problem ? e.message : unavailable,
+          };
+        }
         if (items.some((i) => i.state === "待核实"))
           return { ...row.view, status: "待核实", items, note: unavailable };
-        return { ...row.view, items };
+        return { ...row.view, items, note };
       } catch {
         return { ...row.view, status: "待核实", note: unavailable };
       }
@@ -475,13 +491,19 @@ export class ProjectRecovery {
       root = row?.owner?.root;
     if (rows.length !== 1 || !root || !row.owner)
       throw new Problem(unavailable);
-    const conflict = this.localConflict(row);
-    if (conflict) throw new Problem(conflict);
     const fresh = this.open(row);
+    let review;
+    try {
+      review = this.localReview(row, fresh);
+    } catch (e) {
+      throw e instanceof Problem ? e : new Problem(unavailable);
+    }
     const write =
       decision === "preview"
         ? fresh
-        : previous?.batch === m.batch && "write" in previous
+        : previous?.batch === m.batch &&
+            "write" in previous &&
+            previous.peers === review.proof
           ? previous.write
           : undefined;
     if (
@@ -507,7 +529,10 @@ export class ProjectRecovery {
         decision,
         guard,
       );
-      if ("ticket" in result) this.pending = { batch: m.batch, write };
+      if ("ticket" in result) {
+        this.pending = { batch: m.batch, write, peers: review.proof };
+        if (review.note) result.detail = review.note + "\n" + result.detail;
+      }
       return result;
     } catch (e) {
       throw e instanceof Problem ? e : new Problem(unavailable);
