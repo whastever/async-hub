@@ -1,0 +1,17 @@
+{
+  "base": "9663347",
+  "platform": "Darwin arm64 27.2.0",
+  "node": "22.23.2",
+  "pnpm": "12.16.1",
+  "baseline": {"pass":55,"fail":0,"skip":0},
+  "probeCommand": "node --import tsx --test --test-name-pattern='M260-' tests/probe26*.ts",
+  "fixture": "临时复制 chat.test.ts 与 project-snapshot.test.ts 的夹具。在独立临时目录使用 patch.node 完成交换或清理后向引擎返回失败。旧记录由已中断日志删除 owner、重新计算摘要并撤去外部凭据生成。每例重新打开恢复器或引擎。模拟 Codex 和系统确认，无真实用户文件。",
+  "observations": [
+    {"case":"P1-01-swap","files":24,"detailLength":1790,"written":1,"state":"待恢复","continue":"无法完整展示确认信息","restore":"无法完整展示确认信息"},
+    {"case":"P1-01-cleanup","files":24,"detailLength":1790,"written":24,"state":"待清理","cleanup":"无法完整展示确认信息"},
+    {"case":"P1-02","inProjectDelete":"拒绝","moveOut":"成功","delete":"成功","threadRead":"失败","newContentRetained":true,"pending":true,"state":"待核实"},
+    {"case":"P1-03","injection":"补登记前用同名空目录占据凭据目标，失败后撤去空目录再重开","errno":"EISDIR","owner":true,"witness":false,"state":"待核实","authorize":"拒绝","restore":"拒绝"},
+    {"case":"P1-04","injection":"两个不注入 M2.5 目录锁的独立开发实例依次写同根不同文件，模拟旧版本可达状态","oneAuthorize":"通过","written":2,"states":["待核实","待核实"],"twoAuthorize":["拒绝","拒绝"]}
+  ],
+  "limits":"五例均通过复现断言，非修复通过。真实文件、SQLite、原生交换和 rename 失败，未模拟断电或磁盘耗尽。临时驱动仅用于基线，后续用仓库内回归用例对照。"
+}
