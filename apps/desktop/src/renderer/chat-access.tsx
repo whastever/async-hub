@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, FolderLock } from "lucide-react";
 import {
   attachmentIssue,
+  type NativeReview,
   type ChatChoice,
   type ChatFile,
   type ChatReadAccess,
@@ -209,7 +210,7 @@ export function AccessMenu({
                     <small>
                       可选，仅复制根目录
                       node_modules，须为独立安装且不含硬链接。最多 512
-                      MiB。不会安装依赖。
+                      MiB。不会安装依赖。编辑时，模型可申请本轮只读一个包清单或类型声明，由你逐次确认。
                     </small>
                   </span>
                 </label>
@@ -380,6 +381,117 @@ export function AccessStatus({
           close={() => preview(undefined)}
         />
       )}
+    </div>
+  );
+}
+
+/** 只展示引擎返回的候选项。允许读取必须再经过系统确认，不在页面直接授权。 */
+export function NativeApproval({
+  id,
+  requests,
+  folder,
+}: {
+  id: string;
+  requests: NativeReview[];
+  folder: string;
+}) {
+  const [time, setTime] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setTime(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <section className="chat-native" aria-label="原生审批">
+      <strong>
+        待审批 {requests.length} · {folder} · 依赖副本
+      </strong>
+      {requests.map((request, index) => (
+        <NativePrompt key={request.nonce} {...{ id, request, time, index }} />
+      ))}
+    </section>
+  );
+}
+
+/** 同一轮可收到多笔独立申请。选择、忙碌与错误提示只属于当前随机编号。 */
+function NativePrompt({
+  id,
+  request,
+  time,
+  index,
+}: {
+  id: string;
+  request: NativeReview;
+  time: number;
+  index: number;
+}) {
+  const [file, choose] = useState(0),
+    [busy, submit] = useState(false),
+    [error, fail] = useState("");
+  const seconds = Math.max(0, Math.ceil((request.deadline - time) / 1000));
+  const disabled = busy || request.checking || !seconds;
+  /** 拒绝不结束对话，停止必须绑定该轮，不能影响下一轮。 */
+  async function decide(action: "allow" | "deny" | "stop") {
+    submit(true);
+    fail("");
+    try {
+      const turnId = request.turnId;
+      if (action === "stop")
+        await window.hub.call({ op: "chatStop", id, turnId });
+      else
+        await window.hub.call({
+          op: "chatNativeDecision",
+          id,
+          turnId,
+          nonce: request.nonce,
+          ...(action === "allow" && { file }),
+        });
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      submit(false);
+    }
+  }
+  return (
+    <div className="chat-native-request">
+      <span>
+        申请 {index + 1} · 仅本轮可读，内容可能发送给模型。剩余 {seconds} 秒
+      </span>
+      {request.files.map((name, i) => (
+        <label key={name}>
+          <input
+            type="radio"
+            name={request.nonce}
+            disabled={disabled}
+            checked={i === file}
+            onChange={() => choose(i)}
+          />
+          <bdi>{name}</bdi>
+        </label>
+      ))}
+      <div className="chat-access-modes">
+        <button
+          className="btn"
+          disabled={disabled}
+          onClick={() => void decide("deny")}
+        >
+          拒绝本次
+        </button>
+        <button
+          className="btn"
+          disabled={disabled}
+          onClick={() => void decide("allow")}
+        >
+          {request.checking ? "复核权限中…" : "核对所选文件"}
+        </button>
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={() => void decide("stop")}
+        >
+          停止本轮
+        </button>
+      </div>
+      {error && <span role="alert">{error}</span>}
     </div>
   );
 }
