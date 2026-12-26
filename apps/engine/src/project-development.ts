@@ -1,0 +1,459 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { lstat, mkdir, opendir, realpath, writeFile } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
+import { z } from "zod";
+import { Problem, snapshotBytes } from "../../../packages/protocol/src";
+import { fingerprint } from "./agent-access";
+import {
+  bytes,
+  contains,
+  sensitive,
+  skip,
+  stamp,
+  type ProjectSnapshot,
+  type ReadPlan,
+} from "./project-snapshot";
+import {
+  copyRuntimeTree,
+  detectTools,
+  prepareTools,
+} from "./project-toolchain";
+
+const saved = z.strictObject({
+  token: z.uuid(),
+  revision: z.int().nonnegative(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  files: z.int().nonnegative(),
+  captured: z.int().nonnegative(),
+  scope: z.string(),
+});
+type Version = z.infer<typeof saved>;
+const invalid = "开发成果或目录身份已变化，请保留原副本并重新核对";
+const excluded = (name: string) =>
+  skip.test(name) || sensitive.test(name) || /[\p{Cc}\p{Cf}]/u.test(name);
+
+/** 仅使用引擎推导的工作区路径，基础目录和版本目录都不能是链接。 */
+function privateDirectory(path: string) {
+  const s = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!s) return false;
+  if (
+    !s.isDirectory() ||
+    realpathSync.native(path) !== path ||
+    s.uid !== BigInt(process.getuid!()) ||
+    (s.mode & 0o077n) !== 0n
+  )
+    throw new Problem(invalid);
+  return true;
+}
+
+/** 授权不持久化。相同项目的不同会话、目录和账号互不继承开发成果。 */
+function recordPath(plan: ReadPlan, scope: string, id: string) {
+  return join(
+    plan.base,
+    "orbit-dev-v1-" + fingerprint([scope, id, plan.root.id, plan.account.key]),
+  );
+}
+
+/** 版本指针绝不接受外部路径，损坏时禁止以空副本覆盖。 */
+function current(path: string) {
+  if (!privateDirectory(path)) return;
+  const file = join(path, "current.json"),
+    s = lstatSync(file, { throwIfNoEntry: false });
+  if (!s) return;
+  if (!s.isFile() || s.nlink !== 1 || s.size > 4096) throw new Problem(invalid);
+  const result = saved.safeParse(JSON.parse(readFileSync(file, "utf8")));
+  if (!result.success || !privateDirectory(join(path, result.data.token)))
+    throw new Problem(invalid);
+  return result.data;
+}
+
+/** 授权前只读取受保护的版本摘要和工具安装位置，不枚举项目源码或依赖。 */
+export function developmentPlan(
+  plan: ReadPlan,
+  scope: string,
+  id: string | undefined,
+  review: boolean,
+  deps: boolean,
+) {
+  // 回退说明文件名会用作权限表的键，不允许特殊匹配符或覆盖拒绝项。
+  if (
+    plan.account.fallback.some(
+      (name) =>
+        !name ||
+        name === "." ||
+        name === ".." ||
+        /[\\/:*?\[\]{}\p{Cc}\p{Cf}]/u.test(name) ||
+        sensitive.test(name),
+    )
+  )
+    throw new Problem(
+      "请检查 Codex 备用说明文件名，不能包含路径、通配符或敏感项",
+    );
+  const trust = [plan.root.path];
+  while (trust.length < plan.levels) trust.unshift(dirname(trust[0]));
+  const prior = id ? current(recordPath(plan, scope, id)) : undefined;
+  if (review && !prior) throw new Problem("该对话在此目录没有已保存的开发版本");
+  const tools = review ? {} : detectTools(plan.root.path);
+  return { prior, tools, trust, scope, review, deps };
+}
+
+/** 逐级复制真实普通文件。开发命令的输出一律重新检查，不能让生成链接进入下一轮。 */
+async function freeze(
+  from: string,
+  to: string | undefined,
+  signal: AbortSignal,
+) {
+  let left = snapshotBytes,
+    files = 0,
+    entries = 0;
+  const hashes: string[] = [];
+  const device = (await lstat(from, { bigint: true })).dev;
+  /** 数据和目录都通过复查后才允许发布此版本。 */
+  async function visit(path: string, target: string | undefined) {
+    signal.throwIfAborted();
+    const meta = await lstat(path, { bigint: true });
+    if (
+      !meta.isDirectory() ||
+      meta.dev !== device ||
+      (await realpath(path)) !== path
+    )
+      throw new Problem(invalid);
+    if (target) await mkdir(target, { mode: 0o700 });
+    hashes.push(fingerprint(["dir", relative(from, path)]));
+    for await (const e of await opendir(path)) {
+      signal.throwIfAborted();
+      // 除内容上限外约束大量空文件产生的元数据开销。
+      if (++entries > snapshotBytes / 1024)
+        throw new Problem("开发副本目录项过多");
+      if (excluded(e.name)) continue;
+      const p = join(path, e.name),
+        dest = target && join(target, e.name),
+        s = await lstat(p, { bigint: true });
+      if (s.isDirectory()) {
+        await visit(p, dest);
+        continue;
+      }
+      if (!s.isFile() || s.nlink !== 1n || s.dev !== device)
+        throw new Problem("开发副本出现链接、特殊文件或跨卷内容，本轮未保存");
+      const data = await bytes(p, stamp(s), left, signal);
+      left -= data.length;
+      files++;
+      hashes.push(
+        fingerprint([
+          relative(from, p),
+          createHash("sha256").update(data).digest("hex"),
+        ]),
+      );
+      if (dest) await writeFile(dest, data, { flag: "wx", mode: 0o600 });
+    }
+    if (
+      stamp(await lstat(path, { bigint: true })) !== stamp(meta) ||
+      (await realpath(path)) !== path
+    )
+      throw new Problem(invalid);
+  }
+  await visit(from, to);
+  return { digest: fingerprint(hashes.sort()), files };
+}
+
+/** 同一引擎内，重叠目录的开发和验证不并发。只读快照不占写入位置。 */
+const running = new Set<string>();
+
+/** 每轮独立执行；只把重新复制并校验过的源码版本留给下一轮。 */
+export class Development {
+  private temp: string;
+  private pointer?: Version;
+  private dependencyKey?: string;
+  private closed = false;
+  private busy = false;
+  private sourceKey: string;
+  private originalClose: () => void;
+  private originalVerify: () => Promise<void>;
+  private originalCwd: string;
+  private path?: string;
+  private readonly scope: string;
+  /** 预览清单参与确认摘要。独立线程定位仅绑定已冻结的版本。 */
+  constructor(
+    readonly snapshot: ProjectSnapshot,
+    private plan: ReadPlan,
+    readonly options: ReturnType<typeof developmentPlan>,
+    id?: string,
+  ) {
+    this.scope = fingerprint([
+      "dev-v1",
+      options.scope,
+      plan.root,
+      plan.account.key,
+      plan.account.home,
+      plan.guides,
+      plan.levels,
+    ]);
+    this.pointer = options.prior;
+    if (this.pointer && this.pointer.scope !== this.scope)
+      throw new Problem(
+        "目录身份或生效说明已改变，旧开发成果已保留，不能直接恢复",
+      );
+    if (id) this.path = recordPath(plan, options.scope, id);
+    this.temp = mkdtempSync(join(plan.base, "orbit-session-v1-"));
+    writeFileSync(join(this.temp, ".orbit-boundary"), "", {
+      flag: "wx",
+      mode: 0o600,
+    });
+    this.originalCwd = snapshot.cwd;
+    this.originalVerify = snapshot.verify;
+    this.originalClose = snapshot.close;
+    snapshot.close = () => {
+      this.closed = true;
+      if (!this.busy) this.cleanup();
+    };
+    this.sourceKey = snapshot.key;
+    this.refresh();
+  }
+  /** 重算当前版本对应的原生线程指纹。 */
+  private refresh() {
+    const p = this.pointer,
+      info = this.snapshot.info;
+    info.development = {
+      kind: this.options.review ? "review" : "edit",
+      revision: p?.revision ?? 0,
+    };
+    if (p) {
+      info.files = p.files;
+      info.captured = p.captured;
+    }
+    this.snapshot.key = fingerprint([
+      this.scope,
+      info.development.kind,
+      p?.digest ?? this.sourceKey,
+      this.options.tools,
+      this.dependencyKey,
+    ]);
+  }
+  /** 只回收专属运行区。持久目录不随授权和进程销毁。 */
+  private cleanup() {
+    this.originalClose();
+    try {
+      rmSync(this.temp, { recursive: true, force: true });
+    } catch {
+      /* 持有作业时不影响已保存版本。 */
+    }
+  }
+  /** 先建立独立只读工具链。验证用依赖只在额外选择后从已确认目录复制。 */
+  async prepare(signal: AbortSignal) {
+    if (!this.options.review)
+      await prepareTools(this.options.tools, join(this.temp, "tools"), signal);
+    if (this.options.deps) {
+      await this.originalVerify();
+      this.dependencyKey = await copyRuntimeTree(
+        join(this.plan.root.path, "node_modules"),
+        join(this.temp, "deps"),
+        signal,
+        true,
+      );
+      await this.originalVerify();
+      this.refresh();
+    }
+  }
+  /** 基准和最新版本分别保存，首次发送后才把草稿绑定真实会话。 */
+  private async bind(id: string, signal: AbortSignal) {
+    const path = (this.path ??= recordPath(this.plan, this.options.scope, id));
+    if (!privateDirectory(path)) mkdirSync(path, { mode: 0o700 });
+    if (current(path)?.token !== this.pointer?.token)
+      throw new Problem(invalid);
+    if (!this.pointer) await this.save(this.originalCwd, signal);
+  }
+  /** 原子替换小型版本指针，任何失败保留上一个可恢复的完整版本。 */
+  private async save(from: string, signal: AbortSignal) {
+    const path = this.path!,
+      token = randomUUID(),
+      target = join(path, token);
+    const prev = this.pointer;
+    try {
+      const copy = await freeze(from, target, signal);
+      await this.originalVerify();
+      signal.throwIfAborted();
+      if (this.closed || current(path)?.token !== prev?.token)
+        throw new Problem(invalid);
+      if (prev?.digest === copy.digest) return;
+      const p = {
+        token,
+        ...copy,
+        captured: Date.now(),
+        revision: prev ? prev.revision + 1 : 0,
+        scope: this.scope,
+      };
+      const file = join(path, token + ".json");
+      writeFileSync(file, JSON.stringify(p), { flag: "wx", mode: 0o600 });
+      if (!prev)
+        writeFileSync(join(path, "baseline.json"), JSON.stringify(p), {
+          flag: "wx",
+          mode: 0o600,
+        });
+      renameSync(file, join(path, "current.json"));
+      this.pointer = p;
+      this.refresh();
+      if (prev?.revision)
+        try {
+          rmSync(join(path, prev.token), { recursive: true, force: true });
+        } catch {
+          /* 已切换成功，旧版本清理失败不能撤销新指针。 */
+        }
+    } finally {
+      if (this.pointer?.token !== token)
+        rmSync(target, { recursive: true, force: true });
+    }
+  }
+  /** 在单独目录重建上级说明顺序。运行时只能触达 W、说明副本、工具和临时区。 */
+  private async stage(
+    area: string,
+    verification: boolean,
+    signal: AbortSignal,
+  ) {
+    const original = this.snapshot;
+    const parent = dirname(original.marker);
+    const map = (p: string) =>
+      contains(parent, p) ? join(area, relative(parent, p)) : p;
+    const cwd = map(this.originalCwd),
+      marker = map(original.marker),
+      scratch = join(dirname(area), "scratch");
+    await mkdir(dirname(cwd), { recursive: true, mode: 0o700 });
+    await mkdir(scratch, { mode: 0o700 });
+    const p = this.pointer;
+    const clone = await freeze(
+      p ? join(this.path!, p.token) : this.originalCwd,
+      cwd,
+      signal,
+    );
+    if (p && p.digest !== clone.digest) throw new Problem(invalid);
+    const immutable = new Map<string, string>();
+    for (const src of [original.marker, ...original.sources]) {
+      const dest = map(src);
+      if (src === dest) continue;
+      const data = await bytes(
+        src,
+        stamp(await lstat(src, { bigint: true })),
+        snapshotBytes,
+        signal,
+      );
+      if (!existsSync(dest))
+        await writeFile(dest, data, { flag: "wx", mode: 0o600 });
+      if (
+        !data.equals(
+          await bytes(
+            dest,
+            stamp(await lstat(dest, { bigint: true })),
+            snapshotBytes,
+            signal,
+          ),
+        )
+      )
+        throw new Problem(invalid);
+      immutable.set(dest, stamp(await lstat(dest, { bigint: true })));
+    }
+    if (verification && this.options.deps) {
+      const actual = await copyRuntimeTree(
+        join(this.temp, "deps"),
+        join(cwd, "node_modules"),
+        signal,
+        true,
+      );
+      if (actual !== this.dependencyKey)
+        throw new Problem("验证依赖已变化，请重新授权");
+    }
+    /** 审阅副本跨轮复用，验证时不继承已结束的授权预检计时器。 */
+    const verify = async () => {
+      if (this.closed) throw new Problem(invalid);
+      await this.originalVerify();
+      if (
+        this.options.review &&
+        p &&
+        (await freeze(cwd, undefined, new AbortController().signal)).digest !==
+          p.digest
+      )
+        throw new Problem(invalid);
+      for (const [file, expected] of immutable)
+        if (stamp(await lstat(file, { bigint: true })) !== expected)
+          throw new Problem(invalid);
+    };
+    await verify();
+    const result: ProjectSnapshot = {
+      ...original,
+      cwd,
+      marker,
+      extra: original.extra.map(map),
+      sources: original.sources.map(map),
+      verify,
+      execution: this.options.review
+        ? undefined
+        : {
+            trust: this.options.trust,
+            tools: join(this.temp, "tools"),
+            scratch,
+            verification,
+            protectedNames: [
+              "AGENTS.md",
+              "AGENTS.override.md",
+              ...this.plan.account.fallback,
+            ],
+          },
+    };
+    return result;
+  }
+  /** 预检用独立样本，开发阶段不在该目录执行。审阅仅复用冻结只读副本。 */
+  async preflight(signal: AbortSignal) {
+    const preview = join(this.temp, "preview", "root");
+    const sample = await this.stage(preview, false, signal);
+    if (this.options.review) Object.assign(this.snapshot, sample);
+    return sample;
+  }
+  /** 只有模型完成、专用 CLI 退出、有效授权复查均成功的开发轮次才晋升为最新版本。 */
+  async run(
+    id: string,
+    verification: boolean,
+    signal: AbortSignal,
+    generate: (copy: ProjectSnapshot) => Promise<unknown>,
+  ) {
+    if (this.options.review) throw new Problem("只读审阅不允许开发");
+    const root = this.plan.root.path;
+    if (
+      this.closed ||
+      this.busy ||
+      [...running].some((p) => contains(p, root) || contains(root, p))
+    )
+      throw new Problem("此目录或重叠目录仍有开发作业，请稍后重试");
+    this.busy = true;
+    running.add(root);
+    let stage: string | undefined;
+    try {
+      await this.originalVerify();
+      await this.bind(id, signal);
+      stage = mkdtempSync(join(this.temp, "turn-"));
+      const copy = await this.stage(join(stage, "root"), verification, signal);
+      await generate(copy);
+      signal.throwIfAborted();
+      await copy.verify();
+      if (!verification) await this.save(copy.cwd, signal);
+    } finally {
+      running.delete(root);
+      this.busy = false;
+      if (stage)
+        try {
+          rmSync(stage, { recursive: true, force: true });
+        } catch {
+          /* 不复用已执行目录。 */
+        }
+      if (this.closed) this.cleanup();
+    }
+  }
+}

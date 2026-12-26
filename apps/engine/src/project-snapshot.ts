@@ -45,6 +45,13 @@ export type ReadPlan = {
   base: string;
 };
 export type ProjectSnapshot = {
+  execution?: {
+    trust: string[];
+    tools: string;
+    scratch: string;
+    verification: boolean;
+    protectedNames: string[];
+  };
   info: ChatSnapshot;
   key: string;
   cwd: string;
@@ -56,9 +63,9 @@ export type ProjectSnapshot = {
   close: () => void;
 };
 // 排除常见凭据与元数据。文件名规则无法识别写在普通源文件中的秘密。
-const sensitive =
+export const sensitive =
   /^(?:id_(?:rsa|ed25519|dsa|ecdsa)|credentials?|secrets?)(?:[._-]|$)|^(?:auth|tokens?)\.json$|(?:^|\.)env(?:\.|$)|\.(?:pem|key|p8|p12|pfx|kdbx|sqlite3?|db|jks|keystore|mobileprovision)$/i;
-const skip =
+export const skip =
   /^(?:\.|node_modules$|vendor$|dist$|build$|out$|target$|coverage$|__pycache__$)/i;
 const changed = "项目目录、文件或说明已变化，请重新选择目录并授权";
 const invalid = "快照已失效，请重新授权项目只读";
@@ -78,7 +85,7 @@ export function recoverSnapshots(base: string) {
     for (const entry of readdirSync(base, { withFileTypes: true })) {
       if (
         !entry.isDirectory() ||
-        !/^orbit-read-v1-[a-zA-Z0-9]{6}$/.test(entry.name)
+        !/^orbit-(?:read|session)-v1-[a-zA-Z0-9]{6}$/.test(entry.name)
       )
         continue;
       const dir = join(base, entry.name),
@@ -97,12 +104,12 @@ export function recoverSnapshots(base: string) {
 }
 
 /** 判定整个路径分量，不能把同名前缀误判为子目录。 */
-function contains(parent: string, child: string) {
+export function contains(parent: string, child: string) {
   const r = relative(parent, child);
   return !isAbsolute(r) && r !== ".." && !r.startsWith(".." + sep);
 }
 /** 目录和文件均记录纳秒时间，读前、描述符和读后必须一致。 */
-function stamp(s: BigIntStats) {
+export function stamp(s: BigIntStats) {
   return [s.dev, s.ino, s.mode, s.nlink, s.size, s.ctimeNs, s.mtimeNs].join(
     "/",
   );
@@ -209,7 +216,7 @@ export function readPlan(
   return { root, account, guides, levels: ancestors.length, base };
 }
 /** 每次从原文件描述符限量读取，拒绝中途替换、共享实体、越卷和追加。 */
-async function bytes(
+export async function bytes(
   path: string,
   expected: string,
   remaining: number,
@@ -255,6 +262,7 @@ export async function captureProject(
   plan: ReadPlan,
   scope: string,
   signal: AbortSignal,
+  guidesOnly = false,
 ): Promise<ProjectSnapshot> {
   const { base, account, root, guides, levels } = plan;
   const dir = mkdtempSync(join(base, "orbit-read-v1-"));
@@ -354,7 +362,7 @@ export async function captureProject(
         throw new Problem(changed);
       sealed.set(to, stamp(stat(to)!));
     }
-    await visit(root.path, cwd);
+    if (!guidesOnly) await visit(root.path, cwd);
     for (const p of [...dirs, marker]) sealed.set(p, stamp(stat(p)!));
     const key = fingerprint([
       "read-v1",

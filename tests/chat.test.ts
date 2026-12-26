@@ -186,6 +186,9 @@ function mockCodex(t: TestContext) {
     fileResults: [] as { success: boolean; contentItems: { text: string }[] }[],
     skillEnabled: true,
     strictRead: false,
+    trustedRoot: "",
+    // 模拟原生工具只在本次请求收到的 cwd 下执行。
+    developStep: undefined as undefined | ((cwd: string) => void),
     skillPath: join(tmpdir(), "example", "SKILL.md"),
     mode: "plan",
     // 模拟本机 config.toml 的可选值，测试不读取真实用户配置。
@@ -211,6 +214,12 @@ function mockCodex(t: TestContext) {
       const root = options.env?.CODEX_HOME ?? "";
       // 按进程的实际 CLI 参数返回命名权限，故意保留用户层叠加与中途变动的反例。
       const profile = args.find((a) => a.startsWith("default_permissions="))?.split('"')[1];
+      const dev = args.find(a => a.startsWith("permissions.orbit-dev-") && a.includes(".filesystem="))?.split(".")[1];
+      /** 解出引擎实际传给命令行的 TOML 行内表，供配置回读校验。 */
+      function configTable(prefix: string) {
+        return JSON.parse(args.find(a => a.startsWith(prefix))!.slice(prefix.length).replaceAll('"=', '":'));
+      }
+      const env = dev && configTable("shell_environment_policy.set=");
       let checked = 0;
       /** 为只读新建、恢复、分叉还原本机已确认的执行环境。 */
       function scope(params: Record<string, unknown>) {
@@ -220,13 +229,13 @@ function mockCodex(t: TestContext) {
           cwd,
           runtimeWorkspaceRoots,
           approvalsReviewer,
-          activePermissionProfile: { id: profile },
+          activePermissionProfile: { id: dev ?? profile },
           thread: {
             id: threadId,
             ephemeral: false,
             environments: [{ environmentId: "local", cwd, runtimeWorkspaceRoots }],
           },
-          sandbox: { type: "readOnly", networkAccess: false },
+          sandbox: dev ? { type: "workspaceWrite", networkAccess: false, writableRoots: [env.TMPDIR], excludeSlashTmp: true, excludeTmpdirEnvVar: true } : { type: "readOnly", networkAccess: false },
           instructionSources: state.extraSource ? ["unexpected"] : [],
         };
       }
@@ -282,7 +291,7 @@ function mockCodex(t: TestContext) {
         if (method === "permissionProfile/list")
           return write({
             id,
-            result: { data: [{ id: profile, allowed: true }] },
+            result: { data: [{ id: dev ?? profile, allowed: true }] },
           });
         if (method === "environment/status")
           return write({ id, result: { status: "ready" } });
@@ -297,6 +306,10 @@ function mockCodex(t: TestContext) {
           const permissions = {
             [profile]: { filesystem, network: { enabled: false } },
           };
+          if (dev) permissions[dev] = {
+            filesystem: configTable("permissions." + dev + ".filesystem="),
+            network: { enabled: false },
+          };
           const features = Object.fromEntries(
             args
               .filter((a) => /^features\..+=(false|true)$/.test(a))
@@ -308,6 +321,7 @@ function mockCodex(t: TestContext) {
             result: {
               config: {
                 default_permissions: profile,
+                projects: { [state.trustedRoot]: { trust_level: "trusted" }, [params.cwd]: { trust_level: "trusted" } },
                 project_doc_max_bytes: state.truncateGuides ? 1 : 32768,
                 permissions,
                 features,
@@ -316,7 +330,7 @@ function mockCodex(t: TestContext) {
                 project_root_markers: [".orbit-boundary"],
                 shell_environment_policy: {
                   inherit: "none",
-                  set: {
+                  set: env || {
                     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
                     LANG: "en_US.UTF-8",
                   },
@@ -538,6 +552,7 @@ function mockCodex(t: TestContext) {
           return write({id,result:{data:state.tips.get(threadId) ? [{id:state.tips.get(threadId),status:"completed"}] : []}});
         if (method === "turn/start") {
           assert.equal(params.threadId,threadId);
+          if (dev) state.developStep?.(params.cwd);
           if (state.rejectStart) return write({ id, error: { code: -1 } });
           turnId = randomUUID();
           state.tips.set(threadId,turnId);
@@ -5247,3 +5262,156 @@ test("对话统计等待可选尾帧有上限，兼容网关保持连接不拖�
   assert.equal(db.chatTurns(id)[0].status, "已完成");
   assert.equal(db.chatTurns(id)[0].stats?.outputTokens, undefined);
 });
+
+test(
+  "项目开发 · 真实目录信任、连续编辑、验证隔离、恢复与只读切换",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const f = await readFixture(t);
+    const { engine, state, selection, first, projectId, choice } = f;
+    /** 走与桌面相同的两阶段接口，不读取用户的 Codex 登录和信任配置。 */
+    async function grant(
+      id?: string,
+      version?: string,
+      mode: "develop" | "review" = "develop",
+    ) {
+      const cmd = { ...selection, mode, id, version };
+      const { ticket } = (await engine.handle(cmd, "preview")) as {
+        ticket: string;
+      };
+      return (await engine.handle(cmd, "accept:" + ticket)) as ChatReadAccess;
+    }
+    await assert.rejects(grant(), /信任/);
+    state.trustedRoot = first;
+    const initial = await grant();
+    const seen: string[] = [],
+      dirs = new Set<string>();
+    state.developStep = (cwd) => {
+      dirs.add(cwd);
+      const path = join(cwd, "src", "示例.ts");
+      seen.push(fs.readFileSync(path, "utf8"));
+      fs.writeFileSync(path, "改动" + seen.length);
+    };
+    const id = await f.send(initial, "开始");
+    /** 文件复制异步完成，等待真实的终态而非依赖固定的事件循环次数。 */
+    async function finished() {
+      for (let i = 0; i < 1000; i++) {
+        const turn = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
+        if (turn.status !== "生成中") {
+          assert.equal(turn.status, "已完成", turn.error);
+          return turn.snapshot?.development;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw Error("开发未结束");
+    }
+    assert.deepEqual(await finished(), { kind: "edit", revision: 1 });
+    const verify = {
+      op: "chatProjectSend" as const,
+      id,
+      version: initial.version,
+      input,
+      choice,
+      projectId,
+      verify: true,
+    };
+    await engine.handle(verify, "desktop");
+    assert.deepEqual(await finished(), { kind: "verify", revision: 1 });
+    await f.send({ ...initial, id }, "第二次开发");
+    assert.deepEqual(await finished(), { kind: "edit", revision: 2 });
+    assert.deepEqual(seen, ["选中版本", "改动1", "改动1"]);
+    assert.equal(dirs.size, 3);
+    assert.equal(
+      fs.readFileSync(join(first, "src", "示例.ts"), "utf8"),
+      "选中版本",
+    );
+    engine.releaseProjectAccess();
+    await assert.rejects(engine.handle(verify, "desktop"), /失效/);
+    // 重授只使用保存的源码和重新核实的规则，不会打开新增的超限文件。
+    const large = join(first, "new.bin");
+    fs.writeFileSync(large, "");
+    fs.truncateSync(large, 65 * 1024 * 1024);
+    const next = await grant(id);
+    assert.equal(next.segment, initial.segment);
+    assert.equal(next.development?.revision, 2);
+    await assert.rejects(f.authorize(id, next.version));
+    await assert.rejects(f.send(next, "旧开发授权必须失效"), /失效/);
+    fs.unlinkSync(large);
+    const review = await grant(id, undefined, "review");
+    assert.notEqual(review.segment, next.segment);
+    await assert.rejects(
+      engine.handle({ ...verify, version: review.version }, "desktop"),
+      /项目开发/,
+    );
+    await f.send(review, "审阅");
+    assert.deepEqual(await finished(), { kind: "review", revision: 2 });
+    const read = await f.authorize(id, review.version);
+    assert.equal(read.development, undefined);
+    assert.notEqual(read.segment, review.segment);
+    assert.equal(seen.length, 3);
+    engine.releaseProjectAccess();
+  },
+);
+
+test(
+  "项目开发 · 验证队列不能引导编辑轮或继承已撤销的许可",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { engine, call, send, selection, projectId, first, state, choice } =
+      await readFixture(t);
+    state.trustedRoot = first;
+    state.hold = true;
+    const cmd = { ...selection, mode: "develop" as const };
+    const { ticket } = (await engine.handle(cmd, "preview")) as {
+      ticket: string;
+    };
+    const grant = (await engine.handle(
+      cmd,
+      "accept:" + ticket,
+    )) as ChatReadAccess;
+    const id = await send(grant, "正在编辑");
+    const read = () => call({ op: "chatRead", id });
+    const queueAfter = (await read()).turns[0].id;
+    await engine.handle(
+      {
+        op: "chatProjectSend",
+        id,
+        version: grant.version,
+        choice,
+        projectId,
+        queueAfter,
+        input,
+        verify: true,
+      },
+      "desktop",
+    );
+    await send({ ...grant, id }, "后续编辑", queueAfter);
+    // 同时保留一条可引导的普通编辑消息，证明校验发生在引导实际就绪之后。
+    for (let i = 0; i < 500 && !(await read()).queue?.items[1].steerable; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    const [check, edit] = (await read()).queue!.items;
+    assert(edit.steerable);
+    assert(check.verify && !check.steerable);
+    await assert.rejects(
+      call({
+        op: "chatQueue",
+        id,
+        item: check.id,
+        turnId: queueAfter,
+        action: "steer",
+      }),
+      /引导/,
+    );
+    await call({
+      op: "chatAccessRevoke",
+      id,
+      projectId,
+      version: grant.version,
+    });
+    assert.equal((await read()).turns[0].status, "已停止");
+    await assert.rejects(
+      call({ op: "chatQueue", id, item: check.id, action: "resume" }),
+      /撤销/,
+    );
+  },
+);

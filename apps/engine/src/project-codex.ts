@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -7,7 +9,7 @@ import type { ProjectSnapshot } from "./project-snapshot";
 import { isolationArgs } from "./codex-tools";
 
 const rejected =
-  "Codex 未确认项目只读范围，已停止发送，请检查本机权限配置与项目说明";
+  "Codex 未确认项目权限范围，已停止发送，请检查本机权限配置与项目说明";
 const minimalEnv = {
   PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
   LANG: "en_US.UTF-8",
@@ -44,11 +46,30 @@ function table(obj: Record<string, unknown>): string {
     "}"
   );
 }
-/** 一个进程只允许一个不可提权的快照，不继承用户定义的工作区扩展。 */
+/** 进程默认只读。开发配置仅供指定线程和轮次显式选择，不开放提权或网络。 */
 export function readPolicy(snapshot: ProjectSnapshot) {
-  const id = "orbit-read-" + randomUUID(),
+  const dev = snapshot.execution,
     cwd = snapshot.cwd;
-  const files = {
+  const baseID = "orbit-read-" + randomUUID(),
+    id = dev ? "orbit-dev-" + randomUUID() : baseID;
+  const env = dev
+    ? {
+        ...minimalEnv,
+        PATH: dev.tools + "/bin:" + minimalEnv.PATH,
+        HOME: dev.scratch,
+        TMPDIR: dev.scratch,
+        XDG_CACHE_HOME: dev.scratch + "/cache",
+        XDG_DATA_HOME: dev.scratch + "/data",
+        XDG_CONFIG_HOME: dev.scratch + "/config",
+        CI: "true",
+        PNPM_HOME: dev.scratch + "/pnpm",
+        npm_config_offline: "true",
+        ...(existsSync(dev.tools + "/openssl.cnf") && {
+          OPENSSL_CONF: dev.tools + "/openssl.cnf",
+        }),
+      }
+    : minimalEnv;
+  const base = {
     ":minimal": "read",
     ":tmpdir": "deny",
     ":slash_tmp": "deny",
@@ -60,15 +81,47 @@ export function readPolicy(snapshot: ProjectSnapshot) {
     },
     ...Object.fromEntries(snapshot.extra.map((path) => [path, "read"])),
   };
+  const files = dev
+    ? {
+        ...base,
+        [dev.tools]: "read",
+        [dev.scratch]: "write",
+        [cwd]: {
+          ".": "write",
+          ".env": "deny",
+          "**/.env": "deny",
+          "**/*.env": "deny",
+          ".git": "read",
+          ".codex": "read",
+          ".agents": "read",
+          node_modules: "read",
+          ".orbit-boundary": "read",
+          ...Object.fromEntries(
+            dev.protectedNames.map((name) => [name, "read"]),
+          ),
+        },
+      }
+    : base;
   const flags = [
-    'default_permissions="' + id + '"',
-    "permissions." + id + ".filesystem=" + table(files),
-    "permissions." + id + ".network.enabled=false",
+    'default_permissions="' + baseID + '"',
+    "permissions." + baseID + ".filesystem=" + table(base),
+    "permissions." + baseID + ".network.enabled=false",
+    ...(dev
+      ? [
+          "permissions." + id + ".filesystem=" + table(files),
+          "permissions." + id + ".network.enabled=false",
+          "projects=" +
+            table({
+              [dirname(snapshot.marker)]: { trust_level: "trusted" },
+              [cwd]: { trust_level: "trusted" },
+            }),
+        ]
+      : []),
     'project_root_markers=[".orbit-boundary"]',
     'web_search="disabled"',
     "allow_login_shell=false",
     'shell_environment_policy.inherit="none"',
-    "shell_environment_policy.set=" + table(minimalEnv),
+    "shell_environment_policy.set=" + table(env),
     "features.shell_tool=true",
     "features.unified_exec=true",
     ...disabled.map((k) => "features." + k + "=false"),
@@ -106,7 +159,8 @@ export function readPolicy(snapshot: ProjectSnapshot) {
     const result = z
       .object({
         config: z.object({
-          default_permissions: z.literal(id),
+          default_permissions: z.literal(baseID),
+          projects: z.record(z.string(), z.unknown()).nullish(),
           project_doc_max_bytes: z.literal(snapshot.account.maxBytes),
           project_doc_fallback_filenames: z.array(z.string()).nullish(),
           project_root_markers: z.tuple([z.literal(".orbit-boundary")]),
@@ -130,6 +184,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
               version: z.string(),
               config: z.object({
                 permissions: z.record(z.string(), z.unknown()).optional(),
+                projects: z.record(z.string(), z.unknown()).nullish(),
               }),
             }),
           )
@@ -140,6 +195,28 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       );
     if (!result.success) throw new ReadScopeError(rejected);
     const { config, layers } = result.data;
+    if (dev) {
+      const trust = (value: unknown) =>
+        z.object({ trust_level: z.literal("trusted") }).safeParse(value)
+          .success;
+      if (
+        !trust(config.projects?.[dev.trust[0]]) ||
+        !trust(config.projects?.[cwd]) ||
+        dev.trust.some(
+          (p) =>
+            (config.projects?.[p] !== undefined &&
+              !trust(config.projects[p])) ||
+            layers.some(
+              (l) =>
+                l.config.projects?.[p] !== undefined &&
+                !trust(l.config.projects[p]),
+            ),
+        )
+      )
+        throw new ReadScopeError(
+          "请先在 Codex 确认原项目根目录的信任，并核对上级或子目录的信任冲突",
+        );
+    }
     const entry = z
       .strictObject({
         description: z.null().optional(),
@@ -151,6 +228,25 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       })
       .safeParse(config.permissions[id]);
     if (!entry.success) throw new ReadScopeError(rejected);
+    if (dev) {
+      const def = config.permissions[baseID];
+      if (
+        !isDeepStrictEqual(def, {
+          ...(config.permissions[id] as object),
+          filesystem: {
+            ...("glob_scan_max_depth" in entry.data.filesystem && {
+              glob_scan_max_depth: null,
+            }),
+            ...base,
+          },
+        }) ||
+        layers.some(
+          (l) =>
+            l.name.type !== "sessionFlags" && l.config.permissions?.[baseID],
+        )
+      )
+        throw new ReadScopeError(rejected);
+    }
     const { glob_scan_max_depth, ...actual } = entry.data.filesystem;
     const { enabled, ...net } = entry.data.network;
     const current = JSON.stringify(layers.map((l) => [l.name.type, l.version]));
@@ -164,7 +260,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
         snapshot.account.fallback,
       ) ||
       Object.keys(entry.data.workspace_roots ?? {}).length ||
-      !isDeepStrictEqual(config.shell_environment_policy.set, minimalEnv) ||
+      !isDeepStrictEqual(config.shell_environment_policy.set, env) ||
       Object.values(config.mcp_servers ?? {}).some(
         (v) => v.enabled !== false,
       ) ||
@@ -200,7 +296,12 @@ export function readPolicy(snapshot: ProjectSnapshot) {
         }),
         runtimeWorkspaceRoots: z.tuple([z.literal(cwd)]),
         sandbox: z.object({
-          type: z.literal("readOnly"),
+          type: z.literal(dev ? "workspaceWrite" : "readOnly"),
+          ...(dev && {
+            writableRoots: z.tuple([z.literal(dev.scratch)]),
+            excludeSlashTmp: z.literal(true),
+            excludeTmpdirEnvVar: z.literal(true),
+          }),
           networkAccess: z.literal(false),
         }),
         instructionSources: z.array(z.string()),
@@ -243,7 +344,12 @@ export function readPolicy(snapshot: ProjectSnapshot) {
           extends: z.null().optional(),
         }),
         sandboxPolicy: z.object({
-          type: z.literal("readOnly"),
+          type: z.literal(dev ? "workspaceWrite" : "readOnly"),
+          ...(dev && {
+            writableRoots: z.tuple([z.literal(dev.scratch)]),
+            excludeSlashTmp: z.literal(true),
+            excludeTmpdirEnvVar: z.literal(true),
+          }),
           networkAccess: z.literal(false),
         }),
         environments: z.unknown(),

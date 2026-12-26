@@ -18,6 +18,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  Development,
+  developmentPlan,
+} from "../apps/engine/src/project-development";
+import { copyRuntimeTree } from "../apps/engine/src/project-toolchain";
 import { snapshotBytes } from "../packages/protocol/src";
 import {
   captureProject,
@@ -173,4 +178,125 @@ test("项目快照 · 禁止覆盖数据和凭据目录，超限、中断与异�
   recoverSnapshots(base);
   assert.ok(!existsSync(orphan.cwd));
   assert.deepEqual(readdirSync(base), ["orbit-read-v1-ABC123"]);
+});
+
+test("项目开发 · 停止、并发、硬链接与异常轮次均保留上次版本", async (t) => {
+  const f = source(t),
+    id = randomUUID();
+  const file = "未提交.ts",
+    signal = AbortSignal.timeout(15000);
+  writeFileSync(join(f.path, file), "未提交");
+  writeFileSync(join(f.repo, "AGENTS.md"), "上级");
+  /** 用空工具清单验证版本管理，不借用真实项目的任何依赖。 */
+  async function open() {
+    const plan = f.plan(),
+      snapshot = await f.copy();
+    const options = developmentPlan(plan, "local", id, false, false);
+    const dev = new Development(snapshot, plan, { ...options, tools: {} }, id);
+    await dev.prepare(signal);
+    return dev;
+  }
+  const dev = await open();
+  const other = await open();
+  await dev.run(id, false, signal, async (copy) => {
+    await assert.rejects(
+      other.run(id, false, signal, async () => {}),
+      /重叠/,
+    );
+    assert.equal(readFileSync(join(copy.cwd, file), "utf8"), "未提交");
+    writeFileSync(join(copy.cwd, file), "第一版");
+    writeFileSync(join(copy.cwd, ".env"), "不保留");
+    mkdirSync(join(copy.cwd, "out"));
+    writeFileSync(join(copy.cwd, "out", "构建"), "不保留");
+  });
+  other.snapshot.close();
+  const stopped = new AbortController();
+  await assert.rejects(
+    dev.run(id, false, stopped.signal, async (copy) => {
+      writeFileSync(join(copy.cwd, file), "已停止");
+      stopped.abort();
+    }),
+    /abort/i,
+  );
+  await assert.rejects(
+    dev.run(id, false, signal, async (copy) => {
+      linkSync(join(copy.cwd, file), join(copy.cwd, "链接"));
+    }),
+    /链接/,
+  );
+  await assert.rejects(
+    dev.run(id, false, signal, async (copy) => {
+      symlinkSync(join(f.path, file), join(copy.cwd, "外部"));
+    }),
+    /链接/,
+  );
+  await assert.rejects(
+    dev.run(id, false, signal, async (copy) => {
+      writeFileSync(join(copy.cwd, file), "出错");
+      throw Error("执行失败");
+    }),
+    /执行失败/,
+  );
+  dev.snapshot.close();
+  assert.equal(readFileSync(join(f.path, file), "utf8"), "未提交");
+  writeFileSync(join(f.path, file), "原件变化");
+  const next = await open();
+  assert.equal(next.snapshot.info.development?.revision, 1);
+  await next.run(id, true, signal, async (copy) => {
+    assert.deepEqual(readdirSync(copy.cwd), [file]);
+    assert.equal(readFileSync(join(copy.cwd, file), "utf8"), "第一版");
+    writeFileSync(join(copy.cwd, file), "不保存");
+  });
+  await next.run(id, false, signal, async (copy) => {
+    assert.equal(readFileSync(join(copy.cwd, file), "utf8"), "第一版");
+    renameSync(join(copy.cwd, file), join(copy.cwd, "新版.ts"));
+  });
+  assert.equal(next.snapshot.info.development?.revision, 2);
+  assert.throws(
+    () => developmentPlan(f.plan(), "local", randomUUID(), true, false),
+    /没有/,
+  );
+  assert.throws(
+    () => developmentPlan(f.plan(), "另一个供应商", id, true, false),
+    /没有/,
+  );
+  next.snapshot.close();
+  const [record] = readdirSync(f.base);
+  const dir = join(f.base, record);
+  const baseline = JSON.parse(readFileSync(join(dir, "baseline.json"), "utf8"));
+  assert.equal(readFileSync(join(dir, baseline.token, file), "utf8"), "未提交");
+  assert.equal(readdirSync(dir).length, 4);
+  const latest = JSON.parse(readFileSync(join(dir, "current.json"), "utf8"));
+  writeFileSync(join(dir, latest.token, "新版.ts"), "外部损坏");
+  const damaged = await open();
+  await assert.rejects(
+    damaged.run(id, false, signal, async () => assert.fail()),
+    /成果/,
+  );
+  damaged.snapshot.close();
+  recoverSnapshots(f.base);
+  assert.deepEqual(readdirSync(f.base), [record]);
+});
+
+test("项目开发 · 验证依赖只保留闭合相对链接并拒绝共享文件", async (t) => {
+  const { path, base, dir } = source(t),
+    signal = AbortSignal.timeout(10000);
+  const deps = join(path, "node_modules"),
+    to = join(base, "copy");
+  mkdirSync(deps);
+  writeFileSync(join(deps, "tool"), "离线工具");
+  writeFileSync(join(deps, ".npmrc"), "忽略");
+  writeFileSync(join(dir, "outside"), "不复制");
+  symlinkSync("tool", join(deps, "内部"));
+  symlinkSync(join(dir, "outside"), join(deps, "外部"));
+  symlinkSync("外部", join(deps, "间接外部"));
+  await copyRuntimeTree(deps, to, signal, true);
+  assert.deepEqual(readdirSync(to).sort(), ["tool", "内部"]);
+  writeFileSync(join(to, "内部"), "副本");
+  assert.equal(readFileSync(join(deps, "tool"), "utf8"), "离线工具");
+  linkSync(join(dir, "outside"), join(deps, "共享"));
+  await assert.rejects(
+    copyRuntimeTree(deps, join(base, "bad"), signal, true),
+    /硬链接/,
+  );
 });
