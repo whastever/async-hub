@@ -1077,6 +1077,17 @@ test(
     retry.adopt(f.id, projectId);
     retry.adopt(f.id, projectId);
     assert(!readJournal(dir)!.pending!.migrating);
+    // 凭据已发布但迁移完成标志尚未持久化时，重试只复核已有凭据。
+    const marked = readJournal(dir)!;
+    marked.pending!.migrating = true;
+    savePrivate(join(dir, "write-v1.json"), {
+      book: marked,
+      digest: fingerprint(marked),
+    });
+    const marker = lstatSync(witnessPath(dir)).ino;
+    assert.equal(recovery.list()[0].status, "待核实");
+    (await f.open()).adopt(f.id, projectId);
+    assert.equal(lstatSync(witnessPath(dir)).ino, marker);
     assert.equal(recovery.list()[0].status, "待恢复");
     await (
       await recoveryAction(recovery)
@@ -1357,97 +1368,137 @@ for (const finish of [false, true])
     },
   );
 
-for (const conflict of [false, true])
-  test(
-    "项目开发回写 · 双旧批次" +
-      (conflict ? "同文件必须人工核对" : "不同文件可串行恢复"),
-    macWrite,
-    async (t) => {
-      const f = source(t),
-        signal = AbortSignal.timeout(20000);
-      const records: { dev: Development; id: string; dir: string }[] = [];
-      for (const name of ["a", "b"])
-        writeFileSync(join(f.path, name), "original");
-      const inodes = ["a", "b"].map((n) => lstatSync(join(f.path, n)).ino);
-      // 旧版本没有跨会话开发锁。第二个副本以首批交换后的真实目录为基准。
-      for (const [i, name] of ["a", conflict ? "a" : "b"].entries()) {
-        const id = randomUUID(),
-          plan = f.plan(),
-          snap = await f.copy();
-        t.after(() => snap.close());
-        const dev = new Development(
-          snap,
-          plan,
-          { ...developmentPlan(plan, "test", id, false, false), tools: {} },
-          id,
-          (...args) => {
-            const ok = nativeWrite!(...args);
-            return args[0] === 1 ? false : ok;
-          },
-        );
-        await dev.run(id, false, signal, async (copy) =>
-          writeFileSync(join(copy.cwd, name), "edited" + i),
-        );
+for (const kind of ["同文件更换对象", "同文件连续修改", "不同文件"] as const)
+  test("项目开发回写 · 双旧批次" + kind, macWrite, async (t) => {
+    const conflict = kind !== "不同文件";
+    const f = source(t),
+      signal = AbortSignal.timeout(20000);
+    const records: { dev: Development; id: string; dir: string }[] = [];
+    for (const name of ["a", "b"])
+      writeFileSync(join(f.path, name), "original");
+    const inodes = ["a", "b"].map((n) => lstatSync(join(f.path, n)).ino);
+    // 旧版本没有跨会话开发锁。第二个副本以首批交换后的真实目录为基准。
+    for (const [i, name] of ["a", conflict ? "a" : "b"].entries()) {
+      if (i === 1 && kind === "同文件更换对象") {
+        renameSync(join(f.path, name), join(f.dir, "saved"));
+        writeFileSync(join(f.path, name), "edited0");
+      }
+      const id = randomUUID(),
+        plan = f.plan(),
+        snap = await f.copy();
+      t.after(() => snap.close());
+      const dev = new Development(
+        snap,
+        plan,
+        { ...developmentPlan(plan, "test", id, false, false), tools: {} },
+        id,
+        (...args) => {
+          const ok = nativeWrite!(...args);
+          return args[0] === 1 ? false : ok;
+        },
+      );
+      await dev.run(id, false, signal, async (copy) =>
+        writeFileSync(join(copy.cwd, name), "edited" + i),
+      );
+      await assert.rejects(
+        (await publishSelection(dev, [name])).confirm,
+        /中断/,
+      );
+      const dir = join(
+        f.base,
+        readdirSync(f.base).find(
+          (n) =>
+            n.startsWith("orbit-dev-v1-") &&
+            !records.some((r) => r.dir === join(f.base, n)),
+        )!,
+      );
+      const book = readJournal(dir)!;
+      delete book.pending!.owner;
+      savePrivate(join(dir, "write-v1.json"), {
+        book,
+        digest: fingerprint(book),
+      });
+      rmSync(witnessPath(dir));
+      records.push({ dev, id, dir });
+    }
+    const r = recoveryFixture(t, f.base);
+    assert.equal(r.list().length, 2);
+    assert.throws(() => r.check(f.root, undefined, "authorize"));
+    for (const { dev, id, dir } of records) {
+      r.check(f.root, dir, "authorize");
+      dev.adopt(id, randomUUID());
+      assert.throws(() => r.check(f.root, dir));
+      assert.throws(() =>
+        r.check(f.root, dir, readJournal(dir)!.pending!.batch),
+      );
+    }
+    if (kind === "同文件连续修改") {
+      const early = r.list().find((row) => row.status === "待核实")!;
+      const late = r.list().find((row) => row.status === "待恢复")!;
+      assert.match(early.note!, /先在待恢复/);
+      assert.match(late.note!, /连续修改/);
+      await assert.rejects(
+        r.submit(
+          { op: "chatRecoverWrite", batch: early.batch, action: "restore" },
+          "preview",
+        ),
+        /后续修改/,
+      );
+      const cmd = {
+        op: "chatRecoverWrite" as const,
+        batch: late.batch,
+        action: "restore" as const,
+      };
+      const preview = await r.submit(cmd, "preview");
+      assert("ticket" in preview && preview.detail?.includes("连续修改"));
+      // 较早批次的备份若在确认期间被同内容对象替换，也不能动当前原件。
+      const backup = join(
+        f.path,
+        readJournal(records[0].dir)!.pending!.items[0].slot,
+      );
+      const saved = join(f.dir, "backup");
+      renameSync(backup, saved);
+      writeFileSync(backup, "original");
+      await assert.rejects(r.submit(cmd, "accept:" + preview.ticket));
+      assert.equal(readFileSync(join(f.path, "a"), "utf8"), "edited1");
+      rmSync(backup);
+      renameSync(saved, backup);
+      const again = await r.submit(cmd, "preview");
+      assert(again.ticket);
+      await r.submit(cmd, "accept:" + again.ticket);
+      assert.equal(readFileSync(join(f.path, "a"), "utf8"), "edited0");
+      await (
+        await recoveryAction(r)
+      )();
+      assert.equal(lstatSync(join(f.path, "a")).ino, inodes[0]);
+      assert.deepEqual(r.list(), []);
+    } else if (conflict) {
+      for (const row of r.list()) {
+        assert.equal(row.status, "待核实");
+        assert.match(row.note!, /同一文件/);
         await assert.rejects(
-          (await publishSelection(dev, [name])).confirm,
-          /中断/,
-        );
-        const dir = join(
-          f.base,
-          readdirSync(f.base).find(
-            (n) =>
-              n.startsWith("orbit-dev-v1-") &&
-              !records.some((r) => r.dir === join(f.base, n)),
-          )!,
-        );
-        const book = readJournal(dir)!;
-        delete book.pending!.owner;
-        savePrivate(join(dir, "write-v1.json"), {
-          book,
-          digest: fingerprint(book),
-        });
-        rmSync(witnessPath(dir));
-        records.push({ dev, id, dir });
-      }
-      const r = recoveryFixture(t, f.base);
-      assert.equal(r.list().length, 2);
-      assert.throws(() => r.check(f.root, undefined, "authorize"));
-      for (const { dev, id, dir } of records) {
-        r.check(f.root, dir, "authorize");
-        dev.adopt(id, randomUUID());
-        assert.throws(() => r.check(f.root, dir));
-        assert.throws(() =>
-          r.check(f.root, dir, readJournal(dir)!.pending!.batch),
+          r.submit(
+            { op: "chatRecoverWrite", batch: row.batch, action: "restore" },
+            "preview",
+          ),
+          /同一文件/,
         );
       }
-      if (conflict) {
-        for (const row of r.list()) {
-          assert.equal(row.status, "待核实");
-          assert.match(row.note!, /同一文件/);
-          await assert.rejects(
-            r.submit(
-              { op: "chatRecoverWrite", batch: row.batch, action: "restore" },
-              "preview",
-            ),
-            /同一文件/,
-          );
-        }
-        assert.equal(readFileSync(join(f.path, "a"), "utf8"), "edited1");
-      } else {
-        assert(r.list().every((row) => row.status === "待恢复"));
-        await (
-          await recoveryAction(r)
-        )();
-        assert.equal(r.list().length, 1);
-        assert.throws(() => r.check(f.root));
-        await (
-          await recoveryAction(r)
-        )();
-        r.check(f.root);
-        assert.deepEqual(
-          ["a", "b"].map((n) => lstatSync(join(f.path, n)).ino),
-          inodes,
-        );
-      }
-    },
-  );
+      assert.equal(readFileSync(join(f.path, "a"), "utf8"), "edited1");
+    } else {
+      assert(r.list().every((row) => row.status === "待恢复"));
+      await (
+        await recoveryAction(r)
+      )();
+      assert.equal(r.list().length, 1);
+      assert.throws(() => r.check(f.root));
+      await (
+        await recoveryAction(r)
+      )();
+      r.check(f.root);
+      assert.deepEqual(
+        ["a", "b"].map((n) => lstatSync(join(f.path, n)).ino),
+        inodes,
+      );
+    }
+  });
