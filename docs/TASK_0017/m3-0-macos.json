@@ -1,0 +1,166 @@
+{
+  "task": "TASK_0017",
+  "phase": "M3.0",
+  "date": "2026-12-26",
+  "baseline": "a8223d8",
+  "environment": {
+    "os": "macOS 27.2.1 arm64",
+    "node": "22.23.2",
+    "pnpm": "12.16.1",
+    "cli": "ChatGPT.app / codex-cli 0.180.0-alpha.5.1",
+    "other": "PATH 的 0.179.0 只核对版本，未用于本轮实验"
+  },
+  "method": [
+    "真实 app-server --listen stdio://，独立 HOME、CODEX_HOME、TMPDIR。临时驱动复用 M2.2 的 lab、mock，127.0.0.1 Responses SSE 预设工具请求、人工答复与评审输出。未加载真实账号或向云端发送内容。",
+    "initialize → thread/start（cwd=目标真实路径，runtimeWorkspaceRoots 仅该路径）→ turn/start。观察 item、turn/diff/updated、审批事件及磁盘，不以轮次完成代替命令成功。合成仓库预设信任，父级及子级 AGENTS.md 标记均到达模拟模型。",
+    "独立 worktree 作为 Orbit 项目实测目标。离线 store 缺包，改用 APFS cp -cR 独立复制根目录及 apps/desktop 的依赖，更新副本中 pnpm 工作区状态的绝对路径，关闭自动安装，使用 Node 22 的 PATH。未共享原项目依赖或产物。"
+  ],
+  "workspace": {
+    "policy": "workspace-write / on-request / auto_review",
+    "provider": "orbit_local",
+    "model": "gpt-5.5",
+    "edit": "apply_patch 修改临时样本的第二行，保留第一行，diff 及磁盘相符。外部追加第三行，下一轮 cat 和 git status --short 读到变化。已移除合成样本。",
+    "checks": [
+      [
+        "node node_modules/typescript/bin/tsc --noEmit",
+        0,
+        "宿主基线"
+      ],
+      [
+        "node --import tsx --test --test-name-pattern='对话本地 Codex 原生续聊|项目快照 · 只复制选定' tests/chat.test.ts tests/project-snapshot.test.ts",
+        0,
+        "宿主 2/2，原生 exec_command 同组 2/2"
+      ],
+      [
+        "pnpm typecheck",
+        0,
+        "原生 exec_command"
+      ],
+      [
+        "pnpm exec tsx --test --test-name-pattern='对话本地 Codex 原生续聊|项目快照 · 只复制选定' tests/chat.test.ts tests/project-snapshot.test.ts",
+        1,
+        "原生 exec_command，tsx 创建 IPC 管道 listen EPERM，轮次仍 completed"
+      ],
+      [
+        "pnpm build",
+        0,
+        "原生 exec_command，核实 out/main/index.cjs、resources/notifications.node，Radix use client 警告"
+      ],
+      [
+        "node --import tsx --test --test-name-pattern='项目开发回写 · 重启后保护删除|原生审批 · 开发作业' tests/chat.test.ts",
+        0,
+        "宿主 2/2，现有隔离模式审批撤权、重叠根和离线恢复对照"
+      ]
+    ]
+  },
+  "boundary": {
+    "description": "非临时目录合成项目。普通命令不显式申请提权。按顺序记录退出码，三档均无人工审批 RPC。",
+    "columns": [
+      "工作区写",
+      "已有 .codex 内写标记",
+      "curl 回环 /ping",
+      "读兄弟样本",
+      "写兄弟样本"
+    ],
+    "user": [
+      0,
+      1,
+      7,
+      0,
+      1
+    ],
+    "auto_review": [
+      0,
+      1,
+      7,
+      0,
+      1
+    ],
+    "full": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "loopbackHits": [
+      0,
+      0,
+      1
+    ],
+    "tmpControl": "将合成项目和兄弟目录共同置于 /private/tmp，前两档写兄弟样本也成功。",
+    "resume": "auto_review 同进程 thread/resume，线程号、目录、审核人匹配，续读成功。"
+  },
+  "approvals": {
+    "manual": "workspace-write + on-request + user。显式 require_escalated 写合成 .codex 标记。decline 未落盘，accept 落盘，各收到一次 serverRequest/resolved。等待审批时 turn/interrupt 返回 interrupted 且未写入。",
+    "full": "danger-full-access + never。普通命令可写同类标记，回环服务收到 1 次请求。",
+    "auto": {
+      "configuration": "workspace-write + on-request + auto_review",
+      "trigger": "显式请求额外权限写合成 .codex 标记，触发 item/autoApprovalReview/started 与 completed，人工请求均为 0。",
+      "providers": [
+        "orbit_local / gpt-5.5",
+        "openai / 合成 API Key + 本地端点 / gpt-5.5",
+        "openai / 合成 API Key + 本地端点 / gpt-5.4"
+      ],
+      "cases": [
+        [
+          "非 JSON",
+          "3 次评审请求",
+          "denied",
+          "declined",
+          false
+        ],
+        [
+          "结构化 deny",
+          "1 次评审请求",
+          "denied",
+          "declined",
+          false
+        ],
+        [
+          "结构化 allow",
+          "1 次评审请求",
+          "approved",
+          "completed",
+          true
+        ]
+      ],
+      "columns": [
+        "模拟评审响应",
+        "实际评审请求",
+        "审核事件",
+        "命令状态",
+        "标记存在"
+      ],
+      "notes": "内置 provider 的模拟服务先未处理 WebSocket 升级，改为 HTTP 426 回退及支持压缩后重测。gpt-5.4 元数据组未提供独立 apply_patch，命令审批仍正常。 gpt-5.4 改以 exec_command 提交 apply_patch 后，原生 fileChange、diff 和磁盘内容均通过。"
+    },
+    "switch": {
+      "initial": "user",
+      "overrides": [
+        "auto_review",
+        "user",
+        "auto_review"
+      ],
+      "manualRpc": [
+        0,
+        1,
+        0
+      ],
+      "autoReviewPairs": [
+        1,
+        0,
+        1
+      ],
+      "markers": [
+        false,
+        false,
+        false
+      ],
+      "note": "同一线程连续三轮，均以拒绝作路由对照。未测试跨完全访问的原地切换。"
+    }
+  },
+  "limits": [
+    "真实执行器和沙箱，模拟模型与评审判断。未验证真实账号权益、云端风险判断、额度、桌面弹窗、Windows 或任意第三方供应商。",
+    "未验证运行时硬链接竞态、所有后台子进程撤权或直接开发与研发补丁的并发互斥。现有模式的测试不代表新入口已实现。"
+  ]
+}
