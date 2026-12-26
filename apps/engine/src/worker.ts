@@ -60,6 +60,7 @@ port.on("message", async ({ data: m }) => {
             secret(action, { s: "build-inputs", host: id }, value),
           chatVault: (action, host, value) =>
             secret(action, { s: "model", host }, value),
+          dismissNative: (nonce) => port.postMessage({ kind: "dismissNative", nonce }),
           chatChanged: (kind, id) => port.postMessage({ kind, id }),
           telegramVault: (action, id, value) =>
             secret(

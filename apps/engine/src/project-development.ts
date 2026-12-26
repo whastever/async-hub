@@ -175,6 +175,8 @@ export class Development {
   private temp: string;
   private pointer?: Version;
   private dependencyKey?: string;
+  // 仅本次授权有效，精确核对原生审批所选的依赖副本文件。
+  private manifests = new Map<string, string>();
   private closed = false;
   private busy = false;
   private sourceKey: string;
@@ -235,6 +237,7 @@ export class Development {
     this.snapshot.key = fingerprint([
       this.scope,
       info.development.kind,
+      ...(!this.options.review ? ["approval-v1"] : []),
       p?.digest ?? this.sourceKey,
       this.options.tools,
       this.dependencyKey,
@@ -260,6 +263,7 @@ export class Development {
         join(this.temp, "deps"),
         signal,
         true,
+        this.manifests,
       );
       await this.originalVerify();
       this.refresh();
@@ -401,6 +405,10 @@ export class Development {
             tools: join(this.temp, "tools"),
             scratch,
             verification,
+            dependency:
+              !verification && this.options.deps
+                ? { root: join(this.temp, "deps"), files: this.manifests }
+                : undefined,
             protectedNames: [
               "AGENTS.md",
               "AGENTS.override.md",

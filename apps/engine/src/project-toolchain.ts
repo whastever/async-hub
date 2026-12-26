@@ -77,6 +77,7 @@ export async function copyRuntimeTree(
   to: string,
   signal: AbortSignal,
   dependencies: boolean,
+  manifests?: Map<string, string>,
 ) {
   const device = (await lstat(from, { bigint: true })).dev;
   let left = dependencyBudget,
@@ -141,6 +142,9 @@ export async function copyRuntimeTree(
           flag: "wx",
           mode: s.mode & 0o111n ? 0o700 : 0o600,
         });
+        // 仅登记实际复制出的普通包清单与类型声明。链接及外部路径不参与审批。
+        if (manifests && (name === "package.json" || name.endsWith(".d.ts")))
+          manifests.set(out, stamp(await lstat(out, { bigint: true })));
       }
     }
     if (stamp(await lstat(path, { bigint: true })) !== stamp(before))

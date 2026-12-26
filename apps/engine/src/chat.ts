@@ -78,6 +78,7 @@ type Job = {
   project?: Grant;
   updates?: ChatUpdates;
   steerReady?: boolean;
+  native?: import("./native-approvals").NativeApprovals;
   review?: ToolReview;
   decide?: (ok: boolean) => void;
   turn: ChatTurn;
@@ -553,7 +554,7 @@ export class Chat {
   /** 只把当前权限段能原样接收的文本送给该轮，避免静默丢弃技能、附件或模型设置。 */
   private steerable(job: Job | undefined, item: QueueItem) {
     const { input, choice } = item.send;
-    return !!job?.updates?.steer && !job.verify && !item.project?.verify && choice.mode === "chat" && job.project?.view.version === item.project?.version &&
+    return !!job?.updates?.steer && !job.native?.views().length && !job.verify && !item.project?.verify && choice.mode === "chat" && job.project?.view.version === item.project?.version &&
       sameDestination(job.turn.choice, choice) && job.turn.choice.model === choice.model &&
       job.turn.choice.effort === choice.effort && !input.files.length &&
       !input.skills?.length && !input.codexMode && !input.tool &&
@@ -868,9 +869,12 @@ export class Chat {
     suggest: boolean,
   ) {
     const { turn, controller } = job;
+    // 等待用户确认与生成共用一份时限，审批不会延长作业寿命。
+    const timeout = 300000;
+    const deadline = Date.now() + timeout;
     const signal = AbortSignal.any([
       controller.signal,
-      AbortSignal.timeout(300000),
+      AbortSignal.timeout(timeout),
     ]);
     /** 摘要可能早于第一段回答到达，按同一序号合并通知，停止后不再唤醒窗口。 */
     const changed = () => {
@@ -975,6 +979,33 @@ export class Chat {
           prefs: () => this.db.settings(),
           project: copy,
           recheck,
+          native: copy?.execution
+            ? {
+                turnId: turn.id,
+                deadline,
+                connect: (session) => {
+                  job.native = session;
+                },
+                dismiss: (nonce) => this.host.dismissNative?.(nonce),
+                stop: () => this.stop(id, turn.id),
+                recheck: () => {
+                  signal.throwIfAborted();
+                  if (
+                    this.jobs.get(id) !== job ||
+                    !job.project ||
+                    this.projectAccess.get(job.project.view) !== job.project
+                  )
+                    throw new ReadScopeError("开发授权已失效");
+                  recheck?.();
+                },
+                update: (decision) => {
+                  if (this.jobs.get(id) !== job) return;
+                  if (decision) (turn.nativeDecisions ??= []).push(decision);
+                  job.revision++;
+                  this.host.chatChanged?.("chat", id);
+                },
+              }
+            : undefined,
           approve: (tool, args, signal) =>
             this.approve(id, job, tool, args, signal),
         },
@@ -998,7 +1029,9 @@ export class Chat {
     } catch (e) {
       turn.status = "失败";
       invalidScope = e instanceof ReadScopeError;
-      turn.error = failure(e, signal);
+      turn.error = job.native && signal.aborted
+        ? "本轮超时，原生审批已失效。请核对已保存版本后再试"
+        : failure(e, signal);
     }
     // 主动停止已同步保存结果，晚到的旧请求不得覆盖重试或已关闭的库。
     if (this.jobs.get(id) !== job) return;
@@ -1093,6 +1126,30 @@ export class Chat {
       if (job.turn.input.tool?.source === source) this.stop(id, job.turn.id);
   }
 
+  /** 页面提交的只能是请求编号和候选序号，确认票据仅在主进程与本次作业之间传递。 */
+  nativeDecision(
+    m: Extract<ChatRequest, { op: "chatNativeDecision" }>,
+    action?: string,
+  ) {
+    const job = this.jobs.get(m.id);
+    if (!job?.native || job.turn.id !== m.turnId || !job.project)
+      throw new Problem("原生审批已失效");
+    const result = job.native.decide(m.nonce, m.file, action);
+    if (result) {
+      const g = job.project.view;
+      return {
+        ...result,
+        detail: [
+          g.account,
+          job.turn.choice.model,
+          g.name,
+          job.verify ? "验证副本" : "开发副本",
+          result.detail,
+          "仅允许本轮读取所选依赖文件，后续命令也可读取。内容可能发送给模型。其余文件不授权。",
+        ].join("\n\n"),
+      };
+    }
+  }
   /** 每次请求绑定独立随机标识，审批参数仅保存在内存中。 */
   private approve(
     id: string,
@@ -1202,8 +1259,14 @@ export class Chat {
               });
         });
       }
-      case "chatList":
+      case "chatList": {
+        const pending = Object.fromEntries(
+          [...this.jobs]
+            .map(([key, j]) => [key, j.native?.views().length])
+            .filter(([, count]) => !!count),
+        );
         return {
+          ...(Object.keys(pending).length&&{pendingApprovals:pending}),
           ...(this.projectAccess.views().length&&{readAccess:this.projectAccess.views()}),
           threads: this.db.chatThreads(),
           projects: this.db.chatProjects().map(({ id, name, pinned }) => ({ id, name, pinned })),
@@ -1213,6 +1276,7 @@ export class Chat {
             status:this.jobs.get(t.id)?.turn.status??this.unsaved.get(t.id)?.status??t.status,
           })),
         };
+      }
       case "chatProjectDetail":
         return this.projectDetail(m.id);
       case "chatSaveProjectInstructions":
@@ -1258,7 +1322,14 @@ export class Chat {
         const turns = this.db
           .chatTurns(m.id)
           .map((t) => t.id === pending?.id ? pending : t);
-        return { thread, turns, queue: this.queueView(m.id, job), review: job?.review, revision: job?.revision };
+        return {
+          thread,
+          turns,
+          queue: this.queueView(m.id, job),
+          review: job?.review,
+          nativeReviews: job?.native?.views(),
+          revision: job?.revision,
+        };
       }
       case "chatFolders":
         return this.folders.list(m.projectId);

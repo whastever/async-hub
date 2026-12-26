@@ -524,7 +524,22 @@ export type ChatOperation = {
   state: "running" | "done" | "failed";
 };
 
+/** 仅保留可公开的审批结果。RPC 标识、目录和参数不进入历史。 */
+export type NativeDecision = {
+  time: number;
+  kind: "命令提权" | "网络访问" | "文件写入" | "附加权限";
+  decision: "已拦截" | "已拒绝" | "已允许本轮只读" | "已失效";
+  resolved: boolean;
+};
+export type NativeReview = {
+  nonce: string;
+  turnId: string;
+  files: string[];
+  deadline: number;
+  checking: boolean;
+};
 export type ChatTurn = {
+  nativeDecisions?: NativeDecision[];
   segment?: string;
   snapshot?: ChatSnapshot;
   id: string;
@@ -760,6 +775,11 @@ export const chatRequests = [
     text: z.string().max(100000).optional(), turnId: id.optional(),
   }),
   z.strictObject({ op: z.literal("chatQueueTake"), id, item: id }),
+  z.strictObject({
+    op: z.literal("chatNativeDecision"), id, turnId: id, nonce: id,
+    // 不传文件序号即拒绝。正向答复必须经主进程另行核对。
+    file: z.number().int().nonnegative().optional(),
+  }),
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
@@ -779,6 +799,7 @@ export type ChatReplies = {
     readAccess?: ChatReadAccess[];
     threads: ChatThread[];
     projects: ChatProject[];
+    pendingApprovals?: Record<string, number>;
     running: string[];
     meta: ChatThreadMeta[];
   };
@@ -795,6 +816,7 @@ export type ChatReplies = {
       pending?: string;
       items: { id: string; text: string; files: string[]; model: string; verify?: boolean; steerable: boolean }[];
     };
+    nativeReviews?: NativeReview[];
     review?: ToolReview;
     revision?: number;
   };
