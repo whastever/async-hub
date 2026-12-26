@@ -5457,6 +5457,12 @@ test(
     const after = await call(diff);
     assert(after.kind === "list" && !after.recovery);
     assert.deepEqual(after.changes.map(c => c.state), ["待审阅", "已一致"]);
+    // 首次发布在确认等待期间也不能沿用撤销前的信任。
+    const next = {...apply,scan:after.scan,action:{kind:"apply" as const,indices:[0]}};
+    const check = await engine.handle(next,"preview") as {ticket:string};
+    state.trustedRoot = "";
+    await assert.rejects(engine.handle(next,"accept:"+check.ticket),/信任/);
+    assert(!fs.existsSync(join(first, "new.txt")));
   },
 );
 

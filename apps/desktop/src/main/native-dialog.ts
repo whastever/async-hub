@@ -8,6 +8,19 @@ type Confirmation = {
   submit: (action: string) => Promise<void>;
 };
 
+/** 旧批次只能整批处置。沿完整行分页，禁止截掉文件名或将一批拆成多次写入。 */
+function confirmationPages(detail: string) {
+  const pages: string[] = [];
+  for (const line of detail.split("\n")) {
+    if (line.length > 1800) throw new Problem("回写清单单行过长，无法完整展示");
+    const last = pages.at(-1);
+    if (last === undefined || last.length + line.length + 1 > 1800)
+      pages.push(line);
+    else pages[pages.length - 1] += "\n" + line;
+  }
+  return pages;
+}
+
 /** 票据仅在主进程和引擎之间流转。窗口或作业失效后，晚到的系统选择不能提交。 */
 export class NativeDialogs {
   private open = new Map<string, AbortController>();
@@ -40,18 +53,27 @@ export class NativeDialogs {
         throw new Problem("回写窗口已变化，请重新核对");
       let answer = 0;
       try {
-        answer = (
-          await dialog.show({
+        const pages = confirmationPages(detail);
+        for (const [i, page] of pages.entries()) {
+          if (controller.signal.aborted || !dialog.current()) break;
+          const final = i === pages.length - 1;
+          const suffix =
+            pages.length === 1
+              ? ""
+              : "（整批清单 " + (i + 1) + "/" + pages.length + "）";
+          const { response } = await dialog.show({
             type: "warning",
-            message: label + "？",
-            detail,
+            message: label + suffix + (final ? "？" : "，请逐页核对"),
+            detail: page,
             signal: controller.signal,
-            buttons: ["取消", label],
+            buttons: ["取消", final ? label : "下一页"],
             defaultId: 0,
             cancelId: 0,
             noLink: true,
-          })
-        ).response;
+          });
+          if (response !== 1) break;
+          if (final) answer = 1;
+        }
       } catch {
         // 系统弹窗异常时仍消费票据，不能保留可执行答复。
       }
