@@ -1,0 +1,116 @@
+{
+  "task": "TASK_0017",
+  "phase": "M2.2",
+  "date": "2026-12-26",
+  "base": "6a36f12",
+  "branch": "feat/m22-ewomv4gw",
+  "commits": [
+    "a23f021",
+    "882704f"
+  ],
+  "os": "macOS 27.2.1 arm64",
+  "node": "22.23.2",
+  "pnpm": "12.16.1",
+  "cli": "0.180.0-alpha.5.1",
+  "worktree": {
+    "baselinePassed": 21,
+    "command": "rtk proxy node --import tsx --test --test-name-pattern='项目只读|项目快照|项目开发|原生审批|对话协议限制|对话本地 Codex (引导只追加|原生续聊|隔离目录|应用和 MCP|普通聊天)|对话消息队列' tests/chat.test.ts tests/project-snapshot.test.ts tests/native-approvals.test.ts",
+    "passed": 28,
+    "failed": 0,
+    "skipped": 0,
+    "typecheck": 0,
+    "build": 0,
+    "buildNote": "Vite 报依赖的 use client 模块指令警告，构建完成。"
+  },
+  "native": {
+    "scope": "临时目录、合成依赖和账号、回环模拟 Responses 工具序列。真实 Engine、Store、CLI app-server、命令沙箱及原生审批协议。提供方标识和账号回执为替身，主进程确认用私有票据驱动。",
+    "approval": "on-request",
+    "reviewer": "user",
+    "network": false,
+    "scopeOfGrant": "turn",
+    "requests": {
+      "permissions": 2,
+      "fileChange": 1,
+      "commandExecution": 1,
+      "resolved": 4
+    },
+    "commandResults": [
+      [
+        "读取 A，审批前",
+        1
+      ],
+      [
+        "只批准 A 后读取 A",
+        0
+      ],
+      [
+        "同一申请未选中的 B",
+        1
+      ],
+      [
+        "写入开发副本",
+        0
+      ],
+      [
+        "下一轮重新读取 A",
+        1
+      ],
+      [
+        "拒绝后再读取 A",
+        1
+      ],
+      [
+        "检查此前的编辑仍在，提权目标不存在",
+        0
+      ]
+    ],
+    "outsidePatch": {
+      "answer": "decline",
+      "created": false
+    },
+    "escalatedCommand": {
+      "declineOffered": false,
+      "answer": "cancel",
+      "status": "declined",
+      "exitCode": null,
+      "orbitTurn": "失败",
+      "saved": false
+    },
+    "originalEdited": false,
+    "separateRevocation": {
+      "when": "已收到只读请求并取得预览票据",
+      "interruptObserved": true,
+      "lateApprovalRejected": true,
+      "pending": 0,
+      "turn": "已停止",
+      "decision": "已失效"
+    }
+  },
+  "isolatedTests": [
+    "同一 item 多回调、数字和字符串编号、两条连接、重复或错轮答复",
+    "配置变化、账号变化、截止时间、撤权、链接及文件变化",
+    "默认拒绝、系统确认替身、异常与过期确认、脱敏留痕",
+    "普通对话、应用和 MCP、只读、快照、连续开发、验证轮和队列"
+  ],
+  "desktop": {
+    "runner": "desktopTest 隐藏窗口，临时 SQLite 和凭据替身",
+    "widths": [
+      920,
+      1220
+    ],
+    "height": 760,
+    "simulated": "仅注入待批列表、数量及选择回执。系统弹窗另用替身测试，未点击真实系统弹窗。",
+    "observed": [
+      "启动时未完成轮次变为已停止，无审批重放",
+      "三笔申请、选择第二项、拒绝、停止、历史摘要、长文件名无横向溢出",
+      "旧普通对话、只读、待授权开发、验证标记、撤销、引用与未发草稿"
+    ]
+  },
+  "unverified": [
+    "真实登录和云模型选工具",
+    "真实系统弹窗点击及关闭竞态",
+    "实际等待 300 秒、运行中强杀后重启和全部后代进程退出",
+    "其他系统或 CLI 版本、同用户持续并发替换",
+    "全量回归、差异展示和回写"
+  ]
+}
