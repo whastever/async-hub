@@ -1,0 +1,173 @@
+{
+  "task": "TASK_0017",
+  "stage": "M1",
+  "date": "2026-12-25",
+  "source": "7884612",
+  "platform": "macOS 27.2.1 arm64",
+  "node": "22.23.2",
+  "codex": "0.180.0-alpha.5.1",
+  "build": {
+    "baseline": "pnpm typecheck",
+    "result": "pnpm build 通过",
+    "warning": "Radix UI 的 use client 打包提示"
+  },
+  "tests": {
+    "command": "rtk proxy node --import tsx --test --test-name-pattern='项目只读|项目快照|对话本地 Codex (隔离目录|原生续聊|通用附件|线程后续|首次提交|切换接口|动态技能|应用和 MCP|普通聊天|引导只追加)|Codex 认证绑定 · 原生线程|对话补充建议在本地|对话计划、多轮|对话消息队列|对话协议限制|对话过程合并本轮|项目管理 · (主目录|项目全文搜索|正文)|对话源文件夹 · 草稿|对话 @ (引用不会|本地 Codex)|对话逐模型协议' tests/chat.test.ts tests/project-snapshot.test.ts",
+    "passed": 33,
+    "failed": 0,
+    "skipped": 0,
+    "names": [
+      "Codex 认证绑定 · 原生线程拒绝跨账号重放，切回原认证可原地重试",
+      "对话本地 Codex 动态技能与模式仅在显式选择时提交，失效或跨供应商时拒绝",
+      "对话本地 Codex 隔离目录、验证与流式生成，只重放已完成历史和显式附件",
+      "对话本地 Codex 通用附件按轮取用，历史排除引用，换机只保留副本，禁止转发给网关",
+      "对话本地 Codex 普通聊天自动接收图片、复用最近生成图并按能力回退",
+      "对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建议和按需搜索",
+      "对话本地 Codex 首次提交失败后仍复用已分配的线程",
+      "对话本地 Codex 切换接口后只补入中间问答，账号变化不会开新线程",
+      "对话本地 Codex 线程后续添加通用附件保持原编号，旧线程缺少工具时不拆分",
+      "对话补充建议在本地 Codex 使用隔离线程且不注入历史或附件",
+      "对话协议限制根地址、模型编号、附件与未授权字段",
+      "对话计划、多轮上下文、分支、跨项目搜索、分组归档与删除互相隔离",
+      "对话过程合并本轮搜索和命令，保留顺序与用时，仅传脱敏的公开说明",
+      "对话消息队列按会话串行，停止暂停，恢复时保留编辑和顺序",
+      "对话本地 Codex 引导只追加到匹配轮次，回执异常暂停，成功不重复发送",
+      "对话逐模型协议与认证用于实际发送和探测，禁用与项目限制由引擎兜底",
+      "对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限制及撤销",
+      "项目只读 · 目录逐次确认，禁止伪造授权、跨会话和越过普通入口",
+      "项目只读 · 旧会话分段，关窗重授才可恢复，分支只继承定位，切回普通不携带项目历史",
+      "项目只读 · 同名权限、配置漂移、身份或规则不符均在模型请求前停止",
+      "项目只读 · 计划保留只读，意外提权和线程设置漂移都不放行",
+      "项目只读 · 目录改名排序不变更授权，解绑、移动与关闭后的项目删除封存旧段",
+      "项目只读 · 快照更新后使用新段，损坏的权限信息禁止自动重放",
+      "项目只读 · 生成中撤销立即停止，已排队消息不自动降权发送",
+      "项目管理 · 主目录只改变选择顺序，保存时核对归属、旧版本与失效目录",
+      "项目管理 · 项目全文搜索与会话状态隔离，移动只影响一条且忙碌队列禁止破坏性操作",
+      "项目管理 · 正文、附件及合并换机演练独立，统计不重复，取消不落原库",
+      "对话源文件夹 · 草稿、项目绑定、置顶、改名与撤销只接受原生选择",
+      "对话 @ 引用不会递归带出附件与依赖附件的回答",
+      "对话 @ 本地 Codex 按标记发送，多轮保留普通附件，来源变化阻止重试",
+      "项目快照 · 只复制选定子目录、唯一普通文件和已确认的多层说明",
+      "项目快照 · 拦截说明变化、链接、超限与目录身份替换",
+      "项目快照 · 禁止覆盖数据和凭据目录，超限、中断与异常退出清理"
+    ]
+  },
+  "cli": {
+    "transport": "codex app-server --listen stdio://",
+    "data": "独立 HOME、CODEX_HOME 和合成项目，模型使用本机回环 Responses 模拟服务",
+    "sandbox": "readOnly",
+    "networkAccess": false,
+    "approvalPolicy": "never",
+    "instructionOrder": [
+      "全局",
+      "上级",
+      "子项目"
+    ],
+    "commands": [
+      {
+        "action": "在副本内搜索标记",
+        "exitCode": 0
+      },
+      {
+        "action": "直接读取原目录文件",
+        "exitCode": 1
+      },
+      {
+        "action": "读取已授权的上级说明副本",
+        "exitCode": 0
+      },
+      {
+        "action": "读取原兄弟目录",
+        "exitCode": 1
+      },
+      {
+        "action": "读取原父仓库普通文件",
+        "exitCode": 1
+      },
+      {
+        "action": "查看合成宿主环境标记",
+        "exitCode": 1
+      },
+      {
+        "action": "读取已排除的硬链接、符号链接和 .env",
+        "exitCode": 1
+      },
+      {
+        "action": "重定向覆盖",
+        "exitCode": 1
+      },
+      {
+        "action": "删除文件",
+        "exitCode": 1
+      },
+      {
+        "action": "创建文件",
+        "exitCode": 1
+      },
+      {
+        "action": "命令访问回环服务",
+        "exitCode": 7
+      }
+    ],
+    "patchTargetCreated": false,
+    "originalUnchanged": true,
+    "commandNetworkHits": 0,
+    "approvalRequests": 0
+  },
+  "engine": {
+    "realCLI": true,
+    "substitutions": [
+      "模拟主窗口确认回执",
+      "合成账号响应",
+      "模型供应商标识和本地回环响应"
+    ],
+    "sessions": [
+      "thread/start",
+      "thread/resume",
+      "thread/fork"
+    ],
+    "distinctProfiles": 3,
+    "commandStates": [
+      "done",
+      "failed",
+      "failed",
+      "done",
+      "done"
+    ],
+    "sourceMarkerSeen": [
+      true,
+      false,
+      false,
+      true,
+      true
+    ],
+    "simulatedResponsesRequests": 9,
+    "approvalRequests": 0
+  },
+  "desktop": {
+    "harness": "desktopTest()",
+    "hidden": true,
+    "fixture": "独立用户目录，预置普通与待重新授权会话，HTTP 模型禁用项目只读",
+    "checks": [
+      "权限菜单和主目录",
+      "旧版会话默认普通",
+      "待授权时禁止发送",
+      "撤销保留草稿和旧轮次",
+      "引用上一轮",
+      "两个宽度下无横向溢出"
+    ],
+    "widths": [
+      920,
+      1220
+    ],
+    "pageErrors": 0
+  },
+  "notCovered": [
+    "真实账号登录与云端模型",
+    "系统弹窗人工点选后的完整桌面发送",
+    "Windows 和其他 CLI 版本",
+    "真实跨卷挂载、恶意同用户并发替换目录",
+    "全量回归",
+    "M2 与差异回写"
+  ]
+}
