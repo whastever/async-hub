@@ -1,3 +1,4 @@
+import {RecoveryInbox} from "./chat-recovery";
 import { PageLoading } from "./loading";
 import {discussionAction, requestsCanvas} from "../../../../packages/protocol/src/discussion";
 import { ChatDemandDock, openDemands } from "./demands";
@@ -697,6 +698,7 @@ export default function ChatPage({ session, settings, now }: Props) {
           </>}
           <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
         </div>
+        <RecoveryInbox count={list.recoveryCount??0}/>
         {error && (
           <div className="chat-warning" role="alert">
             {error}
