@@ -1,3 +1,4 @@
+import { NativeDialogs } from "./native-dialog";
 import { replyFile, replyWebUrl } from "./reply-actions";
 import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
@@ -89,6 +90,8 @@ const jobs = new Map<
   string,
   { resolve: (v: unknown) => void; reject: (e: Error) => void }
 >();
+// 按审批编号取消原生弹窗，避免其他会话的终态关闭当前确认。
+const nativeDialogs = new NativeDialogs();
 const notices = new Map<string, Notification>();
 const services = new LocalServices(() => emit("refresh"));
 let acceleratorKey = "关闭",
@@ -137,7 +140,7 @@ function emit(kind: string, id?: string) {
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
 type WorkerResult<T extends Request, P> = T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
-  : T extends { op: "chatAccessSet" }
+  : T extends { op: "chatAccessSet" | "chatNativeDecision" }
     ? P extends "preview"
       ? { ticket: string; detail: string }
       : Result<T>
@@ -309,6 +312,7 @@ function openWindow(run?: string) {
   w.on("closed", () => {
     if (win === w) {
       win = null;
+      nativeDialogs.close();
       worker?.postMessage({ kind: "releaseProjectAccess" });
     }
   });
@@ -462,6 +466,9 @@ function spawn() {
       case "refresh":
         refresh();
         break;
+      case "dismissNative":
+        nativeDialogs.dismiss(m.nonce);
+        break;
       case "chat":
       case "chatProgress":
         emit(m.kind, m.id);
@@ -491,6 +498,7 @@ function spawn() {
     if (child !== worker) return;
     finishStartup();
     worker = undefined;
+    nativeDialogs.close();
     online = false;
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
     jobs.clear();
@@ -691,6 +699,18 @@ async function dispatch(cmd: Request) {
         approved ? view.target : undefined,
       ),
     };
+  }
+  if (cmd.op === "chatNativeDecision") {
+    const source = worker, target = win;
+    if (!source || !target || target.isDestroyed()) throw new Problem("审批窗口不可用");
+    if (cmd.file === undefined) return { data: await call(cmd, "deny") };
+    await nativeDialogs.confirm(cmd.nonce, {
+      current: () => worker === source && target === win && !target.isDestroyed() && !quitting,
+      preview: () => call(cmd, "preview"),
+      show: options => dialog.showMessageBox(target, options),
+      submit: action => call(cmd, action),
+    });
+    return { data: undefined };
   }
   if (cmd.op === "chatAccessSet") {
     const source = worker,
@@ -1174,6 +1194,7 @@ else {
     e.preventDefault();
     if (quitting) return;
     quitting = true;
+    nativeDialogs.close();
     online = false;
     worker.postMessage({ kind: "stop" });
     setTimeout(() => worker?.kill(), 4000).unref();

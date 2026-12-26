@@ -148,6 +148,8 @@ function mockCodex(t: TestContext) {
     projectConflict: false,
     truncateGuides: false,
     permissionRequest: false,
+    requestDependency: false,
+    nativeResults: [] as unknown[],
     extraSource: false,
     configDrift: false,
     login: true,
@@ -271,7 +273,10 @@ function mockCodex(t: TestContext) {
       let dynamic = false;
       stdin.on("data", (buf) => {
         const { id, method, params } = JSON.parse(String(buf));
-        if (!method && String(id).startsWith("read-")) {
+        if (!method && id === "native") {
+          state.nativeResults.push(JSON.parse(String(buf)).result);
+          write({ method: "serverRequest/resolved", params: { threadId, requestId: id } });
+        } else if (!method && String(id).startsWith("read-")) {
           state.fileResults.push(JSON.parse(String(buf)).result);
           if (id !== "read-" + state.readFiles.length) return;
         } else if (!method && id === "rpc") {
@@ -600,6 +605,15 @@ function mockCodex(t: TestContext) {
         }
         if (method && method !== "turn/start") return write({ id, result: {} });
         if (method) write({ id, result: { turn: { id: turnId } } });
+        if (dev && method && state.requestDependency)
+          return write({
+            id: "native",
+            method: "item/permissions/requestApproval",
+            params: {
+              threadId, turnId, itemId, startedAtMs: Date.now(), cwd: params.cwd,
+              permissions: { fileSystem: { read: [join(env.TMPDIR, "..", "..", "deps", "sample", "package.json")] } },
+            },
+          });
         if (method && state.permissionRequest)
           return write({
             id: "approval",
@@ -5413,5 +5427,68 @@ test(
       call({ op: "chatQueue", id, item: check.id, action: "resume" }),
       /撤销/,
     );
+  },
+);
+
+test(
+  "原生审批 · 开发作业核对主进程票据、保存脱敏摘要并在撤权时废止确认",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const f = await readFixture(t);
+    const { engine, state, selection, first } = f;
+    state.trustedRoot = first;
+    const sample = join(first, "node_modules", "sample");
+    fs.mkdirSync(sample, { recursive: true });
+    fs.writeFileSync(join(sample, "package.json"), "{}");
+    state.requestDependency = true;
+    const cmd = { ...selection, mode: "develop" as const, dependencies: true };
+    const { ticket } = (await engine.handle(cmd, "preview")) as { ticket: string };
+    const grant = (await engine.handle(cmd, "accept:" + ticket)) as ChatReadAccess;
+    const id = await f.send(grant, "核对类型");
+    /** 等待跨进程的请求发布或作业结束，避免依赖磁盘复制耗时。 */
+    async function wait(pending: boolean) {
+      for (let i = 0; i < 1000; i++) {
+        const read = await f.call({ op: "chatRead", id });
+        if ((pending && read.nativeReviews?.length) || read.turns.at(-1)?.status !== "生成中") {
+          assert.equal(!!read.nativeReviews?.length, pending, read.turns.at(-1)?.error);
+          return read;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw Error("审批状态未更新");
+    }
+    const review = (await wait(true)).nativeReviews![0];
+    assert.deepEqual(review.files, ["sample/package.json"]);
+    assert.equal((await f.call({ op: "chatList" })).pendingApprovals?.[id], 1);
+    const decision = {
+      op: "chatNativeDecision" as const, id, turnId: review.turnId,
+      nonce: review.nonce, file: 0,
+    };
+    assert(request.safeParse(decision).success);
+    assert(!request.safeParse({ ...decision, path: first }).success);
+    assert(!request.safeParse({ ...decision, file: -1 }).success);
+    await assert.rejects(engine.handle(decision), /主窗口/);
+    await assert.rejects(engine.handle({ ...decision, turnId: randomUUID() }, "preview"));
+    const preview = (await engine.handle(decision, "preview")) as { ticket: string; detail: string };
+    assert.match(preview.detail, /sample\/package.json/);
+    await engine.handle(decision, "accept:" + preview.ticket);
+    const turn = (await wait(false)).turns[0];
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(turn.nativeDecisions?.[0].decision, "已允许本轮只读");
+    assert.equal(turn.nativeDecisions?.[0].resolved, true);
+    assert(!JSON.stringify(turn).includes(review.nonce));
+    assert(!JSON.stringify(turn.nativeDecisions).includes("package.json"));
+    await assert.rejects(engine.handle(decision, "accept:" + preview.ticket));
+    await f.send({ ...grant, id }, "继续");
+    const next = (await wait(true)).nativeReviews![0];
+    const late = { ...decision, turnId: next.turnId, nonce: next.nonce };
+    const prior = (await engine.handle(late, "preview")) as { ticket: string };
+    engine.releaseProjectAccess();
+    await assert.rejects(engine.handle(late, "accept:" + prior.ticket));
+    const stopped = (await wait(false)).turns.at(-1)!;
+    assert.equal(stopped.status, "已停止");
+    assert.equal(stopped.nativeDecisions?.[0].decision, "已失效");
+    assert.equal(state.nativeResults.length, 1);
+    assert.equal(fs.readFileSync(join(sample, "package.json"), "utf8"), "{}");
   },
 );

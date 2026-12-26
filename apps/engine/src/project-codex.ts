@@ -19,7 +19,6 @@ const disabled = [
   "multi_agent_v2",
   "image_generation",
   "shell_snapshot",
-  "request_permissions_tool",
   "exec_permission_approvals",
   "remote_plugin",
   "memories",
@@ -46,10 +45,11 @@ function table(obj: Record<string, unknown>): string {
     "}"
   );
 }
-/** 进程默认只读。开发配置仅供指定线程和轮次显式选择，不开放提权或网络。 */
+/** 进程默认只读。开发轮单独启用请求通道，仍禁止联网与整条命令提权。 */
 export function readPolicy(snapshot: ProjectSnapshot) {
   const dev = snapshot.execution,
     cwd = snapshot.cwd;
+  const approvalPolicy = dev ? "on-request" : "never";
   const baseID = "orbit-read-" + randomUUID(),
     id = dev ? "orbit-dev-" + randomUUID() : baseID;
   const env = dev
@@ -124,6 +124,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
     "shell_environment_policy.set=" + table(env),
     "features.shell_tool=true",
     "features.unified_exec=true",
+    "features.request_permissions_tool=" + !!dev,
     ...disabled.map((k) => "features." + k + "=false"),
   ];
   const args = [
@@ -133,7 +134,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
   const common = {
     cwd,
     runtimeWorkspaceRoots: [cwd],
-    approvalPolicy: "never",
+    approvalPolicy,
     approvalsReviewer: "user",
     permissions: id,
   };
@@ -142,7 +143,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
   ];
   let versions: string | undefined;
   /** 检查当前目录实际生效的所有配置层，禁止同名配置、额外读写、外联和授权漂移。 */
-  async function check(client: Client) {
+  async function check(client: Client, receivedConfig?: unknown) {
     try {
       await snapshot.verify();
     } catch (error) {
@@ -191,7 +192,8 @@ export function readPolicy(snapshot: ProjectSnapshot) {
           .min(1),
       })
       .safeParse(
-        await client.call("config/read", { cwd, includeLayers: true }),
+        // 运行中的审批由生成循环接收，不在检查过程中另开读循环。
+        receivedConfig ?? (await client.call("config/read", { cwd, includeLayers: true })),
       );
     if (!result.success) throw new ReadScopeError(rejected);
     const { config, layers } = result.data;
@@ -267,6 +269,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       ["apps", "hooks", "plugins", ...disabled].some(
         (k) => config.features?.[k] !== false,
       ) ||
+      config.features?.request_permissions_tool !== !!dev ||
       config.features?.shell_tool !== true ||
       config.features?.unified_exec !== true ||
       !layers.some(
@@ -287,7 +290,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
         isolatedDynamicTools: z.literal(false).optional(),
         model: z.literal(model),
         modelProvider: z.literal("openai"),
-        approvalPolicy: z.literal("never"),
+        approvalPolicy: z.literal(approvalPolicy),
         approvalsReviewer: z.literal("user"),
         cwd: z.literal(cwd),
         activePermissionProfile: z.object({
@@ -338,7 +341,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
         cwd: z.literal(cwd),
         modelProvider: z.literal("openai"),
         approvalsReviewer: z.literal("user"),
-        approvalPolicy: z.literal("never"),
+        approvalPolicy: z.literal(approvalPolicy),
         activePermissionProfile: z.object({
           id: z.literal(id),
           extends: z.null().optional(),

@@ -248,6 +248,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatModels":
     case "chatCodexShortcuts":
     case "chatCodexTools":
+    case "chatNativeDecision":
     case "chatToolDecision":
     case "chatToolRevoke":
     case "chatToolManual":

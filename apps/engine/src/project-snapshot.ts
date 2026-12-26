@@ -51,6 +51,8 @@ export type ProjectSnapshot = {
     scratch: string;
     verification: boolean;
     protectedNames: string[];
+    // 仅允许从已复制的只读依赖逐文件提请本轮授权。
+    dependency?: { root: string; files: ReadonlyMap<string, string> };
   };
   info: ChatSnapshot;
   key: string;
