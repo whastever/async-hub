@@ -1,0 +1,89 @@
+{
+  "task": "TASK_0017",
+  "phase": "M2.3",
+  "date": "2026-12-26",
+  "base": "c8efd31",
+  "branch": "feat/m23-ru9gat3e",
+  "commits": [
+    "f8ae04b",
+    "9908587"
+  ],
+  "os": "macOS 27.2.1 arm64",
+  "node": "22.23.2",
+  "pnpm": "12.16.1",
+  "cli": "0.180.0-alpha.5.1",
+  "worktree": {
+    "baselinePassed": 28,
+    "command": "rtk proxy node --import tsx --test --test-name-pattern='项目只读|项目快照|项目开发|原生审批|对话协议限制|对话本地 Codex (引导只追加|原生续聊|隔离目录|应用和 MCP|普通聊天)|对话消息队列' tests/chat.test.ts tests/project-snapshot.test.ts tests/native-approvals.test.ts tests/development-lines.test.ts",
+    "passed": 37,
+    "failed": 0,
+    "skipped": 0,
+    "typecheck": 0,
+    "build": 0,
+    "warning": "Vite 模块级 use client 指令警告，构建成功。"
+  },
+  "comparison": {
+    "legend": "依次为初始基准、保存版本、当前原件。- 缺失，0 为空文件，其他字母代表不同内容。",
+    "cases": {
+      "aaa": "不列入",
+      "aba": "修改待审阅",
+      "aac": "不列入",
+      "abb": "修改已一致",
+      "abc": "修改冲突",
+      "-b-": "新增待审阅",
+      "-bc": "新增冲突",
+      "a-a": "删除待审阅",
+      "a-c": "删除冲突",
+      "ab-": "修改冲突",
+      "a--": "删除已一致",
+      "-0-": "新增待审阅"
+    },
+    "originalAndIndexUnchanged": true,
+    "limits": [
+      "按文件核对，不列空目录或模式位更改。",
+      "原件读取合计上限 64 MiB，正文单文件上限 128 KiB。"
+    ]
+  },
+  "native": {
+    "scope": "真实引擎、临时 SQLite、Codex CLI app-server、macOS 命令沙箱。临时合成项目与账号，使用回环 Responses 替身提供工具调用。",
+    "exitCodes": [
+      0,
+      0
+    ],
+    "revision": 1,
+    "changedPaths": 6,
+    "conflict": 1,
+    "aligned": 1,
+    "pending": 4,
+    "possibleRenames": 1,
+    "emptyAddition": true,
+    "buildExcluded": true,
+    "verifyChangesDiscarded": true,
+    "oldScanRejected": true,
+    "revokeRejected": true
+  },
+  "desktop": {
+    "runner": "desktopTest 隐藏窗口，临时数据和凭据。通过 IPC 替身提供授权及差异响应。",
+    "actualWidths": [
+      1220,
+      920
+    ],
+    "height": 760,
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "observed": [
+      "基准及当前原件两个对比视角",
+      "上下文、状态与路径筛选、空文件、改名跳转、待核实、分页",
+      "长路径与长行无横向溢出、刷新为空、旧只读对话无入口"
+    ],
+    "pageErrors": 0
+  },
+  "excluded": [
+    "真实登录、云端模型自主选工具与完整桌面到 CLI 联调",
+    "Windows 和其他 CLI 版本",
+    "同用户恶意持续并发替换、跨卷实测",
+    "全量回归、原项目写入与恢复"
+  ]
+}
