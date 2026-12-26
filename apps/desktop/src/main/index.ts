@@ -142,7 +142,7 @@ type WorkerResult<T extends Request, P> = T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
   : T extends { op: "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" }
     ? P extends "preview"
-      ? { ticket: string; detail: string }
+      ? { ticket: string; detail: string; direct?: boolean }
       : Result<T>
     : Result<T>;
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
@@ -734,7 +734,11 @@ async function dispatch(cmd: Request) {
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
     const accepted = await confirmDesktop(
-      cmd.mode === "develop"
+      cmd.mode === "direct"
+        ? cmd.approval === "full"
+          ? "允许 Codex 完全访问电脑和互联网？"
+          : "允许 Codex 直接修改当前工作区？"
+        : cmd.mode === "develop"
         ? "允许 Codex 在独立项目副本中开发？"
         : cmd.mode === "review"
           ? "允许 Codex 只读审阅已保存的开发版本？"

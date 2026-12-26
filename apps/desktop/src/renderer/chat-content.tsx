@@ -11,7 +11,7 @@ import { TurnStats } from "./chat-stats";
 import { streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
-import { parseSeed } from "../../../../packages/protocol/src";
+import { approvalLabels, parseSeed } from "../../../../packages/protocol/src";
 import {
   memo,
   useCallback,
@@ -418,13 +418,18 @@ export function Timeline({
             <section key={t.id} className="chat-turn" aria-label="对话轮次">
               {t.segment !== turns[index - 1]?.segment && (
                 <div className="chat-segment">
-                  {t.snapshot?.development
+                  {t.snapshot?.direct ? "当前工作区 · " + t.snapshot.name : t.snapshot?.development
                     ? (t.snapshot.development.kind === "review" ? "只读审阅" : "项目开发") + " · " + t.snapshot.name
                     : t.snapshot
                       ? "项目只读 · " + t.snapshot.name + " · " +
                         new Date(t.snapshot.captured).toLocaleString() + " 快照"
                       : "普通对话"}
                   {" · 本段不自动携带上文"}
+                </div>
+              )}
+              {t.snapshot?.direct && (
+                <div className="chat-segment">
+                  {approvalLabels[t.snapshot.direct]} · {t.status === "已完成" ? "直接修改原文件" : "已落盘的修改不会自动撤销"}
                 </div>
               )}
               {t.snapshot?.development && (
@@ -459,7 +464,7 @@ export function Timeline({
                     </div>
                   ))}
                   <small>
-                    审批仅记录权限决定，执行结果请查看工具状态。整条命令提权、联网和扩大写入范围均不开放。
+                    审批仅记录权限决定，执行结果请查看工具状态。{t.snapshot?.direct ? "评审未完成时可切换至请求批准。" : "整条命令提权、联网和扩大写入范围均不开放。"}
                   </small>
                 </details>
               )}
