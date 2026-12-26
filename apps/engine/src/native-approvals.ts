@@ -1,3 +1,8 @@
+import {
+  autoDecision,
+  directPrompt,
+  type DirectPrompt,
+} from "./direct-approval";
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { relative } from "node:path";
@@ -10,7 +15,7 @@ import {
 import { ReadScopeError } from "./project-codex";
 import { contains, stamp, type ProjectSnapshot } from "./project-snapshot";
 
-type Workspace = Pick<ProjectSnapshot, "execution" | "cwd">;
+type Workspace = Pick<ProjectSnapshot, "execution" | "cwd" | "direct">;
 type Id = string | number;
 type Frame = {
   id?: Id | null;
@@ -78,6 +83,7 @@ type Entry = {
   kind: NativeDecision["kind"];
   review?: NativeReview;
   paths?: string[];
+  direct?: DirectPrompt;
   ticket?: string;
   file?: number;
   log?: NativeDecision;
@@ -146,6 +152,8 @@ function intact(copy: Workspace, path: string) {
 export class NativeApprovals {
   // 每条专用连接独立管理，保留已答复条目直到 CLI 确认关闭。
   private entries = new Map<Id, Entry>();
+  private changes = new Map<string, string[]>();
+  private reviewed = new Set<string>();
   private seen = new Set<Id>();
   private finished = new Set<string>();
   private checks = new Map<
@@ -167,7 +175,7 @@ export class NativeApprovals {
     signal.addEventListener("abort", this.close, { once: true });
     host.connect(this);
   }
-  /** 仅公开可安全显示的副本相对文件名。 */
+  /** 仅公开请求类型或副本相对文件名，具体命令由系统窗口展示。 */
   views() {
     return [...this.entries.values()].flatMap((e) =>
       e.review ? [e.review] : [],
@@ -198,14 +206,29 @@ export class NativeApprovals {
     if (e.log || this.entries.get(e.id) !== e)
       throw new ReadScopeError(invalid);
     const result =
-      e.kind === "附加权限"
-        ? {
-            permissions: file ? { fileSystem: { read: [file] } } : {},
-            scope: "turn",
-          }
-        : { decision: "decline" };
+      e.direct && file
+        ? e.direct.result
+        : e.direct?.cancel
+          ? { decision: "cancel" }
+          : e.kind === "附加权限"
+            ? {
+                permissions: file ? { fileSystem: { read: [file] } } : {},
+                scope: "turn",
+              }
+            : { decision: "decline" };
     this.channel.send(e.id, result);
-    this.log(e, file ? "已允许本轮只读" : automatic ? "已拦截" : "已拒绝");
+    this.log(
+      e,
+      file && e.direct
+        ? e.kind === "附加权限"
+          ? "已允许本轮"
+          : "已允许本次"
+        : file
+          ? "已允许本轮只读"
+          : automatic
+            ? "已拦截"
+            : "已拒绝",
+    );
   }
   /** 主进程私有确认通道。页面只能选序号，预览票据绑定该文件和当前请求。 */
   decide(nonce: string, file: number | undefined, action?: string) {
@@ -218,10 +241,18 @@ export class NativeApprovals {
     }
     if (file === undefined || !e.paths[file]) throw new Problem(expired);
     if (action === "preview") {
-      if (e.ticket || !intact(this.copy, e.paths[file]))
+      if (e.ticket || (!e.direct && !intact(this.copy, e.paths[file])))
         throw new Problem(expired);
       e.ticket = randomUUID();
       e.file = file;
+      if (e.direct)
+        return {
+          ticket: e.ticket,
+          detail:
+            e.direct.detail +
+            (e.direct.cancel ? "\n当前请求拒绝后会中断本轮。" : ""),
+          direct: true,
+        };
       return { ticket: e.ticket, detail: "依赖副本 / " + e.review.files[file] };
     }
     if (!e.ticket || e.file !== file) throw new Problem(expired);
@@ -262,7 +293,10 @@ export class NativeApprovals {
       );
     } else {
       const path = e.paths![e.file!];
-      if (!this.channel.identity(message.result) || !intact(this.copy, path))
+      if (
+        !this.channel.identity(message.result) ||
+        (!e.direct && !intact(this.copy, path))
+      )
         throw new ReadScopeError(invalid);
       this.answer(e, path);
     }
@@ -272,6 +306,56 @@ export class NativeApprovals {
   async receive(message: Frame) {
     const { method, id, params: p } = message;
     if (!method && typeof id === "number") return this.check(id, message);
+    if (
+      this.copy.direct &&
+      id == null &&
+      p?.threadId === this.thread &&
+      p.turnId === this.turn
+    ) {
+      if (
+        method === "item/autoApprovalReview/completed" &&
+        typeof p.reviewId === "string"
+      ) {
+        this.live();
+        if (!this.reviewed.has(p.reviewId)) {
+          const decision = autoDecision(p);
+          if (decision) {
+            this.reviewed.add(p.reviewId);
+            this.host.update(decision);
+          }
+        }
+        return true;
+      }
+      if (method === "item/started") {
+        const patchItem = z
+          .object({
+            type: z.literal("fileChange"),
+            id: key,
+            changes: z
+              .array(
+                z.object({
+                  path: key,
+                  kind: z.object({
+                    type: z.enum(["add", "delete", "update"]),
+                    move_path: key.nullish(),
+                    movePath: key.nullish(),
+                  }),
+                }),
+              )
+              .min(1),
+          })
+          .safeParse(p.item);
+        if (patchItem.success)
+          this.changes.set(
+            patchItem.data.id,
+            patchItem.data.changes.map((c) =>
+              [c.kind.type, c.path, c.kind.move_path ?? c.kind.movePath]
+                .filter(Boolean)
+                .join(" "),
+            ),
+          );
+      }
+    }
     if (method === "serverRequest/resolved") {
       if (p?.threadId !== this.thread) return true;
       if (typeof p.requestId !== "string" && typeof p.requestId !== "number")
@@ -328,6 +412,23 @@ export class NativeApprovals {
               : "命令提权",
     };
     this.entries.set(id, e);
+    if (this.copy.direct?.approval === "user" && p) {
+      const prompt = directPrompt(e.kind, p, this.changes.get(e.item));
+      if (prompt) {
+        e.direct = prompt;
+        e.paths = ["once"];
+        e.review = {
+          direct: true,
+          nonce: randomUUID(),
+          turnId: this.host.turnId,
+          deadline: this.host.deadline,
+          files: [e.kind + " · 在系统窗口核对范围"],
+          checking: false,
+        };
+        this.host.update();
+        return true;
+      }
+    }
     const choices = p?.availableDecisions;
     // 本机 CLI 的整条命令提权有时只提供 accept、规则修改和 cancel。
     if (
@@ -363,7 +464,9 @@ export class NativeApprovals {
   complete() {
     if (this.cancelled)
       throw new Problem(
-        "已阻止命令提权或联网。Codex 未提供单次拒绝，本轮已取消，修改未保存",
+        this.copy.direct
+          ? "已取消本轮，请核对工作区中已生效的修改"
+          : "已阻止命令提权或联网。Codex 未提供单次拒绝，本轮已取消，修改未保存",
       );
     if (this.views().length) throw new ReadScopeError(invalid);
     this.close();

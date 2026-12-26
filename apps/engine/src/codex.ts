@@ -641,11 +641,11 @@ async function withCodex<T>(
         dispose(connection);
         const [code] = await closed.catch(() => [null]);
         if (code !== 0 && !signal.aborted)
-          throw new ReadScopeError("未确认开发进程正常退出，本轮未保存");
+          throw new ReadScopeError("未确认开发进程正常退出，请核对当前工作区或已保存副本");
       } else {
         dispose(connection);
         if (awaitExit && child.pid && child.exitCode !== 0 && !signal.aborted)
-          throw new ReadScopeError("开发进程异常退出，本轮未保存");
+          throw new ReadScopeError("开发进程异常退出，请核对当前工作区或已保存副本");
       }
     }
   }
@@ -1025,7 +1025,7 @@ export function readIdentity(signal: AbortSignal): Promise<ReadIdentity> {
     async (client) => {
       if (process.platform !== "darwin" || client.cliVersion !== supportedCLI || !client.home)
         throw new Problem(
-          "项目只读需要已验证的 macOS Codex CLI " + supportedCLI + "，普通对话仍可使用",
+          "项目只读与开发需要已验证的 macOS Codex CLI " + supportedCLI + "，普通对话仍可使用",
         );
       const account = await client.call("account/read", { refreshToken: false });
       const email = z
@@ -1067,7 +1067,7 @@ export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSign
     signal,
     async (client) => {
       await policy.check(client);
-      const profiles = z
+      const profiles = snapshot.direct ? undefined : z
         .object({ data: z.array(z.object({ id: z.string(), allowed: z.boolean() })) })
         .parse(await client.call("permissionProfile/list", { cwd: snapshot.cwd }));
       const ready = z
@@ -1075,9 +1075,9 @@ export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSign
         .safeParse(await client.call("environment/status", { environmentId: "local" }));
       if (
         !ready.success ||
-        !profiles.data.some((p) => p.id === policy.common.permissions && p.allowed)
+        (profiles && !profiles.data.some((p) => p.id === policy.common.permissions && p.allowed))
       )
-        throw new Problem("本机环境或只读权限配置不可用");
+        throw new Problem("本机环境或项目权限配置不可用");
     },
     false,
     policy.args,
@@ -1197,7 +1197,9 @@ export async function generateWithCodex(
           pending: { through: frontier, choice, attempt },
         });
       }
-      const guidance = access?.project?.execution
+      const guidance = access?.project?.direct
+        ? "当前在用户授权的真实工作区直接开发。文件修改立即生效，保留已有改动，遵守项目说明。未获用户明确授权不要提交、推送、回退或执行破坏性操作。报告真实工具结果和未完成项。"
+        : access?.project?.execution
         ? (access.project.execution.verification
             ? "当前在 Orbit 临时验证副本中工作。先核对当前目录，再按用户要求运行离线验证，说明实际结果和未测项。所有临时改动均不保存。"
             : "当前在 Orbit 独立开发副本中工作。可以编辑普通源码和运行离线命令。仅成功完成的轮次保留源码，隐藏资料、依赖、生成物不保留。需要依赖的构建与测试请使用单独的验证副本。") +
@@ -1227,7 +1229,7 @@ export async function generateWithCodex(
         threadId = await continueThread(client, previous, updates!.owner!, choice.model, guidance, attachments.enabled, checkpoint,project);
       } else if(project){
         threadId=project.validate(await client.call("thread/start",{
-          ...project.turn,modelProvider:"openai",model:choice.model,allowProviderModelFallback:false,
+          ...project.start,modelProvider:"openai",model:choice.model,allowProviderModelFallback:false,
           isolatedDynamicTools:false,ephemeral:false,useSearchMcp:false,dynamicTools:[attachmentTool],
           developerInstructions:threadGuidance(guidance,true),
         }),choice.model);
@@ -1339,7 +1341,7 @@ export async function generateWithCodex(
       const pictureCalls = new Set<string>();
       // 在生成循环离开时收回所有未决票据，包括断连、校验失败和提前返回。
       using approvals =
-        project && access?.project?.execution && access.native
+        project && (access?.project?.execution || access?.project?.direct) && access.native
           ? new NativeApprovals(
               threadId,
               turn.id,
@@ -1714,7 +1716,7 @@ export async function generateWithCodex(
     false,
     args,
     automatic ? updates.runtime : undefined,
-    true, !!access?.project?.execution,
+    true, !!(access?.project?.execution || access?.project?.direct),
   );
 }
 /** 仅在本人主动预览和确认来源时查询本机目录。 */

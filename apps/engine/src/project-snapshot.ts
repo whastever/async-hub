@@ -45,6 +45,13 @@ export type ReadPlan = {
   base: string;
 };
 export type ProjectSnapshot = {
+  // 直接开发仅复用会话身份及生命周期，永远不清理 cwd。
+  direct?: {
+    trust: string[];
+    approval: import("../../../packages/protocol/src").DirectApproval;
+    // 授权后跨连接核验配置来源，避免在续聊时无提示地接纳新项目配置。
+    configVersion?: string;
+  };
   execution?: {
     trust: string[];
     tools: string;
