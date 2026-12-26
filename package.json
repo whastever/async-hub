@@ -11,6 +11,7 @@
     "node": ">=22.16.0"
   },
   "scripts": {
+    "prepare": "husky",
     "dev": "node scripts/icons.mjs && node scripts/mac-permission.mjs && electron-vite dev --watch",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
@@ -21,6 +22,8 @@
     "test:desktop": "node scripts/smoke.mjs"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@radix-ui/react-switch": "^1.4.6",
     "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "4.3.5",
@@ -35,6 +38,7 @@
     "electron": "45.7.0",
     "electron-builder": "26.18.0",
     "electron-vite": "6.0.0",
+    "husky": "^9.1.7",
     "js-tiktoken": "1.0.21",
     "katex": "0.16.47",
     "lucide-react": "0.468.0",
