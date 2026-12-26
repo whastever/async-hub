@@ -462,6 +462,7 @@ export const approvalLabels = {
 } as const;
 /** direct 仅标记上次工作位置与审批方式，不自动授予新窗口写权限。 */
 export type ChatSnapshot = {
+  worktree?: string;
   direct?: DirectApproval;
   // 缺省沿用 M1。版本号是用户可见的本地成果标识，不能用于重新授权。
   development?: { revision: number; kind: "edit" | "verify" | "review" };
@@ -470,6 +471,15 @@ export type ChatSnapshot = {
   captured: number;
   files: number;
   excluded: number;
+};
+/** 工作树只通过登记编号操作。路径仅用于核对，不接受渲染层回传。 */
+export type ChatWorktree = {
+  id: string;
+  path: string;
+  base: string;
+  head?: string;
+  changes?: string[];
+  error?: string;
 };
 /** 当前窗口的临时授权，草稿在第一次发送时绑定真实会话。 */
 export type ChatReadAccess = ChatSnapshot & {
@@ -761,8 +771,21 @@ export const chatRequests = [
     revision: z.int().nonnegative(),
     detail: z.strictObject({ scan: id, index: z.int().nonnegative() }).optional(),
   }),
+  z.strictObject({ op: z.literal("chatWorktrees"), projectId: id, folderId: id }),
+  z.strictObject({ op: z.literal("chatWorktreeOpen"), projectId: id, folderId: id, worktree: id }),
+  z.strictObject({
+    op: z.literal("chatWorktree"),
+    projectId: id,
+    folderId: id,
+    action: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("create"), branch: z.string().min(1).max(512).optional() }),
+      z.strictObject({ kind: z.literal("remove"), worktree: id }),
+    ]),
+  }),
   z.strictObject({
     op: z.literal("chatAccessSet"),
+    worktree: id.optional(),
+    setup: z.string().trim().min(1).max(400).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional(),
     mode: z.enum(["develop", "review", "direct"]).optional(),
     approval: directApproval.optional(),
     dependencies: z.boolean().optional(),
@@ -917,6 +940,9 @@ export type ChatReplies = {
   chatHistoryStats: { id: string; stats: ChatStats }[];
   chatProgress: ChatProgress | null;
   chatSend: string;
+  chatWorktrees: { head: string; branches: string[]; items: ChatWorktree[] };
+  chatWorktree: string | null;
+  chatWorktreeOpen: string;
   chatAccessSet: ChatReadAccess | null;
   chatAccessRevoke: void;
   chatRecoveryList: RecoveryView[];

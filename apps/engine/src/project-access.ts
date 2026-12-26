@@ -1,4 +1,5 @@
-import { directWorkspace, directWarning } from "./project-direct";
+import { Worktrees } from "./project-worktree";
+import { runDirect, directWorkspace, directWarning } from "./project-direct";
 import { writeStep } from "./project-write-files";
 import type { PublishRequest } from "./project-write";
 import { randomUUID } from "node:crypto";
@@ -39,6 +40,7 @@ export type Grant = {
   choice: ChatChoice;
   snapshot: ProjectSnapshot;
   plan: ReadPlan;
+  source: ReadPlan["root"];
   development?: Development;
   // 续写前用原受控样本复核 CLI 用户、信任和权限，不把原目录交给模型。
   sample?: ProjectSnapshot;
@@ -54,6 +56,7 @@ function owner(m: Target) {
 /** 只有引擎持有快照与确认票据。主窗口销毁会中止所有进行中的准备并清理快照。 */
 export class ProjectAccess {
   readonly recovery: ProjectRecovery;
+  readonly worktrees: Worktrees;
   private grants = new Map<string, Grant>();
   // 仅在有授权时检查目录身份，原目录内容变更仍由用户显式更新。
   private watcher?: NodeJS.Timeout;
@@ -73,6 +76,12 @@ export class ProjectAccess {
   ) {
     recoverSnapshots(dirname(dirname(db.codexRoot())));
     this.recovery = new ProjectRecovery(db, patchAddon);
+    this.worktrees = new Worktrees(db, this.recovery, (path) =>
+      [...this.grants.values()].some(
+        (g) =>
+          contains(path, g.plan.root.path) || contains(g.plan.root.path, path),
+      ),
+    );
   }
   /** 只向当前桌面窗口提供展示信息，原生线程身份和快照路径留在引擎。 */
   views() {
@@ -87,6 +96,8 @@ export class ProjectAccess {
     if (m.id) this.mutable(m.id);
     const thread = m.id ? this.db.chatThread(m.id) : undefined;
     const provider = this.check(m.choice);
+    if ((m.worktree && m.mode !== "direct") || (m.setup && !m.worktree))
+      throw new Problem("工作树参数仅适用于 Worktree");
     if (m.approval && m.mode !== "direct")
       throw new Problem("仅当前工作区支持选择审批方式");
     if (
@@ -164,7 +175,12 @@ export class ProjectAccess {
         readIdentity(signal),
       );
       signal.throwIfAborted();
-      const plan = readPlan(root, account, isAbsolute(base) ? base : tmpdir());
+      const folder = isAbsolute(base) ? base : tmpdir();
+      const tree = m.worktree
+        ? await this.worktrees.resolve(root, m.worktree)
+        : undefined;
+      if (tree) readPlan(root, account, folder);
+      const plan = readPlan(tree?.root ?? root, account, folder);
       const scope = fingerprint([
         project.id,
         provider.id,
@@ -173,9 +189,23 @@ export class ProjectAccess {
       ]);
       const authorize = () => {
         if (m.mode !== "develop" && m.mode !== "direct") return;
+        if (tree) {
+          if (
+            !projectRootAvailable(tree.root) ||
+            [...this.grants.values()].some(
+              (g) => g !== active && g.plan.root.path === tree.root.path,
+            ) ||
+            [...running].some(
+              (p) => contains(p, tree.root.path) || contains(tree.root.path, p),
+            )
+          )
+            throw new Problem("Worktree 已变化或仍在使用，请先撤销其他授权");
+          this.recovery.check(tree.root);
+        }
         if (
           [...running].some(
-            (path) => contains(path, root.path) || contains(root.path, path),
+            (path) =>
+              contains(path, plan.root.path) || contains(plan.root.path, path),
           )
         )
           throw new Problem("目录仍在使用，请稍后再试");
@@ -202,6 +232,8 @@ export class ProjectAccess {
           : undefined;
       const digest = fingerprint([
         dev,
+        root,
+        tree?.saved,
         m,
         plan,
         project.name,
@@ -220,7 +252,21 @@ export class ProjectAccess {
             ),
             root.path,
             ...(direct
-              ? [directWarning(direct)]
+              ? [
+                  directWarning(direct, !!tree),
+                  ...(tree
+                    ? [
+                        "实际执行目录 " + tree.root.path,
+                        "仅本次 Codex 进程信任该工作树，共享 Git 元数据。",
+                        ...(m.setup
+                          ? [
+                              "授权后先执行以下初始化命令（工作树内可写、无网络）。失败仍保留文件。",
+                              m.setup,
+                            ]
+                          : []),
+                      ]
+                    : []),
+                ]
               : dev
                 ? [
                     dev.prior
@@ -259,6 +305,21 @@ export class ProjectAccess {
         ? directWorkspace(plan, scope, direct)
         : await captureProject(plan, scope, signal, !!dev?.prior);
       staged = snapshot;
+      if (tree && m.worktree && snapshot.direct) {
+        const id = m.worktree;
+        snapshot.direct.source = root.path;
+        snapshot.info.worktree = id;
+        snapshot.info.name = "Worktree · " + id.slice(0, 8);
+        const verify = snapshot.verify;
+        // 每次使用时重新证明这是登记过的同一工作树，不能仅靠目录或 .git 文件名。
+        snapshot.verify = async () => {
+          await verify();
+          const next = await this.worktrees.resolve(root, id);
+          if (fingerprint(next) !== fingerprint(tree))
+            throw new Problem(expired);
+          this.recovery.check(root);
+        };
+      }
       const development = dev
         ? new Development(
             snapshot,
@@ -273,9 +334,13 @@ export class ProjectAccess {
       const sample = development
         ? await development.preflight(signal)
         : snapshot;
-      await this.accounts.use(provider.codexAuthId, () =>
-        verifyProject(sample, signal),
-      );
+      const checkProject = () =>
+        this.accounts.use(provider.codexAuthId, () =>
+          verifyProject(sample, signal, m.setup),
+        );
+      if (tree && m.setup)
+        await runDirect(tree.root, this.recovery, checkProject);
+      else await checkProject();
       signal.throwIfAborted();
       const fresh = this.resolve(m);
       if (
@@ -289,8 +354,10 @@ export class ProjectAccess {
                 dev.deps,
               )
             : undefined,
+          fresh.root,
+          tree?.saved,
           m,
-          readPlan(fresh.root, account, plan.base),
+          readPlan(tree?.root ?? fresh.root, account, plan.base),
           fresh.project.name,
           fresh.provider,
           fresh.thread?.segment,
@@ -336,7 +403,7 @@ export class ProjectAccess {
         segment,
         providerId: provider.id,
         account: account.label,
-        path: root.path,
+        path: plan.root.path,
       };
       if (thread)
         this.db.putChatThread({ ...thread, segment, snapshot: snapshot.info });
@@ -344,13 +411,19 @@ export class ProjectAccess {
       this.grants.set(key, {
         view,
         snapshot,
+        source: root,
         choice: m.choice,
         plan,
         development,
         sample: development ? sample : undefined,
       });
       this.watcher ??= setInterval(
-        () => this.invalidate((g) => !projectRootAvailable(g.plan.root)),
+        () =>
+          this.invalidate(
+            (g) =>
+              !projectRootAvailable(g.source) ||
+              !projectRootAvailable(g.plan.root),
+          ),
         2000,
       ).unref();
       staged = undefined;
@@ -390,8 +463,9 @@ export class ProjectAccess {
           t.segment !== grant.view.segment ||
           !t.snapshot)) ||
       !root ||
-      root.identity !== grant.plan.root.identity ||
-      root.path !== grant.plan.root.path ||
+      root.identity !== grant.source.identity ||
+      root.path !== grant.source.path ||
+      !projectRootAvailable(grant.plan.root) ||
       !projectRootAvailable(root) ||
       this.check(m.choice).allowProjects === false
     )
@@ -525,6 +599,7 @@ export class ProjectAccess {
   }
   /** 主窗口和引擎退出均不恢复未发送的项目请求。 */
   close() {
+    this.worktrees.close();
     this.recovery.close();
     for (const value of this.pending.values()) value.controller.abort();
     this.pending.clear();

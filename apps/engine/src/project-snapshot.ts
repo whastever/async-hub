@@ -47,6 +47,7 @@ export type ReadPlan = {
 export type ProjectSnapshot = {
   // 直接开发仅复用会话身份及生命周期，永远不清理 cwd。
   direct?: {
+    source?: string;
     trust: string[];
     approval: import("../../../packages/protocol/src").DirectApproval;
     // 授权后跨连接核验配置来源，避免在续聊时无提示地接纳新项目配置。
@@ -157,16 +158,11 @@ function guide(path: string, names: string[], level: number) {
     if (s.size > 0n) return { file, stamp: stamp(s), level };
   }
 }
-/** 选择现有项目绑定及上级实际生效说明，绝不把父仓库加入执行根。 */
-export function readPlan(
-  root: ProjectRoot,
-  account: ReadIdentity,
-  dataDir: string,
-): ReadPlan {
-  const home = realpathSync.native(homedir()),
-    base = realpathSync.native(dataDir);
+/** 在 Git 检出前和每次授权前共同排除系统、凭据和应用资料目录。 */
+export function assertProjectRoot(root: ProjectRoot, base: string, accountHome?: string) {
+  const home = realpathSync.native(homedir());
   const no = [
-    account.home,
+    ...(accountHome ? [accountHome] : []),
     base,
     ...[
       ".ssh",
@@ -196,6 +192,15 @@ export function readPlan(
     throw new Problem(
       "请选择可读取的独立项目目录，不能包含个人主目录、凭据或应用数据",
     );
+}
+/** 选择现有项目绑定及上级实际生效说明，绝不把父仓库加入执行根。 */
+export function readPlan(
+  root: ProjectRoot,
+  account: ReadIdentity,
+  dataDir: string,
+): ReadPlan {
+  const base = realpathSync.native(dataDir);
+  assertProjectRoot(root, base, account.home);
   const ancestors = [root.path];
   for (let p = root.path; !stat(join(p, ".git"));) {
     if (p === dirname(p)) {

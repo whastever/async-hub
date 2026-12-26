@@ -1061,7 +1061,7 @@ export function readIdentity(signal: AbortSignal): Promise<ReadIdentity> {
 }
 
 /** 试验权限必须由当前安装显式支持。授权阶段不启动线程、不交付正文。 */
-export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSignal) {
+export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSignal, setup?: string) {
   const policy = readPolicy(snapshot);
   return withCodex(
     signal,
@@ -1078,9 +1078,33 @@ export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSign
         (profiles && !profiles.data.some((p) => p.id === policy.common.permissions && p.allowed))
       )
         throw new Problem("本机环境或项目权限配置不可用");
+      if (setup) {
+        if (!snapshot.direct?.source) throw new Problem("只允许在已登记的 Worktree 初始化");
+        // 初始化按确认原文只执行一次，不继承完全访问，也不把命令输出送给模型或记录到历史。
+        const result = z.object({ exitCode: z.number().int() }).parse(
+          await client.call("command/exec", {
+            command: ["/bin/sh", "-c", setup],
+            cwd: snapshot.cwd,
+            timeoutMs: 90000,
+            sandboxPolicy: {
+              type: "workspaceWrite",
+              networkAccess: false,
+              writableRoots: [snapshot.cwd],
+              excludeSlashTmp: true,
+              excludeTmpdirEnvVar: true,
+            },
+          }),
+        );
+        if (result.exitCode !== 0)
+          throw new Problem("初始化未完成，退出码 " + result.exitCode + "。Worktree 已保留，请核对后重试或跳过。");
+        await policy.check(client);
+      }
     },
     false,
     policy.args,
+    undefined,
+    !setup,
+    !!setup,
   );
 }
 
@@ -1198,7 +1222,7 @@ export async function generateWithCodex(
         });
       }
       const guidance = access?.project?.direct
-        ? "当前在用户授权的真实工作区直接开发。文件修改立即生效，保留已有改动，遵守项目说明。未获用户明确授权不要提交、推送、回退或执行破坏性操作。报告真实工具结果和未完成项。"
+        ? (access.project.direct.source?"当前在已授权的独立 Git Worktree 开发，可能为分离 HEAD。仅在此目录操作。保留成果前核对当前分支，不要自行提交、建分支、合并、推送或删除工作树。":"当前在用户授权的真实工作区直接开发。") + "文件修改立即生效，保留已有改动，遵守项目说明。未获用户明确授权不要提交、推送、回退或执行破坏性操作。报告真实工具结果和未完成项。"
         : access?.project?.execution
         ? (access.project.execution.verification
             ? "当前在 Orbit 临时验证副本中工作。先核对当前目录，再按用户要求运行离线验证，说明实际结果和未测项。所有临时改动均不保存。"
