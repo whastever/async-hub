@@ -10,6 +10,7 @@ import {
   type ChatTurn,
   type FolderProject,
 } from "../../../../packages/protocol/src";
+import { DevelopmentDiff } from "./development-diff";
 import { Sheet } from "./components";
 import { MentionPreview } from "./chat-mentions";
 import type { ChatDraft } from "./chat-composer";
@@ -197,7 +198,7 @@ export function AccessMenu({
             {mode === "develop" ? (
               <>
                 <p>
-                  在独立副本中自动编辑、运行离线命令。成功后在本机保留最新源码，停止或失败会放弃本轮修改。同一对话和账号重新授权原目录可继续开发。不会写回原项目。请保留对话和目录绑定，删除后无法在此恢复。
+                  在独立副本中自动编辑、运行离线命令。成功后在本机保留最新源码，停止或失败会放弃本轮修改。同一对话和账号重新授权原目录可继续开发。查看差异时会在本机核对对应的当前原件，不会写回原项目。请保留对话和目录绑定，删除后无法在此恢复。
                 </p>
                 <label>
                   <input
@@ -220,7 +221,7 @@ export function AccessMenu({
               </>
             ) : mode === "review" ? (
               <p>
-                以只读权限查看此对话在所选目录最后保存的开发版本，可进入计划。不会修改开发成果。
+                以只读权限查看此对话在所选目录最后保存的开发版本，可进入计划。查看差异时会在本机读取对应原件，不会修改开发成果。
               </p>
             ) : (
               <p>
@@ -279,9 +280,11 @@ export function AccessStatus({
   report,
   busy,
   verify,
+  running,
   toggle,
 }: Scope & {
   verify: boolean;
+  running: boolean;
   toggle: () => void;
   prior?: ChatTurn;
   draft: ChatDraft;
@@ -357,6 +360,19 @@ export function AccessStatus({
                 "，请重新授权或切回普通对话"
               : "已切回普通对话 · 新段不自动携带上文"}
       </span>
+      {id && access?.development && !running && (
+        <DevelopmentDiff
+          key={[id, access.version, access.development.revision].join("/")}
+          target={{
+            id,
+            projectId,
+            version: access.version,
+            revision: access.development.revision,
+          }}
+          folder={access.name}
+          disabled={busy}
+        />
+      )}
       {access?.development?.kind === "edit" && (
         <button
           className="link"

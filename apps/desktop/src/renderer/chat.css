@@ -450,8 +450,8 @@ main.chat-page {
   white-space: nowrap;
 }
 .chat-access-status button { flex: none; }
-.chat-access-status:has([aria-pressed]) { flex-wrap:wrap; }
-.chat-access-status:has([aria-pressed]) span { flex:1 1 15em; white-space:normal; overflow-wrap:anywhere; }
+.chat-access-status:has([aria-pressed], .chat-project-diff-open) { flex-wrap:wrap; }
+.chat-access-status:has([aria-pressed], .chat-project-diff-open) span { flex:1 1 15em; white-space:normal; overflow-wrap:anywhere; }
 .chat-segment { text-align: center; margin-bottom: 16px; }
 .chat-controls,
 .chat-hint {

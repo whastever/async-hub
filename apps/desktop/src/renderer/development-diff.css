@@ -1,0 +1,182 @@
+dialog.wide:has(.chat-project-diff) {
+  width: min(94vw, 78rem);
+}
+.chat-project-diff-open,
+.chat-project-diff-head,
+.chat-project-diff-tabs,
+.chat-project-diff-filters,
+.chat-project-diff-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.chat-project-diff-open {
+  gap: 4px;
+}
+.chat-project-diff {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.chat-project-diff-head {
+  justify-content: space-between;
+}
+.chat-project-diff-head > div {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.chat-project-diff p {
+  line-height: 1.6;
+  margin: 0;
+}
+.chat-project-diff-head p,
+.chat-project-diff small {
+  color: var(--sub);
+  font-size: 12px;
+}
+.chat-project-diff-filters input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.chat-project-diff [aria-pressed] {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--fill);
+  color: var(--text);
+  font-size: 12px;
+}
+.chat-project-diff [aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+  font-weight: 600;
+}
+.chat-project-diff-columns {
+  display: grid;
+  grid-template-columns: minmax(12rem, 27%) minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.chat-project-diff-columns nav {
+  background: var(--rail);
+  max-height: 58vh;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+.chat-project-diff-columns nav button {
+  text-align: left;
+  padding: 12px;
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-project-diff-columns nav button:hover {
+  background: var(--soft);
+}
+.chat-project-diff-columns nav [aria-current="true"] {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--accent);
+}
+.chat-project-diff-columns bdi {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-project-diff-columns section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px;
+  gap: 10px;
+  align-items: flex-start;
+}
+.chat-project-diff-columns section > * {
+  max-width: 100%;
+  text-align: left;
+}
+.chat-project-diff-columns section .link {
+  white-space: normal;
+}
+.chat-project-diff-warning,
+.chat-project-diff [data-state="冲突"],
+.chat-project-diff [data-state="待核实"] {
+  color: var(--orange);
+}
+.chat-project-diff [data-state="已一致"] {
+  color: var(--good);
+}
+.chat-project-diff-code {
+  width: 100%;
+  font: 12px/1.75 var(--mono);
+  overflow: auto;
+  max-height: 44vh;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  tab-size: 4;
+}
+.chat-project-diff-code div {
+  display: grid;
+  grid-template-columns: 6ch 6ch 3ch minmax(0, 1fr);
+  padding-right: 6px;
+}
+.chat-project-diff-code i {
+  text-align: right;
+  padding-right: 1ch;
+  color: var(--sub);
+  font-style: normal;
+  user-select: none;
+}
+.chat-project-diff-code b {
+  user-select: none;
+  text-align: center;
+}
+.chat-project-diff-code code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  unicode-bidi: plaintext;
+}
+.chat-project-diff-code em {
+  font-size: 11px;
+  color: var(--sub);
+  user-select: none;
+}
+.chat-project-diff-code [data-sign="+"] {
+  background: var(--mint);
+}
+.chat-project-diff-code [data-sign="+"] b {
+  color: var(--good);
+}
+.chat-project-diff-code [data-sign="−"] {
+  background: var(--peach);
+}
+.chat-project-diff-code [data-sign="−"] b {
+  color: var(--orange);
+}
+.chat-project-diff-code .gap {
+  border-top: 4px solid var(--line);
+}
+@media (max-width: 820px) {
+  .chat-project-diff-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-project-diff-columns nav {
+    max-height: 22vh;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .chat-project-diff-columns section {
+    padding: 10px;
+  }
+  .chat-project-diff-code div {
+    grid-template-columns: 5ch 5ch 2ch minmax(0, 1fr);
+  }
+}

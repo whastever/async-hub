@@ -899,6 +899,7 @@ export default function ChatPage({ session, settings, now }: Props) {
                         access={access}
                         previous={thread?.snapshot}
                         prior={priorTurn}
+                        running={running}
                         verify={verify}
                         toggle={()=>setVerifyVersion(verify?undefined:access?.version)}
                         draft={{ ...draft, choice }}
