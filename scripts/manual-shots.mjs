@@ -498,7 +498,8 @@ export async function guideChat({ p, call }) {
     await p.getByRole("textbox", { name: "项目名称" }).fill("5635 双端退款");
     await button("创建项目").click();
     await p.getByText("在 5635 双端退款 中开始对话").waitFor();
-    await button("计划").click();
+    await field("输入消息").fill("/plan");
+    await field("输入消息").press("Enter");
     await field("输入消息").fill(
       "请制定双端退款表单的只读核对计划，保留独立的举证规则和备注默认值检查。",
     );

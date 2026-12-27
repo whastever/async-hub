@@ -362,7 +362,9 @@ try {
   await page.getByRole("textbox", { name: "项目名称" }).fill("工作台");
   await button("创建项目").click();
   await page.getByText("在 工作台 中开始对话").waitFor();
-  await button("计划").click();
+  await field("输入消息").fill("/");
+  await page.getByRole("option", { name: /\/plan/ }).click();
+  await page.locator('.chat-composer[data-plan="true"]').waitFor();
   await send("设计开发步骤");
   await button("按此计划继续").waitFor();
   await button("填入下一步建议").waitFor();

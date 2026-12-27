@@ -1985,7 +1985,7 @@ pnpm dev</code></pre></div>
 <ol>
 <li>点侧栏「对话」。独立使用时点「新建对话」。要为同一需求集中管理，点「新建项目」，填写「5635 双端退款」，按需添加源文件夹，点「创建项目」。之后可在项目旁点加号新建，或在空白对话的「对话项目」切换。</li>
 <li>在输入框下方选择供应商和模型。查看发送目的地。项目内没有可用模型时，先检查供应商是否允许项目使用。旧会话提示原模型不可用时需重新选。</li>
-<li>「自动」推理强度沿用供应商支持的默认值。使用本地 Codex 时按当前模型提供的档位选。要先拟定方案，点「计划」，看到「一起制定计划」或计划模式提示。</li>
+<li>「自动」推理强度沿用供应商支持的默认值。使用本地 Codex 时按当前模型提供的档位选。要先拟定方案，输入 <code>/</code>，选择 <code>/plan</code>。</li>
 <li>输入问题。Enter 或点「发送消息」提交，Shift + Enter 换行。发送会将内容交给选中的模型，可能产生费用。生成时可以切换对话，回来点「滚动到底部」看最新内容。</li>
 <li>看回答下方的模型和完成状态。可以复制整条消息、原提问、代码块或链接。模型文字中声称已执行某事不能作为系统执行凭证。</li>
 </ol>
@@ -2174,7 +2174,7 @@ pnpm dev</code></pre></div>
 </ul>
 <h2 id="13-chat-从讨论进入任务草稿" tabindex="-1"><a href="#13-chat-从讨论进入任务草稿">从讨论进入任务草稿</a></h2>
 <p>单独输入以下命令并按 Enter，命令本身只切换界面状态。不要把命令和问题写在同一条。</p>
-<div class="table-wrap" tabindex="0" role="region" aria-label="对照表，可横向滚动"><table><thead><tr><th>命令或操作</th><th>结果</th></tr></thead><tbody><tr><td><code>/plan</code> 或「计划」</td><td>开启先澄清再拟定方案的模式，切换按钮保留尚未发送的输入和附件</td></tr><tr><td><code>/chat</code></td><td>回到普通对话</td></tr><tr><td><code>/new</code></td><td>新建对话。对话页也可用 <code>⌘ N</code> 或 <code>Ctrl N</code></td></tr></tbody></table></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="对照表，可横向滚动"><table><thead><tr><th>命令或操作</th><th>结果</th></tr></thead><tbody><tr><td><code>/plan</code></td><td>进入计划模式，先澄清需求，再拟定方案</td></tr><tr><td><code>/chat</code></td><td>回到普通对话</td></tr><tr><td><code>/new</code></td><td>新建对话。对话页也可用 <code>⌘ N</code> 或 <code>Ctrl N</code></td></tr></tbody></table></div>
 <p>可以用下面的材料练习。发送前将示例换成允许发送的内容。手册图片来自本机模拟回答，真实模型生成的文本可能不同。</p>
 <blockquote>
 <p>请为双端退款表单制订只读核对计划。用目标、范围、约束与限制、输入、交付物、验收条件六个独立标题。把“两端举证规则一致”和“Web 备注默认值为空”分两行保留。缺少字段请先问我，不要代填结果。</p>

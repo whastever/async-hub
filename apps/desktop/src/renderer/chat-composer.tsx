@@ -2,7 +2,6 @@ import { PageLoading } from "./loading";
 import { useRef, useState, type KeyboardEvent } from "react";
 import {
   AtSign,
-  ClipboardList,
   Paperclip,
   Settings2,
   X,
@@ -311,16 +310,6 @@ export function Composer({
     editor.current?.focus();
   }
 
-  /** 切换模式保留尚未提交的输入和附件。 */
-  function toggle() {
-    if (choice)
-      update({
-        ...draft,
-        codexMode: undefined,
-        choice: { ...choice, mode: plan ? "chat" : "plan" },
-      });
-    editor.current?.focus();
-  }
   return (
     <div className="chat-width chat-compose-wrap">
       {queue}
@@ -510,16 +499,6 @@ export function Composer({
               });
             }}
           />
-          <button
-            className="chat-plan"
-            title={projectRead ? "只读分析与计划 · 输入 /chat 退出计划并保持只读" : "计划模式 · 先讨论计划，输入 /chat 返回普通对话"}
-            aria-pressed={plan}
-            disabled={!!draft.tool || !target || loading || busy}
-            onClick={toggle}
-          >
-            <ClipboardList size={15} />
-            计划
-          </button>
           {permissions}
           <span className="flex" />
           <ChatModelControls

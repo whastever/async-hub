@@ -227,7 +227,7 @@ try {
   assert.doesNotMatch(sent, /未选文件|保留内容|dev@example|samples\//);
   await editor.fill("/plan");
   await editor.press("Enter");
-  assert.equal(await button("计划").getAttribute("aria-pressed"), "true");
+  await page.locator('.chat-composer[data-plan="true"]').waitFor();
   await editor.fill("继续 @历史用例");
   await entry.click();
   await page

@@ -216,11 +216,15 @@ try {
   assert.equal(await box.inputValue(), "");
   await page.locator(".chat-link").filter({ hasText: question }).click();
   assert.equal(await box.inputValue(), "保留我的草稿");
+  assert.equal(await button("计划").count(), 0);
   await box.fill("/plan");
   await box.press("Tab");
-  assert.equal(await button("计划").getAttribute("aria-pressed"), "true");
+  await page.locator('.chat-composer[data-plan="true"]').waitFor();
   assert.equal(await box.inputValue(), "");
-  await button("计划").click();
+  await box.fill("/chat");
+  await box.press("Enter");
+  await page.locator('.chat-composer[data-plan="false"]').waitFor();
+  assert.equal(await box.inputValue(), "");
   await button("切换主题").click();
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].setSize(920, 640),
