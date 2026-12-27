@@ -331,6 +331,28 @@ export function Attachments({
   );
 }
 
+/** 直接开发仅在开头和权限变化时标注，停止或失败时仍提醒修改不会回滚。 */
+function DirectSegment({ turn, previous }: { turn: ChatTurn; previous?: ChatTurn }) {
+  const scope = turn.snapshot;
+  if (!scope?.direct) return null;
+  const changed = previous && turn.segment !== previous.segment;
+  const interrupted = turn.status === "已停止" || turn.status === "失败";
+  const parts = [];
+  if (!previous || changed || previous.snapshot?.direct !== scope.direct) {
+    parts.push(scope.name);
+    if (!scope.worktree) parts.push("直接开发");
+    parts.push(approvalLabels[scope.direct]);
+    if (changed) parts.push("不带上文");
+  }
+  if (interrupted) parts.push("修改不会回滚");
+  if (!parts.length) return null;
+  return (
+    <div className="chat-segment" title={scope.worktree ? "修改保留在工作树" : "直接修改原文件"}>
+      {parts.join(" · ")}
+    </div>
+  );
+}
+
 type Props = {
   preparingId?: string;
   thread?: string;
@@ -418,20 +440,17 @@ export function Timeline({
         <div className="chat-width">
           {turns.map((t, index) => (
             <section key={t.id} className="chat-turn" aria-label="对话轮次">
-              {t.segment !== turns[index - 1]?.segment && (
+              {t.snapshot?.direct ? (
+                <DirectSegment turn={t} previous={turns[index - 1]} />
+              ) : t.segment !== turns[index - 1]?.segment && (
                 <div className="chat-segment">
-                  {t.snapshot?.direct ? t.snapshot.worktree ? t.snapshot.name : "当前工作区 · " + t.snapshot.name : t.snapshot?.development
+                  {t.snapshot?.development
                     ? (t.snapshot.development.kind === "review" ? "只读审阅" : "项目开发") + " · " + t.snapshot.name
                     : t.snapshot
                       ? "项目只读 · " + t.snapshot.name + " · " +
                         new Date(t.snapshot.captured).toLocaleString() + " 快照"
                       : "普通对话"}
                   {" · 本段不自动携带上文"}
-                </div>
-              )}
-              {t.snapshot?.direct && (
-                <div className="chat-segment">
-                  {approvalLabels[t.snapshot.direct]} · {t.status === "已完成" ? t.snapshot.worktree ? "修改保留在工作树" : "直接修改原文件" : "已落盘的修改不会自动撤销"}
                 </div>
               )}
               {t.snapshot?.development && (
