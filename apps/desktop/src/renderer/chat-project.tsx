@@ -606,7 +606,7 @@ export function ChatProjectPage({
             <div className="management-heading">
               <div>
                 <h3>管理源文件夹</h3>
-                <p>本机绑定在保存后生效，模型权限不随目录绑定变化。</p>
+                <p>保存后生效。移除绑定会保留原文件。</p>
               </div>
             </div>
             <ProjectEditor

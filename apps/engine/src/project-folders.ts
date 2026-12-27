@@ -66,7 +66,7 @@ function describe(root: ProjectRoot): ChatFolder {
 }
 
 /** 旧项目沿用首个绑定，显式未指定则保留空状态。不检查或扩大授权。 */
-function primaryFolderId(project: StoredChatProject) {
+export function primaryFolderId(project: StoredChatProject) {
   if (project.primaryFolderId === undefined) return project.folders?.[0]?.id ?? null;
   return project.folders?.some(f => f.id === project.primaryFolderId) ? project.primaryFolderId : null;
 }

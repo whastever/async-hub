@@ -746,7 +746,7 @@ async function continueThread(
     ...(fork ? { lastTurnId: previous.turnId, ephemeral: false } : {}),
     excludeTurns: true, useSearchMcp: false,
     ...(project ? project.common : {sandbox:"read-only",approvalPolicy:"never",baseInstructions:"你是 Orbit 的对话助手。"}),
-    developerInstructions: threadGuidance(instructions, project ? true : attachments),
+    developerInstructions: threadGuidance(instructions, attachments),
   });
   const result = restored.safeParse(response);
   if (!project && (!result.success || result.data.model !== model))
@@ -1232,7 +1232,9 @@ export async function generateWithCodex(
         });
       }
       const guidance = access?.project?.direct
-        ? (access.project.direct.source?"当前在已授权的独立 Git Worktree 开发，可能为分离 HEAD。仅在此目录操作。保留成果前核对当前分支，不要自行提交、建分支、合并、推送或删除工作树。":"当前在用户授权的真实工作区直接开发。") + "文件修改立即生效，保留已有改动，遵守项目说明。未获用户明确授权不要提交、推送、回退或执行破坏性操作。报告真实工具结果和未完成项。"
+        ? access.project.direct.source
+          ? "仅在当前 Git Worktree 开发，可能为分离 HEAD。未经授权不要提交、建分支、合并、推送或删除工作树。"
+          : "在真实工作区直接开发，保留已有改动。未经授权不要提交、推送或回退。"
         : access?.project?.execution
         ? (access.project.execution.verification
             ? "当前在 Orbit 临时验证副本中工作。先核对当前目录，再按用户要求运行离线验证，说明实际结果和未测项。所有临时改动均不保存。"
@@ -1260,12 +1262,12 @@ export async function generateWithCodex(
       access?.recheck?.();
       let threadId: string;
       if (previous) {
-        threadId = await continueThread(client, previous, updates!.owner!, choice.model, guidance, attachments.enabled, checkpoint,project);
+        threadId = await continueThread(client, previous, updates!.owner!, choice.model, guidance, (project && !access?.project?.direct) || attachments.enabled, checkpoint,project);
       } else if(project){
         threadId=project.validate(await client.call("thread/start",{
           ...project.start,modelProvider:"openai",model:choice.model,allowProviderModelFallback:false,
           isolatedDynamicTools:false,ephemeral:false,useSearchMcp:false,dynamicTools:[attachmentTool],
-          developerInstructions:threadGuidance(guidance,true),
+          developerInstructions:threadGuidance(guidance,!access?.project?.direct || attachments.enabled),
         }),choice.model);
         checkpoint(threadId);
       } else {

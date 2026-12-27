@@ -46,6 +46,8 @@ export type ChatSession = {
   // 仅在本窗口复用已经过滤的模型目录，后台按供应商配置重新校验。
   catalog?: { key: string; error?: never; models: ChatReplies["chatCodexEfforts"] };
   drafts: Map<string, ChatDraft>;
+  // 未发送时的普通对话选择按草稿隔离，发送后由会话记录接管。
+  plainDrafts?: Set<string>;
   active?: string;
   project?: string;
   archive?: boolean;
@@ -174,7 +176,6 @@ export default function ChatPage({ session, settings, now }: Props) {
   );
   const [verifyVersion, setVerifyVersion] = useState<string>();
   const verify = !!access && verifyVersion === access.version;
-  const suspended = !!thread?.snapshot && !access;
   const segment = access?.segment ?? thread?.segment;
   const context = turns.filter((t) => t.segment === segment);
   const priorTurn = !context.length
@@ -211,6 +212,25 @@ export default function ChatPage({ session, settings, now }: Props) {
   const group = list.projects.find(
     (p) => p.id === (active ? thread?.projectId : project),
   );
+
+  // 只在用户发送时建立授权。重开仅沿用同一主目录的受限审批，不替换其他工作方式。
+  const previous = thread?.snapshot;
+  const plainChat = session.plainDrafts?.has(key) || thread?.plainChat;
+  const defaultDirect = !access && !plainChat && group?.primaryFolderId && local &&
+    choice?.mode === "chat" && !draft.tool && !draft.skills?.length && !draft.codexMode &&
+    !running && !read?.queue && (
+      (!previous && !thread?.segment) ||
+      (previous?.direct && previous.direct !== "full" && !previous.worktree &&
+        previous.folderId === group.primaryFolderId)
+    ) ? group.primaryFolderId : undefined;
+  const suspended = !!previous && !access && !defaultDirect;
+
+  /** 即使尚未发送项目首轮，也允许主动保留普通对话。 */
+  function choosePlain() {
+    (session.plainDrafts ??= new Set()).add(key);
+    renderDraft(n => n + 1);
+    report("");
+  }
 
   /** 只持久化显式提交的消息，未提交草稿按项目或对话在当前窗口隔离。 */
   function update(value: ChatDraft) {
@@ -462,23 +482,34 @@ export default function ChatPage({ session, settings, now }: Props) {
         id = await call({ op: "chatFork", id, turnId: retry.id, before: true });
         select(id);
       }
-      const sent = access
+      let grant = access;
+      if (defaultDirect && group) {
+        const selected = await call({
+          op: "chatAccessSet", id, projectId: group.id, folderId: defaultDirect,
+          primaryOnly: true, mode: "direct", approval: previous?.direct ?? "auto_review", choice,
+        });
+        if (!selected) throw new Error("当前工作区未启用");
+        grant = selected;
+      }
+      const sent = grant
         ? await call({
             op: "chatProjectSend",
             id,
-            projectId: access.projectId,
-            version: access.version,
-            ...(access.development?.kind === "edit" && {
+            projectId: grant.projectId,
+            version: grant.version,
+            ...(grant.development?.kind === "edit" && {
               verify: retry ? retry.snapshot?.development?.kind === "verify" : verify,
             }),
             choice,
             input,
-            retry: retry?.id,
+            // 切入新权限段时按新提问发送，保留原普通对话的失败记录。
+            retry: defaultDirect && retry?.segment !== grant.segment ? undefined : retry?.id,
             queueAfter: running ? last?.id : undefined,
           })
         : await call({
             op: "chatSend",
             suggest: true,
+            plainChat: plainChat ? true : undefined,
             queueAfter: running ? last?.id : undefined,
             id,
             projectId: !id ? project : undefined,
@@ -487,6 +518,7 @@ export default function ChatPage({ session, settings, now }: Props) {
             retry: regenerate ? undefined : retry?.id,
             confirmHistory,
           });
+      session.plainDrafts?.delete(key);
       if (verify) setVerifyVersion(undefined);
       if (!retry) {
         // 发送回填内容后仍保留浏览前暂存的草稿，失败时继续显示待发内容。
@@ -550,7 +582,7 @@ export default function ChatPage({ session, settings, now }: Props) {
   function send(retry?: ChatTurn, outgoing = draft) {
     if (busy || (running && retry)) return;
     if (suspended) return report("请重新确认项目权限或切回普通对话");
-    if (retry && (retry.segment !== segment || (access && retry.status==="已完成")))
+    if (retry && (retry.segment !== segment || ((access || previous) && retry.status==="已完成")))
       return void fork(retry,true);
     if(!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
       if (sourceTurns.length && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
@@ -565,12 +597,12 @@ export default function ChatPage({ session, settings, now }: Props) {
     const { text, files, skills, codexMode, tool } = retry?.input ?? outgoing;
     // 编辑重发只继承所选提问之前的历史，在创建分支前就报告不兼容附件。
     if (
-      access &&
+      (access || defaultDirect) &&
       (!local ||
-        choice.providerId !== access.providerId ||
+        (access && choice.providerId !== access.providerId) ||
         skills?.length ||
         tool ||
-        ((access.direct || access.development?.kind==="edit") && (codexMode || choice.mode==="plan")) ||
+        ((defaultDirect || access?.direct || access?.development?.kind==="edit") && (codexMode || choice.mode==="plan")) ||
         (codexMode && codexMode !== "plan"))
     )
       return report("当前选择需要普通对话，请先切换权限");
@@ -598,6 +630,7 @@ export default function ChatPage({ session, settings, now }: Props) {
       },
       retry,
     };
+    if (defaultDirect && !previous) return void deliver(delivery);
     const prior = running ? last : context.findLast(
       (t) => t.status === "已完成" && t.id !== retry?.id,
     );
@@ -845,7 +878,9 @@ export default function ChatPage({ session, settings, now }: Props) {
                       id={active}
                       projectId={inProject}
                       access={access}
-                      previous={thread?.snapshot}
+                      previous={previous}
+                      defaultDirect={!!defaultDirect}
+                      choosePlain={choosePlain}
                       choice={choice}
                       disabled={busy}
                       blocked={
@@ -894,7 +929,7 @@ export default function ChatPage({ session, settings, now }: Props) {
                         }
                       />
                     )}
-                    {inProject && (
+                    {inProject && !defaultDirect && (
                       <AccessStatus
                         id={active}
                         projectId={inProject}

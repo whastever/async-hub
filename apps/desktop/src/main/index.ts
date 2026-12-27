@@ -752,7 +752,10 @@ async function dispatch(cmd: Request) {
     const preview = await call(cmd, "preview");
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
-    const accepted = await confirmDesktop(projectConfirmation(cmd), preview.detail);
+    // 当前工作区的常规审批沿用引擎校验和一次性票据，无需再弹系统确认框。
+    const workspace = cmd.op === "chatAccessSet" && cmd.mode === "direct" &&
+      !cmd.worktree && cmd.approval !== "full";
+    const accepted = workspace || await confirmDesktop(projectConfirmation(cmd), preview.detail);
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
     return {

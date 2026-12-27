@@ -30,6 +30,8 @@ export function AccessMenu({
   projectId,
   access,
   previous,
+  defaultDirect,
+  choosePlain,
   choice,
   disabled,
   blocked,
@@ -38,6 +40,8 @@ export function AccessMenu({
   manage,
   report,
 }: Scope & {
+  defaultDirect: boolean;
+  choosePlain: () => void;
   choice?: ChatChoice;
   disabled: boolean;
   blocked: string;
@@ -126,7 +130,10 @@ export function AccessMenu({
           folderId: folder.id,
           choice,
         });
-      if (!read) await window.hub.call({ op: "chatAccessRevoke", ...target });
+      if (!read) {
+        if (active) await window.hub.call({ op: "chatAccessRevoke", ...target });
+        choosePlain();
+      }
     } catch (e) {
       report((e as Error).message);
     } finally {
@@ -151,15 +158,17 @@ export function AccessMenu({
             ? access.direct
               ? access.worktree
                 ? "Worktree"
-                : "当前工作区"
+                : "直接开发"
               : access.development?.kind === "edit"
                 ? "受控副本"
                 : access.development
                   ? "只读审阅"
                   : "项目只读"
-            : previous
-              ? "待授权"
-              : "普通对话"}
+            : defaultDirect
+              ? "直接开发"
+              : previous
+                ? "待授权"
+                : "普通对话"}
         <ChevronDown size={13} />
       </button>
       {opened && (
@@ -172,9 +181,9 @@ export function AccessMenu({
               <button className="btn" onClick={() => open(false)}>
                 取消
               </button>
-              {active && (
+              {(active || defaultDirect) && (
                 <button className="btn" onClick={() => void apply(false)}>
-                  撤销并切回普通对话
+                  {active ? "撤销并切回普通对话" : "切换到普通对话"}
                 </button>
               )}
               <button
@@ -209,11 +218,7 @@ export function AccessMenu({
           }
         >
           <div className="chat-access-options">
-            <strong>普通对话</strong>
-            <p>
-              只使用对话和主动添加的资料，不开放项目命令。切换工作方式后保留历史，新段不自动带入上文。
-            </p>
-            <strong>项目权限</strong>
+            <strong>工作方式</strong>
             <div className="chat-access-modes">
               <button
                 className="btn"
@@ -288,8 +293,7 @@ export function AccessMenu({
                   </>
                 ) : (
                   <p>
-                    直接修改原文件，停止或失败不会回滚。仅用于可信项目，Codex
-                    可读取项目外文件，部分临时目录也可写入。
+                    直接开发会修改原文件，停止或失败不会回滚。Codex 可读取项目外文件并写入部分临时目录。
                   </p>
                 )}
                 {previous?.development && <p>副本成果仍保留，不会自动回写。</p>}

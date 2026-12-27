@@ -244,7 +244,7 @@ export function ProjectEditor({
           {!!folders.length && (
             <p className="project-primary-note">
               {primary
-                ? "主目录只影响 @ 文件排序，不扩大授权。"
+                ? "本地 Codex 默认在主目录直接开发，可执行命令并修改原文件。"
                 : "当前未指定主目录。可以另选，也可以保持未指定。"}
               {primary && (
                 <button
@@ -260,7 +260,7 @@ export function ProjectEditor({
           <p>
             {projectId
               ? "移除或重新绑定后，旧引用需要重新选择。原文件和已发送的副本会保留。"
-              : "在项目对话中用 @ 选择文件并预览。只有确认发送的内容会交给模型。"}
+              : "可在对话中用 @ 选择文件并预览。"}
           </p>
         </>
       ) : (

@@ -4605,6 +4605,7 @@ test("对话源文件夹 · 草稿、项目绑定、置顶、改名与撤销只�
     id: projectId,
     name: "新名称",
     pinned: true,
+    primaryFolderId: selected[0],
   });
   assert.equal(describeAction(pick, current.folders, false), undefined);
 });
@@ -5915,6 +5916,49 @@ async function directFixture(t: TestContext) {
   }
   return { ...f, enable, select };
 }
+
+test(
+  "当前工作区 · 默认开发只使用主目录，旧普通会话分段，保留主动选择的普通对话",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { engine, call, select, projectId, selected, choice, send, end, first, messages, db } =
+      await directFixture(t);
+    const command = { ...select, primaryOnly: true as const, approval: "auto_review" as const };
+    const ordinary = { op: "chatSend" as const, choice, projectId, input };
+    const id = await call(ordinary);
+    await end(id);
+    const plain = await call({ ...ordinary, plainChat: true });
+    await end(plain);
+    assert.equal(db.chatThread(plain).plainChat, true);
+    assert.equal((await call({ op: "chatList" })).projects[0].primaryFolderId, selected[0]);
+    for (const invalid of [
+      { id: plain }, { folderId: selected[1] }, { approval: "full" as const },
+    ]) {
+      await assert.rejects(engine.handle({ ...command, ...invalid }, "preview"), /权限或主目录已变化/);
+    }
+    /** 模拟主进程消费一次性票据，首次发送和重开均重新校验。 */
+    async function prepare() {
+      const m = { ...command, id };
+      const preview = await engine.handle(m, "preview") as { ticket: string };
+      return await engine.handle(m, "accept:" + preview.ticket) as ChatReadAccess;
+    }
+    const grant = await prepare();
+    await send(grant, "统计当前目录的文件");
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(turn.snapshot?.direct, "auto_review");
+    assert.equal(db.chatTurns(id)[0].snapshot, undefined);
+    const start = messages.findLast(m => m.method === "thread/start")!.params;
+    assert.equal(start.cwd, first);
+    assert.equal(start.sandbox, "workspace-write");
+    assert.doesNotMatch(String(start.developerInstructions), /对话助手|禁止访问本机文件系统|附件编号/);
+    engine.releaseProjectAccess();
+    const next = await prepare();
+    assert.equal(next.segment, grant.segment);
+    await call({ op: "chatAccessRevoke", id, projectId, version: next.version });
+    await assert.rejects(prepare(), /权限或主目录已变化/);
+  },
+);
 
 test(
   "当前工作区 · 默认自动审批，真实 cwd、续聊、换档分段、降为只读及撤销不删除原件",

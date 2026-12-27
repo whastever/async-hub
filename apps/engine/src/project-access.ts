@@ -23,7 +23,7 @@ import {
   recordPath,
   running,
 } from "./project-development";
-import { projectRootAvailable } from "./project-folders";
+import { primaryFolderId, projectRootAvailable } from "./project-folders";
 import {
   captureProject,
   readPlan,
@@ -121,6 +121,13 @@ export class ProjectAccess {
     const project = this.db.chatProjects().find((p) => p.id === m.projectId);
     const root = project?.folders?.find((r) => r.id === m.folderId);
     if (!root || !project) throw new Problem("请先在项目中绑定有效源文件夹");
+    // 默认发送只用输入框对应的主目录，不能因切换主目录或撤权而改写其他位置。
+    if (m.primaryOnly && (
+      m.mode !== "direct" || m.worktree || m.approval === "full" ||
+      primaryFolderId(project) !== root.id || thread?.plainChat ||
+      (thread?.segment && (!thread.snapshot?.direct || thread.snapshot.worktree ||
+        thread.snapshot.folderId !== root.id || thread.snapshot.direct !== m.approval))
+    )) throw new Problem("项目权限或主目录已变化，请核对后重新发送");
     return { thread, provider, project, root };
   }
   /** 主进程先取系统确认文案，再以同一个窗口和引擎的私有回执消费票据。 */
@@ -406,7 +413,7 @@ export class ProjectAccess {
         path: plan.root.path,
       };
       if (thread)
-        this.db.putChatThread({ ...thread, segment, snapshot: snapshot.info });
+        this.db.putChatThread({ ...thread, plainChat: undefined, segment, snapshot: snapshot.info });
       const previous = this.grants.get(key);
       this.grants.set(key, {
         view,

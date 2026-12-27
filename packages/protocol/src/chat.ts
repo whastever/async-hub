@@ -541,6 +541,8 @@ export type DevelopmentDetail = {
   issue?: string;
 };
 export type ChatThread = {
+  // 用户主动选普通对话后，后续发送不再自动切入当前工作区。
+  plainChat?: true;
   segment?: string;
   snapshot?: ChatSnapshot;
   id: string;
@@ -784,6 +786,7 @@ export const chatRequests = [
   }),
   z.strictObject({
     op: z.literal("chatAccessSet"),
+    primaryOnly: z.literal(true).optional(),
     worktree: id.optional(),
     setup: z.string().trim().min(1).max(400).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional(),
     mode: z.enum(["develop", "review", "direct"]).optional(),
@@ -870,6 +873,7 @@ export const chatRequests = [
   }),
   z.strictObject({
     op: z.literal("chatSend"),
+    plainChat: z.literal(true).optional(),
     // 只有桌面对话显式请求时才允许额外调用模型，后台消息沿用原请求次数。
     suggest: z.boolean().optional(),
     id: id.optional(),
@@ -911,7 +915,7 @@ export type ChatReplies = {
   chatList: {
     readAccess?: ChatReadAccess[];
     threads: ChatThread[];
-    projects: ChatProject[];
+    projects: (ChatProject & { primaryFolderId?: string })[];
     pendingApprovals?: Record<string, number>;
     recoveryCount?: number;
     reminderCount?: number;

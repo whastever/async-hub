@@ -30,7 +30,7 @@ import type { Host } from "./engine";
 import { discoverModels, fetchPrices, generate, generateFollowUp, reviewModel } from "./model-api";
 import { ChatMentions, chatProjectScope } from "./chat-mentions";
 import { chatResources } from "./chat-resources";
-import { ProjectFolders } from "./project-folders";
+import { primaryFolderId, ProjectFolders } from "./project-folders";
 import { ProjectAccess, type Grant } from "./project-access";
 import { ReadScopeError } from "./project-codex";
 import { Knowledge } from "./knowledge";
@@ -837,7 +837,10 @@ export class Chat {
       // 上次本地写入失败时，先补存失败状态，不能让它永远显示为生成中。
       const previous = this.unsaved.get(id);
       if (previous && !m.retry) this.db.putChatTurn(id, previous);
-      this.db.putChatThread({ ...thread, choice, updated: now });
+      this.db.putChatThread({
+        ...thread, choice, updated: now,
+        ...(m.plainChat && thread.projectId && !grant && { plainChat: true }),
+      });
       if (telegram && !m.id) this.db.setTelegramThread(telegram.bot, id);
       if (!telegram && m.id) this.db.detachTelegramThread(id);
       // 重试替换失败轮次时保留已分配的线程，避免外键级联删除唯一的定位。
@@ -1293,7 +1296,11 @@ export class Chat {
           }),
           ...(this.projectAccess.views().length&&{readAccess:this.projectAccess.views()}),
           threads: this.db.chatThreads(),
-          projects: this.db.chatProjects().map(({ id, name, pinned }) => ({ id, name, pinned })),
+          // 仅提供主目录编号，打开列表不探测磁盘，也不创建授权。
+          projects: this.db.chatProjects().map(p => ({
+            id: p.id, name: p.name, pinned: p.pinned,
+            primaryFolderId: primaryFolderId(p) ?? undefined,
+          })),
           running: [...this.jobs.keys()],
           meta: this.db.chatThreadMeta().map(t=>({
             ...t,queued:this.queues.get(t.id)?.items.length??0,
