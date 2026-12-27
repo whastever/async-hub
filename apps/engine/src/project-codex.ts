@@ -88,6 +88,36 @@ function checkTrust(
   }
 }
 
+// 桌面端把浏览器客户端摘要写在用户层，CLI 会将其与本次传入的 set 合并。
+const browserHashes = "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S";
+const layerShell = z.object({
+  set: z.record(z.string(), z.unknown()).nullish(),
+}).nullish();
+
+/** 只接受用户层原有的摘要列表，其他变量仍须与本次启动环境完全一致。 */
+function checkShellEnv(
+  actual: Record<string, string>,
+  expected: Record<string, string>,
+  layers: {
+    name: { type: string };
+    config: { shell_environment_policy?: z.infer<typeof layerShell> };
+  }[],
+) {
+  const { [browserHashes]: hashes, ...rest } = actual;
+  const sources = layers.filter(
+    (l) => l.config.shell_environment_policy?.set?.[browserHashes] !== undefined,
+  );
+  if (
+    !isDeepStrictEqual(rest, expected) ||
+    (hashes !== undefined &&
+      (!/^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64})*$/.test(hashes) ||
+        sources.length !== 1 ||
+        sources[0].name.type !== "user" ||
+        sources[0].config.shell_environment_policy?.set?.[browserHashes] !== hashes))
+  )
+    throw new ReadScopeError("Codex 命令环境变量与项目权限设置不匹配，已停止发送");
+}
+
 /** 进程默认只读。开发轮单独启用请求通道，仍禁止联网与整条命令提权。 */
 export function readPolicy(snapshot: ProjectSnapshot) {
   if (snapshot.direct) return directPolicy(snapshot, snapshot.direct);
@@ -225,6 +255,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
               name: z.object({ type: z.string() }),
               version: z.string(),
               config: z.object({
+                shell_environment_policy: layerShell,
                 permissions: z.record(z.string(), z.unknown()).optional(),
                 projects: z.record(z.string(), z.unknown()).nullish(),
               }),
@@ -239,6 +270,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       );
     if (!result.success) throw new ReadScopeError(rejected);
     const { config, layers } = result.data;
+    checkShellEnv(config.shell_environment_policy.set, env, layers);
     if (dev) checkTrust(trusted, dev.trust, config, layers);
     const entry = z
       .strictObject({
@@ -283,7 +315,6 @@ export function readPolicy(snapshot: ProjectSnapshot) {
         snapshot.account.fallback,
       ) ||
       Object.keys(entry.data.workspace_roots ?? {}).length ||
-      !isDeepStrictEqual(config.shell_environment_policy.set, env) ||
       Object.values(config.mcp_servers ?? {}).some(
         (v) => v.enabled !== false,
       ) ||
@@ -508,7 +539,7 @@ function directPolicy(
             z.object({
               name: z.object({ type: z.string() }),
               version: z.string(),
-              config: z.object({ projects }),
+              config: z.object({ projects, shell_environment_policy: layerShell }),
             }),
           )
           .min(1),
@@ -519,6 +550,7 @@ function directPolicy(
       );
     if (!parsed.success) throw new ReadScopeError(invalid);
     const { config, layers } = parsed.data;
+    checkShellEnv(config.shell_environment_policy.set, env, layers);
     checkTrust([cwd], source, config, layers);
     const current = JSON.stringify(layers.map((l) => [l.name.type, l.version]));
     if (
@@ -527,7 +559,6 @@ function directPolicy(
       (!full &&
         (config.sandbox_workspace_write?.writable_roots?.length ||
           config.sandbox_workspace_write?.network_access)) ||
-      !isDeepStrictEqual(config.shell_environment_policy.set, env) ||
       !isDeepStrictEqual(
         config.project_doc_fallback_filenames ?? [],
         account.fallback,

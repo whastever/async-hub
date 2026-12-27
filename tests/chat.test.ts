@@ -206,6 +206,9 @@ function mockCodex(t: TestContext) {
     // 独立记录 CLI 收到的路径，可模拟会话参数被忽略的情况。
     sessionTrust: [] as string[],
     omitSessionTrust: false,
+    // 模拟 CLI 合并用户与项目环境，同时保留配置来源供校验。
+    userEnv: {} as Record<string, string>,
+    projectEnv: {} as Record<string, string>,
     directCommand: false,
     wrongReviewer: false,
     // 模拟原生工具只在本次请求收到的 cwd 下执行。
@@ -383,6 +386,20 @@ function mockCodex(t: TestContext) {
         const session = args.some(a => a.startsWith("projects=")) && !state.omitSessionTrust
           ? configTable("projects=") : {};
         if (method === "config/read") state.sessionTrust = Object.keys(session);
+        const shell = {
+          inherit: "none",
+          set: {
+            ...(env || { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "en_US.UTF-8" }),
+            ...state.userEnv,
+            ...state.projectEnv,
+          },
+        };
+        const userShell = { shell_environment_policy: { set: state.userEnv } };
+        const projectLayers = Object.keys(state.projectEnv).length ? [{
+          name: { type: "project" },
+          version: "project",
+          config: { shell_environment_policy: { set: state.projectEnv } },
+        }] : [];
         if (method === "config/read" && direct) {
           const features = Object.fromEntries(
             args
@@ -398,7 +415,7 @@ function mockCodex(t: TestContext) {
                 project_doc_max_bytes: 32768,
                 allow_login_shell: false,
                 web_search: "disabled",
-                shell_environment_policy: { inherit: "none", set: env },
+                shell_environment_policy: shell,
               },
               layers: [
                 {name:{type:"sessionFlags"},version:"session",config:{projects:session}},
@@ -409,8 +426,9 @@ function mockCodex(t: TestContext) {
                     : state.configDrift
                       ? String(++checked)
                       : "ok",
-                  config: { projects },
+                  config: { projects, ...userShell },
                 },
+                ...projectLayers,
               ],
             },
           });
@@ -448,13 +466,7 @@ function mockCodex(t: TestContext) {
                 allow_login_shell: false,
                 web_search: "disabled",
                 project_root_markers: [".orbit-boundary"],
-                shell_environment_policy: {
-                  inherit: "none",
-                  set: env || {
-                    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-                    LANG: "en_US.UTF-8",
-                  },
-                },
+                shell_environment_policy: shell,
               },
               layers: [
                 {
@@ -465,8 +477,9 @@ function mockCodex(t: TestContext) {
                 {
                   name: { type: "user" },
                   version: state.configDrift ? String(checked) : "ok",
-                  config: state.projectConflict ? { permissions, projects } : { projects },
+                  config: { projects, ...userShell, ...(state.projectConflict && { permissions }) },
                 },
+                ...projectLayers,
               ],
             },
           });
@@ -6161,6 +6174,52 @@ test(
       messages.findLast((x) => x.method === "thread/start")?.params.sandbox,
       "workspace-write",
     );
+  },
+);
+
+test(
+  "当前工作区 · 兼容用户层的浏览器客户端摘要，项目注入和环境篡改仍被拒绝",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { state, enable, messages, send, end } = await directFixture(t);
+    const key = "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S";
+    const hashes = "a".repeat(64) + "," + "B".repeat(64);
+    state.trustedRoot = "";
+    state.userEnv = { [key]: hashes };
+    const grant = await enable();
+    const id = await send(grant, "统计文件");
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert(!JSON.stringify(messages).includes(hashes));
+    const before = messages.filter(m => m.method === "thread/start").length;
+    const invalid: Record<string, string>[] = [
+      { [key]: "invalid" }, { [key]: hashes + "," },
+      { [key]: hashes, PATH: "/unexpected" }, { [key]: hashes, NODE_OPTIONS: "unexpected" },
+    ];
+    for (const bad of invalid) {
+      state.userEnv = bad;
+      await assert.rejects(enable(), /环境变量/);
+    }
+    state.projectEnv = { [key]: hashes };
+    state.userEnv = {};
+    await assert.rejects(enable(), /环境变量/);
+    state.userEnv = { [key]: hashes };
+    await assert.rejects(enable(), /环境变量/);
+    assert.equal(messages.filter(m => m.method === "thread/start").length, before);
+  },
+);
+
+test(
+  "项目只读 · 浏览器客户端摘要仅允许来自用户配置",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { state, authorize } = await readFixture(t);
+    const key = "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S";
+    state.userEnv = { [key]: "a".repeat(64) };
+    state.projectEnv = { [key]: "b".repeat(64) };
+    await assert.rejects(authorize(), /环境变量/);
+    state.projectEnv = {};
+    await authorize();
   },
 );
 
