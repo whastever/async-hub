@@ -4370,7 +4370,7 @@ test(
   },
 );
 
-test("项目管理 · 主目录只改变选择顺序，保存时核对归属、旧版本与失效目录", async t=>{
+test("项目管理 · 主目录影响选择顺序，保存时核对归属、旧版本与失效目录", async t=>{
   const {call,create,first,second,db,provider,queue,end}=projectFixture(t);
   const {projectId,selected}=await create();
   const detail=await call({op:"chatProjectDetail",id:projectId});

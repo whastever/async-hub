@@ -78,6 +78,33 @@ try {
     host: choice.host,
     protocol: "chat",
   });
+  // 单独绑定临时账号，模型目录和授权回执由下方测试替身提供。
+  const localId = uuid();
+  const local = {
+    ...choice,
+    protocol: "codex",
+    providerId: uuid(),
+    codexAuthId: uuid(),
+    host: "codex://local",
+  };
+  db.putChatProvider({
+    id: local.providerId,
+    name: "本地测试",
+    models: [local.model],
+    enabled: true,
+    host: local.host,
+    protocol: local.protocol,
+    codexAuthId: local.codexAuthId,
+  });
+  db.putChatThread({
+    id: localId,
+    title: "独立审批入口",
+    projectId,
+    updated: Date.now(),
+    pinned: true,
+    archived: false,
+    choice: local,
+  });
   const snapshot = {
     folderId,
     name: "示例源码",
@@ -216,20 +243,27 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   /** 通过精确的无障碍名称操作当前窗口，避免同名历史标签干扰。 */
   const btn = (name) => page.getByRole("button", { name, exact: true });
-  // 只替换审批应答与列表事件，发给引擎的其他调用保留原有 IPC 路径。
+  const approvalDialog = page.getByRole("dialog", {
+    name: "如何批准 Codex 操作？",
+  });
+  /** 按独立弹窗内的审批名称选择，避免命中目录单选项。 */
+  const option = (name) => approvalDialog.getByRole("radio", { name });
+  // 替换临时账号的审批应答与列表事件，其他调用保留原有 IPC 路径。
   await app.evaluate(
-    ({ ipcMain, BrowserWindow }, { id, turnId, nonces }) => {
+    (
+      { ipcMain, BrowserWindow },
+      { id, turnId, nonces, local, localId, snapshot, projectId, folder },
+    ) => {
+      let grant;
       const handler = ipcMain._invokeHandlers.get("hub:call");
       let checkingDirect = true;
-      const requests = nonces
-        .slice(0, 3)
-        .map((nonce) => ({
-          nonce,
-          turnId,
-          deadline: Date.now() + 120000,
-          files: ["sample/package.json", "sample/" + "x".repeat(200) + ".d.ts"],
-          checking: false,
-        }));
+      const requests = nonces.slice(0, 3).map((nonce) => ({
+        nonce,
+        turnId,
+        deadline: Date.now() + 120000,
+        files: ["sample/package.json", "sample/" + "x".repeat(200) + ".d.ts"],
+        checking: false,
+      }));
       requests.unshift({
         nonce: nonces[3],
         turnId,
@@ -240,6 +274,42 @@ try {
       });
       ipcMain.removeHandler("hub:call");
       ipcMain.handle("hub:call", async (e, cmd) => {
+        if (cmd.op === "chatCodexEfforts" && cmd.id === local.providerId)
+          return {
+            data: [
+              {
+                model: local.model,
+                efforts: ["medium"],
+                defaultEffort: "medium",
+              },
+            ],
+          };
+        if (cmd.op === "chatAccessSet" && cmd.id === localId) {
+          if (
+            cmd.mode !== "direct" ||
+            cmd.folderId !== snapshot.folderId ||
+            cmd.projectId !== projectId ||
+            cmd.version !== grant?.version ||
+            cmd.choice.providerId !== local.providerId ||
+            (grant && (cmd.worktree !== grant.worktree || cmd.setup))
+          )
+            throw Error("审批切换改变了授权范围或重复执行初始化命令");
+          // 模拟在系统确认时取消完全访问。
+          if (cmd.approval === "full") return { data: null };
+          grant = {
+            ...snapshot,
+            id: localId,
+            projectId,
+            path: folder,
+            account: "临时账号",
+            providerId: local.providerId,
+            version: nonces[grant ? 1 : 0],
+            segment: turnId,
+            direct: cmd.approval,
+            worktree: cmd.worktree,
+          };
+          return { data: grant };
+        }
         if (cmd.op === "chatNativeDecision" || cmd.op === "chatStop") {
           if (cmd.id !== id || cmd.turnId !== turnId)
             throw Error("session mismatch");
@@ -265,12 +335,22 @@ try {
         const r = await handler(e, cmd);
         if (cmd.op === "chatRead" && cmd.id === id && requests.length)
           r.data.nativeReviews = requests;
+        if (cmd.op === "chatList" && grant) r.data.readAccess = [grant];
         if (cmd.op === "chatList" && requests.length)
           r.data.pendingApprovals = { [id]: requests.length };
         return r;
       });
     },
-    { id: dev.id, turnId: uuid(), nonces: [uuid(), uuid(), uuid(), uuid()] },
+    {
+      id: dev.id,
+      turnId: uuid(),
+      nonces: [uuid(), uuid(), uuid(), uuid()],
+      local,
+      localId,
+      snapshot,
+      projectId,
+      folder,
+    },
   );
   await btn("对话").click();
   await page.getByText("工作树待确认", { exact: true }).first().click();
@@ -278,7 +358,7 @@ try {
   await btn("待授权").click();
   await page.getByLabel("起始分支").waitFor();
   assert.equal(await btn("Worktree").getAttribute("aria-pressed"), "true");
-  assert.equal(await btn("完全访问权限").getAttribute("aria-pressed"), "false");
+  await btn("审批方式 · 帮我审批").waitFor();
   assert(await btn("确认 Worktree 开发").isDisabled());
   await btn("取消").click();
   await page.getByText("旧版普通会话", { exact: true }).first().click();
@@ -311,6 +391,49 @@ try {
       { projectId, folderId },
     )
   ).items[0];
+  await page.getByText("独立审批入口", { exact: true }).first().click();
+  await btn("帮我审批").click();
+  assert(await option("帮我审批").isChecked());
+  await option("请求批准").check();
+  await btn("选择开发位置").click();
+  await btn("审批方式 · 请求批准").waitFor();
+  await btn("Worktree").click();
+  await page.getByText(wt.path, { exact: true }).click();
+  await page.getByLabel("初始化命令").fill("echo setup");
+  await btn("确认 Worktree 开发").click();
+  await btn("请求批准").click();
+  assert(await btn("重新授权").isDisabled());
+  await option("完全访问权限").check();
+  await btn("重新授权").click();
+  await btn("请求批准").click();
+  assert(await option("请求批准").isChecked());
+  await option("帮我审批").check();
+  await btn("重新授权").click();
+  await btn("帮我审批").waitFor();
+  await btn("Worktree").waitFor();
+  for (const width of [920, 1220]) {
+    await app.evaluate(
+      ({ BrowserWindow }, w) =>
+        BrowserWindow.getAllWindows()[0].setSize(w, 760),
+      width,
+    );
+    await page.waitForTimeout(120);
+    assert(
+      await page.locator(".chat-controls").evaluate((el) => {
+        const send = el.querySelector(".chat-send").getBoundingClientRect();
+        const model = el.querySelector(".model-select").getBoundingClientRect();
+        return (
+          el.scrollWidth <= el.clientWidth + 1 &&
+          Math.abs(send.right - el.getBoundingClientRect().right) <= 1 &&
+          Math.abs(send.top - model.top) < 6
+        );
+      }),
+    );
+  }
+  console.log(
+    "独立审批入口、首次选择、Worktree 换档、取消授权与工具栏布局通过（授权替身）",
+  );
+  await page.getByText("旧版普通会话", { exact: true }).first().click();
   fs.writeFileSync(path.join(wt.path, "sample.txt"), "edit");
   await btn("普通对话").click();
   await btn("Worktree").click();
@@ -321,7 +444,7 @@ try {
   await page.getByText(/查看变更（最多/).click();
   await page.getByText(/M sample.txt/).waitFor();
   assert(await btn("确认 Worktree 开发").isDisabled());
-  assert.equal(await btn("帮我批准").getAttribute("aria-pressed"), "true");
+  await btn("审批方式 · 帮我审批").waitFor();
   for (const width of [920, 1220]) {
     await app.evaluate(
       ({ BrowserWindow }, w) =>
@@ -346,9 +469,13 @@ try {
   await btn("普通对话").click();
   await page.getByRole("dialog", { name: "对话权限" }).waitFor();
   assert.equal(await btn("当前工作区").getAttribute("aria-pressed"), "true");
-  assert.equal(await btn("帮我批准").getAttribute("aria-pressed"), "true");
+  await btn("审批方式 · 帮我审批").waitFor();
   assert(await btn("确认直接开发").isDisabled());
-  await btn("完全访问权限").click();
+  assert.equal(await approvalDialog.count(), 0);
+  await btn("审批方式 · 帮我审批").click();
+  assert(await option("帮我审批").isChecked());
+  await option("完全访问权限").check();
+  await btn("确定").click();
   await page.getByText(/解除工作区沙箱限制/).waitFor();
   for (const width of [920, 1220]) {
     await app.evaluate(
@@ -363,13 +490,18 @@ try {
         .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     );
   }
-  await btn("请求批准").click();
-  assert.equal(await btn("请求批准").getAttribute("aria-pressed"), "true");
+  await btn("审批方式 · 完全访问权限").click();
+  await option("请求批准").check();
+  await approvalDialog.getByRole("button", { name: "取消" }).click();
+  await btn("审批方式 · 完全访问权限").waitFor();
+  await btn("Worktree").click();
+  await btn("审批方式 · 帮我审批").waitFor();
   await btn("取消").click();
   await btn("普通对话").click();
-  assert.equal(await btn("帮我批准").getAttribute("aria-pressed"), "true");
+  await btn("审批方式 · 帮我审批").waitFor();
   await btn("项目只读").click();
   assert(await btn("确认项目只读").isDisabled());
+  assert.equal(await page.locator(".chat-approval-trigger").count(), 0);
   console.log("默认审批、切档、完全访问警示、HTTP 限制及布局通过");
   await page.getByRole("radio").waitFor();
   assert.equal(await page.getByRole("radio").count(), 1);
@@ -386,8 +518,9 @@ try {
   await page.getByText(/上次为当前工作区/).waitFor();
   await page.getByText(/原生审批 1 · 自动拒绝/).click();
   await btn("待授权").click();
-  assert.equal(await btn("帮我批准").getAttribute("aria-pressed"), "true");
-  assert.equal(await btn("完全访问权限").getAttribute("aria-pressed"), "false");
+  await btn("审批方式 · 帮我审批").click();
+  assert(!(await option("完全访问权限").isChecked()));
+  await approvalDialog.getByRole("button", { name: "取消" }).click();
   await btn("取消").click();
   console.log("历史直接开发和失效工作树未恢复完全访问");
   await page.getByText("开发待确认", { exact: true }).first().click();

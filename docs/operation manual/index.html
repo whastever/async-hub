@@ -1867,7 +1867,7 @@ pnpm dev</code></pre></div>
 <li>已有未绑定的供应商沿用本机登录。编辑时请选择认证。改绑后请重新选择模型。会话尚未绑定原生线程时，切换接收方需先确认是否发送历史。已绑定原生线程的会话请切回原账号后重试，使用其他账号请新建对话。认证失效时不会回退到本机登录。删除认证前先改绑或移除关联供应商。</li>
 <li>登录切换或客户端更新后，重新进入「对话」检查目录和当前账号。macOS 优先使用桌面版内置 Codex。无法确认无工具会话时先更新安装并重新核对，不要把登录令牌当作 API Key 填进去。</li>
 </ol>
-<p>Orbit 使用单独的临时会话。不会接管已有编程对话、读取项目目录、开放终端或 MCP 工具。<strong>本地指连接本机客户端，模型服务仍在线。</strong> 发送前检查消息、已完成的历史和附件。</p>
+<p>Orbit 不接管已有编程对话。普通对话不开放项目命令。指定了主目录的项目对话默认使用<a href="#13-chat-在当前工作区直接开发">直接开发</a>，可执行命令并修改原文件。<strong>本地指连接本机客户端，模型服务仍在线。</strong> 发送前检查消息、已完成的历史和附件。</p>
 <h2 id="12-models-方式二接兼容网关" tabindex="-1"><a href="#12-models-方式二接兼容网关">方式二　接兼容网关</a></h2>
 <p>点「新增供应商」，左侧设置图标、名称、连接和权限，右侧管理模型。窄窗口下两栏上下排列。可使用快捷模板，也可选「自定义兼容供应商」。复核后点底部「保存供应商」。</p>
 <p><button type="button" class="figure" aria-label="放大截图　空白供应商编辑器包含服务、目录、密钥、价格源和模型列表"><img src="images/provider.png" alt="空白供应商编辑器包含服务、目录、密钥、价格源和模型列表" width="1440" height="940" loading="lazy" decoding="async"/><span><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-zoom-in" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" x2="16.65" y1="21" y2="16.65"></line><line x1="11" x2="11" y1="8" y2="14"></line><line x1="8" x2="14" y1="11" y2="11"></line></svg>空白供应商编辑器包含服务、目录、密钥、价格源和模型列表</span></button></p>
@@ -1898,7 +1898,7 @@ pnpm dev</code></pre></div>
 </ul></div><nav class="turn" aria-label="章节翻页"><a href="#11-telegram" rel="prev"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-left" aria-hidden="true"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg><span><small>上一章</small>11 Telegram</span></a><a href="#13-chat" rel="next"><span><small>下一章</small>13 项目对话</span><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg></a></nav></div><aside><nav aria-label="本章内容"><strong><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list" aria-hidden="true"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></svg>本章内容</strong><a href="#12-models-先确定使用哪个账号" class="depth2">先确定使用哪个账号</a><a href="#12-models-管理-codex-登录" class="depth2">管理 Codex 登录</a><a href="#12-models-方式一连接本地-codex" class="depth2">方式一　连接本地 Codex</a><a href="#12-models-方式二接兼容网关" class="depth2">方式二　接兼容网关</a><a href="#12-models-获取并启用模型" class="depth3">获取并启用模型</a><a href="#12-models-各个测试按钮有什么区别" class="depth2">各个测试按钮有什么区别</a><a href="#12-models-修改停用与排查" class="depth2">修改、停用与排查</a><a class="up" href="#12-models"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>回到章首</a></nav><details><summary><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list" aria-hidden="true"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></svg>本章内容<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></summary><a href="#12-models-先确定使用哪个账号" class="depth2">先确定使用哪个账号</a><a href="#12-models-管理-codex-登录" class="depth2">管理 Codex 登录</a><a href="#12-models-方式一连接本地-codex" class="depth2">方式一　连接本地 Codex</a><a href="#12-models-方式二接兼容网关" class="depth2">方式二　接兼容网关</a><a href="#12-models-获取并启用模型" class="depth3">获取并启用模型</a><a href="#12-models-各个测试按钮有什么区别" class="depth2">各个测试按钮有什么区别</a><a href="#12-models-修改停用与排查" class="depth2">修改、停用与排查</a></details></aside></article>
 <article id="13-chat" data-label="项目对话" tabindex="-1" aria-label="13 项目对话、分支和计划转任务"><div class="paper"><div class="folio"><span>第 13 章</span>模型与对话</div><div class="text"><h1>项目对话、分支和计划转任务</h1>
 <p><a href="#home">返回手册首页</a> · <a href="#12-models">先配置模型</a> · <a href="#07-assistant">本机报告</a></p>
-<p><strong>一条对话是一段独立的上下文。</strong> 项目只在本机分组。可以绑定源文件夹，但只在用户主动挑选文件时检索，不自动扫描磁盘，不自动把指令、记忆或其他对话发给模型。要让模型分析材料，可以用 <code>@</code> 引用资料，也可自行输入或添加附件。要开始一次实际编排，还需要把计划交给任务编辑器，核对节点、权限和版本。</p>
+<p><strong>项目有主目录且使用本地 Codex 时，默认直接开发。</strong> 看到「直接开发」即可发送，Codex 可执行命令并修改原文件。可点权限按钮切换到普通对话。独立对话和没有主目录的项目默认普通对话。普通对话可以用 <code>@</code> 引用资料，也可自行输入或添加附件。只想让 Codex 读取快照时，选择<a href="#13-chat-使用项目只读">项目只读</a>。需要连续修改文件时，使用<a href="#13-chat-使用项目开发">项目开发</a>。同一对话可以有多个权限段，自动历史限于当前段。要开始一次实际编排，还需要把计划交给任务编辑器，核对节点、权限和版本。</p>
 <h2 id="13-chat-调整对话排版" tabindex="-1"><a href="#13-chat-调整对话排版">调整对话排版</a></h2>
 <p>打开「设置 → 外观」，在「实时预览」里查看提问、回复和代码。可以在预览输入框试写，试写内容不会发送或保存。</p>
 <ul>
@@ -1987,7 +1987,100 @@ pnpm dev</code></pre></div>
 <li>新建项目时在「源文件夹」下点「添加」，可一次多选。没有填写项目名称时，会先用第一个文件夹的名称，仍可修改。点「创建项目」后绑定才生效，重启后可继续用。</li>
 <li>已有项目在名称旁点「… → 管理源文件夹」。也可以打开「设置 → 资源管理」，按项目名、路径或「不可用」搜索。点刷新图标重新检查可用性。这里仅检查目录状态，不读取文件内容。</li>
 <li>移动文件夹、目录被替换或权限变化后，在对应项目点「重新绑定」并重新选择。点 × 可移除单个目录，最后点「保存更改」。原件和已发送的副本都会保留。需要查容量、清理或换机时，见<a href="#23-backup-迁移前盘点">数据与迁移</a>。</li>
-<li>绑定仅用于手动选择项目文件。不会给模型授予文件系统、终端权限，也不会自动登记为仓库或知识目录。解绑后请移除草稿中失效的引用。若本地 Codex 提示原线程的引用已失效，请新建对话再选择文件。</li>
+<li>绑定后可手动选择项目文件。保存绑定不会运行命令，也不会自动登记为仓库或知识目录。解绑后请移除草稿中失效的引用。若本地 Codex 提示原线程的引用已失效，请新建对话再选择文件。</li>
+</ol>
+<h3 id="13-chat-使用项目只读" tabindex="-1"><a href="#13-chat-使用项目只读">使用项目只读</a></h3>
+<ol>
+<li>在项目内打开未归档的对话。独立对话可从「… → 移动到项目」加入项目。选择允许项目使用的本地 Codex 并登录。当前只支持已验证的 macOS CLI <code>0.180.0-alpha.5.1</code>。身份、说明或本机权限无法确认时会停止，仍可使用普通对话。</li>
+<li>点输入框旁的权限按钮。选「项目只读」和一个可用的源文件夹，首次优先选中主目录，无主目录时需手选。点击「确认项目只读」，在系统弹窗中核对账号、目录、上级及全局说明文件。取消会保留原权限及草稿。选择不会改变项目主目录。</li>
+<li>确认后，Orbit 在应用数据目录建立私有快照，连同说明文件最多 64 MiB。快照包含子目录，跳过链接、隐藏项、常见凭据、依赖及构建目录。生效的说明文件另行核对。<strong>文件名过滤不能识别所有秘密</strong>，请只选愿意交给模型的资料。上级说明只按确认的文件复制，不开放父仓库。</li>
+<li>查看快照时间、文件数和排除数，再发送问题。Codex 可在副本内自动执行搜索和分析命令，无需逐次确认。命令禁止联网、改写文件或提权，文件片段和命令结果仍可能经模型请求外发。检查对话活动中的命令成功或失败状态。可使用计划、附件和手动引用。要用指定技能、应用、MCP、自动搜索网页、生图或 HTTP 模型，请先切回普通对话。</li>
+<li>原始文件的后续变动不会自动进入副本。点击「项目只读 → 更新快照」重新确认当前目录，或改选其他目录。更新、切换目录、撤权会开始新段，旧问答仍可查看。点击「引用上一轮」可预览并选取文字，不会递归带入附件。</li>
+<li>「撤销并切回普通对话」立即停止只读轮次。关闭窗口、退出应用或引擎重启会失去运行授权。重开显示「待授权」时请重新确认目录，或主动切回普通对话。相同范围、内容和身份通过校验才会接续原生线程。分支须单独授权。撤销与清理副本不能撤回已发送的材料，Codex 可能另存原生历史。</li>
+</ol>
+<h2 id="13-chat-使用项目开发" tabindex="-1"><a href="#13-chat-使用项目开发">使用项目开发</a></h2>
+<h3 id="13-chat-重开旧会话和切换开发位置" tabindex="-1"><a href="#13-chat-重开旧会话和切换开发位置">重开旧会话和切换开发位置</a></h3>
+<p>先看输入框旁的权限按钮。显示「直接开发」时，发送会校验主目录、账号和 Codex 信任状态，校验失败保留草稿，不自动改发普通对话。旧对话的记录和正在生效的权限分开保存。重开后显示「待授权」时，有以下选择。</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="对照表，可横向滚动"><table><thead><tr><th>原会话</th><th>继续工作</th><th>成果位置</th></tr></thead><tbody><tr><td>普通对话</td><td>未指定权限的旧会话与新会话使用相同默认值。主动切回普通对话后保留该选择</td><td>对话历史</td></tr><tr><td>项目只读</td><td>重新确认原目录和账号，核对快照范围</td><td>历史快照说明，不授予写权限</td></tr><tr><td>受控副本、只读审阅</td><td>在原对话重新授权原来源和账号，核对保存版本</td><td>本机副本，须另行确认才会写回</td></tr><tr><td>当前工作区</td><td>原主目录且使用「帮我审批」或「请求批准」时，发送即重新校验。其他情况手动选择</td><td>真实源码，已写入的改动不会随撤权消失</td></tr><tr><td>Worktree</td><td>核对工作树编号、目录和当前提交，重新授权</td><td>独立目录。已清理或登记失效时不会自动切回原仓库</td></tr></tbody></table></div>
+<p>结束当前轮并处理排队消息，再切换开发位置。不同目录、不同工作树、受控副本和完全访问之间的切换会隔开上下文，不搬运修改。分叉对话保留可查看的历史，不能继承写权限或把原副本当作分叉成果。需要沿用某段信息时，先核对内容再引用。取消系统确认不会启动新操作，已确认的降权在后续校验失败时也可能需要重新授权。</p>
+<p>切换账号或绑定目录后如提示失效，请重新核对接收方和实际路径。遇到待恢复回写，先在「待恢复回写」核实当前文件状态。不要靠切换到完全访问跳过这些检查。</p>
+<h3 id="13-chat-在当前工作区直接开发" tabindex="-1"><a href="#13-chat-在当前工作区直接开发">在当前工作区直接开发</a></h3>
+<ol>
+<li>仅对可信项目使用。沿用<a href="#13-chat-使用项目只读">项目只读</a>的 macOS、CLI 与账号条件。在本机 Codex 先确认信任项目根目录和所选工作目录。选择 Git 子目录时，需要核对上级说明，Orbit 不会替你写入信任记录。</li>
+<li>选用本地 Codex 并退出计划模式。使用项目主目录时，输入框显示「直接开发」和「帮我审批」，按回车即可。若想换目录，可点权限按钮，选「当前工作区」和源文件夹，点「确认直接开发」。常规审批方式不再弹出系统确认框，完全访问仍需确认。未指定主目录、使用其他供应商或本轮选择技能、外部工具或协作模式时，不自动进入直接开发。</li>
+<li>发送开发要求，例如「保留我现有的修改，修复这个测试，再运行它并报告结果」。Codex 可直接使用目录中的文件和依赖，执行命令及应用补丁。实际工具由模型和 CLI 决定。文件及命令结果可能发送给模型并保留在原生历史中。<strong>没有副本和回写步骤，停止、失败或撤权都不撤销已落盘的修改。</strong></li>
+<li>轮次结束后核对文件、命令状态和测试结果。在「原生审批」查看已收到的决定，获批只代表允许执行。直接开发与同一目录及父子目录的开发、回写和恢复不能同时进行。遇到中断回写，先在「待恢复回写」核对。</li>
+<li>需要换档时，等当前轮结束并处理排队消息。点输入框旁的审批方式名称（如「帮我审批」），选择新方式，点「重新授权」。Worktree 和完全访问需要系统确认。人工与自动档满足续聊条件时可继续同一原生线程。进出完全访问、切换目录或改用副本会新开上下文。关窗或撤销后不再派发项目任务。完全访问不会自动恢复。</li>
+</ol>
+<div class="table-wrap" tabindex="0" role="region" aria-label="对照表，可横向滚动"><table><thead><tr><th>审批方式</th><th>行为</th></tr></thead><tbody><tr><td>帮我审批（默认）</td><td>Codex 自动评审额外权限，可能允许沙箱外执行。自动拒绝或评审未完成时，请先核对现场，必要时手动改为「请求批准」后重新提出要求。Orbit 不会自动重试或提升权限</td></tr><tr><td>请求批准</td><td>常规操作直接执行。出现待批时点「核对请求」，在系统窗口确认命令、工作目录、文件或网络范围。附加权限可持续到本轮结束。可拒绝或停止，只有取消选项时拒绝会结束本轮</td></tr><tr><td>完全访问权限</td><td>系统单独警示。解除工作区沙箱限制，可读写电脑上的其他文件并联网，无需逐次确认，仍受系统权限约束</td></tr></tbody></table></div>
+<p>前两档也可能读取工作区以外的文件、写入临时目录。某些命令会直接失败，不一定触发审批。工作区中的隐藏文件、硬链接和运行中的构建任务都可能受到影响。需要隔离时选受控副本。</p>
+<p>「帮我审批」依赖实际账号、模型和服务可用性。本机在当前工作区和独立工作树中均取得过真实的自动批准结果。某条命令能否执行，仍要同时看「原生审批」、工具结果和实际文件。没有评审事件时，不要把普通命令完成算作自动批准。</p>
+<h3 id="13-chat-使用独立工作树" tabindex="-1"><a href="#13-chat-使用独立工作树">使用独立工作树</a></h3>
+<p>适合在同一仓库并行开发，避免直接改动正在热更新的源码。当前工作区仍是默认开发位置。Worktree 有独立的文件和暂存区，分支、对象和部分 Git 配置共享。外部服务、端口、缓存、仓库过滤器和获批的命令仍可能影响其他工作区。需要先审查再逐文件写回时，请选受控副本。</p>
+<ol>
+<li>在 macOS 上绑定有本地提交的可信 Git 仓库根目录，先在本机 Codex 信任该根目录。退出计划模式，在对话权限中选「Worktree」和源文件夹。只绑定子目录时不会自动扩大到上级仓库。</li>
+<li>选「当前 HEAD」或一个本地起始分支，点「新建工作树」。在系统窗口核对源目录、目标路径和完整提交号。确认后按该提交检出，初始为分离 HEAD，不占用所选分支。未提交改动和被忽略的本地依赖不会跟过来。也可以直接选已有登记，点「打开目录」查看实际文件。</li>
+<li>按需输入一次初始化命令，如 <code>sh scripts/setup.sh</code>，只运行已核对的项目脚本，不要输入密钥。点「确认 Worktree 开发」，在系统窗口核对命令、路径、账号和审批档。初始化用 <code>/bin/sh</code> 在工作树中执行，禁网、限时 90 秒，即便开发选完全访问也不放宽初始化。安装依赖需自行准备离线缓存和可用工具。命令失败时已写文件保留，核对后可再次输入命令或留空跳过。</li>
+<li>点「审批方式 · 帮我审批」可单独选择审批方式。更换目录或工作树后需重新选择「完全访问权限」。授权后可从输入框旁直接换档，不会重复执行初始化命令。权限范围见<a href="#13-chat-在当前工作区直接开发">当前工作区与审批</a>。Orbit 只为当前 Codex 进程声明所选工作树的信任，不修改用户信任配置。来源不受信、工作树被明确拒绝或身份不符时不能授权。受限档下 Git 暂存可能直接失败，请核对命令结果。</li>
+<li>点「刷新」和「查看变更」核对基准至当前 HEAD 的已提交变化和本地状态，最多展示 100 项。忽略文件不在摘要里，清理时另查。切回「当前工作区」需重新授权，不自动搬运修改。撤权、关窗或删除对话均保留目录，以后从同一来源重新选中并授权。</li>
+<li><strong>先保留成果，再清理。</strong> 对仍在分离 HEAD 上的成果，可在工作树内显式创建分支并提交。已切走的独立提交按提示的提交号建立保留分支。核对分支、差异和测试后再决定是否合并或推送，Orbit 不自动执行这些操作。</li>
+<li>停止外部程序并撤销工作树授权，重新选中该目录，点「清理工作树」并核对系统窗口。存在修改、未跟踪或忽略文件（如 <code>.env</code>、<code>node_modules</code>）、跳过检查的文件、无本地分支保留的提交或登记无法核实时，会阻止清理。先移走需要的文件并检查 Git 状态。清理只移除这棵工作树，不删分支。被外部移动或登记失败时，用 <code>git worktree list</code> 对照实际路径，先保留目录再手动核对。</li>
+</ol>
+<h3 id="13-chat-排查工作树初始化失败" tabindex="-1"><a href="#13-chat-排查工作树初始化失败">排查工作树初始化失败</a></h3>
+<ul>
+<li>初始化只在本次授权确认后执行。关窗、断线或失败后，先打开目录核对已经生成的文件，再决定是否手动重试。避免重复执行不可重入的脚本。</li>
+<li>在工作树内准备独立依赖、缓存和临时目录。对只依赖本地文件的项目，本机已验证 npm 离线安装和 Node 构建。准备好独立依赖后，也验证了 <code>pnpm run build</code> 和 <code>pnpm run test</code>。具体命令按项目现有工具选择。</li>
+<li>若 pnpm 12 提示无法打开存储锁，即使缓存齐全，锁文件仍可能要求额外目录权限。可先留空跳过初始化，在该工作树内单独准备依赖后再验证。不要软链接原项目的 <code>node_modules</code>。选择完全访问也不会扩大这一步的沙箱。</li>
+<li>退出码 124 可能表示超时。把耗时安装和初始化拆开，保留可重复执行的短步骤。初始化不在对话里展示脚本原始输出。</li>
+</ul>
+<h3 id="13-chat-使用受控副本" tabindex="-1"><a href="#13-chat-使用受控副本">使用受控副本</a></h3>
+<ol>
+<li>沿用项目只读的系统、CLI 和账号条件。在本机 Codex 先确认信任原项目根目录。绑定 Git 子目录时，仍需核对仓库根目录及沿途的信任和说明。只把可信项目交给本地工具执行。</li>
+<li>退出计划模式，点输入框的权限按钮，选「受控副本」和源文件夹。核对系统确认框中的账号、目录、说明、工具来源和已有版本。<strong>确认后，副本内的编辑和离线命令可自动执行，不会逐项询问。</strong> 文件、依赖内容和命令结果可能发给所选模型。Codex 不能对整条命令提权、联网或写入原项目。勾选复制依赖后，编辑时可另行确认<a href="#13-chat-处理原生审批">依赖文件只读申请</a>。</li>
+<li>第一次授权按项目只读的过滤规则取当前文件，包括符合条件的本地未提交改动。发送修改要求，完成后查看轮次标记和版本号。源码内容或目录结构改变后版本递增。后续编辑从该版本继续，停止或失败时丢弃当轮工作目录。隐藏文件、常见密钥、依赖和常见生成目录不会成为下一轮源码。不要把构建产物或临时文件当作已保存成果。</li>
+<li>需要构建或测试时，先在授权框中按需勾选「为验证副本复制本地依赖」。仅支持根目录独立安装的 <code>node_modules</code>，最多 512 MiB，不支持硬链接共享安装。工具自动从本机已知位置发现，缺少工具或依赖时不会联网补装。依赖较多时复制需要等待。</li>
+<li>点「本轮仅验证」，再发送一次明确的验证要求，例如「运行 pnpm build，报告退出码与失败项」。它从当前版本新建临时副本，使用独立缓存和临时目录。核对该轮标记、实际命令状态及测试输出。即使回答已完成，测试仍可能失败。临时修改和构建产物均不保留。下一次发送默认恢复开发。</li>
+<li>要查看开发成果，点权限按钮，选「只读审阅」，确认后可进入计划。选「项目只读」会重新从原目录取快照。已确认降权后即使准备失败，旧开发授权也不能使用。切回开发需要重新确认。</li>
+<li>撤权、关窗和退出不会清除本机保存的基准与最新版本。回到<strong>原对话</strong>，使用原项目、目录绑定、供应商和账号重新授权，核对恢复版本号。原项目后续变动不会自动合入。需要以当前原件重新开始时另建对话。身份或规则变化可能阻止恢复，分支也不会复制开发成果。</li>
+</ol>
+<p>可<a href="#13-chat-查看开发差异">查看开发差异</a>并另行确认<a href="#13-chat-写回原项目与恢复">写回原项目与恢复</a>。开发副本不随对话换机导出。请保留需要继续开发的对话和项目绑定。首次建立副本意外中断时，可在原对话重新授权再试。若提示版本损坏，保留本机副本并检查目录权限及可用空间，避免删除基准或版本文件。</p>
+<h3 id="13-chat-查看开发差异" tabindex="-1"><a href="#13-chat-查看开发差异">查看开发差异</a></h3>
+<p>在原对话授权「受控副本」或「只读审阅」，等本轮结束后点输入框附近的「查看差异」。展示最新保存版本相对初始基准的累计文件变更。回写后又改回初始内容的文件也会显示，便于核对尚未同步的变化。基准包含首次取入的本地未提交内容，和 Git 提交的内容可能不同。验证轮的临时文件、生成物、空目录和只在原项目改过的文件不列入清单。</p>
+<ol>
+<li>按路径搜索，或点状态筛选文件。「待审阅」表示当前原件仍与回写基线一致，首次取初始内容，回写后按该文件最近一次发布的内容和身份核对。「已一致」表示当前原件已经与副本相同。「冲突」表示原件与副本不同且偏离回写基线。「待核实」表示无法安全比较，请先检查链接、目录占位、文件大小或权限。</li>
+<li>选择文件，先看「初始基准 → 副本」了解开发改动。切到「当前原件 → 副本」核对原项目现在与你的开发成果相差哪些行。左、右行号分别对应比较起点和副本，正负号表示新增或删除。可展开完整上下文，长内容按页查看。</li>
+<li>缺失和空文件分别标记。仅当一删一增的非空内容完全相同且唯一时显示「可能改名」，可跳转到另一端分别核对。改名后又编辑的文件可能显示为独立的新增和删除。</li>
+<li>时间戳对应本次核对，原件不会持续同步。外部修改后点「刷新差异」。若清单已失效，重新打开并核对目录和版本。关窗或重启后需要重新授权。</li>
+<li>此操作在本机只读核对对应原件，不向模型发送差异，不操作 Git 暂存区，也不写回项目。单个文件超过 128 KiB、含可疑敏感内容或不适合按 UTF-8 文本查看时不展开正文。自动识别无法发现所有秘密，请勿随意共享截图。</li>
+</ol>
+<h3 id="13-chat-写回原项目与恢复" tabindex="-1"><a href="#13-chat-写回原项目与恢复">写回原项目与恢复</a></h3>
+<ol>
+<li>关闭会改写这些文件的编辑器自动保存及其他作业，处理完本对话的生成和排队消息。在「受控副本 → 查看差异」打开待审阅文件，核对「当前原件 → 副本」，勾选「选择回写」。只读审阅没有回写权限。需要重新以最新原件开发时，请另建对话。</li>
+<li>仅支持 macOS 本机已存在目录内的普通 UTF-8 文本，单侧最多 128 KiB。链接、多链接、敏感资料、说明文件、无法完整显示或安全定位的路径不能回写。新增按本人读写权限创建。<strong>删除也可能涉及未跟踪文件</strong>。改名按新增和删除分别勾选，只选一端就只执行一端。不会创建目录。</li>
+<li>每批最多 24 项。首次发布也会预留恢复清单所需的显示空间。提示清单过长时，减少勾选数量再提交。首次发布和继续回写均会在预览与确认时重新核对 Codex 身份和目录信任。搜索或筛选后仍保留已选项，展开「已选文件（含筛选外）」核对全部路径，也可清空重选。点「写回原项目」，再核对系统弹窗中的真实目录、版本和每项操作。默认取消，确认有效期两分钟。刷新、取消或操作结束后重新选择。</li>
+<li>确认后会再次检查整批。发现冲突时刷新、跳过冲突项再选，不能强制覆盖。通过预检后逐件发布，同批先新增后删除。<strong>单文件原子发布，多文件可能只完成一部分。</strong> 操作不更改 Git 暂存区，不会自动执行测试、提交或推送。完成后查看「已一致」和仍待处理的文件。成功收尾后没有批次撤销入口。</li>
+<li>意外退出或提示中断后，打开「对话 → 待恢复回写」。先核对目录、版本、文件名及每项状态。此时不能删除关联对话、移除原项目或解绑受影响的目录。相同目录及其父子目录的其他开发、验证和回写暂停，包括同目录下的不同文件。普通对话和无关目录仍可用，处理完成后手动重试。</li>
+</ol>
+<h3 id="13-chat-处理待恢复回写" tabindex="-1"><a href="#13-chat-处理待恢复回写">处理待恢复回写</a></h3>
+<p>旧版已中断的长清单可能出现多页系统弹窗。逐页核对所有文件及方向，最后一页才确认整批。任一页取消或关闭都不会执行本次操作。超过两分钟请重新核对，不必重新选择未决批次的文件。</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="对照表，可横向滚动"><table><thead><tr><th>目的</th><th>操作</th></tr></thead><tbody><tr><td>恢复原件</td><td>点「本机恢复」，在系统弹窗核对后确认。无需登录 Codex，不执行模型或终端命令。按逆序恢复已发布项，保留未开始项的外部修改</td></tr><tr><td>继续剩余写入</td><td>使用原账号和原目录回到原对话，授权受控副本，在「查看差异」点「继续回写」。再次核对身份、目录信任和现场。说明、版本或原件变化时可能需要先处理冲突</td></tr><tr><td>只剩收尾</td><td>点「完成清理」。只能沿已经确认的方向清理已核实的临时文件，不能再改为另一方向</td></tr><tr><td>想暂停</td><td>系统弹窗选择取消，已开始执行时可点「停止处理」。停止在文件边界生效，再次打开后重新核对，已处理的文件不会自动回退</td></tr><tr><td>提示「待核实」</td><td>保留原件、同目录的 <code>.orbit-write-…</code> 隐藏文件和 Orbit 私有副本。检查目录、原件和日志是否缺失或被替换，勿将隐藏文件提交到 Git。旧记录若缺少绑定，需回原对话重新授权原目录。重新绑定同名路径不能证明目录身份</td></tr></tbody></table></div>
+<p>如果显示「未登记临时文件 · 仅保留」，说明 Orbit 无法确认该临时文件的归属。只有能证明目标未被交换且原件未变时，才允许确认跳过该项、恢复其他已核实项。操作后清单会保留临时文件位置供人工核对。此提示不再阻止开发。任何无法核实的原件都不会被强制覆盖。</p>
+<p><strong>遇到旧记录或多个批次时</strong></p>
+<ol>
+<li>对没有绑定或尚未完成登记的批次，回到原项目，用原账号在原对话重新授权原目录。对话移出后可先移回。补登记中断后排除磁盘故障再重试。没有足够证据的记录会保留为「待核实」，不要新建同名目录代替原绑定。</li>
+<li>同一目录或父子目录有多笔中断回写时，先分别完成旧记录补登记，再回到「待恢复回写」点「重新核对」。新开发、验证及继续写入仍受限制。可核实且互不相交的文件可逐批本机恢复，每批单独确认。</li>
+<li>同一文件连续修改，只有前一批新文件与后一批原件的身份和内容相符、现场及备份都可核实时，才按提示先处理后写入的一批。处理完重新核对较早批次。顺序不明、名称有歧义或对象被替换时，请保留所有原件、隐藏文件与开发副本，按文件逐一人工核对，不要自行删除日志解锁。</li>
+</ol>
+<p><strong>处理保留提醒</strong></p>
+<p>已确认跳过的未登记临时文件在再次中断后缺失时，若原件仍完好，Orbit 会说明「临时位已缺失」，不会重新创建文件。残缺的临时文件仍留在原处。完成本机恢复后，「待人工核对」与未完成的回写分开计数。人工核实位置和文件后点「已人工核对」，再确认归档。归档只更新本机提醒记录，不会替你清理文件。</p>
+<h3 id="13-chat-处理原生审批" tabindex="-1"><a href="#13-chat-处理原生审批">处理原生审批</a></h3>
+<p>以下流程适用于受控副本。直接开发见<a href="#13-chat-在当前工作区直接开发">当前工作区与审批</a>。</p>
+<ol>
+<li>编辑时，只有你已勾选复制本地依赖，且 Codex 请求读取依赖副本中明确的 <code>package.json</code> 或 <code>.d.ts</code> 文件，才会出现可批准的申请。验证轮直接使用已确认的只读依赖。沙箱拒绝的其他操作可能直接失败。</li>
+<li>侧栏「待批」显示申请数量。打开相应对话，检查目录、文件和倒计时。可同时收到多笔申请，每笔独立处理。切换对话不会转移权限，等待时间计入本轮 300 秒。待批时不能用队列消息引导本轮。</li>
+<li>每笔只能选择一个文件。点「核对所选文件」，在系统弹窗核对账号、模型、目录和依赖文件。默认拒绝。点「仅本轮允许读取」后，Orbit 再次核验配置、账号和文件。<strong>本轮后续命令也能读到该文件，内容可能发送给模型。</strong> 多次批准的权限在本轮内可能累积，拒绝新申请不会收回之前的授权。</li>
+<li>「拒绝本次」允许模型继续。「停止本轮」会使这轮所有待批请求失效并放弃本轮修改。要撤销整个项目授权，使用「撤销并切回普通对话」或关闭窗口。已经发送的内容无法收回。</li>
+<li>展开轮次里的「原生审批」查看决定。请求已结束只表示收到处理回执，实际结果请核对命令退出状态和工具记录。整条命令提权、联网、额外写入会被拦截。若 Codex 只允许取消，整轮终止，最后保存的版本仍可用。断连、超时或重启后不要沿用旧确认，请核对版本及队列，再按需重新授权或重试。</li>
 </ol>
 <h3 id="13-chat-查看过程和采用下一步建议" tabindex="-1"><a href="#13-chat-查看过程和采用下一步建议">查看过程和采用下一步建议</a></h3>
 <p>绑定认证的本地 Codex 按需建立独立短连接。启用旧版未绑定配置时，Orbit 启动后会在后台读取模型和推理档位，不发送测试问题。首次加载可能需要等候。再次进入对话时先用本窗口缓存，后台刷新。切换账号或修改配置后重新进入对话。断线时只在提交前自动重连，已发送的消息不会自动重发。退出 Orbit 或停用最后一个本地 Codex 供应商后释放常驻连接。</p>
@@ -2016,9 +2109,9 @@ pnpm dev</code></pre></div>
 <p>选择本地 Codex，直接输入「画一张有 13 个鸡蛋的插画」。普通对话由模型判断是否生图。可继续说「把背景换成草地」。计划、技能、协作模式和指定工具保留隔离，不自动生图。</p>
 <p>收到生图开始事件后，每张图片都有独立的等待动画。支持中间帧的 Responses 服务会逐步更新预览。部分本机 Codex 版本只发成图，收到前仍显示普通等待提示。多张图按开始顺序排列，任何一张完成后即可点击放大。如果工具同时回传同一张成图，过程里不会再为这份回显增加「已查看」缩略图。停止生成会保留已完成的图片，清除等待动画和中间帧。</p>
 <p>本轮使用供应商所选认证对应的 ChatGPT 账号额度。未绑定的旧配置沿用本机登录。支持原生搜索或生图且可确认账号时，Orbit 为桌面普通会话创建只读 Codex 线程，连续提问沿用上下文，重启后尝试恢复，分支从所选轮次接续。线程可能加载本机指令。Orbit 关闭插件、钩子、应用和已配置的 MCP 服务。计划、技能、协作模式和指定工具不自动搜索或生图。</p>
-<p>Codex 在本机单独保存原生线程。Orbit 删除会话不会清除 Codex 副本，换机导出不包含线程绑定。同一对话只绑定一个持久线程。旧会话如曾拆分，继续使用最近的绑定，保留已有记录。主动新建对话、创建分支或重新生成已完成的回答会使用独立会话。</p>
+<p>Codex 在本机单独保存原生线程。Orbit 删除会话不会清除 Codex 副本，换机导出不包含线程绑定。每段上下文独立绑定原生线程，切换目录或权限时保留旧记录。未切换过权限的旧会话继续使用最近的普通绑定。主动新建对话、创建分支或重新生成已完成的回答会使用独立会话。项目只读下重新生成会先打开分支并填入草稿，请核对权限再提交。</p>
 <p>遇到「Codex 线程正被占用」时，请在其他客户端退出该对话，释放占用后回到 Orbit 点「重试」。原线程无法恢复、记录不一致、账号或资料权限变化时，Orbit 会停止发送，不自动改用新线程。旧线程如果不支持某类附件，移除附件后重试，或手动新建对话。</p>
-<p>Chat Completions、Responses 和 Messages 使用同一条 Orbit 会话记录，每次请求带上已完成的问答。收到 HTTP 409 冲突时请核对服务状态后在原对话重试。切回本地 Codex 时，按原有接收方确认规则向原线程补入期间完成的问答。</p>
+<p>Chat Completions、Responses 和 Messages 使用同一条 Orbit 会话记录，每次请求只带上当前普通段内已完成的问答。收到 HTTP 409 冲突时请核对服务状态后在原对话重试。切回本地 Codex 时，按原有接收方确认规则向当前段的线程补入期间完成的问答。</p>
 <p>在普通对话输入框按 ↑ 从最近一次提问向前翻，按 ↓ 往回翻，越过最新提问就会恢复原草稿和附件。生成中也可以翻。多行文字按手动换行区分，光标在首行按 ↑ 或末行按 ↓ 才切换。候选菜单打开时，方向键优先选择候选项。</p>
 <p>回填只取本对话中有文字的提问，沿用当前模型，不带出旧附件、技能或工具，也不会创建分支。可以编辑后再发送，发送成功后会恢复浏览前的草稿。</p>
 <p>最后一轮完成后，空输入框右侧出现「Tab 填入」时，浅色文字是可选的下一条消息。按 Tab 或点击「填入」，检查并编辑后再按 Enter 发送。直接输入自己的问题也可以。按 Esc 忽略这条提示，之后 Tab 恢复切换焦点。命令和技能菜单打开时，Tab 仍确认菜单选项。</p>
@@ -2031,7 +2124,7 @@ pnpm dev</code></pre></div>
 <li>需要立即补充当前要求时，点消息旁的「引导」。本地 Codex 普通对话在原生轮次就绪后支持相同模型和推理强度的纯文本引导。确认接收后，文字追加到本轮提问，队列中删除该项。带附件、引用、技能或指定工具的消息按独立轮次发送。</li>
 <li>正常完成后自动发送下一条。停止生成、请求失败或引导回执不明确时，先核对已完成的内容，删除不需要重发的消息，再点「继续排队」。排队消息在实际发出时会再次检查资料权限，可能产生模型费用。</li>
 </ol>
-<p>队列保存在运行中的任务引擎里。关闭到托盘会继续处理，退出应用或引擎重启会清空未发送消息。要移动、归档或删除仍在生成或排队的会话，应先结束生成并处理队列。</p>
+<p>队列保存在运行中的任务引擎里。关闭到托盘后普通对话继续处理，项目只读和开发队列停止派发。授权撤销后可删除排队项，或清空当前草稿再点「取回草稿」，检查内容和权限后手动提交。退出应用或引擎重启会清空未发送消息。要移动、归档或删除仍在生成或排队的会话，应先结束生成并处理队列。</p>
 <h3 id="13-chat-用--比较两份资料" tabindex="-1"><a href="#13-chat-用--比较两份资料">用 @ 比较两份资料</a></h3>
 <ol>
 <li>在输入框写「请对比」，输入 <code>@</code> 或点工具栏的 <code>@</code>。一级菜单仅显示分类。用 ↑ ↓ 选择，按 Enter 或 Tab 进入对应选框。可在二级搜索名称、编号或关键词，按 Enter 预览，Esc 返回上一级。输入 <code>@Bug-18</code> 时会优先显示「Bug」，进入后沿用编号。</li>
@@ -2090,8 +2183,8 @@ pnpm dev</code></pre></div>
 <p>点击侧栏项目名称进入项目详情，箭头只展开或折叠最近三条未置顶会话，项目旁加号创建独立空白会话。五个标签页分别管理：</p>
 <ul>
 <li><strong>会话</strong>：默认未归档会话，置顶优先。搜索名称、提问或回答仅匹配本项目；按状态筛选、排序，点击会话打开。对话顶部点项目名回到该项目的视图，保留筛选与滚动位置。各会话草稿独立，移动对话后不继承旧项目的未发送引用。</li>
-<li><strong>源文件夹</strong>：通过系统选择器增加或重绑目录、移除绑定、指定主目录。主目录只改变项目文件候选顺序，失效后不偷偷切换。保存绑定不会读目录原件。解除绑定不删除原件和已发送副本。</li>
-<li><strong>项目指令</strong>：手动编写、修改或清空当前项目的指令。指令有版本，只有在 <code>@ → 项目指令</code> 预览且加入后才发送。修改后旧引用失效，不会自动加载 AGENTS.md、执行脚本或为模型开放终端。</li>
+<li><strong>源文件夹</strong>：通过系统选择器增加或重绑目录、移除绑定、指定主目录。主目录用于本地 Codex 默认直接开发和项目文件候选排序，失效后不会自动换目录。保存绑定不会读目录原件。解除绑定不删除原件和已发送副本。</li>
+<li><strong>项目指令</strong>　手动编写、修改或清空当前项目的指令。指令有版本，只有在 <code>@ → 项目指令</code> 预览且加入后才发送。修改后旧引用失效。项目只读另行核对并确认 Codex 实际加载的 <code>AGENTS.md</code> 等说明文件。</li>
 <li><strong>项目记忆</strong>：查看本项目的记忆候选，确认、纠正、撤回或删除。只有有效且已确认的记忆可从 <code>@ → 记忆</code> 手动选择。个人记忆仍在其原有范围管理。</li>
 <li><strong>设置</strong>：重命名、置顶、批量归档及删除项目。确认前核对会话数量、状态、绑定；归档包括已置顶会话，删除项目只移除分组及本机项目指令和绑定，保留原会话、附件副本和磁盘原件。</li>
 </ul>
@@ -2103,7 +2196,7 @@ pnpm dev</code></pre></div>
 <li>归档后到左下「已归档的对话」，或由「设置 → 模型与集成 → 管理归档」查看。归档内容只读，选择「恢复对话」后再继续输入。</li>
 <li>「删除项目」移除分组、项目指令和源文件夹绑定，保留磁盘原件、对话和归档记录。「删除对话」经确认会永久删除本机这条会话及其中的消息，已创建的分支保留。生成或排队中的会话不能进行移动、归档或删除。删除本机记录不能撤回已发给供应商的材料。</li>
 </ol>
-<p>未发送的草稿只随当前窗口保留。关闭到托盘时正在生成的对话继续，退出应用则中止，重开不会自动重发。已提交的会话和附件保存在本机数据库，供应商密钥由系统保护。换机前核对备份类别，尤其是附件和历史材料。</p></div><nav class="turn" aria-label="章节翻页"><a href="#12-models" rel="prev"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-left" aria-hidden="true"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg><span><small>上一章</small>12 模型供应商</span></a><a href="#14-agents" rel="next"><span><small>下一章</small>14 智能体管理</span><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg></a></nav></div><aside><nav aria-label="本章内容"><strong><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list" aria-hidden="true"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></svg>本章内容</strong><a href="#13-chat-调整对话排版" class="depth2">调整对话排版</a><a href="#13-chat-从讨论生成需求草稿" class="depth2">从讨论生成需求草稿</a><a href="#13-chat-需求画布与恢复主线" class="depth2">需求画布与恢复主线</a><a href="#13-chat-消息中心演练" class="depth3">消息中心演练</a><a href="#13-chat-协作与统计" class="depth3">协作与统计</a><a href="#13-chat-第一次发消息" class="depth2">第一次发消息</a><a href="#13-chat-管理项目源文件夹" class="depth3">管理项目源文件夹</a><a href="#13-chat-查看过程和采用下一步建议" class="depth3">查看过程和采用下一步建议</a><a href="#13-chat-排队和引导" class="depth3">排队和引导</a><a href="#13-chat-用--比较两份资料" class="depth3">用 @ 比较两份资料</a><a href="#13-chat-附件怎么带" class="depth3">附件怎么带</a><a href="#13-chat-图片预览与编辑" class="depth2">图片预览与编辑</a><a href="#13-chat-回复中的代码表格与图形" class="depth2">回复中的代码、表格与图形</a><a href="#13-chat-从讨论进入任务草稿" class="depth2">从讨论进入任务草稿</a><a href="#13-chat-停止重试编辑和分支" class="depth2">停止、重试、编辑和分支</a><a href="#13-chat-管理一个项目" class="depth2">管理一个项目</a><a href="#13-chat-查找整理和删除" class="depth2">查找、整理和删除</a><a class="up" href="#13-chat"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>回到章首</a></nav><details><summary><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list" aria-hidden="true"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></svg>本章内容<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></summary><a href="#13-chat-调整对话排版" class="depth2">调整对话排版</a><a href="#13-chat-从讨论生成需求草稿" class="depth2">从讨论生成需求草稿</a><a href="#13-chat-需求画布与恢复主线" class="depth2">需求画布与恢复主线</a><a href="#13-chat-消息中心演练" class="depth3">消息中心演练</a><a href="#13-chat-协作与统计" class="depth3">协作与统计</a><a href="#13-chat-第一次发消息" class="depth2">第一次发消息</a><a href="#13-chat-管理项目源文件夹" class="depth3">管理项目源文件夹</a><a href="#13-chat-查看过程和采用下一步建议" class="depth3">查看过程和采用下一步建议</a><a href="#13-chat-排队和引导" class="depth3">排队和引导</a><a href="#13-chat-用--比较两份资料" class="depth3">用 @ 比较两份资料</a><a href="#13-chat-附件怎么带" class="depth3">附件怎么带</a><a href="#13-chat-图片预览与编辑" class="depth2">图片预览与编辑</a><a href="#13-chat-回复中的代码表格与图形" class="depth2">回复中的代码、表格与图形</a><a href="#13-chat-从讨论进入任务草稿" class="depth2">从讨论进入任务草稿</a><a href="#13-chat-停止重试编辑和分支" class="depth2">停止、重试、编辑和分支</a><a href="#13-chat-管理一个项目" class="depth2">管理一个项目</a><a href="#13-chat-查找整理和删除" class="depth2">查找、整理和删除</a></details></aside></article>
+<p>未发送的草稿只随当前窗口保留。关闭到托盘时正在生成的普通对话继续，项目只读和开发会中止并撤权。退出应用中止全部生成，重开不会自动重发。已提交的会话和附件保存在本机数据库，供应商密钥由系统保护。换机前核对备份类别，尤其是附件和历史材料。</p></div><nav class="turn" aria-label="章节翻页"><a href="#12-models" rel="prev"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-left" aria-hidden="true"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg><span><small>上一章</small>12 模型供应商</span></a><a href="#14-agents" rel="next"><span><small>下一章</small>14 智能体管理</span><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg></a></nav></div><aside><nav aria-label="本章内容"><strong><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list" aria-hidden="true"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></svg>本章内容</strong><a href="#13-chat-调整对话排版" class="depth2">调整对话排版</a><a href="#13-chat-从讨论生成需求草稿" class="depth2">从讨论生成需求草稿</a><a href="#13-chat-需求画布与恢复主线" class="depth2">需求画布与恢复主线</a><a href="#13-chat-消息中心演练" class="depth3">消息中心演练</a><a href="#13-chat-协作与统计" class="depth3">协作与统计</a><a href="#13-chat-第一次发消息" class="depth2">第一次发消息</a><a href="#13-chat-管理项目源文件夹" class="depth3">管理项目源文件夹</a><a href="#13-chat-使用项目只读" class="depth3">使用项目只读</a><a href="#13-chat-使用项目开发" class="depth2">使用项目开发</a><a href="#13-chat-重开旧会话和切换开发位置" class="depth3">重开旧会话和切换开发位置</a><a href="#13-chat-在当前工作区直接开发" class="depth3">在当前工作区直接开发</a><a href="#13-chat-使用独立工作树" class="depth3">使用独立工作树</a><a href="#13-chat-排查工作树初始化失败" class="depth3">排查工作树初始化失败</a><a href="#13-chat-使用受控副本" class="depth3">使用受控副本</a><a href="#13-chat-查看开发差异" class="depth3">查看开发差异</a><a href="#13-chat-写回原项目与恢复" class="depth3">写回原项目与恢复</a><a href="#13-chat-处理待恢复回写" class="depth3">处理待恢复回写</a><a href="#13-chat-处理原生审批" class="depth3">处理原生审批</a><a href="#13-chat-查看过程和采用下一步建议" class="depth3">查看过程和采用下一步建议</a><a href="#13-chat-排队和引导" class="depth3">排队和引导</a><a href="#13-chat-用--比较两份资料" class="depth3">用 @ 比较两份资料</a><a href="#13-chat-附件怎么带" class="depth3">附件怎么带</a><a href="#13-chat-图片预览与编辑" class="depth2">图片预览与编辑</a><a href="#13-chat-回复中的代码表格与图形" class="depth2">回复中的代码、表格与图形</a><a href="#13-chat-从讨论进入任务草稿" class="depth2">从讨论进入任务草稿</a><a href="#13-chat-停止重试编辑和分支" class="depth2">停止、重试、编辑和分支</a><a href="#13-chat-管理一个项目" class="depth2">管理一个项目</a><a href="#13-chat-查找整理和删除" class="depth2">查找、整理和删除</a><a class="up" href="#13-chat"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>回到章首</a></nav><details><summary><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list" aria-hidden="true"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></svg>本章内容<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></summary><a href="#13-chat-调整对话排版" class="depth2">调整对话排版</a><a href="#13-chat-从讨论生成需求草稿" class="depth2">从讨论生成需求草稿</a><a href="#13-chat-需求画布与恢复主线" class="depth2">需求画布与恢复主线</a><a href="#13-chat-消息中心演练" class="depth3">消息中心演练</a><a href="#13-chat-协作与统计" class="depth3">协作与统计</a><a href="#13-chat-第一次发消息" class="depth2">第一次发消息</a><a href="#13-chat-管理项目源文件夹" class="depth3">管理项目源文件夹</a><a href="#13-chat-使用项目只读" class="depth3">使用项目只读</a><a href="#13-chat-使用项目开发" class="depth2">使用项目开发</a><a href="#13-chat-重开旧会话和切换开发位置" class="depth3">重开旧会话和切换开发位置</a><a href="#13-chat-在当前工作区直接开发" class="depth3">在当前工作区直接开发</a><a href="#13-chat-使用独立工作树" class="depth3">使用独立工作树</a><a href="#13-chat-排查工作树初始化失败" class="depth3">排查工作树初始化失败</a><a href="#13-chat-使用受控副本" class="depth3">使用受控副本</a><a href="#13-chat-查看开发差异" class="depth3">查看开发差异</a><a href="#13-chat-写回原项目与恢复" class="depth3">写回原项目与恢复</a><a href="#13-chat-处理待恢复回写" class="depth3">处理待恢复回写</a><a href="#13-chat-处理原生审批" class="depth3">处理原生审批</a><a href="#13-chat-查看过程和采用下一步建议" class="depth3">查看过程和采用下一步建议</a><a href="#13-chat-排队和引导" class="depth3">排队和引导</a><a href="#13-chat-用--比较两份资料" class="depth3">用 @ 比较两份资料</a><a href="#13-chat-附件怎么带" class="depth3">附件怎么带</a><a href="#13-chat-图片预览与编辑" class="depth2">图片预览与编辑</a><a href="#13-chat-回复中的代码表格与图形" class="depth2">回复中的代码、表格与图形</a><a href="#13-chat-从讨论进入任务草稿" class="depth2">从讨论进入任务草稿</a><a href="#13-chat-停止重试编辑和分支" class="depth2">停止、重试、编辑和分支</a><a href="#13-chat-管理一个项目" class="depth2">管理一个项目</a><a href="#13-chat-查找整理和删除" class="depth2">查找、整理和删除</a></details></aside></article>
 <article id="14-agents" data-label="智能体管理" tabindex="-1" aria-label="14 找到、配置和评估智能体"><div class="paper"><div class="folio"><span>第 14 章</span>智能体与画布</div><div class="text"><h1>找到、配置和评估智能体</h1>
 <p><a href="#home">返回手册首页</a> · <a href="#02-example">先跑一次示例</a></p>
 <p><strong>智能体在哪里管理？</strong> 展开左侧「智能体编排」，点「智能体管理」。窗口较窄时将指针移到编排图标上，从浮层进入。一个智能体包含职责、允许的工具、交付格式、验证方法，以及可选的技能和接收模型。每个节点要用谁、具体用什么，在画布里决定。</p>
