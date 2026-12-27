@@ -170,14 +170,14 @@ export function WorktreePicker({
           <input
             className="input"
             aria-label="初始化命令"
-            placeholder="可选 · 初始化命令，例如 pnpm install --offline"
+            placeholder="可选 · 初始化命令，例如 sh scripts/setup.sh"
             value={setup}
             maxLength={400}
             onChange={(e) => setSetup(e.target.value)}
             disabled={busy || blocked}
           />
           <small>
-            在工作树内离线执行一次，请勿输入密钥。失败可重试或留空跳过。
+            在工作树内离线执行一次，限时 90 秒。缓存和临时文件请写入工作树，不要输入密钥。失败可重试或留空跳过。
           </small>
         </>
       )}
