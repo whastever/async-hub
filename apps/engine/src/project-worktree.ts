@@ -86,6 +86,32 @@ async function repository(root: ProjectRoot) {
   return identity(common);
 }
 
+/** 本机工作区的未提交状态包括用户已有改动，使用 NUL 分隔以保留文件名中的空格与换行。 */
+export async function gitSummary(root: ProjectRoot) {
+  if (!projectRootAvailable(root)) throw new Problem(invalid);
+  if (!existsSync(join(root.path, ".git"))) return null;
+  await repository(root);
+  const raw = await git(root.path, "status", "--porcelain=v2", "-z", "--branch",
+    "--no-renames", "--ignore-submodules=all", "--untracked-files=normal");
+  const files: { path: string; status: string }[] = [];
+  let branch = "", oid = "", total = 0;
+  for (const line of raw.split("\0")) {
+    if (line.startsWith("# branch.head ")) branch = line.slice(14);
+    else if (line.startsWith("# branch.oid ")) oid = line.slice(13);
+    else if (line && !line.startsWith("# ")) {
+      // 普通条目和冲突条目的固定字段数不同，路径前导空格属于文件名。
+      const match = /^(?:1 (?:[^ ]+ ){7}|u (?:[^ ]+ ){9}|\? )([\s\S]+)$/.exec(line);
+      if (!match) throw new Problem("无法识别 Git 状态");
+      total++;
+      if (files.length < 100) {
+        const status = line.startsWith("?") ? "?" : line.startsWith("u") ? "U" : line.slice(2, 4).replaceAll(".", "");
+        files.push({ status, path: match[1] });
+      }
+    }
+  }
+  return { branch: branch === "(detached)" ? oid.slice(0, 8) : branch, total, files };
+}
+
 /** 返回完整提交号，避免使用可变引用作为确认后的创建基准。 */
 async function head(path: string, branch?: string) {
   if (branch && !(await branches(path)).includes(branch))

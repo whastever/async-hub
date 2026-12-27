@@ -439,7 +439,7 @@ export function Timeline({
       >
         <div className="chat-width">
           {turns.map((t, index) => (
-            <section key={t.id} className="chat-turn" aria-label="对话轮次">
+            <section key={t.id} id={"chat-turn-" + t.id} className="chat-turn" aria-label="对话轮次">
               {t.snapshot?.direct ? (
                 <DirectSegment turn={t} previous={turns[index - 1]} />
               ) : t.segment !== turns[index - 1]?.segment && (

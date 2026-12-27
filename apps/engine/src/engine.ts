@@ -1183,6 +1183,7 @@ export class Engine {
       case "chatFork":
       case "chatSend":
       case "chatAccessSet":
+      case "chatGitSummary":
       case "chatDevelopmentDiff":
       case "chatAccessCancel":
       case "chatAccessRevoke":

@@ -617,6 +617,8 @@ export type NativeReview = {
   checking: boolean;
 };
 export type ChatTurn = {
+  // 计划来自本轮公开通知，旧轮次可能没有步骤。
+  plan?: { step: string; status: "pending" | "inProgress" | "completed" }[];
   nativeDecisions?: NativeDecision[];
   segment?: string;
   snapshot?: ChatSnapshot;
@@ -675,6 +677,7 @@ export type ChatProgress = Pick<
   | "id"
   | "reply"
   | "activity"
+  | "plan"
   | "operations"
   | "toolActivity"
   | "imageGeneration"
@@ -773,6 +776,7 @@ export const chatRequests = [
     revision: z.int().nonnegative(),
     detail: z.strictObject({ scan: id, index: z.int().nonnegative() }).optional(),
   }),
+  z.strictObject({ op: z.literal("chatGitSummary"), id, projectId: id, version: id }),
   z.strictObject({ op: z.literal("chatWorktrees"), projectId: id, folderId: id }),
   z.strictObject({ op: z.literal("chatWorktreeOpen"), projectId: id, folderId: id, worktree: id }),
   z.strictObject({
@@ -952,6 +956,7 @@ export type ChatReplies = {
   chatHistoryStats: { id: string; stats: ChatStats }[];
   chatProgress: ChatProgress | null;
   chatSend: string;
+  chatGitSummary: { branch: string; total: number; files: { path: string; status: string }[] } | null;
   chatWorktrees: { head: string; branches: string[]; items: ChatWorktree[] };
   chatWorktree: string | null;
   chatWorktreeOpen: string;

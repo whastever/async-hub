@@ -291,6 +291,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatRecoveryList":
     case "chatRecoverWrite":
     case "chatDevelopmentPublish":
+    case "chatGitSummary":
     case "chatDevelopmentDiff":
     case "chatAccessCancel":
     case "chatAccessRevoke":

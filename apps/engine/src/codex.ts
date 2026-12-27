@@ -81,6 +81,10 @@ const frame = z.object({
   error: z.unknown().optional(),
 });
 // 仅允许公开说明和消息正文进入桌面对话。reasoning.content 等字段由解析器丢弃。
+const publicPlan = z.array(z.object({
+  step: z.string().trim().min(1).max(2000),
+  status: z.enum(["pending", "inProgress", "completed"]),
+})).max(100);
 const chatItem = z.object({
   type: z.string(),
   id: z.string(),
@@ -1590,10 +1594,8 @@ export async function generateWithCodex(
           method === "turn/plan/updated" &&
           Array.isArray(p.plan)
         ) {
-          const index = p.plan.findIndex(
-            (step) => step?.status === "inProgress",
-          );
-          if (index >= 0) updates.step("plan:" + index, p.plan[index].step);
+          const plan = publicPlan.safeParse(p.plan);
+          if (plan.success) updates.plan(plan.data);
           continue;
         }
         if ((review || updates) && method === "thread/tokenUsage/updated") {

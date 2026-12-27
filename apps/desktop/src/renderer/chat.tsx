@@ -11,6 +11,7 @@ import {
   Folder,
   GitBranch,
   PanelLeft,
+  ListChecks,
   Settings2,
   X,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import { ChatModelControls, Composer, type ChatDraft } from "./chat-composer";
 import { questionText } from "./chat-mentions";
 import { ImageDraft } from "./image-preview";
 import { Timeline } from "./chat-content";
+import { ChatSummary } from "./chat-summary";
 import "./chat.css";
 
 const { call } = window.hub;
@@ -156,6 +158,7 @@ export default function ChatPage({ session, settings, now }: Props) {
   const [project, setProject] = useState(session.project);
   const [projectView,setProjectView]=useState(session.projectView);
   const [archive, setArchive] = useState(!!session.archive);
+  const [summaryOpen, showSummary] = useState(false);
   const [dockThread, dock] = useState<string>();
   const [composerHost, mountComposer] = useState<HTMLDivElement | null>(null);
   const [hidden, hide] = useState(false);
@@ -423,7 +426,7 @@ export default function ChatPage({ session, settings, now }: Props) {
               turns: [
                 ...prior.turns.slice(0, -1),
                 {
-                  ...last, reply: delta.reply, activity: delta.activity, operations: delta.operations,
+                  ...last, reply: delta.reply, plan: delta.plan, activity: delta.activity, operations: delta.operations,
                   toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration, progress: delta.progress,
                   ...(delta.imageRevision !== last.imageRevision && {
                     imageRevision: delta.imageRevision, imageSlots: delta.imageSlots,
@@ -810,6 +813,9 @@ export default function ChatPage({ session, settings, now }: Props) {
             </button>
             <button className="link" onClick={() => openReviews({ source: "chat", turns })}>分配评审</button>
           </>}
+          {thread && !!turns.length && !projectView && !docked && (
+            <Icon i={ListChecks} label="切换摘要" aria-pressed={summaryOpen} onClick={() => showSummary(!summaryOpen)} />
+          )}
           <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
         </div>
         <RecoveryInbox count={list.recoveryCount??0} reminders={list.reminderCount}/>
@@ -1052,6 +1058,10 @@ export default function ChatPage({ session, settings, now }: Props) {
           </ImageDraft.Provider>
         )}
       </div>
+      {summaryOpen && thread && !!turns.length && !projectView && !docked && (
+        <ChatSummary key={thread.id} id={thread.id} turns={turns} access={archive ? undefined : access}
+          close={() => showSummary(false)} />
+      )}
       {docked && <ChatDemandDock key={thread.id} thread={thread.id} turns={turns}
         recipient={choice} host={composerHost} close={() => dock(undefined)} />}
       {pending && (

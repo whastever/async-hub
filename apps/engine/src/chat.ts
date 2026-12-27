@@ -1337,6 +1337,7 @@ export class Chat {
           id,
           reply,
           activity,
+          plan: job.turn.plan,
           operations,
           toolActivity,
           imageGeneration,
@@ -1457,6 +1458,8 @@ export class Chat {
       }
       case "chatSend":
         return this.send(m);
+      case "chatGitSummary":
+        return this.projectAccess.gitSummary(m);
       case "chatDevelopmentDiff":
         if (this.jobs.has(m.id)) throw new Problem("请等待本轮结束后查看已保存差异");
         return this.projectAccess.diff(m);

@@ -1,4 +1,4 @@
-import { Worktrees } from "./project-worktree";
+import { gitSummary, Worktrees } from "./project-worktree";
 import { runDirect, directWorkspace, directWarning } from "./project-direct";
 import { writeStep } from "./project-write-files";
 import type { PublishRequest } from "./project-write";
@@ -481,6 +481,19 @@ export class ProjectAccess {
       throw new Problem(expired);
     return grant;
   }
+  /** 只查看已授权的真实目录，返回前复查会话和工作树身份。 */
+  async gitSummary(m: Extract<ChatRequest, { op: "chatGitSummary" }>) {
+    const grant = this.get(m);
+    if (!grant?.view.direct || grant.view.id !== m.id) throw new Problem(expired);
+    const target = { ...m, choice: grant.choice };
+    this.require(target);
+    await grant.snapshot.verify();
+    const result = await gitSummary(grant.plan.root);
+    await grant.snapshot.verify();
+    if (this.require(target) !== grant) throw new Problem(expired);
+    return result;
+  }
+
   /** 仅接受当前授权的会话、项目和版本，读取结束后再次确认没有撤权或换档。 */
   async diff(m: Extract<ChatRequest, { op: "chatDevelopmentDiff" }>) {
     const grant = this.get(m);

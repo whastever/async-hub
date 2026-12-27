@@ -346,6 +346,15 @@ export class ChatUpdates {
     this.imageChanged();
   }
 
+  /** 步骤按最新完整快照替换，原有过程区仍只记进行中的步骤。 */
+  plan(steps: NonNullable<ChatTurn["plan"]>) {
+    this.turn.plan = steps.map(({ step, status }) => ({ step: publicDetail(step), status }));
+    const current = this.turn.plan.findIndex(item => item.status === "inProgress");
+    const step = this.turn.plan[current]?.step;
+    if (step && this.lines.get("plan:" + current)?.text !== step) this.step("plan:" + current, step);
+    else this.changed();
+  }
+
   /** 只接纳本轮已返回的预测，完成前不作为草稿展示。 */
   predict(value: unknown) {
     this.turn.prediction = chatSuggestion(value);

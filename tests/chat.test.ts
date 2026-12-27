@@ -2247,6 +2247,39 @@ test("对话本地 Codex 生图进度通过增量同步，停止后清除", asyn
   assert.equal(stopped.imageGeneration, undefined);
 });
 
+test("对话摘要 · 计划增量只保留本轮最新公开快照，停止后仍可查看", async (t) => {
+  const { provider, call, end } = fixture(t);
+  const { state } = mockCodex(t);
+  const choice = await provider(local);
+  state.hold = true;
+  const method = "turn/plan/updated";
+  state.events.push(
+    { method, params: { plan: [{ status: "pending", step: "旧方案" }] } },
+    { method, params: { plan: [
+      { status: "completed", step: "检查输入", extra: "不公开字段" },
+      { status: "inProgress", step: "整理结果" },
+      { status: "pending", step: "token=隐藏字段" },
+    ] } },
+    { method, params: { turnId: "other", plan: [{ status: "pending", step: "旁路步骤" }] } },
+    { method, params: { plan: [{ status: "invalid", step: "错误状态" }] } },
+  );
+  const id = await call({ op: "chatSend", choice, input });
+  let delta = await call({ op: "chatProgress", id });
+  for (let i = 0; i < 80 && delta?.plan?.length !== 3; i++) {
+    await tick();
+    delta = await call({ op: "chatProgress", id });
+  }
+  assert.deepEqual(delta?.plan, [
+    { status: "completed", step: "检查输入" },
+    { status: "inProgress", step: "整理结果" },
+    { status: "pending", step: "[已隐藏]" },
+  ]);
+  await call({ op: "chatStop", id, turnId: delta.id });
+  const stopped = await end(id);
+  assert.deepEqual(stopped.plan, delta.plan);
+  assert.doesNotMatch(JSON.stringify(stopped), /隐藏字段|不公开字段|旁路步骤|错误状态/);
+});
+
 test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本轮推送的预测，不混入历史", async (t) => {
   const { provider, call, end } = fixture(t);
   const { state, messages } = mockCodex(t);
@@ -2335,6 +2368,10 @@ test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本�
   const id = await call({ op: "chatSend", choice, input, suggest: true });
   const first = await end(id);
   assert.equal(first.reply, "本机回复");
+  assert.deepEqual(first.plan, [
+    { status: "inProgress", step: "检查焦点" },
+    { status: "pending", step: "尚未开始" },
+  ]);
   assert.deepEqual(first.activity, [
     "正在排查对话框",
     "核对按键",
@@ -6511,8 +6548,17 @@ test(
     assert.equal(git(first, "diff", "--cached", "--name-only"), "local");
     assert.ok(!fs.existsSync(join(first, "new")));
     assert.match((await f.list()).items[0].changes!.join(","), /new/);
+    const summary = { op: "chatGitSummary" as const, id, projectId: f.projectId, version: g.version };
+    const worktree = await f.call(summary);
+    assert.equal(worktree?.branch, git(path, "rev-parse", "HEAD").slice(0, 8));
+    assert.deepEqual(worktree?.files, [{ status: "?", path: "new" }]);
     const local = await access(undefined, id, g.version, "");
     assert.equal(local.path, first);
+    await assert.rejects(f.call(summary), /失效/);
+    fs.writeFileSync(join(first, "新 文件.txt"), "内容不进入摘要");
+    const changes = await f.call({ ...summary, version: local.version });
+    assert.equal(changes?.branch, "main");
+    assert.deepEqual(changes?.files, [{ status: "A", path: "local" }, { status: "?", path: "新 文件.txt" }]);
     assert.notEqual(g.segment, local.segment);
     await assert.rejects(f.send({ ...g, id }, "过期"), /失效/);
     f.engine.releaseProjectAccess();
