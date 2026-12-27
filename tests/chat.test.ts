@@ -151,6 +151,9 @@ function mockCodex(t: TestContext) {
   const state = {
     projectHome: "",
     cliVersion: "0.180.0-alpha.5.1",
+    userAgent: "",
+    // 模拟初始化提交后连接中断，核对同一次确认不会重复执行脚本。
+    disconnectSetup: false,
     projectConflict: false,
     truncateGuides: false,
     permissionRequest: false,
@@ -327,7 +330,7 @@ function mockCodex(t: TestContext) {
           return write({
             id,
             result: {
-              userAgent: "test/"+state.cliVersion,
+              userAgent: state.userAgent || "test/" + state.cliVersion,
               codexHome: state.projectHome,
             },
           });
@@ -338,7 +341,13 @@ function mockCodex(t: TestContext) {
           });
         if (method === "environment/status")
           return write({ id, result: { status: "ready" } });
-        if(method==="command/exec")return write({id,result:{exitCode:params.command.at(-1)==="exit 9"?9:0}});
+        if (method === "command/exec") {
+          if (state.disconnectSetup) return stdout.end();
+          const command = params.command.at(-1);
+          if (command === "pnpm install --offline")
+            return write({ id, result: { exitCode: 1, stderr: "ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK 私密输出" } });
+          return write({ id, result: { exitCode: command === "exit 9" ? 9 : command === "sleep 120" ? 124 : 0 } });
+        }
         if (method === "config/read" && direct) {
           const session=args.some(a=>a.startsWith("projects="))?configTable("projects="):{};
           const projects = { [state.trustedRoot]: { trust_level: "trusted" } };
@@ -6214,6 +6223,21 @@ async function worktreeFixture(t: TestContext) {
   return { ...f, git, tree, path, access, confirm, list, target, create };
 }
 
+/** Git 登记核验和副本冻结涉及真实磁盘，等待本轮完成后再检查成果。 */
+async function completedProjectTurn(
+  f: Pick<Awaited<ReturnType<typeof readFixture>>, "call">,
+  id: string,
+) {
+  const deadline = Date.now() + 10000;
+  let done = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
+  while (done.status === "生成中" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    done = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
+  }
+  assert.equal(done.status, "已完成", done.error);
+  return done;
+}
+
 const macWorktree = { skip: process.platform !== "darwin" };
 test(
   "轻量 Worktree · 分离检出、真实工作目录、脚本退出码、转回本地与重授权",
@@ -6244,14 +6268,7 @@ test(
       fs.writeFileSync(join(cwd, "new"), "result");
     };
     const id = await f.send(g, "编辑");
-    // 工作树每轮需对照真实 Git 登记，等候实际终态而非只等模拟 RPC 的事件循环。
-    const deadline = Date.now() + 10000;
-    let done = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
-    while (done.status === "生成中" && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      done = (await f.call({ op: "chatRead", id })).turns.at(-1)!;
-    }
-    assert.equal(done.status, "已完成", done.error);
+    const done = await completedProjectTurn(f, id);
     assert.equal(done.snapshot?.worktree, tree);
     assert.equal(
       messages.findLast((m) => m.method === "thread/start")!.params.cwd,
@@ -6391,5 +6408,164 @@ test(
     git(first, "branch", "-f", "topic", "HEAD");
     await assert.rejects(engine.handle(q, "accept:" + p2.ticket), /变化/);
     assert.equal((await f.list()).items.length, 2);
+  },
+);
+
+test(
+  "M3.3 兼容 · 桌面来源名可含空格，不能把后续字段当作已验证的 CLI 版本",
+  macWorktree,
+  async (t) => {
+    const f = await directFixture(t);
+    f.state.userAgent =
+      "Codex Desktop/0.180.0-alpha.5.1 (Mac OS) async_hub/0.1.0";
+    const grant = await f.enable();
+    assert.equal(grant.direct, "auto_review");
+    f.engine.releaseProjectAccess();
+    for (const ua of [
+      "Codex Desktop/0.181.0 tool/0.180.0-alpha.5.1",
+      "unknown (Mac OS) tool/0.180.0-alpha.5.1",
+      "test/0.180.0-alpha.5.1/extra",
+    ]) {
+      f.state.userAgent = ua;
+      await assert.rejects(f.enable(), /已验证的 macOS Codex CLI/);
+    }
+  },
+);
+
+test(
+  "M3.3 兼容 · 工作树互切、分叉、撤权和重开均不继承另一目录的执行权限",
+  macWorktree,
+  async (t) => {
+    const f = await worktreeFixture(t);
+    const first = await f.access();
+    const id = await f.send(first, "第一棵树");
+    const turn = await completedProjectTurn(f, id);
+    const fork = await f.call({
+      op: "chatFork",
+      id,
+      turnId: turn.id,
+      before: false,
+    });
+    const branch = await f.call({ op: "chatRead", id: fork });
+    assert.equal(branch.thread.snapshot, undefined);
+    assert.equal(branch.turns[0].snapshot?.worktree, f.tree);
+    await assert.rejects(f.send({ ...first, id: fork }, "越权"), /失效/);
+    const second = await (await f.confirm())();
+    const next = await f.access(undefined, id, first.version, second);
+    assert.notEqual(next.segment, first.segment);
+    assert.notEqual(next.path, first.path);
+    await assert.rejects(f.send({ ...first, id }, "旧版"), /失效/);
+    await f.send(next, "第二棵树");
+    const done = await completedProjectTurn(f, id);
+    assert.equal(done.snapshot?.worktree, second);
+    assert.equal(
+      f.messages.findLast((x) => x.method === "thread/start")?.params.cwd,
+      next.path,
+    );
+    assert.equal(
+      f.messages.filter((x) => x.method === "thread/resume").length,
+      0,
+    );
+    f.engine.releaseProjectAccess();
+    await assert.rejects(f.send(next, "重开"), /失效/);
+    await (
+      await f.confirm(second)
+    )();
+    await assert.rejects(f.access(undefined, id, undefined, second), /已变化/);
+    assert.equal((await f.call({ op: "chatRead", id })).turns.length, 2);
+    assert.equal((await f.access(undefined, id)).path, first.path);
+  },
+);
+
+test(
+  "M3.3 兼容 · 初始化取消、超时、存储锁及断线不重放，不回显脚本输出",
+  macWorktree,
+  async (t) => {
+    const f = await worktreeFixture(t);
+    const request = {
+      ...f.selection,
+      mode: "direct" as const,
+      worktree: f.tree,
+      setup: "echo cancel",
+    };
+    const preview = (await f.engine.handle(request, "preview")) as {
+      ticket: string;
+    };
+    assert.equal(
+      await f.engine.handle(request, "cancel:" + preview.ticket),
+      null,
+    );
+    await assert.rejects(
+      f.engine.handle(request, "accept:" + preview.ticket),
+      /失效/,
+    );
+    assert.equal(
+      f.messages.filter((x) => x.method === "command/exec").length,
+      0,
+    );
+    await assert.rejects(f.access("sleep 120"), /124.*超时/);
+    await assert.rejects(f.access("pnpm install --offline"), (error: Error) => {
+      assert.match(error.message, /pnpm.*锁/);
+      assert.doesNotMatch(error.message, /私密输出/);
+      return true;
+    });
+    f.state.disconnectSetup = true;
+    await assert.rejects(f.access("echo once"), /本机 Codex 连接已中断/);
+    assert.equal(
+      f.messages.filter((x) => x.method === "command/exec").length,
+      3,
+    );
+    assert(!f.messages.some((x) => x.method === "thread/start"));
+    f.state.disconnectSetup = false;
+    assert.equal((await f.access()).path, f.path);
+    assert.equal(
+      f.messages.filter((x) => x.method === "command/exec").length,
+      3,
+    );
+  },
+);
+
+test(
+  "M3.3 兼容 · 受控副本与当前工作区切换后各自保留版本和实际目录",
+  macWorktree,
+  async (t) => {
+    const f = await directFixture(t);
+    const file = "src/示例.ts";
+    const original = join(f.first, file);
+    /** 同一会话重新确认副本时，沿用原先保存的开发版本。 */
+    async function copy(id?: string, version?: string) {
+      const q = { ...f.selection, id, version, mode: "develop" as const };
+      const p = (await f.engine.handle(q, "preview")) as { ticket: string };
+      return (await f.engine.handle(q, "accept:" + p.ticket)) as ChatReadAccess;
+    }
+    const draft = await copy();
+    f.state.developStep = (cwd) => {
+      assert.notEqual(cwd, f.first);
+      fs.writeFileSync(join(cwd, file), "副本");
+    };
+    const id = await f.send(draft, "在副本内编辑");
+    assert.equal(
+      (await completedProjectTurn(f, id)).snapshot?.development?.revision,
+      1,
+    );
+    assert.equal(fs.readFileSync(original, "utf8"), "选中版本");
+    const direct = await f.enable("user", id, draft.version);
+    assert.notEqual(draft.segment, direct.segment);
+    f.state.developStep = (cwd) => {
+      assert.equal(cwd, f.first);
+      fs.writeFileSync(join(cwd, file), "原件");
+    };
+    await f.send(direct, "在真实目录编辑");
+    assert.equal((await completedProjectTurn(f, id)).snapshot?.direct, "user");
+    const restored = await copy(id, direct.version);
+    assert.notEqual(restored.segment, direct.segment);
+    assert.equal(restored.development?.revision, 1);
+    f.state.developStep = (cwd) => {
+      assert.notEqual(cwd, f.first);
+      assert.equal(fs.readFileSync(join(cwd, file), "utf8"), "副本");
+    };
+    await f.send(restored, "核对副本");
+    await completedProjectTurn(f, id);
+    assert.equal(fs.readFileSync(original, "utf8"), "原件");
   },
 );

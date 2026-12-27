@@ -510,7 +510,8 @@ async function withCodex<T>(
       const meta = z
         .object({ userAgent: z.string(), codexHome: z.string() })
         .safeParse(hello).data;
-      connection.cliVersion = meta?.userAgent.split(" ")[0].split("/")[1];
+      // 桌面来源名可能为 Codex Desktop。只取首个产品的版本，不能误认后续客户端标识。
+      connection.cliVersion = meta?.userAgent.match(/^[^/()\r\n]+\/([^/\s]+)(?:\s|$)/)?.[1];
       connection.home = meta?.codexHome;
       child.stdin.write('{"method":"initialized","params":{}}\n');
       connection.initialized = true;
@@ -1081,7 +1082,7 @@ export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSign
       if (setup) {
         if (!snapshot.direct?.source) throw new Problem("只允许在已登记的 Worktree 初始化");
         // 初始化按确认原文只执行一次，不继承完全访问，也不把命令输出送给模型或记录到历史。
-        const result = z.object({ exitCode: z.number().int() }).parse(
+        const result = z.object({ exitCode: z.number().int(), stderr: z.string().optional() }).parse(
           await client.call("command/exec", {
             command: ["/bin/sh", "-c", setup],
             cwd: snapshot.cwd,
@@ -1095,8 +1096,17 @@ export async function verifyProject(snapshot: ProjectSnapshot, signal: AbortSign
             },
           }),
         );
-        if (result.exitCode !== 0)
-          throw new Problem("初始化未完成，退出码 " + result.exitCode + "。Worktree 已保留，请核对后重试或跳过。");
+        if (result.exitCode !== 0) {
+          // 仅识别固定错误码，不回显可能带有路径、令牌或用户输入的脚本输出。
+          const hint = result.stderr?.includes("ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK")
+            ? "pnpm 无法打开存储锁，请检查离线依赖和可写路径。"
+            : result.exitCode === 124
+              ? "可能已超时，单次初始化最长 90 秒。"
+              : "";
+          throw new Problem(
+            "初始化未完成，退出码 " + result.exitCode + "。" + hint + "Worktree 已保留，请核对后重试或跳过。",
+          );
+        }
         await policy.check(client);
       }
     },
