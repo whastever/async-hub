@@ -47,6 +47,47 @@ function table(obj: Record<string, unknown>): string {
     "}"
   );
 }
+/** 仅对实际运行的目录传入进程级信任，工作树和副本不需要把原目录传给 CLI。 */
+function sessionTrust(paths: string[]) {
+  const projects = Object.fromEntries(
+    paths.map((p) => [p, { trust_level: "trusted" }]),
+  );
+  return "projects=" + table(projects);
+}
+
+type TrustConfig = { projects?: Record<string, unknown> | null };
+
+/** 目录绑定可替代预先写入的信任，不能覆盖用户或其他配置层明确设置的拒绝。 */
+function checkTrust(
+  paths: string[],
+  source: string[],
+  config: TrustConfig,
+  layers: { name: { type: string }; config: TrustConfig }[],
+) {
+  const trusted = z.object({ trust_level: z.literal("trusted") });
+  // 会话参数优先级更高，必须同时核对原始配置层和实际生效值。
+  const configs = [config, ...layers.map((l) => l.config)];
+  for (const path of new Set([...source, ...paths])) {
+    for (const layer of configs) {
+      const value = layer.projects?.[path];
+      if (value !== undefined && !trusted.safeParse(value).success)
+        throw new ReadScopeError("Codex 信任设置存在冲突：" + path);
+    }
+  }
+  // 缺少精确路径时，CLI 可能在线程启动时补写用户配置。
+  for (const path of paths) {
+    if (
+      !trusted.safeParse(config.projects?.[path]).success ||
+      !layers.some(
+        (l) =>
+          l.name.type === "sessionFlags" &&
+          trusted.safeParse(l.config.projects?.[path]).success,
+      )
+    )
+      throw new ReadScopeError("Codex 未应用本次目录信任：" + path);
+  }
+}
+
 /** 进程默认只读。开发轮单独启用请求通道，仍禁止联网与整条命令提权。 */
 export function readPolicy(snapshot: ProjectSnapshot) {
   if (snapshot.direct) return directPolicy(snapshot, snapshot.direct);
@@ -105,6 +146,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
         },
       }
     : base;
+  const trusted = dev ? [dirname(snapshot.marker), cwd] : [];
   const flags = [
     'default_permissions="' + baseID + '"',
     "permissions." + baseID + ".filesystem=" + table(base),
@@ -113,11 +155,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       ? [
           "permissions." + id + ".filesystem=" + table(files),
           "permissions." + id + ".network.enabled=false",
-          "projects=" +
-            table({
-              [dirname(snapshot.marker)]: { trust_level: "trusted" },
-              [cwd]: { trust_level: "trusted" },
-            }),
+          sessionTrust(trusted),
         ]
       : []),
     'project_root_markers=[".orbit-boundary"]',
@@ -201,28 +239,7 @@ export function readPolicy(snapshot: ProjectSnapshot) {
       );
     if (!result.success) throw new ReadScopeError(rejected);
     const { config, layers } = result.data;
-    if (dev) {
-      const trust = (value: unknown) =>
-        z.object({ trust_level: z.literal("trusted") }).safeParse(value)
-          .success;
-      if (
-        !trust(config.projects?.[dev.trust[0]]) ||
-        !trust(config.projects?.[cwd]) ||
-        dev.trust.some(
-          (p) =>
-            (config.projects?.[p] !== undefined &&
-              !trust(config.projects[p])) ||
-            layers.some(
-              (l) =>
-                l.config.projects?.[p] !== undefined &&
-                !trust(l.config.projects[p]),
-            ),
-        )
-      )
-        throw new ReadScopeError(
-          "请先在 Codex 确认原项目根目录的信任，并核对上级或子目录的信任冲突",
-        );
-    }
+    if (dev) checkTrust(trusted, dev.trust, config, layers);
     const entry = z
       .strictObject({
         description: z.null().optional(),
@@ -425,12 +442,12 @@ function directPolicy(
     "shell_snapshot",
     "memories",
   ];
+  // 工作区仅信任实际选中的目录，不扩大到上级 Git 仓库或其他绑定。
+  const source = direct.source ? [...direct.trust, direct.source] : direct.trust;
   const args = [
     ...isolationArgs({ disabled: account.disabled }),
-    // 仅覆盖受管树的精确路径，来源和显式拒绝仍从原始配置层核验。
-    ...(direct.source
-      ? ["-c", "projects=" + table({ [cwd]: { trust_level: "trusted" } })]
-      : []),
+    "-c",
+    sessionTrust([cwd]),
     ...[
       "features.shell_tool=true",
       "features.unified_exec=true",
@@ -446,7 +463,7 @@ function directPolicy(
   ];
   const invalid =
     "Codex 当前工作区、沙箱或审批方式不匹配，请检查项目配置后重新授权";
-  /** 在线程可能自动写入信任记录之前，检查既有信任及各层冲突。 */
+  /** 在线程可能自动写入信任记录之前，检查进程信任及各层冲突。 */
   async function check(client: Client, received?: unknown) {
     try {
       await snapshot.verify();
@@ -502,36 +519,7 @@ function directPolicy(
       );
     if (!parsed.success) throw new ReadScopeError(invalid);
     const { config, layers } = parsed.data;
-    const root = direct.trust[0];
-    // 实测 CLI 会为仅有上级信任的子目录补写用户配置，两处都需预先确认。
-    if (
-      (direct.source ? [direct.source, cwd] : [root, cwd]).some(
-        (p) =>
-          config.projects?.[p]?.trust_level !== "trusted" ||
-          !layers.some(
-            (l) =>
-              l.name.type ===
-                (direct.source && p === cwd ? "sessionFlags" : "user") &&
-              l.config.projects?.[p]?.trust_level === "trusted",
-          ),
-      ) ||
-      [...direct.trust, ...(direct.source ? [direct.source] : [])].some((p) =>
-        layers.some(
-          (l) =>
-            l.config.projects?.[p] &&
-            l.config.projects[p].trust_level !== "trusted",
-        ),
-      )
-    )
-      throw new ReadScopeError(
-        direct.source
-          ? "请先在 Codex 信任来源仓库，核对工作树是否被明确拒绝：" +
-              direct.source +
-              "、" +
-              cwd
-          : "请先在 Codex 信任项目根和当前目录，并核对沿途信任设置：" +
-              [...new Set([root, cwd])].join("、"),
-      );
+    checkTrust([cwd], source, config, layers);
     const current = JSON.stringify(layers.map((l) => [l.name.type, l.version]));
     if (
       (direct.configVersion !== undefined &&

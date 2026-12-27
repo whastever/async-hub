@@ -202,6 +202,10 @@ function mockCodex(t: TestContext) {
     skillEnabled: true,
     strictRead: false,
     trustedRoot: "",
+    deniedRoot: "",
+    // 独立记录 CLI 收到的路径，可模拟会话参数被忽略的情况。
+    sessionTrust: [] as string[],
+    omitSessionTrust: false,
     directCommand: false,
     wrongReviewer: false,
     // 模拟原生工具只在本次请求收到的 cwd 下执行。
@@ -372,9 +376,14 @@ function mockCodex(t: TestContext) {
             return write({ id, result: { exitCode: 1, stderr: "ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK 私密输出" } });
           return write({ id, result: { exitCode: command === "exit 9" ? 9 : command === "sleep 120" ? 124 : 0 } });
         }
+        const projects = {
+          ...(state.trustedRoot && { [state.trustedRoot]: { trust_level: "trusted" } }),
+          ...(state.deniedRoot && { [state.deniedRoot]: { trust_level: "untrusted" } }),
+        };
+        const session = args.some(a => a.startsWith("projects=")) && !state.omitSessionTrust
+          ? configTable("projects=") : {};
+        if (method === "config/read") state.sessionTrust = Object.keys(session);
         if (method === "config/read" && direct) {
-          const session=args.some(a=>a.startsWith("projects="))?configTable("projects="):{};
-          const projects = { [state.trustedRoot]: { trust_level: "trusted" } };
           const features = Object.fromEntries(
             args
               .filter((a) => /^features\..+=(false|true)$/.test(a))
@@ -432,7 +441,7 @@ function mockCodex(t: TestContext) {
             result: {
               config: {
                 default_permissions: profile,
-                projects: { [state.trustedRoot]: { trust_level: "trusted" }, [params.cwd]: { trust_level: "trusted" } },
+                projects: { ...projects, ...session },
                 project_doc_max_bytes: state.truncateGuides ? 1 : 32768,
                 permissions,
                 features,
@@ -451,12 +460,12 @@ function mockCodex(t: TestContext) {
                 {
                   name: { type: "sessionFlags" },
                   version: "ok",
-                  config: { permissions },
+                  config: { permissions, projects: session },
                 },
                 {
                   name: { type: "user" },
                   version: state.configDrift ? String(checked) : "ok",
-                  config: state.projectConflict ? { permissions } : {},
+                  config: state.projectConflict ? { permissions, projects } : { projects },
                 },
               ],
             },
@@ -5416,9 +5425,11 @@ test(
       };
       return (await engine.handle(cmd, "accept:" + ticket)) as ChatReadAccess;
     }
+    state.deniedRoot = first;
     await assert.rejects(grant(), /信任/);
-    state.trustedRoot = first;
+    state.deniedRoot = "";
     const initial = await grant();
+    assert(!state.sessionTrust.includes(first));
     const seen: string[] = [],
       dirs = new Set<string>();
     state.developStep = (cwd) => {
@@ -5578,7 +5589,7 @@ test(
     // 首次发布在确认等待期间也不能沿用撤销前的信任。
     const next = {...apply,scan:after.scan,action:{kind:"apply" as const,indices:[0]}};
     const check = await engine.handle(next,"preview") as {ticket:string};
-    state.trustedRoot = "";
+    state.deniedRoot = first;
     await assert.rejects(engine.handle(next,"accept:"+check.ticket),/信任/);
     assert(!fs.existsSync(join(first, "new.txt")));
   },
@@ -5846,13 +5857,13 @@ for (const legacy of [false,true]) test(
     const check = (await e.handle(continuation, "preview")) as {
       ticket: string;
     };
-    state.trustedRoot = "";
+    state.deniedRoot = first;
     await assert.rejects(
       e.handle(continuation, "accept:" + check.ticket),
       /信任/,
     );
     assert.equal(fs.readFileSync(join(first, "b.txt"), "utf8"), "B0");
-    state.trustedRoot = first;
+    state.deniedRoot = "";
     e.releaseProjectAccess();
     // 同项目不同文件同样不能从半写入目录建立新基准。跨项目测试父根和子根两种方向。
     for (const root of [first, join(first, "src")]) {
@@ -5990,8 +6001,9 @@ test(
   "当前工作区 · 默认开发只使用主目录，旧普通会话分段，保留主动选择的普通对话",
   { skip: process.platform !== "darwin" },
   async (t) => {
-    const { engine, call, select, projectId, selected, choice, send, end, first, messages, db } =
+    const { engine, call, select, projectId, selected, choice, send, end, first, messages, db, state } =
       await directFixture(t);
+    state.trustedRoot = "";
     const command = { ...select, primaryOnly: true as const, approval: "auto_review" as const };
     const ordinary = { op: "chatSend" as const, choice, projectId, input };
     const id = await call(ordinary);
@@ -6016,6 +6028,7 @@ test(
     const turn = await end(id);
     assert.equal(turn.status, "已完成", turn.error);
     assert.equal(turn.snapshot?.direct, "auto_review");
+    assert.deepEqual(state.sessionTrust, [first]);
     assert.equal(db.chatTurns(id)[0].snapshot, undefined);
     const start = messages.findLast(m => m.method === "thread/start")!.params;
     assert.equal(start.cwd, first);
@@ -6152,7 +6165,23 @@ test(
 );
 
 test(
-  "当前工作区 · 未信任、越权参数及完全访问换票在建线程前拒绝",
+  "当前工作区 · 只信任绑定的 Git 子目录，沿途明确拒绝仍阻断",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { state, root, first, enable, messages } = await directFixture(t);
+    fs.mkdirSync(join(root, ".git"));
+    state.trustedRoot = "";
+    state.deniedRoot = root;
+    await assert.rejects(enable(), /信任设置存在冲突/);
+    assert(!messages.some((x) => x.method === "thread/start"));
+    state.deniedRoot = "";
+    await enable();
+    assert.deepEqual(state.sessionTrust, [first]);
+  },
+);
+
+test(
+  "当前工作区 · 信任冲突、会话参数丢失、越权参数及完全访问换票在建线程前拒绝",
   { skip: process.platform !== "darwin" },
   async (t) => {
     const { state, enable, selection, select, engine, messages } =
@@ -6170,8 +6199,11 @@ test(
       engine.handle({ ...select, approval: "full" }, "accept:" + p.ticket),
       /失效/,
     );
-    state.trustedRoot = "";
-    await assert.rejects(enable(), /信任/);
+    state.deniedRoot = state.trustedRoot;
+    await assert.rejects(enable(), /信任设置存在冲突/);
+    state.deniedRoot = "";
+    state.omitSessionTrust = true;
+    await assert.rejects(enable(), /未应用本次目录信任/);
     assert(!messages.some((x) => x.method === "thread/start"));
   },
 );
@@ -6358,12 +6390,14 @@ test(
   async (t) => {
     const f = await worktreeFixture(t);
     const { path, git, tree, first, access, messages } = f;
+    f.state.trustedRoot = "";
     assert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
     assert.equal(git(first, "branch", "--list"), "* main");
     assert.ok(!fs.existsSync(join(path, "local")));
     await assert.rejects(access("exit 9"), /退出码 9/);
     assert.ok(fs.existsSync(path));
     const g = await access("echo ok");
+    assert.deepEqual(f.state.sessionTrust, [path]);
     assert.equal(g.path, path);
     assert.equal(g.worktree, tree);
     assert.equal(g.direct, "auto_review");
@@ -6426,8 +6460,11 @@ test(
       f.engine.handle({ ...q, setup: "echo changed" }, "accept:" + p.ticket),
       /失效/,
     );
-    f.state.trustedRoot = "";
+    f.state.deniedRoot = f.first;
     await assert.rejects(f.access(), /信任/);
+    f.state.deniedRoot = f.path;
+    await assert.rejects(f.access(), /信任/);
+    f.state.deniedRoot = "";
     assert(
       !f.messages.some(
         (m) => m.method === "command/exec" || m.method === "thread/start",

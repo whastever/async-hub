@@ -244,7 +244,7 @@ export function ProjectEditor({
           {!!folders.length && (
             <p className="project-primary-note">
               {primary
-                ? "本地 Codex 默认在主目录直接开发，可执行命令并修改原文件。"
+                ? "本地 Codex 默认在主目录直接开发，可执行命令并修改原文件。信任仅在当前进程生效。"
                 : "当前未指定主目录。可以另选，也可以保持未指定。"}
               {primary && (
                 <button
