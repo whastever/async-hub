@@ -305,11 +305,12 @@ export function accountConnection(root?: string) {
   return { ...connection, close: (force = false) => dispose(connection, force) };
 }
 
-// 退订和退出共用 CLI 清理等待时间，避免服务故障拖住已完成的消息。
+// 退订、取消和普通连接仍快速清理。开发轮完成后给 CLI 单独的时间落盘和退出。
 const cleanupMs = 1500;
+const developmentExitMs = 10000;
 
 /** 退出先关闭 stdin，主动停止或管道故障直接终止独占进程。 */
-function dispose(connection: Connection, force = false) {
+function dispose(connection: Connection, force = false, graceMs = cleanupMs) {
   if (connection.closed) return;
   connection.closed = true;
   const { child } = connection;
@@ -319,10 +320,34 @@ function dispose(connection: Connection, force = false) {
   }
   child.stdin.end();
   if (child.pid && child.exitCode === null && child.signalCode === null) {
-    const timeout = setTimeout(() => child.kill("SIGKILL"), cleanupMs);
+    const timeout = setTimeout(() => child.kill("SIGKILL"), graceMs);
     timeout.unref();
-    child.once("close", () => clearTimeout(timeout));
+    child.once("exit", () => clearTimeout(timeout));
   }
+}
+
+/** 开发任务持有目录锁直到 CLI 退出。管道可能被其他进程持有，不能用 close 代替退出码。 */
+async function finishDevelopment(connection: Connection, signal: AbortSignal, completed: boolean) {
+  const { child } = connection;
+  const graceMs = completed && !signal.aborted ? developmentExitMs : cleanupMs;
+  // 先监听再关闭输入，兼容进程已经退出和关闭输入后立即退出两种时序。
+  const exited = child.exitCode === null && !child.signalCode
+    ? once(child, "exit", { signal: AbortSignal.timeout(graceMs + cleanupMs) })
+    : undefined;
+  dispose(connection, false, graceMs);
+  if (exited) {
+    /** 已收到轮次终态，停止时无需再发中断请求，也不必等完整宽限期。 */
+    const stop = () => child.kill("SIGKILL");
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      await exited.catch(() => undefined);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+  signal.throwIfAborted();
+  if (child.exitCode !== 0 || child.signalCode)
+    throw new ReadScopeError("未确认开发进程正常退出，请核对当前工作区或已保存副本");
 }
 
 /** 引擎内按启动参数隔离连接。每个进程同一时间只交给一个任务，避免串流和误停。 */
@@ -410,6 +435,7 @@ async function withCodex<T>(
   const reused = connection.initialized;
   let submitted = false;
   let reusable = false;
+  let completed = false;
   let threadId: string | undefined;
   let running: { threadId: string; turnId: string } | undefined;
   let guard: ReadPolicy["notification"] | undefined;
@@ -587,6 +613,7 @@ async function withCodex<T>(
         );
       },
     });
+    completed = true;
     if (lease && threadId) {
       // 先卸载临时线程再复用。清理失败只丢弃连接，已完成的回复仍然有效。
       const timeout = setTimeout(cancel, cleanupMs);
@@ -628,27 +655,8 @@ async function withCodex<T>(
   } finally {
     signal.removeEventListener("abort", cancel);
     if (lease) lease.release(reusable && !signal.aborted);
-    else {
-      // 开发目录不能在 CLI 仍存活时冻结。退出失败或被强制终止时放弃本轮工作区。
-      if (
-        awaitExit &&
-        child.pid &&
-        child.exitCode === null &&
-        !child.signalCode
-      ) {
-        const closed = once(child, "close", {
-          signal: AbortSignal.timeout(cleanupMs * 2),
-        });
-        dispose(connection);
-        const [code] = await closed.catch(() => [null]);
-        if (code !== 0 && !signal.aborted)
-          throw new ReadScopeError("未确认开发进程正常退出，请核对当前工作区或已保存副本");
-      } else {
-        dispose(connection);
-        if (awaitExit && child.pid && child.exitCode !== 0 && !signal.aborted)
-          throw new ReadScopeError("开发进程异常退出，请核对当前工作区或已保存副本");
-      }
-    }
+    else if (awaitExit && child.pid) await finishDevelopment(connection, signal, completed);
+    else dispose(connection);
   }
 }
 export type Client = {

@@ -144,6 +144,7 @@ function stream(...frames: object[]) {
 }
 
 const local = { protocol: "codex" as const, host: codexHost };
+type MockExit = (code: number, close?: boolean) => void;
 
 /** 仅模拟本机子进程的标准输入输出，覆盖协议分包和取消，测试绝不打开真实 Codex。 */
 function mockCodex(t: TestContext) {
@@ -191,6 +192,8 @@ function mockCodex(t: TestContext) {
     // 在正式回答前插入同一进程的模拟通知，允许显式覆盖线程或轮次来验证隔离。
     events: [] as { method: string; params: Record<string, unknown> }[],
     killed: 0,
+    // 仅开发退出用例提供进程号并手动控制退出和管道关闭的先后。
+    exitProbe: undefined as undefined | ((exit: MockExit) => void),
     malformed: false,
     toolResult: "",
     // 控制本轮请求的附件编号，记录回传，避免只验证输入里的文件名。
@@ -285,18 +288,39 @@ function mockCodex(t: TestContext) {
       state.roots.push(root);
       const stdin = new PassThrough(),
         stdout = new PassThrough();
+      const probe = direct && state.exitProbe;
       const child = Object.assign(new EventEmitter(), {
+        pid: probe ? 123 : undefined,
+        exitCode: null as number | null,
+        signalCode: null as string | null,
         stdin,
         stdout,
         /** 模拟停止本轮，立即关闭输出。 */
         kill() {
           state.killed++;
           stdout.end();
+          if (probe) {
+            child.signalCode = "SIGKILL";
+            child.emit("exit", null, "SIGKILL");
+            child.emit("close", null, "SIGKILL");
+          }
         },
       });
       state.starts++;
       stdin.once("finish", () => {
         state.ends++;
+        if (probe) {
+          // 进程退出后，继承输出管道的子进程仍可能保持管道打开。
+          probe((code, close = true) => {
+            child.exitCode = code;
+            child.emit("exit", code, null);
+            if (close) {
+              stdout.end();
+              child.emit("close", code, null);
+            }
+          });
+          return;
+        }
         stdout.end();
         child.emit("close");
       });
@@ -5915,6 +5939,51 @@ async function directFixture(t: TestContext) {
     return (await engine.handle(q, "accept:" + p.ticket)) as ChatReadAccess;
   }
   return { ...f, enable, select };
+}
+
+for (const scenario of ["延迟正常退出", "退出后管道未关闭", "非零退出", "超时强杀", "等待时停止"] as const) {
+  test("当前工作区 · CLI 收尾 · " + scenario, { skip: process.platform !== "darwin" }, async t => {
+    const { enable, send, end, call, state, messages, first, db } = await directFixture(t);
+    const grant = await enable();
+    // 只推进关闭宽限期，不让模拟时钟影响授权预检。
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ready = new Promise<MockExit>(resolve => { state.exitProbe = resolve; });
+    const id = await send(grant, "统计文件");
+    const exit = await ready;
+    const turn = db.chatTurns(id)[0];
+    assert(activeProjects.has(first));
+    assert.equal(turn.status, "生成中");
+    const killed = state.killed;
+    if (scenario === "延迟正常退出") {
+      t.mock.timers.tick(4000);
+      assert.equal(state.killed, killed);
+      assert(activeProjects.has(first));
+      exit(0);
+    } else if (scenario === "退出后管道未关闭") {
+      exit(0, false);
+    } else if (scenario === "非零退出") {
+      exit(7);
+    } else if (scenario === "超时强杀") {
+      t.mock.timers.tick(15000);
+      assert.equal(state.killed, killed + 1);
+    } else {
+      await call({ op: "chatStop", id, turnId: turn.id });
+      await tick();
+      assert.equal(state.killed, killed + 1);
+    }
+    const result = await end(id);
+    const success = scenario === "延迟正常退出" || scenario === "退出后管道未关闭";
+    assert.equal(result.status, success ? "已完成" : scenario === "等待时停止" ? "已停止" : "失败");
+    if (result.status === "失败") assert.match(result.error ?? "", /退出/);
+    assert.equal(messages.filter(m => m.method === "turn/start").length, 1);
+    assert(!activeProjects.has(first));
+    if (success) {
+      const binding = db.nativeBinding(id, turn.id);
+      assert(binding?.turnId);
+      assert.equal(binding.pending, undefined);
+    }
+    t.mock.timers.reset();
+  });
 }
 
 test(
