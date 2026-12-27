@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, FolderLock } from "lucide-react";
+import { ChevronDown, FolderLock, ShieldCheck } from "lucide-react";
 import {
   approvalLabels,
   type DirectApproval,
@@ -11,12 +11,125 @@ import {
   type ChatSnapshot,
   type ChatTurn,
   type FolderProject,
+  type Request,
 } from "../../../../packages/protocol/src";
 import { WorktreePicker } from "./chat-worktree";
 import { DevelopmentDiff } from "./development-diff";
 import { Sheet } from "./components";
 import { MentionPreview } from "./chat-mentions";
 import type { ChatDraft } from "./chat-composer";
+
+const approvalHints: Record<DirectApproval, string> = {
+  user: "常规操作自动执行。需要额外权限时，由你在系统窗口核对。",
+  auto_review: "Codex 自动评审额外权限，可能允许在沙箱外执行命令。",
+  full: "解除工作区沙箱限制，可读写电脑上的其他文件并联网，无需逐次批准。",
+};
+
+/** 选择只保存在弹窗内。首次授权继续选目录，已有授权需再次经过系统确认。 */
+function ApprovalPicker({
+  value,
+  stage,
+  disabled,
+  blocked,
+  path,
+  confirm,
+}: {
+  value: DirectApproval;
+  stage: "start" | "draft" | "change";
+  disabled: boolean;
+  blocked?: string;
+  path?: string;
+  confirm: (value: DirectApproval) => void;
+}) {
+  const [pending, setPending] = useState<DirectApproval>();
+  const draft = stage === "draft";
+  return (
+    <>
+      <button
+        className={
+          draft ? "btn chat-approval-trigger" : "chat-plan chat-approval-button"
+        }
+        title={
+          stage === "start"
+            ? "预选 Codex 审批方式，确认开发授权后生效"
+            : "Codex 审批方式"
+        }
+        aria-haspopup="dialog"
+        disabled={disabled}
+        onClick={() => setPending(value)}
+      >
+        <ShieldCheck size={15} />
+        {draft && "审批方式 · "}
+        {approvalLabels[value]}
+        <ChevronDown size={13} />
+      </button>
+      {pending && (
+        <Sheet
+          center
+          title="如何批准 Codex 操作？"
+          close={() => setPending(undefined)}
+          foot={
+            <>
+              <button className="btn" onClick={() => setPending(undefined)}>
+                取消
+              </button>
+              <button
+                className="btn primary"
+                disabled={
+                  disabled ||
+                  !!blocked ||
+                  (stage === "change" && value === pending)
+                }
+                onClick={() => {
+                  setPending(undefined);
+                  confirm(pending);
+                }}
+              >
+                {stage === "change"
+                  ? "重新授权"
+                  : draft
+                    ? "确定"
+                    : "选择开发位置"}
+              </button>
+            </>
+          }
+        >
+          <div className="chat-access-options chat-approval-options">
+            {path ? (
+              <div>
+                <p>系统确认后，新审批方式将在以下目录生效。</p>
+                <small>{path}</small>
+              </div>
+            ) : (
+              <p>仅用于当前工作区和 Worktree。确认开发授权后生效。</p>
+            )}
+            {(["user", "auto_review", "full"] as const).map((item) => (
+              <label key={item}>
+                <input
+                  type="radio"
+                  name="codex-approval"
+                  checked={pending === item}
+                  onChange={() => setPending(item)}
+                />
+                <span>
+                  <strong>{approvalLabels[item]}</strong>
+                  <small
+                    className={
+                      item === "full" ? "chat-full-warning" : undefined
+                    }
+                  >
+                    {approvalHints[item]}
+                  </small>
+                </span>
+              </label>
+            ))}
+            {blocked && <p role="alert">{blocked}</p>}
+          </div>
+        </Sheet>
+      )}
+    </>
+  );
+}
 
 type Scope = {
   id?: string;
@@ -62,17 +175,18 @@ export function AccessMenu({
   const [deps, setDeps] = useState(false);
   const folder = project?.folders.find((f) => f.available && f.id === selected);
   const active = !!access || !!previous;
+  const initialApproval =
+    access?.direct ?? (previous?.direct === "user" ? "user" : "auto_review");
+  const target = { id, projectId, version: access?.version };
   /** 旧目录与主目录都不可用时，要求显式选择，不能替换成第一个可用项。 */
-  async function show() {
+  async function show(preselected = initialApproval) {
     open(true);
     const last = access ?? previous;
     const kind = last?.development?.kind;
     setTreeMode(!!last?.worktree);
     setTree(last?.worktree ?? "");
     setSetup("");
-    setApproval(
-      access?.direct ?? (previous?.direct === "user" ? "user" : "auto_review"),
-    );
+    setApproval(preselected);
     setMode(
       !last || last.direct
         ? "direct"
@@ -104,29 +218,47 @@ export function AccessMenu({
   function changeTree(id: string) {
     setTree(id);
     setSetup("");
-    setApproval("auto_review");
+    setApproval((current) => (current === "full" ? "auto_review" : current));
+  }
+  /** 仅提交权限面板中核对过的目录及本次初始化命令。 */
+  function authorize() {
+    if (!folder || !choice) return;
+    void apply({
+      op: "chatAccessSet",
+      ...target,
+      ...(mode !== "read" && { mode }),
+      ...(mode === "direct" && { approval }),
+      ...(mode === "direct" &&
+        treeMode && { worktree: tree, setup: setup.trim() || undefined }),
+      ...(mode === "develop" && deps && { dependencies: true }),
+      folderId: folder.id,
+      choice,
+    });
+  }
+  /** 工具栏换档只使用生效中的目录和版本，不能重放面板中取消的工作树或初始化命令。 */
+  function chooseApproval(next: DirectApproval) {
+    if (!access) return void show(next);
+    if (!access.direct || !choice || blocked || choice.mode === "plan") return;
+    void apply({
+      op: "chatAccessSet",
+      ...target,
+      mode: "direct",
+      folderId: access.folderId,
+      worktree: access.worktree,
+      approval: next,
+      choice,
+    });
   }
   /** 确认取消时原权限和草稿均保留。只有新授权返回后才刷新状态。 */
-  async function apply(read: boolean) {
-    prepare(read && mode === "develop");
+  async function apply(
+    command: Extract<Request, { op: "chatAccessSet" | "chatAccessRevoke" }>,
+  ) {
+    prepare(command.op === "chatAccessSet" && command.mode === "develop");
     submit(true);
     report("");
     open(false);
     try {
-      const target = { id, projectId, version: access?.version };
-      if (read && folder && choice)
-        await window.hub.call({
-          op: "chatAccessSet",
-          ...target,
-          ...(mode !== "read" && { mode }),
-          ...(mode === "direct" && { approval }),
-          ...(mode === "direct" &&
-            treeMode && { worktree: tree, setup: setup.trim() || undefined }),
-          ...(mode === "develop" && deps && { dependencies: true }),
-          folderId: folder.id,
-          choice,
-        });
-      if (!read) await window.hub.call({ op: "chatAccessRevoke", ...target });
+      await window.hub.call(command);
     } catch (e) {
       report((e as Error).message);
     } finally {
@@ -162,6 +294,22 @@ export function AccessMenu({
               : "普通对话"}
         <ChevronDown size={13} />
       </button>
+      {(access?.direct ||
+        (!access &&
+          (!previous || previous.direct) &&
+          choice?.protocol === "codex")) && (
+        <ApprovalPicker
+          key={access?.version ?? "start"}
+          stage={access ? "change" : "start"}
+          value={initialApproval}
+          disabled={disabled || !choice}
+          blocked={
+            blocked || (choice?.mode === "plan" ? "请先退出计划模式。" : "")
+          }
+          path={access?.path}
+          confirm={chooseApproval}
+        />
+      )}
       {opened && (
         <Sheet
           center
@@ -173,7 +321,12 @@ export function AccessMenu({
                 取消
               </button>
               {active && (
-                <button className="btn" onClick={() => void apply(false)}>
+                <button
+                  className="btn"
+                  onClick={() =>
+                    void apply({ op: "chatAccessRevoke", ...target })
+                  }
+                >
                   撤销并切回普通对话
                 </button>
               )}
@@ -188,7 +341,7 @@ export function AccessMenu({
                   ((mode === "direct" || mode === "develop") &&
                     choice.mode === "plan")
                 }
-                onClick={() => void apply(true)}
+                onClick={authorize}
               >
                 {mode === "direct"
                   ? treeMode
@@ -293,31 +446,15 @@ export function AccessMenu({
                   </p>
                 )}
                 {previous?.development && <p>副本成果仍保留，不会自动回写。</p>}
-                <strong>如何批准 Codex 操作？</strong>
-                <div className="chat-access-modes">
-                  {(["user", "auto_review", "full"] as const).map((value) => (
-                    <button
-                      key={value}
-                      className="btn"
-                      aria-pressed={approval === value}
-                      onClick={() => setApproval(value)}
-                    >
-                      {approvalLabels[value]}
-                    </button>
-                  ))}
-                </div>
-                <p
-                  role="status"
-                  className={
-                    approval === "full" ? "chat-full-warning" : undefined
-                  }
-                >
-                  {approval === "full"
-                    ? "解除工作区沙箱限制，可直接访问电脑上的其他文件和互联网，无需逐次批准。"
-                    : approval === "user"
-                      ? "常规操作自动执行。额外权限请求由你在系统窗口核对。"
-                      : "常规操作自动执行。Codex 可自动批准额外权限，包括在沙箱外执行命令。评审不可用时可切换到请求批准。"}
-                </p>
+                <ApprovalPicker
+                  stage="draft"
+                  value={approval}
+                  disabled={managing}
+                  confirm={setApproval}
+                />
+                {approval === "full" && (
+                  <p className="chat-full-warning">{approvalHints.full}</p>
+                )}
                 {choice?.mode === "plan" && (
                   <p role="alert">请先退出计划模式。</p>
                 )}

@@ -456,7 +456,7 @@ export type FolderHit = { ticket: string; title: string; hint: string };
 export const directApproval = z.enum(["auto_review", "user", "full"]);
 export type DirectApproval = z.infer<typeof directApproval>;
 export const approvalLabels = {
-  auto_review: "帮我批准",
+  auto_review: "帮我审批",
   user: "请求批准",
   full: "完全访问权限",
 } as const;

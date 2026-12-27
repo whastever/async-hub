@@ -438,6 +438,14 @@ main.chat-page {
   overflow-wrap: anywhere;
 }
 .chat-access-options small { display: block; }
+.chat-approval-trigger { justify-self: start; }
+.chat-approval-options { overflow-wrap: anywhere; }
+.chat-approval-options label { cursor: pointer; padding: 12px; }
+.chat-approval-options label:has(:checked) {
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.chat-approval-options label small { margin-top: 3px; }
 .chat-access-options .chat-full-warning, .chat-access-status .chat-full-warning { color: var(--danger, #bc491b); font-weight: 600; }
 .chat-access-status {
   display: flex;
@@ -984,6 +992,13 @@ main.chat-page {
   .chat-controls {
     flex-wrap: wrap;
     gap: 2px;
+  }
+  /* 窄窗口把模型和发送操作一起排到下一行，避免发送按钮单独换行。 */
+  .chat-controls:has(> .chat-approval-button) > .flex {
+    flex-basis: 100%;
+  }
+  .chat-controls:has(> .chat-approval-button) > .flex + * {
+    margin-left: auto;
   }
   .chat-hint > span:last-child {
     display: none;
