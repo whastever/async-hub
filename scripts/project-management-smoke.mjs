@@ -241,7 +241,8 @@ try {
   // 项目会话移动后仍只影响自身；分支留在原项目。
   await button("管理对话 表单校验方案", projectPage()).click();
   await button("移动到项目", projectPage()).click();
-  await page.getByLabel("目标项目").selectOption(b);
+  await button("Async Hub", projectPage().locator(".chat-submenu:popover-open")).click();
+  await page.getByText(/将「表单校验方案」移至「Async Hub」/).waitFor();
   await button("确定").click();
   await page.waitForFunction(
     async ({ id, b }) =>

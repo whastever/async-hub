@@ -218,7 +218,12 @@ function Sessions({
           {rows.map((t) => {
             const m = meta.get(t.id);
             return (
-              <div className="project-session-row" key={t.id}>
+              <ThreadMenu
+                className="project-session-row"
+                key={t.id}
+                thread={t}
+                {...{ list, edit, refresh, report, open }}
+              >
                 <button
                   className="project-session-title"
                   title={t.title}
@@ -243,11 +248,7 @@ function Sessions({
                 <time title={new Date(t.updated).toLocaleString("zh-CN")}>
                   {label(t.updated)}
                 </time>
-                <ThreadMenu
-                  thread={t}
-                  {...{ list, edit, refresh, report, open }}
-                />
-              </div>
+              </ThreadMenu>
             );
           })}
         </div>
@@ -640,7 +641,6 @@ export function ChatProjectPage({
       {dialog && (
         <ChatActionDialog
           dialog={dialog}
-          projects={list.projects}
           close={() => edit(undefined)}
           done={() => {
             edit(undefined);

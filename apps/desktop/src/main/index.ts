@@ -739,6 +739,14 @@ async function dispatch(cmd: Request) {
     });
     return { data: undefined };
   }
+  if (cmd.op === "chatFolderReveal") {
+    // 页面只传绑定编号。定位前由引擎重新校验所属项目、目录身份及可读性。
+    const [project] = await call({ op: "chatFolders", projectId: cmd.projectId });
+    const folder = project?.folders.find((f) => f.id === cmd.folderId);
+    if (!folder?.available) throw new Problem("源文件夹不可用，请检查项目绑定");
+    shell.showItemInFolder(folder.path);
+    return { data: undefined };
+  }
   if (cmd.op === "chatWorktreeOpen") {
     const path = await call(cmd);
     if (await shell.openPath(path)) throw new Problem("无法打开工作树目录");

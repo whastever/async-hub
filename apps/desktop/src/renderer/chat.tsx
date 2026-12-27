@@ -157,6 +157,8 @@ export default function ChatPage({ session, settings, now }: Props) {
   const [active, setActive] = useState(session.active);
   const [project, setProject] = useState(session.project);
   const [projectView,setProjectView]=useState(session.projectView);
+  // 同一项目从行菜单跳转时，重新读取已指定的初始页签。
+  const [projectRevision, reloadProject] = useState(0);
   const [archive, setArchive] = useState(!!session.archive);
   const [summaryOpen, showSummary] = useState(false);
   const [dockThread, dock] = useState<string>();
@@ -304,19 +306,17 @@ export default function ChatPage({ session, settings, now }: Props) {
   function assignProject(id?:string){
     select(undefined,id);
   }
-  /** 点项目名称时不创建对话，不自动读取文件或调用模型。 */
-  function openProject(id:string){
-    select(undefined,id,false,id);
-  }
-  /** 缺少目录时直接进入项目的源文件夹页，不代选本机路径。 */
-  function manageFolders(id: string) {
-    session.projectViews ??= new Map();
-    session.projectViews.set(id, {
-      ...(session.projectViews.get(id) ?? initialProjectView),
-      tab: "源文件夹",
-      scroll: 0,
-    });
-    openProject(id);
+  /** 从菜单直达指定页签时保留项目原筛选，已在当前项目也要切到目标页。 */
+  function openProject(id: string, tab?: "设置" | "源文件夹") {
+    if (tab) {
+      const views = (session.projectViews ??= new Map());
+      const current = views.get(id) ?? initialProjectView;
+      if (current.tab !== tab) {
+        views.set(id, { ...current, tab, scroll: 0 });
+        if (projectView === id) reloadProject((n) => n + 1);
+      }
+    }
+    select(undefined, id, false, id);
   }
 
   /** 仅取回用户选定的待发内容，不恢复授权，也不自动提交。 */
@@ -833,7 +833,7 @@ export default function ChatPage({ session, settings, now }: Props) {
         {projectView ? (
           viewedProject ? (
             <ChatProjectPage
-              key={viewedProject.id}
+              key={viewedProject.id + ":" + projectRevision}
               project={viewedProject}
               list={list}
               initial={session.projectViews?.get(viewedProject.id) ?? initialProjectView}
@@ -985,7 +985,7 @@ export default function ChatPage({ session, settings, now }: Props) {
                               : ""
                       }
                       {...{ refresh, submit, report }}
-                      manage={() => manageFolders(inProject)}
+                      manage={() => openProject(inProject, "源文件夹")}
                     />
                   ) : (
                     <button

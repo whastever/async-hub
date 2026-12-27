@@ -4671,6 +4671,10 @@ test("对话源文件夹 · 草稿、项目绑定、置顶、改名与撤销只�
     name: "新名称",
     pinned: true,
   });
+  const reveal = { op: "chatFolderReveal", projectId, folderId: selected[0] };
+  assert(request.safeParse(reveal).success);
+  assert(!request.safeParse({ ...reveal, path: first }).success);
+  assert(!request.safeParse({ ...reveal, folderId: first }).success);
   const [current] = await call({ op: "chatFolders", projectId });
   assert.equal(current.name, "新名称");
   assert(current.pinned);
