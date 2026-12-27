@@ -701,12 +701,12 @@ export class Chat {
     const { choice, input } = m;
     const grant = project ? this.projectAccess.require(project) : undefined;
     if (project?.verify && grant?.view.development?.kind !== "edit")
-      throw new Problem("请先授权项目开发");
+      throw new Problem("请先授权副本开发");
     if (
       (grant?.view.direct || grant?.view.development?.kind === "edit") &&
       (input.codexMode || choice.mode !== "chat")
     )
-      throw new Problem("请先切换至只读审阅再进入计划");
+      throw new Problem("请先切换至项目只读或副本只读，再进入计划");
     if (
       !grant &&
       ((m.id && this.db.chatThread(m.id).snapshot) ||

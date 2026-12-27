@@ -265,7 +265,7 @@ export default function ChatPage({ session, settings, now }: Props) {
       (access?.direct || access?.development?.kind === "edit") &&
       (value.choice?.mode === "plan" || value.codexMode)
     )
-      return report("请先切换至只读审阅或项目只读，再进入计划");
+      return report("请先切换至项目只读或副本只读，再进入计划");
     if (
       access &&
       ((choice && value.choice && !sameDestination(choice, value.choice)) ||

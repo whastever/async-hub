@@ -713,7 +713,7 @@ export class Development {
     signal: AbortSignal,
     generate: (copy: ProjectSnapshot) => Promise<unknown>,
   ) {
-    if (this.options.review) throw new Problem("只读审阅不允许开发");
+    if (this.options.review) throw new Problem("副本只读时无法编辑");
     const root = this.plan.root.path;
     if (
       this.closed ||

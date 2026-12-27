@@ -5,6 +5,7 @@ import {
   mentionTitle,
   questionText,
 } from "./chat-mentions";
+import { accessLabels, accessMode } from "./chat-access-mode";
 import { BriefContext } from "./brief-context";
 import { ActivityLines } from "./chat-activity-lines";
 import { TurnStats } from "./chat-stats";
@@ -340,7 +341,7 @@ function DirectSegment({ turn, previous }: { turn: ChatTurn; previous?: ChatTurn
   const parts = [];
   if (!previous || changed || previous.snapshot?.direct !== scope.direct) {
     parts.push(scope.name);
-    if (!scope.worktree) parts.push("直接开发");
+    parts.push(accessLabels.direct);
     parts.push(approvalLabels[scope.direct]);
     if (changed) parts.push("不带上文");
   }
@@ -445,9 +446,9 @@ export function Timeline({
               ) : t.segment !== turns[index - 1]?.segment && (
                 <div className="chat-segment">
                   {t.snapshot?.development
-                    ? (t.snapshot.development.kind === "review" ? "只读审阅" : "项目开发") + " · " + t.snapshot.name
+                    ? accessLabels[accessMode(t.snapshot)] + " · " + t.snapshot.name
                     : t.snapshot
-                      ? "项目只读 · " + t.snapshot.name + " · " +
+                      ? accessLabels.read + " · " + t.snapshot.name + " · " +
                         new Date(t.snapshot.captured).toLocaleString() + " 快照"
                       : "普通对话"}
                   {" · 本段不自动携带上文"}
@@ -458,7 +459,7 @@ export function Timeline({
                   {t.snapshot.development.kind === "verify"
                     ? "临时验证 · 变更不保留"
                     : t.snapshot.development.kind === "review"
-                      ? "只读审阅"
+                      ? accessLabels.review
                       : t.status === "生成中"
                         ? "正在副本中开发"
                         : t.status === "已完成" ? "本机开发副本 · 未回写" : "本轮未完成，执行结果请核对已保存版本"}

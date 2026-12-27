@@ -243,6 +243,9 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   /** 通过精确的无障碍名称操作当前窗口，避免同名历史标签干扰。 */
   const btn = (name) => page.getByRole("button", { name, exact: true });
+  const modes = page.getByRole("group", { name: "工作方式" });
+  const directButton = modes.getByRole("button", { name: "直接开发" });
+  const useTree = page.getByRole("checkbox", { name: "使用独立工作树" });
   const approvalDialog = page.getByRole("dialog", {
     name: "如何批准 Codex 操作？",
   });
@@ -354,12 +357,13 @@ try {
   );
   await btn("对话").click();
   await page.getByText("工作树待确认", { exact: true }).first().click();
-  await page.getByText(/上次为 Worktree · 已移除/).waitFor();
+  await page.getByText(/上次为直接开发 · Worktree · 已移除/).waitFor();
   await btn("待授权").click();
   await page.getByLabel("起始分支").waitFor();
-  assert.equal(await btn("Worktree").getAttribute("aria-pressed"), "true");
+  assert.equal(await directButton.getAttribute("aria-pressed"), "true");
   await btn("审批方式 · 帮我审批").waitFor();
-  assert(await btn("确认 Worktree 开发").isDisabled());
+  assert(await useTree.isChecked());
+  assert(await btn("确认直接开发").isDisabled());
   await btn("取消").click();
   await page.getByText("旧版普通会话", { exact: true }).first().click();
   await app.evaluate(({ dialog }, root) => {
@@ -397,10 +401,18 @@ try {
   await option("请求批准").check();
   await btn("选择开发位置").click();
   await btn("审批方式 · 请求批准").waitFor();
-  await btn("Worktree").click();
+  await useTree.check();
   await page.getByText(wt.path, { exact: true }).click();
   await page.getByLabel("初始化命令").fill("echo setup");
-  await btn("确认 Worktree 开发").click();
+  await useTree.uncheck();
+  assert.equal(await page.getByLabel("初始化命令").count(), 0);
+  assert(await btn("确认直接开发").isEnabled());
+  await useTree.check();
+  assert(await btn("确认直接开发").isDisabled());
+  await page.getByText(wt.path, { exact: true }).click();
+  assert.equal(await page.getByLabel("初始化命令").inputValue(), "");
+  await page.getByLabel("初始化命令").fill("echo setup");
+  await btn("确认直接开发").click();
   await btn("请求批准").click();
   assert(await btn("重新授权").isDisabled());
   await option("完全访问权限").check();
@@ -410,7 +422,7 @@ try {
   await option("帮我审批").check();
   await btn("重新授权").click();
   await btn("帮我审批").waitFor();
-  await btn("Worktree").waitFor();
+  await btn("直接开发").waitFor();
   for (const width of [920, 1220]) {
     await app.evaluate(
       ({ BrowserWindow }, w) =>
@@ -436,14 +448,15 @@ try {
   await page.getByText("旧版普通会话", { exact: true }).first().click();
   fs.writeFileSync(path.join(wt.path, "sample.txt"), "edit");
   await btn("普通对话").click();
-  await btn("Worktree").click();
+  await useTree.check();
   await page.getByText(wt.path, { exact: true }).click();
   // HTTP 模型不能授权开发，目录管理只允许对已登记的工作树操作。
   assert(await page.getByLabel("初始化命令").isDisabled());
   await page.getByText(/限时 90 秒/).waitFor();
   await page.getByText(/查看变更（最多/).click();
   await page.getByText(/M sample.txt/).waitFor();
-  assert(await btn("确认 Worktree 开发").isDisabled());
+  assert(await useTree.isChecked());
+  assert(await btn("确认直接开发").isDisabled());
   await btn("审批方式 · 帮我审批").waitFor();
   for (const width of [920, 1220]) {
     await app.evaluate(
@@ -468,7 +481,11 @@ try {
   await btn("取消").click();
   await btn("普通对话").click();
   await page.getByRole("dialog", { name: "对话权限" }).waitFor();
-  assert.equal(await btn("当前工作区").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await modes.getByRole("button").allTextContents(), [
+    "直接开发", "项目只读", "副本开发", "副本只读",
+  ]);
+  assert.equal(await directButton.getAttribute("aria-pressed"), "true");
+  assert(!(await useTree.isChecked()));
   await btn("审批方式 · 帮我审批").waitFor();
   assert(await btn("确认直接开发").isDisabled());
   assert.equal(await approvalDialog.count(), 0);
@@ -494,28 +511,29 @@ try {
   await option("请求批准").check();
   await approvalDialog.getByRole("button", { name: "取消" }).click();
   await btn("审批方式 · 完全访问权限").waitFor();
-  await btn("Worktree").click();
+  await useTree.check();
   await btn("审批方式 · 帮我审批").waitFor();
   await btn("取消").click();
   await btn("普通对话").click();
   await btn("审批方式 · 帮我审批").waitFor();
   await btn("项目只读").click();
+  assert.equal(await useTree.count(), 0);
   assert(await btn("确认项目只读").isDisabled());
   assert.equal(await page.locator(".chat-approval-trigger").count(), 0);
   console.log("默认审批、切档、完全访问警示、HTTP 限制及布局通过");
   await page.getByRole("radio").waitFor();
   assert.equal(await page.getByRole("radio").count(), 1);
-  await btn("受控副本").click();
+  await btn("副本开发").click();
   assert.equal(await btn("确认副本开发").isDisabled(), true);
   const dep = page.getByRole("checkbox", { name: /复制本地依赖/ });
   assert(!(await dep.isChecked()));
   await dep.check();
   assert(await dep.isChecked());
-  await btn("只读审阅").click();
-  assert(await btn("确认只读审阅").isDisabled());
+  await btn("副本只读").click();
+  assert(await btn("确认副本只读").isDisabled());
   await btn("取消").click();
   await page.getByText("直接开发待确认", { exact: true }).first().click();
-  await page.getByText(/上次为当前工作区/).waitFor();
+  await page.getByText(/上次为直接开发/).waitFor();
   await page.getByText(/原生审批 1 · 自动拒绝/).click();
   await btn("待授权").click();
   await btn("审批方式 · 帮我审批").click();
@@ -549,7 +567,7 @@ try {
   await page.getByText(/原生审批 1 · 已拦截/).click();
   console.log("并发审批、拒绝及停止交互通过");
   await page.getByText(/临时验证 · 变更不保留/).waitFor();
-  await page.getByText(/上次开发版本 v2/).waitFor();
+  await page.getByText(/上次为副本开发 v2/).waitFor();
   assert(await page.locator(".chat-controls .chat-send").isDisabled());
   await btn("待授权").click();
   assert(await btn("确认副本开发").isDisabled());
@@ -607,7 +625,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    "普通、只读、受控副本、审阅、撤权、引用、草稿和 920 / 1220 像素窗口通过",
+    "普通、只读、副本开发、副本只读、撤权、引用、草稿和 920 / 1220 像素窗口通过",
   );
 } finally {
   if (app) await app.close().catch(() => app.process().kill());

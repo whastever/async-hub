@@ -115,7 +115,7 @@ function RecoveryPanel({ close }: { close: () => void }) {
         <div className="chat-project-diff-head">
           <p>
             本机恢复无需登录
-            Codex。如要继续写入，请在原对话授权项目开发并打开「查看差异」。
+            Codex。如要继续写入，请在原对话授权副本开发并打开「查看差异」。
           </p>
           <button
             className="btn"

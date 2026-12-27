@@ -5577,7 +5577,7 @@ test(
     await assert.rejects(engine.handle({...publish,version:review.version,scan:audited.scan},"preview"));
     await assert.rejects(
       engine.handle({ ...verify, version: review.version }, "desktop"),
-      /项目开发/,
+      /请先授权副本开发/,
     );
     await f.send(review, "审阅");
     assert.deepEqual(await finished(), { kind: "review", revision: 2 });

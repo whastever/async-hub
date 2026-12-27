@@ -13,6 +13,7 @@ import {
   type FolderProject,
   type Request,
 } from "../../../../packages/protocol/src";
+import { accessLabels, accessMode, type AccessMode } from "./chat-access-mode";
 import { WorktreePicker } from "./chat-worktree";
 import { DevelopmentDiff } from "./development-diff";
 import { Sheet } from "./components";
@@ -101,7 +102,7 @@ function ApprovalPicker({
                 <small>{path}</small>
               </div>
             ) : (
-              <p>适用于当前工作区和 Worktree。</p>
+              <p>适用于直接开发。使用独立工作树时也可选择审批方式。</p>
             )}
             {(["user", "auto_review", "full"] as const).map((item) => (
               <label key={item}>
@@ -167,9 +168,7 @@ export function AccessMenu({
     [project, setProject] = useState<FolderProject>(),
     [selected, select] = useState("");
   const [error, fail] = useState("");
-  const [mode, setMode] = useState<"read" | "develop" | "review" | "direct">(
-    "direct",
-  );
+  const [mode, setMode] = useState<AccessMode>("direct");
   const [treeMode, setTreeMode] = useState(false);
   const [tree, setTree] = useState("");
   const [setup, setSetup] = useState("");
@@ -186,20 +185,11 @@ export function AccessMenu({
   async function show(preselected = initialApproval) {
     open(true);
     const last = access ?? previous;
-    const kind = last?.development?.kind;
+    setMode(last ? accessMode(last) : "direct");
     setTreeMode(!!last?.worktree);
     setTree(last?.worktree ?? "");
     setSetup("");
     setApproval(preselected);
-    setMode(
-      !last || last.direct
-        ? "direct"
-        : kind === "edit"
-          ? "develop"
-          : kind === "review"
-            ? "review"
-            : "read",
-    );
     setDeps(!!access?.dependencies);
     setProject(undefined);
     fail("");
@@ -291,17 +281,9 @@ export function AccessMenu({
         {preparing
           ? "准备开发副本…"
           : access
-            ? access.direct
-              ? access.worktree
-                ? "Worktree"
-                : "直接开发"
-              : access.development?.kind === "edit"
-                ? "受控副本"
-                : access.development
-                  ? "只读审阅"
-                  : "项目只读"
+            ? accessLabels[accessMode(access)]
             : defaultDirect
-              ? "直接开发"
+              ? accessLabels.direct
               : previous
                 ? "待授权"
                 : "普通对话"}
@@ -356,81 +338,54 @@ export function AccessMenu({
                 }
                 onClick={authorize}
               >
-                {mode === "direct"
-                  ? treeMode
-                    ? "确认 Worktree 开发"
-                    : "确认直接开发"
-                  : mode === "develop"
-                    ? "确认副本开发"
-                    : mode === "review"
-                      ? "确认只读审阅"
-                      : folder &&
-                          access?.folderId === folder.id &&
-                          !access.development &&
-                          !access.direct
-                        ? "更新快照"
-                        : "确认项目只读"}
+                {mode === "read" &&
+                folder &&
+                access?.folderId === folder.id &&
+                accessMode(access) === "read"
+                  ? "更新快照"
+                  : "确认" + accessLabels[mode]}
               </button>
             </>
           }
         >
           <div className="chat-access-options">
             <strong>工作方式</strong>
-            <div className="chat-access-modes">
-              <button
-                className="btn"
-                aria-pressed={mode === "direct" && !treeMode}
-                onClick={() => {
-                  setMode("direct");
-                  if (treeMode) changeTree("");
-                  setTreeMode(false);
-                }}
-              >
-                当前工作区
-              </button>
-              <button
-                className="btn"
-                aria-pressed={mode === "direct" && treeMode}
-                onClick={() => {
-                  setMode("direct");
-                  if (!treeMode) changeTree("");
-                  setTreeMode(true);
-                }}
-              >
-                Worktree
-              </button>
-              <button
-                className="btn"
-                aria-pressed={mode === "read"}
-                onClick={() => setMode("read")}
-              >
-                项目只读
-              </button>
-              <button
-                className="btn"
-                aria-pressed={mode === "develop"}
-                onClick={() => setMode("develop")}
-              >
-                受控副本
-              </button>
-              {id && (
-                <button
-                  className="btn"
-                  aria-pressed={mode === "review"}
-                  onClick={() => setMode("review")}
-                >
-                  只读审阅
-                </button>
+            <div
+              className="chat-access-modes"
+              role="group"
+              aria-label="工作方式"
+            >
+              {(Object.keys(accessLabels) as AccessMode[]).map((item) =>
+                item === "review" && !id ? null : (
+                  <button
+                    key={item}
+                    className="btn"
+                    aria-pressed={mode === item}
+                    onClick={() => setMode(item)}
+                  >
+                    {accessLabels[item]}
+                  </button>
+                ),
               )}
             </div>
             {mode === "direct" ? (
               <>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={treeMode}
+                    disabled={managing}
+                    onChange={(e) => {
+                      changeTree("");
+                      setTreeMode(e.target.checked);
+                    }}
+                  />
+                  使用独立工作树
+                </label>
                 {treeMode ? (
                   <>
                     <p>
-                      独立工作目录，共享 Git
-                      元数据。切回本地不会移交修改，撤权不会删除文件。分离 HEAD
-                      上的提交请先用分支保留。
+                      修改保留在独立目录，与原仓库共享 Git 数据。切回原目录不会自动合并，撤权不会删除文件。分离 HEAD 上的提交请先用分支保留。
                     </p>
                     {folder && (
                       <WorktreePicker
@@ -450,7 +405,7 @@ export function AccessMenu({
                   </>
                 ) : (
                   <p>
-                    直接开发会修改原文件，停止或失败不会回滚。Codex 可读取项目外文件并写入部分临时目录。
+                    直接修改源文件夹中的文件，停止或失败不会回滚。Codex 可读取项目外文件并写入部分临时目录。
                   </p>
                 )}
                 {previous?.development && <p>副本成果仍保留，不会自动回写。</p>}
@@ -627,7 +582,7 @@ export function AccessStatus({
                   ? verify
                     ? "本轮仅验证 · 临时修改不保留"
                     : "本机副本 · 回写需确认"
-                  : "只读审阅",
+                  : accessLabels.review,
                 access.toolchain,
                 access.dependencies && "含验证依赖",
               ]
@@ -644,13 +599,12 @@ export function AccessStatus({
                 " 项 · " +
                 access.account
               : previous
-                ? (previous.direct
-                    ? previous.worktree
-                      ? "上次为 "
-                      : "上次为当前工作区 · "
-                    : previous.development
-                      ? "上次开发版本 v" + previous.development.revision + " · "
-                      : "上次为项目只读 · ") +
+                ? "上次为" +
+                  accessLabels[accessMode(previous)] +
+                  (previous.development
+                    ? " v" + previous.development.revision
+                    : "") +
+                  " · " +
                   previous.name +
                   "，请重新授权或切回普通对话"
                 : "已切回普通对话 · 新段不自动携带上文"}
@@ -715,7 +669,7 @@ export function NativeApproval({
     <section className="chat-native" aria-label="原生审批">
       <strong>
         待审批 {requests.length} · {folder} ·{" "}
-        {requests[0]?.direct ? "当前工作区" : "依赖副本"}
+        {requests[0]?.direct ? accessLabels.direct : "依赖副本"}
       </strong>
       {requests.map((request, index) => (
         <NativePrompt key={request.nonce} {...{ id, request, time, index }} />
