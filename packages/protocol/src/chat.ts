@@ -787,6 +787,7 @@ export const chatRequests = [
   z.strictObject({
     op: z.literal("chatAccessSet"),
     primaryOnly: z.literal(true).optional(),
+    requestId: id.optional(),
     worktree: id.optional(),
     setup: z.string().trim().min(1).max(400).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional(),
     mode: z.enum(["develop", "review", "direct"]).optional(),
@@ -799,6 +800,12 @@ export const chatRequests = [
     version: id.optional(),
   }),
   z.strictObject({
+    op: z.literal("chatAccessCancel"),
+    id: id.optional(),
+    projectId: id,
+    requestId: id,
+  }),
+  z.strictObject({
     op: z.literal("chatAccessRevoke"),
     id: id.optional(),
     projectId: id,
@@ -807,6 +814,7 @@ export const chatRequests = [
   z
     .strictObject({
       op: z.literal("chatProjectSend"),
+      requestId: id.optional(),
       verify: z.boolean().optional(),
       id: id.optional(),
       projectId: id,
@@ -948,6 +956,7 @@ export type ChatReplies = {
   chatWorktree: string | null;
   chatWorktreeOpen: string;
   chatAccessSet: ChatReadAccess | null;
+  chatAccessCancel: void;
   chatAccessRevoke: void;
   chatRecoveryList: RecoveryView[];
   chatRecoveryStop: void;

@@ -332,6 +332,7 @@ export function Attachments({
 }
 
 type Props = {
+  preparingId?: string;
   thread?: string;
   history?: Map<string, ChatStats>;
   turns: ChatTurn[];
@@ -343,6 +344,7 @@ type Props = {
 
 /** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
 export function Timeline({
+  preparingId,
   thread,
   history,
   turns,
@@ -490,7 +492,7 @@ export function Timeline({
                   {questionText(t.input).trim() && (
                     <CopyButton text={questionText(t.input)} label="复制提问" />
                   )}
-                  {!archived && (
+                  {!archived && t.id !== preparingId && (
                     <Icon
                       i={Pencil}
                       size={14}

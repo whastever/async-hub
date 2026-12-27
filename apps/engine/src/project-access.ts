@@ -62,7 +62,7 @@ export class ProjectAccess {
   private watcher?: NodeJS.Timeout;
   private pending = new Map<
     string,
-    { controller: AbortController; ticket: string; digest?: string }
+    { controller: AbortController; ticket: string; digest?: string; requestId?: string; projectId: string }
   >();
   /** 复用聊天模块的接收方、账号和忙碌校验。 */
   constructor(
@@ -138,6 +138,8 @@ export class ProjectAccess {
       this.pending.set(key, {
         controller: new AbortController(),
         ticket: randomUUID(),
+        projectId: m.projectId,
+        requestId: m.primaryOnly ? m.requestId : undefined,
       });
     }
     const pending = this.pending.get(key);
@@ -566,6 +568,14 @@ export class ProjectAccess {
         });
     }
     this.changed(target.id ?? target.projectId);
+  }
+  /** 仅取消本次默认授权的预览或确认，不撤销已有授权，也不切断历史段。 */
+  cancel(m: Extract<ChatRequest, { op: "chatAccessCancel" }>) {
+    const key = owner(m);
+    const pending = this.pending.get(key);
+    if (pending?.requestId !== m.requestId || pending.projectId !== m.projectId) return;
+    this.pending.delete(key);
+    pending.controller.abort();
   }
   /** 旧窗口不能撤销新窗口或另一个项目的许可。 */
   revoke(m: Extract<ChatRequest, { op: "chatAccessRevoke" }>) {

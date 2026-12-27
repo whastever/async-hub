@@ -6011,6 +6011,34 @@ for (const scenario of ["延迟正常退出", "退出后管道未关闭", "非�
 }
 
 test(
+  "当前工作区 · 停止发送仅取消对应的授权或刚提交的轮次，迟到的停止不影响新请求",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { engine, call, select, projectId, choice, db, messages } = await directFixture(t);
+    const command = { ...select, primaryOnly: true as const, requestId: randomUUID() };
+    const cancel = { op: "chatAccessCancel" as const, projectId, requestId: command.requestId };
+    const first = await engine.handle(command, "preview") as { ticket: string };
+    await call(cancel);
+    await assert.rejects(engine.handle(command, "accept:" + first.ticket), /授权已失效/);
+    assert.equal(db.chatThreads().length, 0);
+    assert.ok(!messages.some(m => m.method === "turn/start"));
+
+    const next = { ...command, requestId: randomUUID() };
+    const preview = await engine.handle(next, "preview") as { ticket: string };
+    await call(cancel);
+    const grant = await engine.handle(next, "accept:" + preview.ticket) as ChatReadAccess;
+    const id = await engine.handle({
+      op: "chatProjectSend", projectId, choice, input, version: grant.version, requestId: next.requestId,
+    }, "desktop") as string;
+    await call(cancel);
+    assert.equal(db.chatTurns(id)[0].status, "生成中");
+    await call({ ...cancel, requestId: next.requestId });
+    assert.equal(db.chatTurns(id)[0].status, "已停止");
+    assert.equal((await call({ op: "chatList" })).readAccess?.[0]?.version, grant.version);
+  },
+);
+
+test(
   "当前工作区 · 默认开发只使用主目录，旧普通会话分段，保留主动选择的普通对话",
   { skip: process.platform !== "darwin" },
   async (t) => {

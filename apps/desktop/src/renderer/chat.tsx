@@ -54,6 +54,15 @@ export type ChatSession = {
   projectView?: string;
   projectViews?: Map<string,ProjectViewState>;
 };
+// 只在窗口里展示待提交的提问，历史、引用和统计始终从真实轮次读取。
+type Preparing = {
+  turn: ChatTurn;
+  previousId?: string;
+  retryId?: string;
+  stop: () => void;
+  // 离开对话页时清理还没交给引擎的草稿，已提交的轮次继续运行。
+  abandon: () => void;
+};
 type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
 type Props = { session: ChatSession; settings: () => void; now: number };
 const blank: ChatDraft = { text: "", files: [] };
@@ -151,7 +160,15 @@ export default function ChatPage({ session, settings, now }: Props) {
   const [composerHost, mountComposer] = useState<HTMLDivElement | null>(null);
   const [hidden, hide] = useState(false);
   const [error, report] = useState("");
-  const [busy, submit] = useState(false);
+  const [submitting, submit] = useState(false);
+  // 每个草稿独立等待，切换到别的会话仍可正常发送和停止。
+  const preparing = useRef(new Map<string, Preparing>());
+  useEffect(() => {
+    const requests = preparing.current;
+    return () => {
+      for (const request of requests.values()) request.abandon();
+    };
+  }, []);
   const [pending, confirm] = useState<Delivery>();
   const [, renderDraft] = useState(0);
   const latest = useRef(0);
@@ -183,6 +200,13 @@ export default function ChatPage({ session, settings, now }: Props) {
     : undefined;
   const key=active?conversationDraftKey(active,inProject):"new:"+(project??"");
   const draft=session.drafts.get(key)??blank;
+  const preparation = preparing.current.get(key);
+  const busy = submitting || !!preparation;
+  // 已有会话可能先收到引擎的变更通知，再收到发送回执。真实消息到达即替换临时气泡。
+  const preview = preparation && last?.id === preparation.previousId ? preparation : undefined;
+  const visibleTurns = preview
+    ? [...(preview.retryId ? turns.filter(t => t.id !== preview.retryId) : turns), preview.turn]
+    : turns;
   const viewedProject=list.projects.find(p=>p.id===projectView);
   // 项目对话仅显示获准使用的供应商，旧选择失效后必须由用户重选。
   const providers = inProject
@@ -472,7 +496,9 @@ export default function ChatPage({ session, settings, now }: Props) {
     { choice, input, retry }: Delivery,
     confirmHistory = false,
   ) {
-    submit(true);
+    if (preparing.current.has(key)) return;
+    const requestId = defaultDirect && group ? crypto.randomUUID() : undefined;
+    if (!requestId) submit(true);
     report("");
     confirm(undefined);
     try {
@@ -483,17 +509,57 @@ export default function ChatPage({ session, settings, now }: Props) {
         select(id);
       }
       let grant = access;
-      if (defaultDirect && group) {
-        const selected = await call({
-          op: "chatAccessSet", id, projectId: group.id, folderId: defaultDirect,
-          primaryOnly: true, mode: "direct", approval: previous?.direct ?? "auto_review", choice,
+      if (requestId && defaultDirect && group) {
+        const time = Date.now();
+        const projectId = group.id;
+        let submitted = false;
+        /** 发出正文前先在本窗口作废请求。即使引擎暂时无响应，也能取回原草稿。 */
+        const cancel = () => {
+          if (preparing.current.get(key)?.turn.id !== requestId) return;
+          if (!submitted) {
+            window.clearTimeout(timer);
+            preparing.current.delete(key);
+            renderDraft(n => n + 1);
+          }
+          void call({ op: "chatAccessCancel", id, projectId, requestId })
+            .catch(e => report(e.message));
+        };
+        preparing.current.set(key, {
+          previousId: last?.id,
+          retryId: retry?.id,
+          turn: {
+            id: requestId, time, choice, input, segment: last?.segment,
+            providerName: local?.name ?? "", reply: "", status: "生成中",
+            progress: { stage: "准备上下文", since: time, reasoningMs: 0 },
+          },
+          stop: cancel,
+          abandon: () => { if (!submitted) cancel(); },
         });
-        if (!selected) throw new Error("当前工作区未启用");
-        grant = selected;
+        renderDraft(n => n + 1);
+        // 与引擎单次授权时限一致。只给发送前的检查计时，正文提交后不可误报未发送。
+        const timer = window.setTimeout(() => {
+          if (preparing.current.get(key)?.turn.id !== requestId) return;
+          cancel();
+          if (session.active === active && session.project === project && !session.projectView)
+            report("项目权限检查超时，消息未发送，请重试");
+        }, 120000);
+        try {
+          const selected = await call({
+            op: "chatAccessSet", id, projectId, folderId: defaultDirect, requestId,
+            primaryOnly: true, mode: "direct", approval: previous?.direct ?? "auto_review", choice,
+          });
+          if (preparing.current.get(key)?.turn.id !== requestId) return;
+          if (!selected) throw new Error("当前工作区未启用");
+          grant = selected;
+          submitted = true;
+        } finally {
+          window.clearTimeout(timer);
+        }
       }
       const sent = grant
         ? await call({
             op: "chatProjectSend",
+            requestId,
             id,
             projectId: grant.projectId,
             version: grant.version,
@@ -530,12 +596,26 @@ export default function ChatPage({ session, settings, now }: Props) {
         renderDraft(n=>n+1);
         return;
       }
-      select(sent);
-      if (sent === active) await refresh();
+      if (requestId && sent !== active) {
+        // 首轮取得真实消息后再切换会话，避免准备气泡和正式轮次之间闪回新建页。
+        const content = await call({ op: "chatRead", id: sent });
+        if (session.active !== active || session.project !== project || session.projectView) return;
+        select(sent);
+        setRead(content);
+      } else {
+        select(sent);
+        if (sent === active) await refresh();
+      }
     } catch (e) {
+      if (requestId && (preparing.current.get(key)?.turn.id !== requestId ||
+          session.active !== active || session.project !== project || session.projectView)) return;
       report((e as Error).message);
     } finally {
-      submit(false);
+      if (!requestId) submit(false);
+      else if (preparing.current.get(key)?.turn.id === requestId) {
+        preparing.current.delete(key);
+        renderDraft(n => n + 1);
+      }
     }
   }
 
@@ -646,6 +726,7 @@ export default function ChatPage({ session, settings, now }: Props) {
 
   /** 停止请求带轮次标识，防止用户双击时停止下一次生成。 */
   function stop() {
+    if (preview) return preview.stop();
     const current = turns.at(-1);
     if (active && current)
       void call({ op: "chatStop", id: active, turnId: current.id }).catch((e) =>
@@ -797,12 +878,13 @@ export default function ChatPage({ session, settings, now }: Props) {
               requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chat-composer textarea")?.focus());
             },
           }}>
-            {turns.length > 0 ? (
+            {visibleTurns.length > 0 ? (
               <Timeline
                 history={historyStats}
                 thread={active}
                 key={"timeline:" + active}
-                turns={turns}
+                turns={visibleTurns}
+                preparingId={preview?.turn.id}
                 archived={archive}
                 fork={fork}
                 retry={send}
@@ -869,7 +951,7 @@ export default function ChatPage({ session, settings, now }: Props) {
                 key={"composer:" + key}
                 turns={context}
                 projectId={inProject ?? undefined}
-                draft={{ ...draft, choice }}
+                draft={{ ...(preview && !preview.retryId ? blank : draft), choice }}
                 suspended={suspended}
                 projectRead={!!access || suspended}
                 permissions={
@@ -955,7 +1037,8 @@ export default function ChatPage({ session, settings, now }: Props) {
                 reloadCatalog={reload}
                 providers={providers}
                 projectRestricted={providers.length < configured.length}
-                running={running}
+                running={running || !!preview}
+                preparing={!!preview}
                 busy={busy}
                 settings={settings}
                 send={() => send()}
@@ -965,7 +1048,7 @@ export default function ChatPage({ session, settings, now }: Props) {
               />
             )}
             <div className="draft-composer-host" ref={mountComposer} />
-            {!turns.length && <div className="chat-spacer" />}
+            {!visibleTurns.length && <div className="chat-spacer" />}
           </ImageDraft.Provider>
         )}
       </div>

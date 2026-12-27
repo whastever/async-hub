@@ -1184,6 +1184,7 @@ export class Engine {
       case "chatSend":
       case "chatAccessSet":
       case "chatDevelopmentDiff":
+      case "chatAccessCancel":
       case "chatAccessRevoke":
       case "chatProjectSend":
       case "chatQueue":

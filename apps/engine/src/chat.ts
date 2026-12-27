@@ -80,6 +80,8 @@ type Queue = {
   revoked?: boolean;
 };
 type Job = {
+  // 新会话收到正式轮次编号之前，停止操作只关联这次发送，不写入历史。
+  requestId?: string;
   verify?: boolean;
   project?: Grant;
   updates?: ChatUpdates;
@@ -856,6 +858,7 @@ export class Chat {
       turn,
       revision: 0,
       project: grant,
+      requestId: project?.requestId,
       verify: project?.verify,
     };
     if (telegram) {
@@ -1457,6 +1460,17 @@ export class Chat {
       case "chatDevelopmentDiff":
         if (this.jobs.has(m.id)) throw new Problem("请等待本轮结束后查看已保存差异");
         return this.projectAccess.diff(m);
+      case "chatAccessCancel":
+        this.projectAccess.cancel(m);
+        // 提交已到引擎但窗口还未拿到会话编号时，沿用原有的停轮与队列逻辑。
+        for (const [id, job] of this.jobs) {
+          if (job.requestId === m.requestId && job.project?.view.projectId === m.projectId &&
+              (!m.id || m.id === id)) {
+            this.stop(id, job.turn.id);
+            break;
+          }
+        }
+        return;
       case "chatAccessRevoke":
         return this.projectAccess.revoke(m);
       case "chatDevelopmentPublish":

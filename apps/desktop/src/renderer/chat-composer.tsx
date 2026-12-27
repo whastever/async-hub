@@ -58,6 +58,7 @@ type Props = {
   projectRead?: boolean;
   busy: boolean;
   running: boolean;
+  preparing?: boolean;
   update: (draft: ChatDraft) => void;
   settings: () => void;
   send: () => void;
@@ -172,6 +173,7 @@ export function Composer({
   suspended,
   projectRead,
   running,
+  preparing,
   update,
   settings,
   send,
@@ -387,7 +389,7 @@ export function Composer({
           autoFocus
           readOnly={loading || busy}
           placeholder={
-            preview ??
+            preparing ? "" : preview ??
             (files.some((file) => file.slot) && !plan && !running
               ? "想针对这些资料问什么？"
               : plan
@@ -524,7 +526,7 @@ export function Composer({
             {...{draft, providers, update, turns, history, codexModel, settings, fail}}
             busy={busy || loading}
           />
-          {running && (text.trim() || files.length > 0) && (
+          {running && !preparing && (text.trim() || files.length > 0) && (
             <button className="chat-enqueue" onMouseDown={e => e.preventDefault()} disabled={busy || loading || waiting || !target}
               onClick={() => { if (!suggestions.accept()) submit(); }}>排队</button>
           )}
@@ -532,7 +534,9 @@ export function Composer({
             stop={running ? stop : undefined}
             disabled={suspended || busy || loading || waiting || !target || (!text.trim() && !files.length)}
             onMouseDown={(e) => {
-              if (suggestions.menuId) e.preventDefault();
+              // 点击发送后保留编辑器焦点，准备和生成阶段都能直接按 Esc。
+              e.preventDefault();
+              editor.current?.focus();
             }}
             send={() => {
               if (!suggestions.accept()) submit();
@@ -568,7 +572,7 @@ export function Composer({
                 : "请先在「设置 → 模型与集成」添加或启用供应商"}
           </span>
         )}
-        <span>Enter {running ? "排队" : "发送"} · Shift Enter 换行</span>
+        {preparing ? <span>Esc 停止</span> : <span>Enter {running ? "排队" : "发送"} · Shift Enter 换行</span>}
       </div>
     </div>
   );
