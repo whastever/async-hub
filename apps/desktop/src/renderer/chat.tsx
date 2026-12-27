@@ -549,7 +549,7 @@ export default function ChatPage({ session, settings, now }: Props) {
         try {
           const selected = await call({
             op: "chatAccessSet", id, projectId, folderId: defaultDirect, requestId,
-            primaryOnly: true, mode: "direct", approval: previous?.direct ?? "auto_review", choice,
+            primaryOnly: true, mode: "direct", approval: previous?.direct ?? draft.approval ?? "auto_review", choice,
           });
           if (preparing.current.get(key)?.turn.id !== requestId) return;
           if (!selected) throw new Error("当前工作区未启用");
@@ -968,6 +968,8 @@ export default function ChatPage({ session, settings, now }: Props) {
                       access={access}
                       previous={previous}
                       defaultDirect={!!defaultDirect}
+                      draftApproval={draft.approval}
+                      setDraftApproval={(approval) => update({ ...draft, approval })}
                       choosePlain={choosePlain}
                       choice={choice}
                       disabled={busy}

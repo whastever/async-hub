@@ -137,6 +137,10 @@ try {
   await btn("对话").click();
   await page.getByText("旧普通对话", { exact: true }).first().click();
   await btn("直接开发").waitFor();
+  await btn("帮我审批").click();
+  await page.getByRole("menuitemradio", { name: "请求批准" }).click();
+  await btn("请求批准").waitFor();
+  assert.deepEqual(await app.evaluate(() => globalThis.testCalls), []);
   await input.fill("统计当前目录下的文件");
   await page.locator(".chat-send:enabled").waitFor();
   await input.press("Enter");
@@ -208,13 +212,13 @@ try {
   assert.equal(await input.inputValue(), "准备开发");
   await btn("直接开发").click();
   assert.equal(await page.getByText(/只使用对话和主动添加的资料/).count(), 0);
-  await btn("切换到普通对话").click();
+  await page.getByRole("menuitem", { name: "切换到普通对话" }).click();
   await btn("普通对话").waitFor();
   await page.locator(".chat-send:enabled").waitFor();
   await input.press("Enter");
   await page.getByText("已记录发送方式", { exact: true }).waitFor();
   assert.deepEqual(await app.evaluate(() => globalThis.testCalls), [
-    ["chatAccessSet", "direct", folderId, "auto_review", true, id],
+    ["chatAccessSet", "direct", folderId, "user", true, id],
     ["chatProjectSend", true, false],
     ["chatAccessSet", "direct", folderId, "auto_review", true, undefined],
     ["chatSend", false, true],

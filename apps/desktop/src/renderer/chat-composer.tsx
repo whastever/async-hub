@@ -34,6 +34,8 @@ import { readAttachment } from "./chat-attachments";
 import { ModelSelect, usable } from "./model-settings";
 
 export type ChatDraft = PromptInput & {
+  // 首次发送时才校验主目录，完全访问不能通过草稿预选。
+  approval?: "user" | "auto_review";
   choice?: ChatChoice;
   // 跟随会话草稿保存浏览位置，切换对话后仍能找回原输入。发送时只取协议字段。
   recall?: { index: number; original: ChatDraft };
@@ -199,12 +201,13 @@ export function Composer({
         text: value,
         files: [],
         choice,
+        approval: draft.approval,
         recall: { index, original: draft.recall?.original ?? draft },
       });
       return true;
     }
     if (!older && draft.recall) {
-      update(draft.recall.original);
+      update({ ...draft.recall.original, approval: draft.approval });
       return true;
     }
     return false;
