@@ -608,7 +608,7 @@ export function ChatHistory({
       (t) => t.projectId === p.id && !t.archived,
     ).length;
     return (
-      <div key={p.id}>
+      <div key={p.id} className="chat-project-group">
         <div
           className={
             "chat-project chat-entry" +

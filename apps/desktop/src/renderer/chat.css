@@ -176,6 +176,19 @@ main.chat-page {
 .chat-entry:not(.chat-project):is(:hover, :focus-within) time {
   visibility: hidden;
 }
+.chat-project-group {
+  margin-bottom: 6px;
+  padding: 3px 4px;
+  border-radius: 11px;
+  background: var(--fill);
+}
+.chat-project-group .chat-entry:hover,
+.chat-history .chat-project-all:hover {
+  background: var(--soft);
+}
+.chat-project-group .chat-entry.current {
+  background: var(--tint);
+}
 .chat-project {
   padding-right: 4px;
 }
@@ -186,7 +199,6 @@ main.chat-page {
 .chat-project .project-toggle {width:20px;height:28px;flex:none}
 .chat-project .project-link {gap:5px}
 .chat-history .chat-project-all {color:var(--accent);font-size:12px;min-height:28px;padding:3px 9px;justify-content:flex-start}
-.chat-history .chat-project-all:hover{background:var(--fill)}
 .chat-project-name:hover{color:var(--accent)}
 .chat-project [aria-expanded="true"] svg:first-child {
   transform: rotate(90deg);
