@@ -144,7 +144,7 @@ function Connection({
       const { id, host, protocol, catalogPath } = p;
       const ids = await call({
         op: "chatModels",
-        data: { id, host, protocol, catalogPath, codexAuthId: p.codexAuthId },
+        data: { id, host, protocol, catalogPath, codexAuthId: p.codexAuthId, useProxy: p.useProxy },
       });
       set("目录可访问 · " + ids.length + " 个模型");
     } catch (e) {

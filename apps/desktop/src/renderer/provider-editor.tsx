@@ -11,6 +11,7 @@ import {
   modelDestination,
   modelHost,
   modelRoute,
+  usesModelProxy,
   providerInput,
   type ModelAccess,
   type CodexAccount,
@@ -80,6 +81,7 @@ function initialForm(provider?: ModelProvider): ProviderInput {
       models: [],
       catalogPath: "/models",
       allowProjects: true,
+      useProxy: true,
     };
   const { hasKey, preferred, codexAuthName, ...fields } = provider;
   return {
@@ -175,7 +177,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
       delta.token = undefined;
       reveal(false);
     }
-    if ("token" in delta || "catalogPath" in delta || "codexAuthId" in delta) {
+    if ("token" in delta || "catalogPath" in delta || "codexAuthId" in delta || "useProxy" in delta) {
       setFound([]);
       record(new Map());
     } else if (delta.models || delta.modelOptions) {
@@ -188,7 +190,8 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
             return (
               next.models.includes(id) &&
               before.protocol === after.protocol &&
-              before.auth === after.auth
+              before.auth === after.auth &&
+              usesModelProxy(form, id) === usesModelProxy(next, id)
             );
           }),
         ),
@@ -255,6 +258,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
         throw Error("请选择可用认证，或先到「认证管理」添加并验证 Codex 服务");
       return {
         id: form.id,
+        useProxy: form.useProxy,
         protocol: "codex",
         host: codexHost,
         codexAuthId: form.codexAuthId,
@@ -274,6 +278,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
       );
     return {
       id: form.id,
+      useProxy: form.useProxy,
       protocol: form.protocol,
       host: host.data,
       token: form.token,
@@ -289,7 +294,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
         "请填写有效的 HTTP 或 HTTPS 价格源地址，不含账号、参数或锚点",
       );
     const rates = new Map(
-      (await call({ op: "chatPrices", url: url.data })).map((row) => [
+      (await call({ op: "chatPrices", url: url.data, useProxy: form.useProxy })).map((row) => [
         row.id,
         row,
       ]),
@@ -325,7 +330,7 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
       try {
         const { streaming } = await call({
           op: "chatTest",
-          data,
+          data: { ...data, useProxy: usesModelProxy(form, id) },
           model: id,
           ...(protocol === "codex" ? {} : { modelProtocol: protocol, auth }),
         });
@@ -775,6 +780,14 @@ export function ProviderEditor({ provider, guard, saved, close }: Props) {
                   label="启用供应商"
                   on={form.enabled}
                   change={(enabled) => patch({ enabled })}
+                />
+              </label>
+              <label title="未配置代理地址时沿用原连接方式。展开单个模型可关闭代理。">
+                使用模型代理
+                <Toggle
+                  label="使用模型代理"
+                  on={form.useProxy !== false}
+                  change={(useProxy) => patch({ useProxy })}
                 />
               </label>
               <label>

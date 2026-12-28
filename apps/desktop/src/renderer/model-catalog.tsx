@@ -10,7 +10,7 @@ import {
   type ModelOption,
   type ProviderInput,
 } from "../../../../packages/protocol/src";
-import { Field, Icon, NativeSelect } from "./components";
+import { Field, Icon, NativeSelect, Toggle } from "./components";
 
 /** 只展示本机处理过的位图，缺省使用同一套供应商标识。 */
 export function ProviderIcon({
@@ -389,6 +389,18 @@ export function ModelCatalog({
                     {result?.detail ??
                       "尚未探测。验证会发送固定短句，可能产生费用。"}
                   </p>
+                  <div className="between">
+                    {form.useProxy === false ? "供应商已关闭代理" : (
+                      <>
+                        使用模型代理
+                        <Toggle
+                          label={"使用模型代理 " + id}
+                          on={option?.useProxy !== false}
+                          change={(useProxy) => update(id, { useProxy })}
+                        />
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

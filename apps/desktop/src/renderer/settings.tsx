@@ -26,6 +26,7 @@ import {
   FolderOpen,
   Info,
   Monitor,
+  Network,
   Palette,
   Plus,
   Power,
@@ -39,6 +40,7 @@ import {
 import { assetSize,type AssetList,type Prefs,type Replies } from "../../../../packages/protocol/src";
 import {
   Badge,
+  Field,
   KV,
   Logo,
   Option,
@@ -48,6 +50,7 @@ import {
   Toggle,
   type ExitGuard,
 } from "./components";
+import { modelProxyAddress } from "../../../../packages/protocol/src";
 import { useModelSettings } from "./model-settings";
 import { author, license, version } from "../../../../package.json";
 import { Updates } from "./updates";
@@ -138,6 +141,68 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
   );
 }
 
+/** 模型代理只在本机保存，空地址让新请求重新沿用启动环境。 */
+function ModelProxySettings() {
+  const [address, setAddress] = useState<string>();
+  const [draft, edit] = useState<string>();
+  const [saving, wait] = useState(false);
+  const [error, fail] = useState("");
+  useEffect(() => {
+    let active = true;
+    void window.hub.call({ op: "chatProxy" }).then(
+      (value) => { if (active) setAddress(value); },
+      () => { if (active) fail("读取模型代理失败"); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  /** 先校验再保存，错误保留输入，避免把地址误当成模型服务端点。 */
+  async function save() {
+    const result = modelProxyAddress.safeParse(draft);
+    if (!result.success) return fail("请填写 HTTP 代理地址和端口，不含账号、路径或参数");
+    wait(true);
+    try {
+      setAddress(await window.hub.call({ op: "chatProxy", address: result.data }));
+      edit(undefined);
+      fail("");
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+
+  return (
+    <>
+      <SettingRow icon={Network} title="模型代理"
+        hint={address === undefined ? error || "正在读取" : address || "未配置，沿用原连接方式"}>
+        <button className="btn" disabled={address === undefined}
+          onClick={() => { fail(""); edit(address); }}>配置代理</button>
+      </SettingRow>
+      {draft !== undefined && (
+        <Sheet title="模型代理" center dirty={draft !== address}
+          close={() => { if (!saving) edit(undefined); }}
+          foot={(requestClose) => (
+            <>
+              {address && <button className="link" disabled={saving} onClick={() => edit("")}>清空地址</button>}
+              <span className="flex" />
+              <button className="btn" disabled={saving} onClick={requestClose}>取消</button>
+              <button className="btn primary" disabled={saving || address === draft} onClick={save}>保存</button>
+            </>
+          )}>
+          <Field title="HTTP 代理地址">
+            <input aria-label="HTTP 代理地址" placeholder="http://127.0.0.1:7890" maxLength={512}
+              disabled={saving} value={draft} autoComplete="off" spellCheck={false}
+              onChange={e => { edit(e.target.value); fail(""); }} />
+          </Field>
+          <p className="note">保存后，Codex 和所有模型默认使用此代理。可在供应商或单个模型中关闭。留空恢复原连接方式。</p>
+          {error && <p className="danger" role="alert">{error}</p>}
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 /** 仅在模型页读取供应商，默认展示已保存的连接。 */
 function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
   const models = useModelSettings(confirmModelExit);
@@ -150,6 +215,7 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
       >
         {models.select}
       </SettingRow>
+      <ModelProxySettings />
       <SettingRow
         icon={Archive}
         title="已归档的对话"
