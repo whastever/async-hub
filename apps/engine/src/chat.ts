@@ -16,6 +16,7 @@ import {
   promptInput,
   mentionTag,
   sameDestination,
+  compatibleSteer,
   chatSuggestion,
   followUp,
   type ChatChoice,
@@ -103,6 +104,8 @@ type Job = {
   updates?: ChatUpdates;
   steerReady?: boolean;
   native?: import("./native-approvals").NativeApprovals;
+  // 审批弹窗进入校验状态也会刷新，只对新增的请求提醒一次。
+  notified?: Set<string>;
   review?: ToolReview;
   decide?: (ok: boolean) => void;
   turn: ChatTurn;
@@ -139,6 +142,8 @@ export class Chat {
   readonly projectAccess: ProjectAccess;
   // 只在当前引擎内保留授权，按来源、会话和工具签名区分。
   private grants = new Map<string, Set<string>>();
+  // 连接为短连接，只记录上次主动读取的结果，不当作实时在线证明。
+  private probes = new Map<string, { time: number; count: number; failed: boolean }>();
   // 待发消息只保留在当前引擎，切换会话不丢失，重启不自动外发。
   private queues = new Map<string, Queue>();
   private jobs = new Map<string, Job>();
@@ -149,6 +154,18 @@ export class Chat {
   private stopped = new AbortController();
   // 启动预热和同时进入页面的目录查询共用一个请求，不缓存账号或凭据。
   private catalogs = new Map<string, ReturnType<typeof codexEfforts>>();
+
+  /** 迷你窗只获得计数。主进程根据当前仍在运行的会话定位，不接受路径或任意编号。 */
+  pulse() {
+    const active = [...this.jobs].filter(([, j]) => !j.onFinish);
+    const waiting = active.filter(([, j]) => j.review || j.native?.views().length);
+    return {
+      running: active.length,
+      waiting: waiting.length,
+      runningId: active[0]?.[0],
+      waitingId: waiting[0]?.[0],
+    };
+  }
 
   /** 数据库和系统凭据通道由所属引擎提供。 */
   constructor(
@@ -575,14 +592,19 @@ export class Chat {
     });
   }
 
+  /** 引导通道必须确实可用。审批和验证中的任务继续由原有队列处理。 */
+  private canSteer(job?: Job): job is Job {
+    return !!job?.updates?.steer && !job.native?.views().length && !job.review && !job.verify;
+  }
   /** 只把当前权限段能原样接收的文本送给该轮，避免静默丢弃技能、附件或模型设置。 */
   private steerable(job: Job | undefined, item: QueueItem) {
     const { input, choice } = item.send;
-    return !!job?.updates?.steer && !job.native?.views().length && !job.verify && !item.project?.verify && choice.mode === "chat" && job.project?.view.version === item.project?.version &&
-      sameDestination(job.turn.choice, choice) && job.turn.choice.model === choice.model &&
-      job.turn.choice.effort === choice.effort && job.turn.choice.speed === choice.speed && !input.files.length &&
-      !input.skills?.length && !input.codexMode && !input.tool &&
-      job.turn.input.text.length + input.text.length + 2 <= 100000;
+    return (
+      this.canSteer(job) &&
+      !item.project?.verify &&
+      job.project?.view.version === item.project?.version &&
+      compatibleSteer(job.turn, choice, input)
+    );
   }
 
   /** 列表只传展示信息，文件副本留在引擎，避免每次刷新重复传输。 */
@@ -759,13 +781,35 @@ export class Chat {
         throw new Problem("当前轮次已变化，请重新发送");
       if (!sameDestination(job.turn.choice, choice))
         throw new Problem("排队时请使用当前供应商，切换供应商需等待本轮结束");
-      const queue = this.queues.get(id) ?? { items: [] };
-      queue.items.push({
+      const queue: Queue = this.queues.get(id) ?? { items: [] };
+      const item: QueueItem = {
         id: randomUUID(),
         send: { op: "chatSend", id, choice, input, suggest: m.suggest },
         project,
-      });
+      };
+      queue.items.push(item);
       this.queues.set(id, queue);
+      // 只引导未被其他消息占用的当前轮。附件、工具、暂停和待审批等沿用普通队列。
+      if (
+        queue.items.length === 1 &&
+        !queue.paused &&
+        !queue.pending &&
+        this.db.settings().followUpMode === "steer" &&
+        this.steerable(job, item)
+      ) {
+        try {
+          this.changeQueue({
+            op: "chatQueue",
+            id,
+            item: item.id,
+            turnId: m.queueAfter,
+            action: "steer",
+          });
+        } catch {
+          // 原生引导可能已送达，不自动重发或恢复队列。
+          queue.paused = "引导未确认，请核对后继续";
+        }
+      }
       this.host.chatChanged?.("chat", id);
       return id;
     }
@@ -915,7 +959,8 @@ export class Chat {
       // 首次打开引导通道后刷新已排队条目的按钮，不随正文增量传输队列。
       if (job.updates?.steer && !job.steerReady) {
         job.steerReady = true;
-        if (this.queues.has(id)) this.host.chatChanged?.("chat", id);
+        if (this.queues.has(id) || this.db.settings().followUpMode === "steer")
+          this.host.chatChanged?.("chat", id);
       }
       job.timer ??= setTimeout(() => {
         job.timer = undefined;
@@ -1045,6 +1090,11 @@ export class Chat {
                 update: (decision) => {
                   if (this.jobs.get(id) !== job) return;
                   if (decision) (turn.nativeDecisions ??= []).push(decision);
+                  for (const review of job.native?.views() ?? []) {
+                    if (job.notified?.has(review.nonce)) continue;
+                    (job.notified ??= new Set()).add(review.nonce);
+                    this.host.desktopEvent?.("approval", id);
+                  }
                   job.revision++;
                   this.host.chatChanged?.("chat", id);
                 },
@@ -1150,7 +1200,10 @@ export class Chat {
       queue.pending = undefined;
       this.advance(id, queue);
     }
-    job.onFinish?.(this.unsaved.get(id) ?? job.turn);
+    const final = this.unsaved.get(id) ?? job.turn;
+    if (!job.onFinish && (final.status === "已完成" || final.status === "失败"))
+      this.host.desktopEvent?.(final.status === "已完成" ? "complete" : "failure", id);
+    job.onFinish?.(final);
     this.host.chatChanged?.("chat", id);
   }
 
@@ -1170,6 +1223,21 @@ export class Chat {
     for (const [id, job] of this.jobs) this.stop(id, job.turn.id);
   }
 
+  /** 按来源与会话统计尚未撤销的工具授权，不向界面暴露工具签名、参数或登录标识。 */
+  toolPermissions() {
+    return [...new Set([...this.probes.keys(), ...this.grants.keys()])].map((source) => {
+      const sessions = new Map<string, number>();
+      for (const grant of this.grants.get(source) ?? []) {
+        const thread = grant.split(":")[0];
+        sessions.set(thread, (sessions.get(thread) ?? 0) + 1);
+      }
+      return {
+        source,
+        probe: this.probes.get(source),
+        sessions: [...sessions].map(([thread, tools]) => ({ thread, tools })),
+      };
+    });
+  }
   /** 撤销后取消待审批和准备中的调用，已提交到外部的操作无法撤回。 */
   revokeTools(source: string) {
     this.grants.delete(source);
@@ -1237,6 +1305,7 @@ export class Chat {
         this.host.chatChanged?.("chat", id);
       };
       signal.addEventListener("abort", cancel, { once: true });
+      this.host.desktopEvent?.("approval", id);
       this.host.chatChanged?.("chat", id);
     });
   }
@@ -1266,6 +1335,15 @@ export class Chat {
           { prefs: () => this.db.settings() },
           AbortSignal.any([this.stopped.signal, AbortSignal.timeout(45000)]),
           m.manage,
+        ).then(
+          (tools) => {
+            this.probes.set(m.source, { time: this.now(), count: tools.length, failed: false });
+            return tools;
+          },
+          (error) => {
+            this.probes.set(m.source, { time: this.now(), count: 0, failed: true });
+            throw error;
+          },
         );
       case "chatToolManual": {
         let args: unknown;
@@ -1392,6 +1470,7 @@ export class Chat {
           thread,
           turns,
           queue: this.queueView(m.id, job),
+          steerReady: !this.queues.has(m.id) && this.canSteer(job),
           review: job?.review,
           nativeReviews: job?.native?.views(),
           revision: job?.revision,
@@ -1440,6 +1519,7 @@ export class Chat {
             this.db.putChatThread({
               ...this.db.chatThread(t.id),
               archived: true,
+              archivedAt: this.now(),
               pinned: false,
             }),
           ),
@@ -1462,6 +1542,8 @@ export class Chat {
         if (m.data.archived || moving) this.suggestions.get(m.id)?.controller.abort();
         const updated = { ...this.db.chatThread(m.id), ...m.data };
         if (updated.archived) updated.pinned = false;
+        if (updated.archived !== t.archived)
+          updated.archivedAt = updated.archived ? this.now() : undefined;
         this.db.putChatThread(updated);
         this.host.chatChanged?.("chat",m.id);
         return;
@@ -1479,6 +1561,8 @@ export class Chat {
         this.suggestions.get(m.id)?.controller.abort();
         this.projectAccess.invalidate((g) => g.view.id === m.id);
         this.db.removeChatThread(m.id);
+        for (const grants of this.grants.values())
+          for (const key of grants) if (key.startsWith(m.id + ":")) grants.delete(key);
         this.queues.delete(m.id);
         this.unsaved.delete(m.id);
         this.host.chatChanged?.("chat",m.id);

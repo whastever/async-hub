@@ -1,6 +1,7 @@
+import { ArchiveFilters, matchesArchive } from "./archive-settings";
 import { Loading, PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Archive,
@@ -22,6 +23,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { DesktopPrefs, keyLabel } from "./desktop-preferences";
+import { shortcutDefaults } from "../../../../packages/protocol/src";
 import type {
   ChatProject,
   ChatThread,
@@ -439,7 +442,7 @@ export function useProjectActions({
           p.name +
           "」的 " +
           d.project.folders.length +
-          " 个目录绑定，" +
+          " 个目录绑定，移除项目专属偏好和 Git 模板，" +
           (d.instructions.text.trim()
             ? "移除已保存的项目指令（可先复制）；"
             : "") +
@@ -648,6 +651,15 @@ export function ChatHistory({
   report,
 }: Props) {
   const { threads, projects, running } = list;
+  const keys = useContext(DesktopPrefs).bindings ?? shortcutDefaults;
+  const [scope, filterProject] = useState("");
+  const [days, filterTime] = useState(0);
+  useEffect(() => {
+    if (!archive) {
+      filterProject("");
+      filterTime(0);
+    }
+  }, [archive]);
   const [dialog, edit] = useState<ChatDialog>();
   const [editing, editProject] = useState<ChatProject | "new">();
   const [collapsed, collapse] = useState<string[]>([]);
@@ -682,6 +694,7 @@ export function ChatHistory({
   const filtered = threads.filter(
     (t) =>
       t.archived === archive &&
+      (!archive || matchesArchive(t, scope, days, now)) &&
       (!term ||
         (result?.term === term && result.matches.has(t.id)) ||
         projects.some(
@@ -717,7 +730,18 @@ export function ChatHistory({
             <GitBranch size={14} />
           ) : null}
           <span>{t.title}</span>
-          <time>{chatRelativeTime(t.updated, now)}</time>
+          <time
+            title={
+              archive
+                ? (projects.find((p) => p.id === t.projectId)?.name ?? "独立对话") +
+                  " · " +
+                  (t.archivedAt ? "归档于" : "最后更新于") +
+                  new Date(t.archivedAt ?? t.updated).toLocaleString()
+                : undefined
+            }
+          >
+            {chatRelativeTime(archive ? (t.archivedAt ?? t.updated) : t.updated, now)}
+          </time>
         </button>
       </ThreadMenu>
     );
@@ -824,7 +848,7 @@ export function ChatHistory({
       >
         <SquarePen size={16} />
         新建对话
-        <kbd>{navigator.platform.includes("Mac") ? "⌘ N" : "Ctrl N"}</kbd>
+        <kbd>{keyLabel(keys.newChat)}</kbd>
       </button>
       <div className="chat-search">
         <SearchInput
@@ -845,7 +869,8 @@ export function ChatHistory({
       <div className="chat-groups">
         {archive ? (
           <>
-            <div className="chat-category">已归档</div>
+            <div className="chat-category">已归档 · {filtered.length}</div>
+            <ArchiveFilters {...{ projects, scope, filterProject, days, filterTime }} />
             {filtered.map(row)}
           </>
         ) : (

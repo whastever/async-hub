@@ -1,3 +1,4 @@
+import { ToolOverview } from "./effective-settings";
 import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
 import { ToolPanel } from "./codex-tools";
@@ -38,6 +39,7 @@ export function PluginSettings({
   const [kind, select] = useState<Kind>("插件");
   const [query, search] = useState("");
   const [view, show] = useState<"manage" | "browse" | "add">("manage");
+  const [permissions, overview] = useState(false);
   const [detail, inspect] = useState<CodexEntry>();
   const policy = prefs.codexItems ?? {};
   useEffect(() => {
@@ -74,6 +76,7 @@ export function PluginSettings({
   /** 更换分类或目录时从头展示匹配结果。 */
   function switchView(next: typeof view, tab: Kind) {
     select(tab);
+    overview(false);
     show(next);
     search("");
   }
@@ -141,94 +144,105 @@ export function PluginSettings({
           )}
         </div>
       </div>
-      <div className="plugin-tools">
-        <div className="seg" role="group" aria-label="插件分类">
-          {kinds.map((k) => (
-            <button
-              key={k}
-              aria-pressed={k === kind}
-              onClick={() => switchView(view, k)}
-            >
-              {k}{" "}
-              <span>
-                {data && available.filter((x) => x.kind === k).length}
-              </span>
-            </button>
-          ))}
-        </div>
-        <SearchInput
-          type="search"
-          placeholder={"搜索" + kind}
-          aria-label={"搜索" + kind}
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
+      <div className="pref-toolbar">
+        <button className="btn" aria-pressed={permissions} onClick={() => overview((v) => !v)}>
+          {permissions ? "返回插件列表" : "权限总览"}
+        </button>
       </div>
-      <p>
-        {kind === "应用" || kind === "MCP"
-          ? "启用后点击名称管理权限或直接调用，也可以在对话中输入 / 选择工具。"
-          : kind === "技能"
-            ? "输入 $ 选择启用的技能。发送时会将所选 SKILL.md 正文交给本机 Codex。"
-            : "启用后可在 / 查看插件详情，在 $ 中选择其技能。不会运行插件脚本。"}
-      </p>
-      {data?.warnings.map((w) => (
-        <p key={w} className="warn">
-          {w}
-        </p>
-      ))}
-      {error ? (
-        <div className="warn" role="alert">
-          {error}
-          <button className="link" onClick={() => reload((x) => x + 1)}>
-            重试
-          </button>
-        </div>
-      ) : !data ? (
-        <PageLoading variant="section" label="正在读取本机 Codex 目录" />
-      ) : !rows.length ? (
-        <p role="status">
-          {query
-            ? "没有匹配项"
-            : view === "add"
-              ? "此分类没有待添加项，可切换分类或刷新本机目录。"
-              : "当前分类为空"}
-        </p>
+      {permissions ? (
+        <ToolOverview prefs={prefs} entries={entries} inspect={inspect} />
       ) : (
-        rows.map((entry) => (
-          <div key={entry.key} className="plugin-row">
-            <button
-              className="plugin-open"
-              onClick={() => inspect(entry)}
-              title={entry.description}
-            >
-              <Glyph size={20} />
-              <span>
-                <b>{entry.name}</b>
-                <small>{entry.description}</small>
-              </span>
-            </button>
-            {!entry.available ? (
-              <small>本机不可用</small>
-            ) : blocked(entry) ? (
-              <small>所属插件已停用</small>
-            ) : view === "add" || policy[entry.key] === "removed" ? (
-              <button className="btn" onClick={() => set(entry, "on")}>
-                添加到 Orbit
-              </button>
-            ) : (
-              <Toggle
-                label={"启用 " + entry.name}
-                on={codexEnabled(entry, policy)}
-                change={(on) => set(entry, on ? "on" : "off")}
-              />
-            )}
-            <Icon
-              label={"查看 " + entry.name}
-              i={ChevronRight}
-              onClick={() => inspect(entry)}
+        <>
+          <div className="plugin-tools">
+            <div className="seg" role="group" aria-label="插件分类">
+              {kinds.map((k) => (
+                <button
+                  key={k}
+                  aria-pressed={k === kind}
+                  onClick={() => switchView(view, k)}
+                >
+                  {k}{" "}
+                  <span>
+                    {data && available.filter((x) => x.kind === k).length}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <SearchInput
+              type="search"
+              placeholder={"搜索" + kind}
+              aria-label={"搜索" + kind}
+              value={query}
+              onChange={(e) => search(e.target.value)}
             />
           </div>
-        ))
+          <p>
+            {kind === "应用" || kind === "MCP"
+              ? "启用后点击名称管理权限或直接调用，也可以在对话中输入 / 选择工具。"
+              : kind === "技能"
+                ? "输入 $ 选择启用的技能。发送时会将所选 SKILL.md 正文交给本机 Codex。"
+                : "启用后可在 / 查看插件详情，在 $ 中选择其技能。不会运行插件脚本。"}
+          </p>
+          {data?.warnings.map((w) => (
+            <p key={w} className="warn">
+              {w}
+            </p>
+          ))}
+          {error ? (
+            <div className="warn" role="alert">
+              {error}
+              <button className="link" onClick={() => reload((x) => x + 1)}>
+                重试
+              </button>
+            </div>
+          ) : !data ? (
+            <PageLoading variant="section" label="正在读取本机 Codex 目录" />
+          ) : !rows.length ? (
+            <p role="status">
+              {query
+                ? "没有匹配项"
+                : view === "add"
+                  ? "此分类没有待添加项，可切换分类或刷新本机目录。"
+                  : "当前分类为空"}
+            </p>
+          ) : (
+            rows.map((entry) => (
+              <div key={entry.key} className="plugin-row">
+                <button
+                  className="plugin-open"
+                  onClick={() => inspect(entry)}
+                  title={entry.description}
+                >
+                  <Glyph size={20} />
+                  <span>
+                    <b>{entry.name}</b>
+                    <small>{entry.description}</small>
+                  </span>
+                </button>
+                {!entry.available ? (
+                  <small>本机不可用</small>
+                ) : blocked(entry) ? (
+                  <small>所属插件已停用</small>
+                ) : view === "add" || policy[entry.key] === "removed" ? (
+                  <button className="btn" onClick={() => set(entry, "on")}>
+                    添加到 Orbit
+                  </button>
+                ) : (
+                  <Toggle
+                    label={"启用 " + entry.name}
+                    on={codexEnabled(entry, policy)}
+                    change={(on) => set(entry, on ? "on" : "off")}
+                  />
+                )}
+                <Icon
+                  label={"查看 " + entry.name}
+                  i={ChevronRight}
+                  onClick={() => inspect(entry)}
+                />
+              </div>
+            ))
+          )}
+        </>
       )}
       {detail && (
         <Sheet

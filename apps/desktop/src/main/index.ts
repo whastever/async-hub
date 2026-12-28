@@ -1,5 +1,7 @@
+import { Dictation, speechBridge } from "./dictation";
+import { MiniWindow } from "./mini-window";
 import { NativeDialogs } from "./native-dialog";
-import { replyFile, replyWebUrl } from "./reply-actions";
+import { browserAction, replyFile } from "./reply-actions";
 import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
 import { listLocalFonts } from "./local-fonts";
@@ -9,6 +11,7 @@ import { accelerator, redact } from "../../../../packages/protocol/src";
 import {
   app,
   globalShortcut,
+  clipboard,
   BrowserWindow,
   Menu,
   Tray,
@@ -61,6 +64,22 @@ const appIcon = join(iconDir, "icon.png");
 // 发布包仅信任内置页面。开发模式限定到当前启动的 Vite 服务。
 const local = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
 const ui = (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) || local;
+const dictation = new Dictation(() =>
+  speechBridge(
+    join(
+      app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "resources"),
+      "dictation.node",
+    ),
+  ),
+);
+// 引擎异步读取偏好期间若已失焦或取消，迟到的启动请求不再打开麦克风。
+let speechGeneration = 0;
+/** 确保窗口生命周期、引擎离线与手动取消使用同一条释放路径。 */
+function stopDictation() {
+  speechGeneration++;
+  dictation.cancel();
+}
+const mini = new MiniWindow(ui, () => call({ op: "desktopPulse" }), openWindow);
 const bootArg = "--login-start";
 // 开发版和安装包沿用最初的目录名，单实例锁和数据库必须一起定位。显式指定的隔离目录不参与共享。
 const sharedProfile = join(app.getPath("appData"), legacyName);
@@ -87,6 +106,8 @@ let quitting = false,
   focusRun: string | undefined;
 // 只让首屏快照等待当前引擎打开本机数据库，其他离线命令仍立即失败。
 let engineReady = Promise.resolve();
+// 应用缩放只影响主窗口，托盘重开时恢复已校验的本机值。
+let zoomFactor = 1;
 let refreshTimer: NodeJS.Timeout | undefined;
 const jobs = new Map<
   string,
@@ -209,7 +230,13 @@ function refresh() {
       const snapshot = await call({ op: "trayState" });
       if (quitting) return;
       menu(snapshot);
+      mini.configure(!!snapshot.prefs.keepAwake, snapshot.prefs.miniPinned !== false);
       hinted = snapshot.prefs.hint;
+      const nextZoom = Number(snapshot.prefs.zoom ?? "100") / 100;
+      if (nextZoom >= 0.9 && nextZoom <= 1.2 && nextZoom !== zoomFactor) {
+        zoomFactor = nextZoom;
+        if (win && !win.isDestroyed()) win.webContents.setZoomFactor(zoomFactor);
+      }
       emit("refresh");
     } catch {
       if (!quitting) menu();
@@ -275,6 +302,7 @@ function openWindow(run?: string) {
     backgroundColor: "#f5f7fb",
     autoHideMenuBar: true,
     webPreferences: {
+      zoomFactor,
       preload: join(__dirname, "../preload/index.cjs"),
       sandbox: true,
       contextIsolation: true,
@@ -286,10 +314,15 @@ function openWindow(run?: string) {
   w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   w.webContents.on("will-navigate", (e) => e.preventDefault());
   w.webContents.on("will-attach-webview", (e) => e.preventDefault());
+  w.on("blur", stopDictation);
+  w.on("hide", stopDictation);
+  w.webContents.on("did-start-navigation", stopDictation);
+  w.webContents.on("render-process-gone", stopDictation);
   w.once("ready-to-show", () => {
     if (!quitting) w.show();
   });
   w.webContents.on("did-finish-load", () => {
+    w.webContents.setZoomFactor(zoomFactor);
     if (focusRun) {
       emit("navigate", focusRun);
       focusRun = undefined;
@@ -313,6 +346,7 @@ function openWindow(run?: string) {
   });
   w.on("closed", () => {
     if (win === w) {
+      stopDictation();
       win = null;
       nativeDialogs.close();
       worker?.postMessage({ kind: "releaseProjectAccess" });
@@ -374,14 +408,15 @@ async function authorization(): Promise<string> {
   }
 }
 /** 记录系统是否接收通知。点击后显示对应检查，未读状态由用户操作决定。 */
-async function notify(id: string, text: string) {
+async function notify(id: string, text: string, backgroundOnly = false) {
   // 钉钉和构建提醒都没有查询任务执行记录，不写入任务回执。
   const dws = id.startsWith("dws:");
   const build = id.startsWith("ci:");
   const review = id.startsWith("review:");
+  const localNotice = id.startsWith("chat:") || id.startsWith("test:");
   const source = worker;
   const permission = await authorization();
-  if (source !== worker || quitting) return;
+  if (source !== worker || quitting || (backgroundOnly && win?.isFocused())) return;
   let settled = false;
   // 未回执不能判定失败。区分结果未知，避免重复发送已展示的摘要。
   const timer = setTimeout(() => {
@@ -394,8 +429,7 @@ async function notify(id: string, text: string) {
     if (settled || source !== worker || quitting) return;
     settled = true;
     clearTimeout(timer);
-    if (!dws && !build && !review)
-      source?.postMessage({ kind: "receipt", id, ok });
+    if (!dws && !build && !review && !localNotice) source?.postMessage({ kind: "receipt", id, ok });
   }
   if (permission === "已拒绝" || permission === "不支持") {
     receipt(false);
@@ -412,7 +446,7 @@ async function notify(id: string, text: string) {
     });
     notices.set(id, n);
     n.once("click", () => {
-      openWindow(id);
+      openWindow(id.startsWith("test:") ? undefined : id);
       notices.delete(id);
     });
     n.once("close", () => notices.delete(id));
@@ -471,7 +505,13 @@ function spawn() {
       case "dismissNative":
         nativeDialogs.dismiss(m.nonce);
         break;
+      case "hook":
+        emit("hook", m.event);
+        break;
       case "chat":
+        mini.update();
+        emit("chat", m.id);
+        break;
       case "chatProgress":
         emit(m.kind, m.id);
         break;
@@ -486,7 +526,7 @@ function spawn() {
         break;
       }
       case "notify":
-        notify(m.id, m.text);
+        void notify(m.id, m.text, m.backgroundOnly);
         break;
       case "open": {
         const url = typeof m.url === "string" ? URL.parse(m.url) : null;
@@ -500,6 +540,8 @@ function spawn() {
     if (child !== worker) return;
     finishStartup();
     worker = undefined;
+    stopDictation();
+    mini.disconnect();
     nativeDialogs.close();
     online = false;
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
@@ -551,6 +593,7 @@ function spawn() {
 /** 仅接受当前窗口主框架发起的业务级请求。 */
 async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
   try {
+    if (mini.owns(event)) return { data: await mini.handle(request.parse(raw), true) };
     if (
       !win ||
       event.sender !== win.webContents ||
@@ -607,8 +650,64 @@ function projectConfirmation(cmd: Extract<Request, { op: "chatWorktree" | "chatA
   return "允许 Codex 读取这个项目快照？";
 }
 
+// 截取同时最多保留一帧，禁止渲染端传入窗口标识、桌面来源或任意矩形。
+let capturing = false;
+/** 只读当前 Orbit 主窗口可见区域。结果直接返回预览，无临时文件，不申请系统录屏权限。 */
+async function captureOrbit() {
+  const target = win,
+    source = worker;
+  if (!target || target.isDestroyed() || capturing || target.isMinimized())
+    throw new Problem("当前窗口暂不可截取");
+  capturing = true;
+  try {
+    if (!(await call({ op: "trayState" })).prefs.snapshotEnabled)
+      throw new Problem("请先启用应用快照");
+    if (target !== win || target.isDestroyed() || source !== worker)
+      throw new Problem("窗口已变化");
+    const image = await target.webContents.capturePage();
+    if (
+      image.isEmpty() ||
+      target !== win ||
+      source !== worker ||
+      target.isDestroyed() ||
+      target.webContents.isLoading()
+    )
+      throw new Problem("页面已变化，请重新截取");
+    const { width, height } = image.getSize();
+    const scale = Math.min(1, 1920 / width, 1440 / height);
+    const bounded =
+      scale < 1
+        ? image.resize({ width: Math.max(1, Math.round(width * scale)), quality: "best" })
+        : image;
+    return bounded.toDataURL({ scaleFactor: 1 });
+  } catch (e) {
+    if (e instanceof Problem) throw e;
+    throw new Problem("无法截取当前页面，请重试");
+  } finally {
+    capturing = false;
+  }
+}
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (cmd.op === "voiceAccess" && cmd.action === "status")
+    return { data: dictation.access("status") };
+  if (cmd.op === "dictation" && cmd.action !== "start") {
+    if (cmd.action === "cancel") speechGeneration++;
+    return { data: dictation.handle(cmd) };
+  }
+  if (cmd.op === "voiceAccess" || cmd.op === "dictation") {
+    const generation = speechGeneration;
+    const { prefs } = await call({ op: "trayState" });
+    if (!prefs.voiceInput) throw new Problem("请先在语音设置中启用按键听写");
+    if (!win?.isFocused() || quitting || generation !== speechGeneration)
+      throw new Problem("请在当前主窗口主动开始听写");
+    return {
+      data: cmd.op === "voiceAccess" ? dictation.access("request") : dictation.handle(cmd, prefs),
+    };
+  }
+  if (cmd.op === "pref" && cmd.data.voiceInput === false) stopDictation();
+  if (cmd.op === "captureOrbit") return { data: await captureOrbit() };
+  if (cmd.op === "miniWindow" || cmd.op === "desktopPulse") return { data: await mini.handle(cmd) };
   if (cmd.op === "localFonts") return { data: await listLocalFonts() };
   if (cmd.op === "codexLogin") {
     // 引擎已校验官方域名和回调。授权链接只在主进程消费，不进入页面或最近操作。
@@ -625,13 +724,16 @@ async function dispatch(cmd: Request) {
     }
   }
   if (cmd.op === "replyBrowse") {
-    const url = replyWebUrl(cmd.url);
-    if (!(await confirmDesktop("在系统浏览器中打开回复里的链接？", url)))
-      return { data: false };
+    const action = browserAction(cmd.url, (await call({ op: "trayState" })).prefs);
+    if (!(await confirmDesktop(action.title, action.detail))) return { data: false };
+    const latest = browserAction(cmd.url, (await call({ op: "trayState" })).prefs);
+    if (action.title !== latest.title || action.detail !== latest.detail)
+      throw new Problem("浏览器偏好已变化，请重新确认");
     try {
-      await shell.openExternal(url);
+      if (action.copy) clipboard.writeText(action.href);
+      else await shell.openExternal(action.href);
     } catch {
-      throw new Problem("无法打开链接，请复制后自行访问");
+      throw new Problem(action.copy ? "无法复制链接" : "无法打开链接，请复制后自行访问");
     }
     return { data: true };
   }
@@ -1138,14 +1240,14 @@ async function dispatch(cmd: Request) {
       return { data: null };
     return { data: await call(cmd) };
   }
-  if (cmd.op === "dwsNoticeTest") {
+  if (cmd.op === "dwsNoticeTest" || cmd.op === "noticeTest") {
     const snapshot = await call({ op: "state" });
     if (!snapshot.prefs.alerts) throw new Problem("请先在设置中启用系统通知");
     const permission = await authorization();
     if (permission === "已拒绝" || permission === "不支持")
       throw new Problem("系统通知" + permission);
     await notify(
-      "dws:" + randomUUID(),
+      (cmd.op === "noticeTest" ? "test:" : "dws:") + randomUUID(),
       "这是一条测试提醒，真实提醒不展示消息正文。",
     );
     return { data: "已请求测试通知，请检查系统通知中心" };
@@ -1246,6 +1348,8 @@ else {
   app.on("second-instance", () => openWindow());
   app.on("window-all-closed", () => {});
   app.on("before-quit", (e) => {
+    stopDictation();
+    mini.disconnect();
     globalShortcut.unregisterAll();
     services.close();
     if (!worker) return;

@@ -442,6 +442,23 @@ export const promptInput = z
     );
   });
 export type PromptInput = z.infer<typeof promptInput>;
+
+/** 输入框和队列共用内容兼容性判断，运行状态与项目授权在引擎内另行复查。 */
+export function compatibleSteer(turn: ChatTurn, choice: ChatChoice, input: PromptInput) {
+  const current = turn.choice;
+  return (
+    choice.mode === "chat" &&
+    sameDestination(current, choice) &&
+    current.model === choice.model &&
+    current.effort === choice.effort &&
+    current.speed === choice.speed &&
+    !input.files.length &&
+    !input.skills?.length &&
+    !input.codexMode &&
+    !input.tool &&
+    turn.input.text.length + input.text.length + 2 <= 100000
+  );
+}
 export type ChatProject = { id: string; name: string; pinned: boolean };
 // 绝对路径仅在用户管理本机目录时展示，普通对话列表只返回项目摘要。
 export type ChatFolder = { id: string; name: string; path: string; available: boolean };
@@ -581,6 +598,8 @@ export type ChatThread = {
   projectId?: string | null;
   pinned: boolean;
   archived: boolean;
+  // 旧记录没有归档时间，筛选时回退到最后更新。
+  archivedAt?: number;
   updated: number;
   parentId?: string;
   choice: ChatChoice;
@@ -994,6 +1013,8 @@ export type ChatReplies = {
   chatRead: {
     thread: ChatThread;
     turns: ChatTurn[];
+    // 仅表示当前轮已开放引导，不代替发送时的授权和消息校验。
+    steerReady?: boolean;
     queue?: {
       revoked?: boolean;
       paused?: string;

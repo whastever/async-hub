@@ -827,10 +827,17 @@ test("阶段2 A27 A29 超长必需输入在发送前停止，超期不恢复，�
   await q.control("start");
   await assert.rejects(q.preview(), /超出/);
   assert.equal((await q.read()).session.status, "已阻塞");
+  await f.engine.handle({ op: "pref", data: { alerts: false, hooks: { blocked: "record" } } });
   const timed = await f.draft(r);
   await timed.control("plan");
   await timed.control("start");
   const v = await timed.preview();
+  // 预览和重复读取不会产生新的状态变化。关闭系统提醒后仍可记录本机事件。
+  await timed.read();
+  await timed.read();
+  assert.deepEqual(await f.engine.handle({ op: "hookLog" }), [
+    { event: "blocked", action: "record", time: f.clock.now },
+  ]);
   f.clock.now += 3600001;
   f.engine.tick();
   await assert.rejects(v.decide());

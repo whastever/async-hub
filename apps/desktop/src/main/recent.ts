@@ -421,6 +421,23 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "reviewPreview":
     case "reviewDecision":
     case "reviewControl":
+    case "templates":
+    case "templateSave":
+    case "templateReset":
+    case "snippets":
+    case "snippetImport":
+    case "snippetRemove":
+    case "modelEvidence":
+    case "toolPermissions":
+    case "diskReport":
+    case "treeCheck":
+    case "desktopPulse":
+    case "miniWindow":
+    case "voiceAccess":
+    case "dictation":
+    case "captureOrbit":
+    case "noticeTest":
+    case "hookLog":
     case "dwsAccounts":
       return;
     default:

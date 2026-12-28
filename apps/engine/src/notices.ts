@@ -2,8 +2,8 @@ import { requested, trace, type Route } from "./notice-trail";
 import { stamp } from "./flow-read";
 import { flushReminders } from "./reminders";
 import {
-  clock,
   defaultPolicy,
+  noticeAvailable as available,
   noticeTypes,
   type Policy,
   type Change,
@@ -12,19 +12,7 @@ import {
 } from "../../../packages/protocol/src";
 import type { Store } from "./store";
 type Deferred = { id: string; task: string; due: number; range: number };
-/** 时间段按本地半开区间处理，支持跨午夜。 */
-function inside(time: string, from: string, to: string) {
-  return from < to ? time >= from && time < to : time >= from || time < to;
-}
-/** 工作时段首尾相同表示全天，免打扰首尾相同表示关闭。 */
-export function available(p: Policy, ts: number) {
-  const t = clock(ts);
-  return (
-    (!p.weekdays || ![0, 6].includes(new Date(ts).getDay())) &&
-    inside(t, p.from, p.to) &&
-    (p.quietFrom === p.quietTo || !inside(t, p.quietFrom, p.quietTo))
-  );
-}
+export { available };
 /** 每个实际账号、对象与事件版本只发一次。相同任务再次出现同一关系属于重新指派。 */
 export function prepareNotices(
   db: Store,

@@ -81,7 +81,7 @@ export type SkillSource = z.infer<typeof from>;
 export const capabilityRequests = [
   z.strictObject({ op: z.literal("capIndex") }),
   z.strictObject({ op: z.literal("capPreview"), from }),
-  z.strictObject({ op: z.literal("capInstall"), ticket: id }),
+  z.strictObject({ op: z.literal("capInstall"), ticket: id, skipExisting: z.boolean().optional() }),
   z.strictObject({ op: z.literal("capInspect"), ref: skillRef }),
   z.strictObject({
     op: z.literal("capCopy"),

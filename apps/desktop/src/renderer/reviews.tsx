@@ -20,6 +20,9 @@ import type { KnowledgeReplies } from "../../../../packages/protocol/src";
 import { useState, useEffect, useRef } from "react";
 import {
   redact,
+  activeTemplate,
+  reviewText,
+  type LocalTemplate,
   reviewSamples,
   type ChatTurn,
   type ReviewRequest,
@@ -125,6 +128,18 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
   const s = detail?.session,
     latest = index?.roles.find((x) => x.id === role?.id);
   const selected = index?.targets.find((x) => x.identity === target);
+  const [templates, setTemplates] = useState<LocalTemplate[]>([]);
+  const [applied, apply] = useState("");
+  const saved = activeTemplate(templates, selected?.projectKey);
+  const template = saved?.value.kind === "review" ? saved.value : undefined;
+  const chosenRole = index?.roles.find(
+    (r) => r.id === template?.role?.id && r.version === template.role.version,
+  );
+  const material = [applied, input].filter(Boolean).join("\n\n");
+  // 目标变更时清空模板文字，避免项目专属要求被带到另一项评审。
+  useEffect(() => {
+    apply("");
+  }, [target, selected?.projectKey]);
   const sources =
     entry.turns
       ?.flatMap((t) => [
@@ -176,6 +191,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
   async function refresh() {
     const result = await call({ op: "reviewList" });
     list(result);
+    setTemplates(await call({ op: "templates", kind: "review" }));
     update(await call({ op: "capIndex" }));
     setKnowledge(await call({ op: "knowledgeIndex" }));
     edit((r) => r ?? result.roles[0]);
@@ -590,6 +606,57 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                     </label>
                   </div>
                 )}
+                {template && (
+                  <div className="pref-detail">
+                    <strong>{saved?.scope === "default" ? "默认评审模板" : "项目评审模板"}</strong>
+                    <p>
+                      {chosenRole
+                        ? chosenRole.name + " · v" + chosenRole.version
+                        : template.role
+                          ? "原角色修订不可用"
+                          : "沿用当前角色"}
+                    </p>
+                    {applied ? (
+                      <label>
+                        本次评审要求
+                        <textarea
+                          aria-label="本次评审要求"
+                          value={applied}
+                          maxLength={3000}
+                          onChange={(e) => apply(e.target.value)}
+                        />
+                        <button className="btn" onClick={() => apply("")}>
+                          移除本次要求
+                        </button>
+                      </label>
+                    ) : (
+                      <>
+                        <pre>{reviewText(template)}</pre>
+                        <button
+                          className="btn"
+                          disabled={busy || altered || (!!template.role && !chosenRole)}
+                          onClick={() => {
+                            // 切换角色时不继承旧角色的技能、附加读取范围和知识文件。
+                            if (
+                              chosenRole &&
+                              (chosenRole.id !== role.id || chosenRole.version !== role.version)
+                            ) {
+                              edit(chosenRole);
+                              exchange("");
+                              expand(false);
+                              setScope({});
+                              chooseReading(blankReading);
+                            }
+                            apply(reviewText(template));
+                            mark(true);
+                          }}
+                        >
+                          套用评审模板
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
                 {!!sources.length && (
                   <details>
                     <summary>从本次对话逐项选入 · 默认不携带</summary>
@@ -636,8 +703,11 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                   />
                 )}
                 {altered && <p>请先保存角色修订。</p>}
+                {material.length > 8192 && (
+                  <p role="alert">评审要求与补充材料总计不能超过 8192 字。</p>
+                )}
                 <button
-                  disabled={busy || altered || !goal.trim()}
+                  disabled={busy || altered || !goal.trim() || material.length > 8192}
                   className="btn primary"
                   onClick={() =>
                     void run(async () => {
@@ -660,7 +730,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                         role: role.id,
                         version: role.version,
                         goal,
-                        input,
+                        input: material,
                         mode,
                         target: target ? { identity: target } : { sample },
                         offline,
@@ -852,6 +922,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                 });
                 aim(s.draft.goal);
                 change(s.draft.mode);
+                apply("");
                 add(s.draft.input);
                 trial(s.draft.offline);
                 expand(s.draft.fields.includes("discussion"));

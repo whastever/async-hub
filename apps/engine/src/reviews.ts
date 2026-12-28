@@ -79,6 +79,8 @@ function target(db: Store, item: PendingItem): ReviewTarget {
   if (item.s || a.s || !item.sha || !item.to || !/^\d+:\d+$/.test(item.key))
     throw new Problem("需要完整项目、分支和提交，请先同步清单");
   return {
+    // 同一账号同一 GitLab 项目的多条 MR 共用模板，换账号或换站点不能串用。
+    projectKey: "mr:" + fingerprint([a.id, a.host, a.uid, item.key.split(":")[0]]),
     identity: item.identity,
     repo: item.repo,
     key: item.key,
@@ -378,6 +380,9 @@ export class Reviews {
     const key = s.attempt.attemptId + ":" + s.status;
     if (this.db.record("reviewAlert", key)) return;
     this.db.putRecord("reviewAlert", key, true);
+    if (s.status === "已完成") this.host.desktopEvent?.("review", s.id);
+    if (["待授权", "待输入", "待复核"].includes(s.status))
+      this.host.desktopEvent?.("blocked", s.id);
     if (
       this.db.settings().alerts &&
       available(
@@ -1248,18 +1253,23 @@ export class Reviews {
       stream: this.streams.get(s.id),
     };
   }
+  /** 只收集当前已验证的评审目标，不为设置页额外请求远端。 */
+  targets() {
+    const targets: ReviewTarget[] = [];
+    for (const item of this.db.checklist())
+      if (!item.s)
+        try {
+          targets.push(target(this.db, item));
+        } catch {
+          continue;
+        }
+    return targets;
+  }
   /** 协议入口只开放草稿、明确审批、有限控制及本地查询。 */
   async handle(m: ReviewRequest) {
     switch (m.op) {
       case "reviewList": {
-        const targets: ReviewTarget[] = [];
-        for (const item of this.db.checklist())
-          if (!item.s)
-            try {
-              targets.push(target(this.db, item));
-            } catch {
-              continue;
-            }
+        const targets = this.targets();
         return {
           roles: this.roles(),
           choices: this.choices(),

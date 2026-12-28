@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { DesktopPrefs } from "./desktop-preferences";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import {
   Copy,
   Check,
@@ -136,6 +137,7 @@ export function ReplyLink({
   children?: ReactNode;
 }) {
   const [repos, select] = useState<Repository[]>();
+  const copy = useContext(DesktopPrefs).browserMode === "copy";
   if (!href) return <>{children}</>;
   const web = /^https?:\/\//i.test(href);
   const local =
@@ -148,8 +150,8 @@ export function ReplyLink({
       {children}
       {web && (
         <Action
-          icon={ExternalLink}
-          label="在浏览器打开"
+          icon={copy ? Copy : ExternalLink}
+          label={copy ? "复制网页地址" : "在浏览器打开"}
           run={() => window.hub.call({ op: "replyBrowse", url: href })}
         />
       )}

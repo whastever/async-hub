@@ -6,6 +6,7 @@ import {
   refOf,
   resolveSkills,
   redact,
+  normalizedName,
   type CapabilityRequest,
   type SkillRef,
   type SkillCard,
@@ -325,6 +326,12 @@ export class Capabilities {
         const { card, body } = await this.inspect(p.from, p.path);
         if (fingerprint(card) !== fingerprint(p.card))
           throw new Problem("来源已变化，请重新预览");
+        // 迁移入口只能新增，来源复查期间其他窗口已安装的同名技能也要跳过。
+        if (
+          m.skipExisting &&
+          this.cards().some((c) => normalizedName(c.name) === normalizedName(card.name))
+        )
+          throw new Problem("重名跳过，已有技能保持不变");
         return this.save(card, body);
       }
       case "capInspect": {

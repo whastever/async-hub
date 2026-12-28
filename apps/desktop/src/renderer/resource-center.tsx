@@ -458,7 +458,7 @@ function References({ openModels }: { openModels: () => void }) {
   );
 }
 /** 路径由引擎返回。选择和打开目录仅交给主进程，不接受手输路径。 */
-function StorageLocation() {
+export function StorageLocation({ changed }: { changed?: () => void }) {
   const [info, show] = useState<ChatReplies["chatStorage"]>();
   const [error, fail] = useState("");
   const [busy, wait] = useState(false);
@@ -490,6 +490,7 @@ function StorageLocation() {
     fail("");
     try {
       show(await call({ op: "chatStorage", action }));
+      if (action !== "open") changed?.();
     } catch (e) {
       fail((e as Error).message);
     } finally {

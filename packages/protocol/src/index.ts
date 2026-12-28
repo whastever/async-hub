@@ -1,4 +1,6 @@
 import { updateRequests, type UpdateReplies } from "./updates";
+import { desktopPreferences, desktopRequests, type DesktopReplies } from "./desktop-settings";
+export * from "./desktop-settings";
 import { chatAppearance, type LocalFont } from "./chat-appearance";
 export * from "./chat-appearance";
 export * from "./updates";
@@ -375,6 +377,7 @@ export type Run = {
   summary?: string;
 };
 export const preferences = z.object({
+  ...desktopPreferences,
   chatAppearance: chatAppearance.optional(),
   // 工具权限按来源和工具名的摘要保存，更新版本后仍保留用户的禁用决定。
   codexToolRules: z
@@ -582,6 +585,7 @@ export type ImportPlan = {
   unbound: string[];
 };
 export const request = z.discriminatedUnion("op", [
+  ...desktopRequests,
   ...workspaceRequests,
   ...briefRequests,
   ...assetRequests,
@@ -696,7 +700,8 @@ export const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
-export type Replies = AssetReplies &
+export type Replies = DesktopReplies &
+  AssetReplies &
   UpdateReplies &
   DiagnosticReplies &
   MaintenanceReplies &
@@ -753,8 +758,7 @@ export interface Bridge {
   call<T extends Request>(cmd: T): Promise<Result<T>>;
   listen(
     cb: (event: {
-      kind:
-        "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress";
+      kind: "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
       id?: string;
     }) => void,
   ): () => void;

@@ -1,3 +1,5 @@
+import { HookSettings } from "./status-settings";
+import type { PreferenceProps } from "./desktop-preferences";
 import { TraceButton } from "./notice-trail";
 import { useEffect, useState } from "react";
 import {
@@ -128,7 +130,7 @@ function ServiceEditor({
   );
 }
 /** 规则、系统快捷键与服务进程分开管理，规则不能启动命令。 */
-export function AutomationPage(props: DevProps) {
+export function AutomationPage(props: DevProps & { changePrefs: PreferenceProps["change"] }) {
   const { state, go, follow, act } = props;
   const [data, set] = useState<Replies["ruleIndex"]>({
       rules: [],
@@ -193,7 +195,7 @@ export function AutomationPage(props: DevProps) {
   return (
     <div className="dev-page">
       <div className="desk-actions">
-        {["自动化规则", "执行记录", "系统快捷键", "本地服务"].map((t) => (
+        {["自动化规则", "执行记录", "钩子", "系统快捷键", "本地服务"].map((t) => (
           <button
             key={t}
             className={"btn " + (t === tab ? "primary" : "")}
@@ -206,7 +208,12 @@ export function AutomationPage(props: DevProps) {
           </button>
         ))}
       </div>
-      {state.prefs.pause && (
+      {tab === "钩子" && (
+        <section className="dev-card">
+          <HookSettings prefs={state.prefs} change={props.changePrefs} />
+        </section>
+      )}
+      {state.prefs.pause && tab !== "钩子" && (
         <p className="warn">
           全局调度已暂停。模拟可用，规则不会执行或积压通知。
         </p>
@@ -312,8 +319,7 @@ export function AutomationPage(props: DevProps) {
         <section className="dev-card">
           <h3>唤起 Orbit 命令面板</h3>
           <p>
-            窗口内使用 ⌘ / Ctrl +
-            K。全局快捷键默认关闭。出现冲突将保留原有组合。
+            窗口内组合可在「设置 → 键盘快捷键」调整。全局快捷键默认关闭。出现冲突将保留原有组合。
           </p>
           <NativeSelect
             aria-label="系统快捷键"

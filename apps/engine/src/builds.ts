@@ -335,10 +335,12 @@ export class Builds {
     )
       return;
     this.db.putBuild(next);
-    this.onResult?.(r, next, this.db.settings().alerts);
+    // 基础通知关闭时，自动化规则仍能独立决定是否提醒，不能误标成已合并。
+    const prefs = this.db.settings();
+    const notify = !watching(next) && prefs.alerts && prefs.buildAlerts !== false;
+    this.onResult?.(r, next, notify);
     this.host.refresh();
-    if (!watching(next) && this.db.settings().alerts)
-      this.host.notify("ci:" + r.id, r.job.join(" / ") + " · " + next.status);
+    if (notify) this.host.notify("ci:" + r.id, r.job.join(" / ") + " · " + next.status);
   }
   /** 引擎退出时终止网络等待，不撤销已受理的构建。 */
   close() {

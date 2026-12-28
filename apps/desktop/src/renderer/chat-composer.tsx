@@ -1,5 +1,7 @@
+import { DictationButton } from "./voice-settings";
+import { InstructionPicker } from "./instruction-import";
 import { PageLoading } from "./loading";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useRef, useState, type KeyboardEvent } from "react";
 import {
   AtSign,
   Paperclip,
@@ -17,6 +19,7 @@ import {
   type ModelProvider,
   type CodexModel,
   sameDestination,
+  compatibleSteer,
   type ChatStats,
   type ChatChoice,
   type ChatTurn,
@@ -24,7 +27,8 @@ import {
 } from "../../../../packages/protocol/src";
 import { Icon } from "./components";
 import { useSuggestions } from "./chat-suggestions";
-import { MessageInput, SendControl } from "./chat-input";
+import { DesktopPrefs, keyLabel } from "./desktop-preferences";
+import { MessageInput, SendControl, useModifiedSend } from "./chat-input";
 import { questionText } from "./chat-mentions";
 import { ContextMeter } from "./chat-stats";
 import { Attachments } from "./chat-content";
@@ -61,6 +65,7 @@ type Props = {
   busy: boolean;
   running: boolean;
   preparing?: boolean;
+  steerReady?: boolean;
   update: (draft: ChatDraft) => void;
   settings: () => void;
   send: () => void;
@@ -144,6 +149,7 @@ export function Composer({
   accessAccount,
   running,
   preparing,
+  steerReady,
   update,
   settings,
   send,
@@ -255,6 +261,30 @@ export function Composer({
     }
   }
 
+  const { followUpMode, voiceInput } = useContext(DesktopPrefs);
+  /** 预览确认后只附加正文，不替换原有文字、附件和模型选择。 */
+  function appendText(content: string) {
+    update({ ...draft, text: text ? text + "\n\n" + content : content });
+    requestAnimationFrame(() => editor.current?.focus());
+  }
+  const insertion = {
+    disabled: busy || loading,
+    space: 100000 - text.length - (text ? 2 : 0),
+    insert: appendText,
+  };
+  const sendLabel = useModifiedSend(text) ? keyLabel("Mod+Enter") : "Enter";
+  const last = turns.at(-1);
+  const nextAction =
+    running &&
+    steerReady &&
+    local &&
+    choice &&
+    last &&
+    followUpMode === "steer" &&
+    compatibleSteer(last, choice, draft)
+      ? "优先引导"
+      : "排队";
+
   /** 回车单独输入斜杠命令时只修改本地模式，不发送给供应商。 */
   function submit() {
     if (!target || !choice || busy || loading) return;
@@ -356,7 +386,7 @@ export function Composer({
               : plan
                 ? "描述目标，先一起制定计划…"
                 : running
-                  ? "输入下一条消息，按 Enter 排队…"
+                  ? "输入下一条消息，按 "+sendLabel+" "+nextAction+"…"
                   : local
                     ? "输入消息，@ 引用资料，/ 命令，$ 技能"
                     : "输入消息，@ 引用资料，/ 命令")
@@ -471,6 +501,8 @@ export function Composer({
               });
             }}
           />
+          <InstructionPicker projectId={projectId} {...insertion} />
+          {voiceInput && <DictationButton {...insertion} />}
           {permissions}
           <span className="flex" />
           <ChatModelControls
@@ -478,8 +510,17 @@ export function Composer({
             busy={busy || loading}
           />
           {running && !preparing && (text.trim() || files.length > 0) && (
-            <button className="chat-enqueue" onMouseDown={e => e.preventDefault()} disabled={busy || loading || waiting || !target}
-              onClick={() => { if (!suggestions.accept()) submit(); }}>排队</button>
+            <button
+              className="chat-enqueue"
+              onMouseDown={(e) => e.preventDefault()}
+              disabled={busy || loading || waiting || !target}
+              onClick={() => {
+                if (!suggestions.accept()) submit();
+              }}
+              title={nextAction === "优先引导" ? "当前轮无法引导或已有待发消息时排队" : undefined}
+            >
+              {nextAction}
+            </button>
           )}
           <SendControl
             stop={running ? stop : undefined}
@@ -523,7 +564,13 @@ export function Composer({
                 : "请先在「设置 → 模型与集成」添加或启用供应商"}
           </span>
         )}
-        {preparing ? <span>Esc 停止</span> : <span>Enter {running ? "排队" : "发送"} · Shift Enter 换行</span>}
+        {preparing ? (
+          <span>Esc 停止</span>
+        ) : (
+          <span>
+            {sendLabel} {running ? nextAction : "发送"} · Shift Enter 换行
+          </span>
+        )}
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { useAppSnapshot } from "./app-snapshot";
 import { Loading, PageLoading } from "./loading";
 import { highlightMatch } from "./search-match";
 import { DemandCenter, openDemands } from "./demands";
@@ -34,6 +35,7 @@ import {
 import { usePagination } from "./pagination";
 import { createRoot } from "react-dom/client";
 import {
+  Camera,
   Search,
   AlarmClock,
   AlarmClockOff,
@@ -99,6 +101,9 @@ import { AuthEditor, Connect, reason } from "./auth";
 import { Recent, RecentRail } from "./recent";
 import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
+import { MiniStatus } from "./status-settings";
+import { desktopEvents, type DesktopEvent } from "../../../../packages/protocol/src";
+import { DesktopPrefs, useInterfaceStyle, useShortcuts, keyLabel } from "./desktop-preferences";
 import { About, SettingsPage, type SettingsSection } from "./settings";
 import { useChatTypography } from "./chat-typography";
 import { BuildTasks, BuildHistory } from "./builds";
@@ -288,7 +293,7 @@ function App() {
   }
   React.useLayoutEffect(() => {
     const off = window.hub.listen((event) => {
-      if (event.kind === "chat" || event.kind === "chatProgress") return;
+      if (event.kind === "hook" || event.kind === "chat" || event.kind === "chatProgress") return;
       if (event.kind === "offline") {
         ++syncVersion.current;
         setOffline("引擎离线，正在尝试恢复");
@@ -330,13 +335,15 @@ function App() {
     );
   }
   return (
-    <Desktop
-      state={state}
-      now={now}
-      offline={offline}
-      destination={destination}
-      sync={sync}
-    />
+    <DesktopPrefs.Provider value={state.prefs}>
+      <Desktop
+        state={state}
+        now={now}
+        offline={offline}
+        destination={destination}
+        sync={sync}
+      />
+    </DesktopPrefs.Provider>
   );
 }
 
@@ -367,6 +374,7 @@ function Desktop({
   } = state;
   const { mode, pause, alerts } = pref;
   useChatTypography(pref.chatAppearance);
+  useInterfaceStyle(pref);
   // 画布独立占用正文，来源页留在原位以保留未发消息与编辑现场。
   const [canvasOpen, showCanvas] = useState(false);
   const [page, setPage] = useState(0),
@@ -451,6 +459,7 @@ function Desktop({
     page >= 7 || searchVisible || !!editor || kind === "follow",
   );
   const dev: DevProps = {
+    gitTemplate: (repo) => go(4, "git", "repo:" + repo),
     state,
     data,
     go,
@@ -509,8 +518,10 @@ function Desktop({
   useEffect(() => {
     if (!destination) return;
     const { id } = destination;
-    if (id?.startsWith("review:"))
-      openReviews({ source: "direct", id: id.slice(7) });
+    if (id?.startsWith("chat:")) go(3, undefined, id.slice(5));
+    else if (id === "mini:home") go(0);
+    else if (id?.startsWith("mini:task:")) show("task", id.slice("mini:task:".length));
+    else if (id?.startsWith("review:")) openReviews({ source: "direct", id: id.slice(7) });
     else if (id === "desk:palette") {
       if (!document.querySelector("dialog[open]")) openSearch();
     } else if (id?.startsWith("desk:digest:")) {
@@ -542,23 +553,33 @@ function Desktop({
     window.addEventListener("focus", inspect);
     return () => window.removeEventListener("focus", inspect);
   }, [page, pref.auto]);
-  useEffect(() => {
-    /** 让全局搜索不干扰打开的表单。 */
-    function hot(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (!document.querySelector("dialog[open]")) openSearch();
-      }
-    }
-    document.addEventListener("keydown", hot);
-    return () => document.removeEventListener("keydown", hot);
-  }, []);
+  useEffect(
+    () =>
+      window.hub.listen((event) => {
+        if (event.kind === "hook" && event.id && Object.hasOwn(desktopEvents, event.id))
+          say(desktopEvents[event.id as DesktopEvent]);
+      }),
+    [],
+  );
+  const snapshot = useAppSnapshot(
+    pref,
+    chat.current,
+    [navigation, page, canvasOpen, settingsSection].join("/"),
+    (independent) => go(3, independent ? 3 : undefined),
+    say,
+  );
+  const keys = useShortcuts({
+    snapshot: snapshot.capture,
+    search: openSearch,
+    settings: () => go(4),
+    mini: () => void call({ op: "miniWindow", action: "toggle" }).catch((e) => say(reason(e))),
+  });
   /** 切换页面时重置局部筛选。存在未保存的模型配置时，连同通知定位目标一起等待确认。 */
-  function go(index: number, view?: number | SettingsSection, target?: string) {
+  function go(index: number, view?: number | SettingsSection, target?: string, archived?: boolean) {
     // 重按顶栏「设置」保留当前模块，离开设置再回来默认进入通用。
     const section = typeof view === "string" ? view : settingsSection;
-    if ((index !== 4 || section !== "models") && confirmModelExit.current) {
-      confirmModelExit.current(() => go(index, view, target));
+    if ((index !== 4 || section !== settingsSection) && confirmModelExit.current) {
+      confirmModelExit.current(() => go(index, view, target, archived));
       return;
     }
     if (index === 17) {
@@ -573,7 +594,7 @@ function Desktop({
       chat.current.project = view === 2 ? target : undefined;
       chat.current.active = view === 2 ? undefined : target;
       chat.current.archive =
-        view !== 2 && data.threads.some((t) => t.id === target && t.archived);
+        view !== 2 && (archived ?? data.threads.some((t) => t.id === target && t.archived));
     }
     if (index === 3 && view === 3) {
       chat.current.projectView = undefined;
@@ -1011,7 +1032,7 @@ function Desktop({
         onChange={(event) => setQuery(event.target.value)}
       />
       {!searching && (
-        <kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+        <kbd>{keyLabel(keys.search)}</kbd>
       )}
       {searching && (
         <div className="search-dropdown">
@@ -1123,6 +1144,7 @@ function Desktop({
   return (
     <BriefContext.Provider value={editing}>
       <ReviewCenter />
+      {snapshot.preview}
       <div className="app">
         <Sidebar
           page={canvasOpen ? 17 : page}
@@ -1197,6 +1219,14 @@ function Desktop({
             )}
             <div className="tools">
               {!canvasOpen && globalSearch}
+              {snapshot.capture && (
+                <Icon
+                  i={Camera}
+                  label="截取 Orbit 页面"
+                  title={"截取当前页面 · " + keyLabel(keys.snapshot)}
+                  onClick={() => void snapshot.capture?.()}
+                />
+              )}
               <button
                 className={
                   "icon task-status " +
@@ -1688,7 +1718,7 @@ function Desktop({
               <div className="warn">{data.error}</div>
             )}
             {page === 10 && <AssistantPage {...dev} />}
-            {page === 11 && <AutomationPage {...dev} />}
+            {page === 11 && <AutomationPage {...dev} changePrefs={preference} />}
             {page >= 12 && <FlowPage key={navigation} page={page} {...dev} />}
             {page === 7 && (
               <WorkspacePage
@@ -1737,6 +1767,7 @@ function Desktop({
                   now={now}
                   session={chat.current}
                   settings={() => go(4, "models")}
+                  projectSettings={(section, project) => go(4, section, project)}
                 />
               ) : (
                 <PageLoading label="正在打开对话" />
@@ -1763,6 +1794,18 @@ function Desktop({
                 }}
                 confirmModelExit={confirmModelExit}
                 openArchive={() => go(3, 1)}
+                openChat={(id) => {
+                  // 设置页不常驻全局搜索目录，归档归属需从引擎最新索引确认。
+                  void call({ op: "chatList" }).then(
+                    (list) => {
+                      const t = list.threads.find((t) => t.id === id);
+                      if (t) go(3, undefined, id, t.archived);
+                      else say("对话已移除");
+                    },
+                    (e) => say(reason(e)),
+                  );
+                }}
+                chatSession={chat.current}
                 prefs={pref}
                 rights={rights}
                 change={preference}
@@ -2475,7 +2518,7 @@ function Desktop({
   );
 }
 const root = createRoot(document.getElementById("root")!);
-root.render(<App />);
+root.render(location.hash === "#mini" ? <MiniStatus /> : <App />);
 
 // Electron 会拦截整页导航。开发时直接替换界面，先卸载旧组件以取消引擎订阅和定时器。
 if (import.meta.hot) {

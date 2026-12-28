@@ -68,6 +68,7 @@ const draft = z.strictObject({
 });
 export type ReviewDraft = z.infer<typeof draft>;
 export type ReviewTarget = {
+  projectKey?: string;
   identity: string;
   repo: string;
   key: string;

@@ -138,6 +138,19 @@ export class AssetCatalog {
     private sql: DatabaseSync,
     private path: string,
   ) {}
+  /** 主库与 WAL 是独立文件，逻辑字节数不含同机保护副本。 */
+  disk() {
+    let bytes: number | undefined;
+    try {
+      const main = lstatSync(this.path);
+      if (main.isFile()) bytes = main.size;
+      const wal = lstatSync(this.path + "-wal", { throwIfNoEntry: false });
+      if (bytes !== undefined && wal?.isFile()) bytes += wal.size;
+    } catch {
+      bytes = undefined;
+    }
+    return { database: { path: this.path, bytes }, protection: this.migration() };
+  }
   /** 同机迁移副本仅接受当前数据库旁具有数值时间戳的普通文件。 */
   private migration(): AssetList["migration"] {
     const info: AssetList["migration"] = { count: 0, bytes: 0 };
@@ -257,6 +270,9 @@ export class AssetCatalog {
       name:"项目指令",note:"本机手写指令与修订，不随换机包迁移",
       light:false,count:Number(instructions.n),bytes:Number(instructions.b),
     });
+    add("本机偏好与外部指令", undefined, "只计个人与项目模板、手动导入的指令，不随换机包迁移", [
+      "orbit_records WHERE kind IN ('instructionSnippet','template:git','template:review','template:personal')",
+    ]);
     add("知识与记忆记录", undefined, "只计本机记录，不含知识目录内的磁盘文件", ["orbit_records WHERE kind IN ('kbSource','kbMemory','kbBlocked')"]);
     rows.push({
       name: "项目源文件夹绑定",

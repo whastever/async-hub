@@ -146,3 +146,17 @@ export function eventStamp(x: {
     x.s ? x.who : null,
   ]);
 }
+
+/** 时间段按本地半开区间处理，支持跨午夜。 */
+function inside(time: string, from: string, to: string) {
+  return from < to ? time >= from && time < to : time >= from || time < to;
+}
+/** 工作时段首尾相同表示全天，免打扰首尾相同表示关闭。 */
+export function noticeAvailable(p: Policy, ts: number) {
+  const t = new Date(ts).toTimeString().slice(0, 5);
+  return (
+    (!p.weekdays || ![0, 6].includes(new Date(ts).getDay())) &&
+    inside(t, p.from, p.to) &&
+    (p.quietFrom === p.quietTo || !inside(t, p.quietFrom, p.quietTo))
+  );
+}

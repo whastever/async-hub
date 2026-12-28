@@ -1,3 +1,10 @@
+import {
+  catalogKey,
+  conversationDraftKey,
+  resolvedChoice,
+  suggestedDirect,
+} from "./chat-access-mode";
+import { useShortcuts } from "./desktop-preferences";
 import {RecoveryInbox} from "./chat-recovery";
 import { PageLoading } from "./loading";
 import {discussionAction, requestsCanvas} from "../../../../packages/protocol/src/discussion";
@@ -17,7 +24,6 @@ import {
 } from "lucide-react";
 import {
   sameDestination,
-  enabledModels,
   followUp,
   attachmentIssue,
   incompatibleHistory,
@@ -48,6 +54,8 @@ export type ChatSession = {
   // 仅在本窗口复用已经过滤的模型目录，后台按供应商配置重新校验。
   catalog?: { key: string; error?: never; models: ChatReplies["chatCodexEfforts"] };
   drafts: Map<string, ChatDraft>;
+  // 仅在对话页挂载期间使用，避免为一张图片重建页面和中断正在准备的发送。
+  revealDraft?: (key: string) => boolean;
   // 未发送时的普通对话选择按草稿隔离，发送后由会话记录接管。
   plainDrafts?: Set<string>;
   active?: string;
@@ -66,21 +74,16 @@ type Preparing = {
   abandon: () => void;
 };
 type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
-type Props = { session: ChatSession; settings: () => void; now: number };
+type Props = {
+  session: ChatSession;
+  settings: () => void;
+  projectSettings: (section: "personal" | "git", project: string) => void;
+  now: number;
+};
 const blank: ChatDraft = { text: "", files: [] };
-/** 既按会话也按当前项目隔离草稿。移动会话时旧项目的未发引用不会带入新归属。 */
-function conversationDraftKey(id:string,project?:string|null){return "thread:"+id+":"+(project??"")}
-
 /** 重进页面先显示可用目录，后台刷新。令牌、账号与错误都不进入缓存。 */
 function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
-  const key =
-    provider &&
-    JSON.stringify([
-      provider.id,
-      provider.codexAuthId,
-      provider.codexEffort,
-      enabledModels(provider),
-    ]);
+  const key = catalogKey(provider);
   const id = provider?.id;
   const [attempt, retry] = useState(0);
   const [result, setResult] = useState<{
@@ -145,7 +148,7 @@ function useHistoryStats(thread: string | undefined, turns: ChatTurn[]) {
 }
 
 /** 会话索引和正文独立加载，快速切换时只展示当前会话的最新结果。 */
-export default function ChatPage({ session, settings, now }: Props) {
+export default function ChatPage({ session, settings, projectSettings, now }: Props) {
   const [list, setList] = useState<ChatReplies["chatList"]>({
     projects: [],
     threads: [],
@@ -231,12 +234,7 @@ export default function ChatPage({ session, settings, now }: Props) {
       ? "本机 Codex 目录中没有该模型，请重新选择"
       : undefined);
   // 历史记录只恢复仍受支持的档位。新模型和失效档位使用引擎按本机偏好解析的默认值。
-  const choice =
-    saved &&
-    codexModel &&
-    (saved.effort === "auto" || !codexModel.efforts.includes(saved.effort))
-      ? { ...saved, effort: codexModel.defaultEffort ?? "auto" }
-      : saved;
+  const choice = resolvedChoice(saved, codexModel);
   const parent = list.threads.find((t) => t.id === thread?.parentId);
   const group = list.projects.find(
     (p) => p.id === (active ? thread?.projectId : project),
@@ -245,13 +243,13 @@ export default function ChatPage({ session, settings, now }: Props) {
   // 只在用户发送时建立授权。重开仅沿用同一主目录的受限审批，不替换其他工作方式。
   const previous = thread?.snapshot;
   const plainChat = session.plainDrafts?.has(key) || thread?.plainChat;
-  const defaultDirect = !access && !plainChat && group?.primaryFolderId && local &&
-    choice?.mode === "chat" && !draft.tool && !draft.skills?.length && !draft.codexMode &&
-    !running && !read?.queue && (
-      (!previous && !thread?.segment) ||
-      (previous?.direct && previous.direct !== "full" && !previous.worktree &&
-        previous.folderId === group.primaryFolderId)
-    ) ? group.primaryFolderId : undefined;
+  const defaultDirect = suggestedDirect(
+    group?.primaryFolderId,
+    thread,
+    choice,
+    draft,
+    !!access || !!plainChat || !local || running || !!read?.queue,
+  );
   const suspended = !!previous && !access && !defaultDirect;
 
   /** 即使尚未发送项目首轮，也允许主动保留普通对话。 */
@@ -301,6 +299,19 @@ export default function ChatPage({ session, settings, now }: Props) {
     },
     [active, session],
   );
+
+  useEffect(() => {
+    session.revealDraft = (target) => {
+      if (submitting || preparing.current.has(target)) return false;
+      if (target === "new:") select();
+      else if (target !== key || archive || projectView) return false;
+      renderDraft((n) => n + 1);
+      return true;
+    };
+    return () => {
+      delete session.revealDraft;
+    };
+  }, [archive, key, projectView, select, session, submitting]);
 
   /** 切换项目只改变当前输入区，不拷贝另一个项目未发送的草稿。 */
   function assignProject(id?:string){
@@ -446,27 +457,15 @@ export default function ChatPage({ session, settings, now }: Props) {
     };
   }, [active, refresh]);
 
-  useEffect(() => {
-    /** 保留原工作台的全局搜索，对话内单独提供新建和查找快捷键。 */
-    function hot(e: KeyboardEvent) {
-      if (!(e.metaKey || e.ctrlKey) || document.querySelector("dialog[open]"))
-        return;
-      if (e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        hide(false);
-        requestAnimationFrame(() =>
-          document
-            .querySelector<HTMLInputElement>(".chat-search input")
-            ?.select(),
-        );
-      } else if (e.key.toLowerCase() === "n" && !e.shiftKey) {
-        e.preventDefault();
-        select();
-      }
-    }
-    document.addEventListener("keydown", hot);
-    return () => document.removeEventListener("keydown", hot);
-  }, [select]);
+  useShortcuts({
+    newChat: () => select(),
+    findChat: () => {
+      hide(false);
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLInputElement>(".chat-search input")?.select(),
+      );
+    },
+  });
 
   /** 打开分支来源时连同归档视图一起切换。 */
   function open(t: ChatThread) {
@@ -836,6 +835,7 @@ export default function ChatPage({ session, settings, now }: Props) {
             <ChatProjectPage
               key={viewedProject.id + ":" + projectRevision}
               project={viewedProject}
+              templates={(section) => projectSettings(section, viewedProject.id)}
               list={list}
               initial={session.projectViews?.get(viewedProject.id) ?? initialProjectView}
               save={(value) => {
@@ -1049,6 +1049,7 @@ export default function ChatPage({ session, settings, now }: Props) {
                 projectRestricted={providers.length < configured.length}
                 running={running || !!preview}
                 preparing={!!preview}
+                steerReady={!!read?.steerReady && !preview}
                 busy={busy}
                 settings={settings}
                 send={() => send()}

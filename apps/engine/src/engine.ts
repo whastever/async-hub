@@ -1,10 +1,18 @@
+import { localTemplates } from "./local-templates";
+import { deviceStorage } from "./device-storage";
 import { AgentScheduler } from "./agent-scheduler";
 import { CodexAccounts } from "./codex-accounts";
 import { PortableService } from "./portable-service";
 import { Flows } from "./flows";
 import { Rules } from "./rules";
 import { handleBrief } from "./brief";
-import { actionHome, dailyActions } from "../../../packages/protocol/src";
+import {
+  actionHome,
+  dailyActions,
+  desktopEvents,
+  type DesktopEvent,
+  type HookEntry,
+} from "../../../packages/protocol/src";
 import { Patches } from "./patches";
 import { publisher } from "./patch-files";
 import { PlatformGate } from "./isolation";
@@ -103,6 +111,8 @@ export interface Host {
   ) => Promise<string>;
   // 只通知变更的会话编号，窗口按需拉取正文。
   dismissNative?: (nonce: string) => void;
+  // 仅转发固定事件名称和本机编号，不携带对话、工具参数与构建输出。
+  desktopEvent?: (event: DesktopEvent, id: string) => void;
   chatChanged?: (kind: "chat" | "chatProgress", id: string) => void;
   chatVault?: (
     action: "seal" | "unlock",
@@ -110,7 +120,8 @@ export interface Host {
     value: string,
   ) => Promise<string>;
   refresh: () => void;
-  notify: (id: string, text: string) => void;
+  notify: (id: string, text: string, backgroundOnly?: boolean) => void;
+  hook?: (event: DesktopEvent) => void;
   open: (url: string) => void;
 }
 type Work = {
@@ -217,6 +228,29 @@ export class Engine {
   private reviews: Reviews;
   private workspace: WorkspaceService;
   private rules: Rules;
+  // 与最近执行相同，只保留本次引擎中的事件，避免把临时状态写入换机包。
+  private hookLog: HookEntry[] = [];
+  /** 事件只允许生成固定文案和本机操作记录，记录失败不能改变业务执行结果。 */
+  private desktopEvent(event: DesktopEvent, id: string) {
+    if (this.stopped) return;
+    const prefs = this.db.settings();
+    const action = prefs.hooks?.[event];
+    if (action && action !== "off") {
+      this.hookLog.unshift({ event, time: this.now(), action });
+      this.hookLog.length = Math.min(this.hookLog.length, 100);
+      if (action === "banner") this.host.hook?.(event);
+    }
+    const mode =
+      event === "approval"
+        ? prefs.chatApproval
+        : event === "complete"
+          ? prefs.chatComplete
+          : event === "failure"
+            ? prefs.chatFailure
+            : undefined;
+    if (prefs.alerts && mode && mode !== "never")
+      this.host.notify("chat:" + id, desktopEvents[event], mode === "background");
+  }
   /** 时钟可替换以验证休眠与错过的计划。 */
   constructor(
     readonly db: Store,
@@ -225,6 +259,11 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
+    // 使用本引擎的事件通道，不修改可由多个实例共享的宿主对象。
+    const eventHost = {
+      ...host,
+      desktopEvent: (event: DesktopEvent, id: string) => this.desktopEvent(event, id),
+    };
     this.agents = new AgentScheduler(db.agentHistory.ledger, now);
     this.portable = new PortableService(db, host, now);
     recoverReminders(db, now());
@@ -239,13 +278,15 @@ export class Engine {
       now,
     );
     this.builds = new Builds(db, host, now, (prior, next, merged) => {
+      if (prior.status !== next.status && next.status === "失败")
+        this.desktopEvent("build", next.id);
       this.rules.build(prior, next, merged);
       if (prior.status !== next.status) this.flows.changedBuild(next);
       this.rules.tick();
     });
     this.knowledge = new Knowledge(db, now);
     this.codexAccounts = new CodexAccounts(db, now);
-    this.chat = new Chat(db, host, now, this.knowledge, this.codexAccounts);
+    this.chat = new Chat(db, eventHost, now, this.knowledge, this.codexAccounts);
     this.discussions=new Discussions(db,this.chat,now);
     this.agents.configure({
       parallel: 3,
@@ -260,7 +301,7 @@ export class Engine {
     this.patches = new Patches(db,now,publisher(host.patchAddon),undefined,()=>this.demands.patchBranches());
     this.reviews = new Reviews(
       db,
-      host,
+      eventHost,
       this.workspace,
       this.chat,
       this.agents,
@@ -285,7 +326,8 @@ export class Engine {
       now,
       () => host.refresh(),
       (id, text) => {
-        if (this.db.settings().alerts) host.notify("dws:" + id, text);
+        const prefs = this.db.settings();
+        if (prefs.alerts && prefs.messageAlerts !== false) host.notify("dws:" + id, text);
       },
       (item, target) => this.telegram.forward(item, target),
       (id) => this.telegram.markRead(id),
@@ -392,6 +434,7 @@ export class Engine {
     const old = this.db.settings(),
       value = { ...old, ...change };
     // 逐项合并，快速连续切换时不让较早的窗口快照覆盖其他插件。
+    if (change.hooks) value.hooks = { ...old.hooks, ...change.hooks };
     if (change.codexToolRules) {
       value.codexToolRules = { ...old.codexToolRules };
       for (const [source, rules] of Object.entries(change.codexToolRules))
@@ -1236,6 +1279,40 @@ export class Engine {
         );
       case "monitor":
         return this.db.monitor();
+      case "templates":
+      case "templateSave":
+      case "templateReset":
+      case "snippets":
+      case "snippetImport":
+      case "snippetRemove":
+        return localTemplates(this.db, this.reviews, m);
+      case "modelEvidence":
+        return this.db.modelEvidence();
+      case "toolPermissions":
+        return this.chat.toolPermissions();
+      case "diskReport":
+        return deviceStorage(this.db, this.chat.projectAccess.worktrees);
+      case "treeCheck":
+        return this.chat.projectAccess.worktrees.check(m);
+      case "hookLog":
+        if (m.clear) this.hookLog = [];
+        return this.hookLog.slice();
+      case "desktopPulse": {
+        const prefs = this.db.settings();
+        const failed = this.db.tasks().filter((t) => !t.arch && !!t.error);
+        const builds = this.db.builds(true);
+        return {
+          ...this.chat.pulse(),
+          failed: failed.length,
+          failedId: failed[0]?.id,
+          checking: this.running.size,
+          checkingId: this.running.keys().next().value,
+          builds: builds.length,
+          buildsId: builds[0]?.id,
+          mode: prefs.mode,
+          pinned: prefs.miniPinned !== false,
+        };
+      }
       case "trayState":
         return {
           prefs: this.db.settings(),

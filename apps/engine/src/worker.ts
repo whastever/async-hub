@@ -69,7 +69,9 @@ port.on("message", async ({ data: m }) => {
               value,
             ),
           refresh: () => port.postMessage({ kind: "refresh" }),
-          notify: (id, text) => port.postMessage({ kind: "notify", id, text }),
+          notify: (id, text, backgroundOnly) =>
+            port.postMessage({ kind: "notify", id, text, backgroundOnly }),
+          hook: (event) => port.postMessage({ kind: "hook", event }),
           open: (url) => port.postMessage({ kind: "open", url }),
         },
         Date.now,

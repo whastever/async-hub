@@ -731,6 +731,28 @@ test("Jenkins 场景预设重名、分组重命名、跨实例归组与临时参
   await engine.handle({ op: "ciRemove", id: a.id });
   assert.equal(db.buildPresets().length, 1);
 });
+test("桌面偏好 · 关闭 Jenkins 基础通知仍记录一次失败事件，自动化不误判为已合并", async (t) => {
+  const { engine, db, simulation, notifications } = setup(t);
+  await engine.handle({ op: "pref", data: { buildAlerts: false, hooks: { build: "record" } } });
+  const run = (await engine.handle(submit())) as BuildRun;
+  simulation.feedback = { result: "FAILURE" };
+  for (let i = 0; i < 3; i++) {
+    engine.tick();
+    await turn();
+  }
+  assert.equal(db.build(run.id).status, "失败");
+  assert.deepEqual(notifications, []);
+  assert.deepEqual(
+    db.records<{ merged: boolean }>("sample").map((e) => e.merged),
+    [false],
+  );
+  const log = (await engine.handle({ op: "hookLog" })) as { event: string }[];
+  assert.deepEqual(
+    log.map((e) => e.event),
+    ["build"],
+  );
+});
+
 test("Jenkins 同一 Job 只关联所选预设，停止异常跟踪后迟到的响应不再覆盖记录", async (t) => {
   const { engine, db, forms, simulation } = setup(t);
   const a = (await engine.handle({

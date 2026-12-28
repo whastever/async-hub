@@ -384,6 +384,7 @@ export class WorkspaceService {
                 updated: this.now(),
                 roots: space.roots.filter((id) => id !== m.id),
               });
+          this.db.dropRecord("template:git", "repo:" + m.id);
           this.db.dropRecord("repo", m.id);
         });
         this.host.refresh();

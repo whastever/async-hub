@@ -20,6 +20,7 @@ export type Catalog = WorkIndex & {
   error?: string;
 };
 export type DevProps = {
+  gitTemplate?: (repo: string) => void;
   state: Snapshot;
   data: Catalog;
   target?: string;

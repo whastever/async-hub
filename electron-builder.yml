@@ -12,7 +12,12 @@ files:
 asar: true
 npmRebuild: false
 mac:
+  extendInfo:
+    NSMicrophoneUsageDescription: "仅在你主动开始听写时使用麦克风，将语音转成可编辑的草稿。"
+    NSSpeechRecognitionUsageDescription: "Orbit 使用系统本机语音识别生成草稿，不上传录音。"
   extraResources:
+    - from: resources/dictation.node
+      to: dictation.node
     - from: resources/notifications.node
       to: notifications.node
     - from: resources/patch.node

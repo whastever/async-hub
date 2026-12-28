@@ -35,10 +35,12 @@ export function localDate(ms = Date.now()) {
 }
 /** 清理本地关联前列出明确影响范围。 */
 export function RemoveLocal({
+  repository,
   name,
   close,
   remove,
 }: {
+  repository?: boolean;
   name: string;
   close: () => void;
   remove: () => Promise<unknown>;
@@ -59,7 +61,8 @@ export function RemoveLocal({
       }
     >
       <p>
-        移除本机的「{name}」和对应关联。保留原单、会话、预设及磁盘上的所有文件。
+        移除本机的「{name}」和对应关联。{repository && "本仓库的 Git 模板也将移除。"}
+        保留原单、会话、预设及磁盘上的所有文件。
       </p>
       {error && <p className="warn">{error}</p>}
     </Sheet>
@@ -128,6 +131,11 @@ function RepoRow({
         </>
       )}
       <div className="desk-actions">
+        {props.gitTemplate && (
+          <button className="btn" onClick={() => props.gitTemplate?.(repo.id)}>
+            Git 模板
+          </button>
+        )}
         {(["WebStorm", "终端", "目录"] as const).map((app) => (
           <button
             key={app}
@@ -211,6 +219,7 @@ function RepoList({
       )}
       {remove && (
         <RemoveLocal
+          repository
           name={remove.name}
           close={() => mark(undefined)}
           remove={() => call({ op: "repoRemove", id: remove.id })}

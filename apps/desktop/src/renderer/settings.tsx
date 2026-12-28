@@ -1,3 +1,14 @@
+import { ArchiveSettings } from "./archive-settings";
+import { VoiceSettings } from "./voice-settings";
+import { SnapshotSettings } from "./app-snapshot";
+import { BrowserSettings, PrivacySettings } from "./privacy-settings";
+import { InstructionImport } from "./instruction-import";
+import { TemplateSettings } from "./template-settings";
+import type { ChatSession } from "./chat";
+import { EffectiveSettings, ModelMatrix } from "./effective-settings";
+import { DiskSettings } from "./disk-settings";
+import { NotificationSettings, MiniSettings, HookSettings } from "./status-settings";
+import { KeyboardSettings } from "./desktop-preferences";
 import { PluginSettings } from "./plugin-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { Cleanup } from "./cleanup";
@@ -11,16 +22,28 @@ import {
   useState,
   useRef,
   type ChangeEventHandler,
+  Fragment,
   type ComponentProps,
 } from "react";
 import {
+  Mic,
+  Camera,
+  Globe,
+  UserRound,
+  GitPullRequest,
+  GitCommitHorizontal,
   Archive,
+  Keyboard,
+  AppWindow,
+  Webhook,
   Bell,
   Blocks,
   Boxes,
   ChevronRight,
   Cpu,
   Database,
+  GitBranch,
+  HardDrive,
   Download,
   FileSliders,
   FolderOpen,
@@ -44,6 +67,7 @@ import {
   KV,
   Logo,
   Option,
+  NativeSelect,
   PageBody,
   Seg,
   Sheet,
@@ -68,6 +92,8 @@ type SettingsProps = {
   services: ComponentProps<typeof ServiceList>;
   confirmModelExit: ExitGuard;
   openArchive: () => void;
+  openChat: (id: string) => void;
+  chatSession: ChatSession;
 };
 
 /** 图标标识设置项，说明和操作沿用统一的选项行。 */
@@ -96,6 +122,43 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
           list={["跟随系统", "浅色", "深色"]}
           v={prefs.mode}
           set={(mode) => change({ mode })}
+        />
+      </SettingRow>
+      <SettingRow
+        icon={Keyboard}
+        title="发送消息"
+        hint="对话和画布讨论共用。Shift + Enter 始终换行。"
+      >
+        <NativeSelect
+          aria-label="发送消息按键"
+          value={prefs.sendKey ?? "enter"}
+          onChange={(e) => change({ sendKey: e.target.value as Prefs["sendKey"] })}
+        >
+          <option value="enter">Enter 发送</option>
+          <option value="multiline">多行时用 ⌘ / Ctrl + Enter</option>
+          <option value="modified">始终用 ⌘ / Ctrl + Enter</option>
+        </NativeSelect>
+      </SettingRow>
+      <SettingRow
+        icon={FileSliders}
+        title="追加消息"
+        hint="本地 Codex 可优先引导当前轮。能力不可用、有附件或已有排队消息时仍排队。"
+      >
+        <Seg
+          list={["排队", "优先引导"]}
+          v={prefs.followUpMode === "steer" ? 1 : 0}
+          set={(v) => change({ followUpMode: v ? "steer" : "queue" })}
+        />
+      </SettingRow>
+      <SettingRow
+        icon={Monitor}
+        title="生成时防止休眠"
+        hint="仅在对话生成期间阻止系统自动休眠，仍允许屏幕关闭。"
+      >
+        <Toggle
+          label="生成时防止休眠"
+          on={!!prefs.keepAwake}
+          change={(keepAwake) => change({ keepAwake })}
         />
       </SettingRow>
       <SettingRow
@@ -204,7 +267,7 @@ function ModelProxySettings() {
 }
 
 /** 仅在模型页读取供应商，默认展示已保存的连接。 */
-function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
+function ModelSettings({ confirmModelExit, openArchive, openSection }: SettingsProps) {
   const models = useModelSettings(confirmModelExit);
   return (
     <>
@@ -214,6 +277,9 @@ function ModelSettings({ confirmModelExit, openArchive }: SettingsProps) {
         hint="用于新对话，保留已有对话的选择"
       >
         {models.select}
+      </SettingRow>
+      <SettingRow icon={Cpu} title="模型能力与接收方" hint="查看本机使用记录、目录声明和当前会话的供应商">
+        <button className="btn" onClick={() => openSection("capabilities")}>对照模型能力</button>
       </SettingRow>
       <ModelProxySettings />
       <SettingRow
@@ -244,7 +310,7 @@ function ResourceSettings({openSection}:SettingsProps){
   return <ResourceCenter openModels={()=>openSection("models")}/>;
 }
 /** 文件选择器只在数据页挂载，导入预览和导出确认沿用原有流程。 */
-function DataSettings({ importData, openExport, rights }: SettingsProps) {
+function DataSettings({ importData, openExport, rights, openArchive, openSection }: SettingsProps) {
   const file = useRef<HTMLInputElement>(null);
   const [assets,showAssets]=useState(false),[transfer,move]=useState(false),[cleanup,clean]=useState(false),[protection,protect]=useState(false);
   const [info,show]=useState<AssetList>(),[attempt,reload]=useState(0),[error,fail]=useState("");
@@ -279,6 +345,14 @@ function DataSettings({ importData, openExport, rights }: SettingsProps) {
       {error?<div role="alert" className="data-summary-error"><span className="danger">{error}</span><button className="btn" onClick={renew}>重试统计</button></div>:
         <p className="data-usage-note">按本机记录和附件编码体积估算，包含只读资料；不计索引、空闲页和磁盘原件。手写指令单列且不自动换机。</p>}
       {assets&&<AssetViewer close={()=>{showAssets(false);renew()}}/>}
+      <SettingRow icon={Archive} title="已归档的聊天" hint="按项目或日期筛选，可恢复到会话列表。归档仍占本机空间。">
+        <button className="btn" onClick={openArchive}>查看已归档聊天</button>
+      </SettingRow>
+      <SettingRow icon={Upload} title="外部指令与技能" hint="导入前预览，重名跳过，不继承授权。">
+        <button className="btn" onClick={() => openSection("external")}>
+          管理导入
+        </button>
+      </SettingRow>
       <SettingRow icon={Archive} title="加密备份与恢复" hint="正文与附件可分别勾选；换机恢复为只读资料，目录和权限需重新绑定">
         <button className="btn primary" onClick={()=>move(true)}>管理备份与恢复</button>
       </SettingRow>
@@ -388,7 +462,24 @@ export function About() {
 const sections = {
   general: { title: "通用", icon: SlidersHorizontal, Page: GeneralSettings },
   appearance: { title: "外观", icon: Palette, Page: AppearanceSettings },
+  notifications: { title: "通知", icon: Bell, Page: NotificationSettings },
+  personal: { title: "个性化", icon: UserRound, Page: TemplateSettings },
+  review: { title: "代码审查", icon: GitPullRequest, Page: TemplateSettings },
+  git: { title: "Git", icon: GitCommitHorizontal, Page: TemplateSettings },
+  mini: { title: "迷你界面", icon: AppWindow, Page: MiniSettings },
+  hooks: { title: "钩子", icon: Webhook, Page: HookSettings },
+  shortcuts: { title: "键盘快捷键", icon: Keyboard, Page: KeyboardSettings },
+  effective: { title: "当前配置", icon: FileSliders, Page: EffectiveSettings },
+  capabilities: { title: "模型能力", icon: Cpu, Page: ModelMatrix },
   models: { title: "模型与集成", icon: Boxes, Page: ModelSettings },
+  archive: { title: "已归档的聊天", icon: Archive, Page: ArchiveSettings },
+  privacy: { title: "数据管理", icon: ShieldCheck, Page: PrivacySettings },
+  voice: { title: "语音", icon: Mic, Page: VoiceSettings },
+  snapshot: { title: "应用快照", icon: Camera, Page: SnapshotSettings },
+  browser: { title: "浏览器", icon: Globe, Page: BrowserSettings },
+  external: { title: "导入", icon: Download, Page: InstructionImport },
+  disk: { title: "设备存储", icon: HardDrive, Page: DiskSettings },
+  trees: { title: "Worktrees", icon: GitBranch, Page: DiskSettings },
   resources: { title: "资源管理", icon: FolderOpen, Page: ResourceSettings },
   data: { title: "数据与迁移", icon: Database, Page: DataSettings },
   services: { title: "认证管理", icon: Blocks, Page: ServiceSettings },
@@ -396,11 +487,77 @@ const sections = {
   about: { title: "关于", icon: Info, Page: About },
 };
 export type SettingsSection = keyof typeof sections;
-const sectionKeys = Object.keys(sections) as SettingsSection[];
+const groups: [string, SettingsSection[]][] = [
+  [
+    "应用",
+    [
+      "general",
+      "appearance",
+      "notifications",
+      "voice",
+      "effective",
+      "personal",
+      "mini",
+      "shortcuts",
+    ],
+  ],
+  ["数据与隐私", ["external", "archive", "resources", "disk", "privacy", "data"]],
+  ["集成", ["services", "plugins", "snapshot", "browser"]],
+  ["编码", ["hooks", "models", "capabilities", "review", "git", "trees"]],
+  ["系统", ["about"]],
+];
+const keywords: Partial<Record<SettingsSection, string>> = {
+  general: "常规 发送 引导 排队 休眠 自启 托盘 系统通知",
+  appearance: "颜色 字体 排版 行高 主题 密度 缩放",
+  notifications: "提醒 免打扰 任务 审批",
+  personal: "偏好 项目 指令 语言 格式",
+  git: "提交信息 分支 描述 MR 模板",
+  review: "模板 角色 检查项 严重度 证据 只读评审",
+  mini: "悬浮窗 置顶",
+  hooks: "事件 自动化 触发",
+  shortcuts: "改键 命令 搜索",
+  effective: "生效配置 对话 目录 权限 审批",
+  capabilities: "模型能力 图片 推理 工具 供应商",
+  plugins: "MCP 工具 应用 已连接 会话授权 撤销",
+  models: "模型提供商 供应商 代理 归档",
+  trees: "独立工作树 Git 清理",
+  disk: "容量 目录 聊天副本 占用 附件",
+  resources: "源文件夹 存储位置 知识目录 权限",
+  archive: "归档 对话 恢复 时间 筛选 历史",
+  privacy: "隐私 发送 模型 归档 数据控制 训练",
+  voice: "按键听写 麦克风 转写 识别",
+  snapshot: "截图 附件 遮盖 抓图 相机",
+  browser: "网页 链接 可信站点",
+  external: "外部 指令 技能 SKILL 迁移",
+  data: "备份 恢复 迁移 清理 任务 导入 导出",
+  services: "GitLab Jenkins 禅道 钉钉 Telegram Codex 账号",
+  about: "版本 检查更新",
+};
 
 /** 目录切页和跨模块定位共用主窗口的选中状态与草稿保护。 */
 export function SettingsPage(props: SettingsProps) {
   const current = sections[props.section];
+  const [filter, search] = useState("");
+  const term = filter.trim().toLowerCase();
+  const found = groups
+    .map(([label, items]) => ({
+      label,
+      items: items.filter((key) =>
+        (label + " " + sections[key].title + " " + (keywords[key] ?? ""))
+          .toLowerCase()
+          .includes(term),
+      ),
+    }))
+    .filter((g) => g.items.length);
+  const nav = useRef<HTMLElement>(null);
+  // 跨模块定位不能让当前页被上一页的搜索条件隐藏。
+  useLayoutEffect(() => {
+    search("");
+  }, [props.section]);
+  useLayoutEffect(() => {
+    if (!term)
+      nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+  }, [props.section, term]);
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLElement>(null);
 
@@ -419,23 +576,47 @@ export function SettingsPage(props: SettingsProps) {
 
   return (
     <div className="settings">
-      <nav className="settings-nav" aria-label="设置目录">
-        {sectionKeys.map((key) => {
-          const { title, icon: Icon } = sections[key];
-          const selected = key === props.section;
-          return (
-            <button
-              key={key}
-              aria-current={selected ? "page" : undefined}
-              aria-controls="settings-page"
-              onClick={() => open(key)}
-            >
-              <Icon size={17} aria-hidden="true" />
-              {title}
-              {selected && <ChevronRight size={15} aria-hidden="true" />}
-            </button>
-          );
-        })}
+      <nav ref={nav} className="settings-nav" aria-label="设置目录">
+        <input
+          className="input settings-search"
+          type="search"
+          aria-label="搜索设置"
+          placeholder="搜索设置"
+          value={filter}
+          onChange={(e) => search(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") search("");
+            if (
+              e.key === "Enter" &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229 &&
+              found.length
+            )
+              open(found[0].items[0]);
+          }}
+        />
+        {!found.length && <p className="note">未找到相关设置</p>}
+        {found.map(({ label, items }) => (
+          <Fragment key={label}>
+            <h3>{label}</h3>
+            {items.map((key) => {
+              const { title, icon: Icon } = sections[key];
+              const selected = key === props.section;
+              return (
+                <button
+                  key={key}
+                  aria-current={selected ? "page" : undefined}
+                  aria-controls="settings-page"
+                  onClick={() => open(key)}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  {title}
+                  {selected && <ChevronRight size={15} aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </Fragment>
+        ))}
       </nav>
       <article
         id="settings-page"
@@ -459,7 +640,7 @@ export function SettingsPage(props: SettingsProps) {
           )}
         </div>
         <PageBody className="settings-content" ref={content}>
-          <current.Page {...props} />
+          <current.Page key={props.section} {...props} />
         </PageBody>
       </article>
     </div>

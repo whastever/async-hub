@@ -417,6 +417,8 @@ export class Store {
       this.write(
         sql`UPDATE chat_threads SET data=json_remove(data,'$.projectId') WHERE json_extract(data,'$.projectId')=${id}`,
       );
+      this.dropRecord("template:personal", id);
+      this.dropRecord("template:git", id);
       this.write(sql`DELETE FROM chat_projects WHERE id=${id}`);
     });
   }
@@ -425,6 +427,46 @@ export class Store {
     return this.rows<ChatThread>(
       sql`SELECT data FROM chat_threads ORDER BY json_extract(data,'$.updated') DESC,rowid DESC`,
     );
+  }
+  /** 只聚合同一认证、接收方与模型的已完成轮次，不读取回答原文、文件数据或供应商密钥。 */
+  modelEvidence() {
+    const rows = this.db
+      .prepare(
+        `SELECT
+      json_extract(t.data,'$.choice.providerId') provider, json_extract(t.data,'$.choice.model') model,
+      json_extract(t.data,'$.choice.protocol') protocol,json_extract(t.data,'$.choice.host') host,
+      json_extract(t.data,'$.choice.codexAuthId') account, max(json_extract(t.data,'$.time')) time,
+      max(EXISTS(SELECT 1 FROM json_each(t.data,'$.input.files') f WHERE json_extract(f.value,'$.type') LIKE 'image/%')) image,
+      max(json_extract(t.data,'$.progress.reasoningMs')>0) reasoning,
+      max(json_extract(t.data,'$.stats.toolCalls')>0 OR json_type(t.data,'$.toolActivity')='integer') tool,
+      max(json_type(t.data,'$.snapshot')='object') read,
+      max(json_type(t.data,'$.snapshot.direct')='text' OR json_extract(t.data,'$.snapshot.development.kind') IN ('edit','verify')) edit
+      FROM chat_turns t WHERE json_extract(t.data,'$.status')='已完成'
+      GROUP BY 1,2,3,4,5`,
+      )
+      .all();
+    return rows.map((r) => ({
+      provider: String(r.provider),
+      model: String(r.model),
+      protocol: String(r.protocol),
+      host: String(r.host),
+      account: typeof r.account === "string" ? r.account : undefined,
+      time: Number(r.time),
+      image: !!r.image,
+      reasoning: !!r.reasoning,
+      tool: !!r.tool,
+      read: !!r.read,
+      edit: !!r.edit,
+    }));
+  }
+  /** 只取历史轮次关联过的工作树编号，切回源目录后仍能定位此前的对话。 */
+  treeThreads() {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT thread,json_extract(data,'$.snapshot.worktree') tree
+      FROM chat_turns WHERE json_type(data,'$.snapshot.worktree')='text'`,
+      )
+      .all() as { thread: string; tree: string }[];
   }
   /** 按字面值检索本地标题、提问和回答。排除附件数据与配置字段。 */
   searchChats(query: string, limit?: number, project?: string) {

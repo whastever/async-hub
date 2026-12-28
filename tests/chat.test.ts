@@ -4537,6 +4537,14 @@ test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限�
   await call({ ...first, decision: "session" });
   const completed = await end(id);
   assert.equal(completed.status, "已完成");
+  const permissions = () =>
+    engine.handle({ op: "toolPermissions" }) as Promise<
+      import("../packages/protocol/src").ToolPermissions[]
+    >;
+  const permission = (await permissions()).find((p) => p.source === app)!;
+  assert.equal(permission.probe?.failed, false);
+  assert.deepEqual(permission.sessions, [{ thread: id, tools: 1 }]);
+  assert(!JSON.stringify(permission).includes("arguments"));
   assert.deepEqual(completed.activity, ["已收到工具返回 · read"]);
   assert.equal(completed.toolActivity,0);
   assert.equal(state.toolResult, "OK codex_apps read");
@@ -4551,6 +4559,7 @@ test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限�
   assert.equal(state.toolResult, "OK codex_apps read");
   state.toolImages = [];
   await call({ op: "chatToolRevoke", source: app });
+  assert.deepEqual((await permissions()).find((p) => p.source === app)?.sessions, []);
   await call({ ...send, id });
   await call({ ...(await pending()), decision: "deny" });
   assert.match((await end(id)).error!, /拒绝/);
@@ -7759,3 +7768,105 @@ test(
     assert.equal(fs.readFileSync(original, "utf8"), "原件");
   },
 );
+
+test("桌面偏好 · 首次生成默认静默，完成与失败按类别发送固定通知，钩子不含正文", async (t) => {
+  const { host, engine, call, provider, queue, db, end } = fixture(t);
+  const notices: unknown[][] = [],
+    banners: string[] = [];
+  host.notify = (...args) => {
+    notices.push(args);
+  };
+  host.refresh = () => {};
+  host.hook = (event) => banners.push(event);
+  const choice = await provider();
+  queue.push(answer(), answer(), new Response("failure", { status: 403 }));
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  await end(id);
+  assert.equal(notices.length, 0);
+  const evidence = (await engine.handle({
+    op: "modelEvidence",
+  })) as import("../packages/protocol/src").ModelEvidence[];
+  assert.equal(evidence[0].model, choice.model);
+  assert(!evidence[0].image && !evidence[0].read);
+  assert(!JSON.stringify(evidence).includes(input.text));
+  await engine.handle({
+    op: "pref",
+    data: { chatComplete: "background", chatFailure: "always", hooks: { complete: "record" } },
+  });
+  await engine.handle({ op: "pref", data: { hooks: { failure: "banner" } } });
+  await call({ ...send, id });
+  await end(id);
+  await call({ ...send, id });
+  await end(id);
+  assert.deepEqual(notices, [
+    ["chat:" + id, "对话生成完成", true],
+    ["chat:" + id, "对话生成失败", false],
+  ]);
+  assert.deepEqual(banners, ["failure"]);
+  const rows = (await engine.handle({
+    op: "hookLog",
+  })) as import("../packages/protocol/src").HookEntry[];
+  assert.deepEqual(
+    rows.map((r) => r.event),
+    ["failure", "complete"],
+  );
+  assert(!JSON.stringify(rows).includes(input.text));
+  assert.deepEqual(await engine.handle({ op: "hookLog", clear: true }), []);
+  await call({ op: "chatUpdate", id, data: { archived: true } });
+  assert(db.chatThread(id).archivedAt);
+  await call({ op: "chatUpdate", id, data: { archived: false } });
+  assert.equal(db.chatThread(id).archivedAt, undefined);
+  db.setPrefs({ ...db.settings(), alerts: false });
+  queue.push(answer());
+  await call(send).then(end);
+  assert.equal(notices.length, 2);
+});
+
+test("桌面偏好 · 优先引导只发送匹配的本机轮次，兼容队列不会重复发送", async (t) => {
+  const { provider, call, db, end } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const choice = await provider(local);
+  state.hold = true;
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  const queueAfter = db.chatTurns(id)[0].id;
+  const read = () => call({ op: "chatRead", id });
+  await call({ ...send, id, queueAfter });
+  for (let i = 0; i < 100 && !(await read()).queue?.items[0].steerable; i++) await tick();
+  const first = (await read()).queue!.items[0];
+  assert(first.steerable);
+  assert.equal((await read()).steerReady, false);
+  await call({ op: "chatQueue", action: "remove", item: first.id, id });
+  assert.equal((await read()).steerReady, true);
+  db.setPrefs({ ...db.settings(), followUpMode: "steer" });
+  await call({ ...send, id, queueAfter, input: { text: "补充", files: [] } });
+  assert.equal((await end(id)).input.text, input.text + "\n\n补充");
+  assert.equal((await read()).queue, undefined);
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+});
+
+test("桌面存储 · 工作树登记、只读检查与忽略文件保护", macWorktree, async (t) => {
+  const f = await worktreeFixture(t);
+  const report = () =>
+    f.engine.handle({ op: "diskReport" }) as Promise<import("../packages/protocol/src").DiskReport>;
+  const tree = (await report()).trees.find((item) => item.id === f.tree)!;
+  assert.equal(tree.target?.projectId, f.projectId);
+  assert.equal(tree.path, f.path);
+  assert(tree.usage?.bytes);
+  const check = () =>
+    f.engine.handle({ op: "treeCheck", ...f.target, worktree: f.tree }) as Promise<{
+      blocked?: string;
+    }>;
+  const remove = await f.confirm(f.tree);
+  assert.equal((await check()).blocked, undefined);
+  fs.writeFileSync(join(f.path, ".env"), "synthetic");
+  assert.match((await check()).blocked!, /忽略文件/);
+  fs.writeFileSync(join(f.path, "draft"), "synthetic");
+  fs.writeFileSync(join(f.path, "src", "示例.ts"), "synthetic");
+  const { blocked } = await check();
+  for (const why of ["已修改文件", "未跟踪文件", "忽略文件"]) assert(blocked?.includes(why));
+  await assert.rejects(remove(), /忽略文件/);
+  assert(fs.existsSync(f.path));
+  assert(!JSON.stringify(await report()).includes("synthetic"));
+});

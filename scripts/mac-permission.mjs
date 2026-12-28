@@ -32,3 +32,33 @@ if (process.platform === "darwin") {
     { stdio: "inherit" },
   );
 }
+
+// 单独构建语音模块，未选择听写时不加载语音和音频框架。
+if (process.platform === "darwin") {
+  const include = resolve(dirname(process.execPath), "../include/node");
+  execFileSync(
+    "xcrun",
+    [
+      "clang++",
+      "-std=c++17",
+      "-fobjc-arc",
+      "-I" + include,
+      "-arch",
+      process.arch === "arm64" ? "arm64" : "x86_64",
+      "-mmacosx-version-min=12.0",
+      "-framework",
+      "Foundation",
+      "-framework",
+      "AVFoundation",
+      "-framework",
+      "Speech",
+      "-bundle",
+      "-undefined",
+      "dynamic_lookup",
+      "apps/desktop/src/main/dictation.mm",
+      "-o",
+      "resources/dictation.node",
+    ],
+    { stdio: "inherit" },
+  );
+}

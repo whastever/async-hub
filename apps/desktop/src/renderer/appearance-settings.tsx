@@ -7,7 +7,7 @@ import {
   type LocalFont,
   type Prefs,
 } from "../../../../packages/protocol/src";
-import { SearchSelect, Seg } from "./components";
+import { SearchSelect, Seg, NativeSelect, Option } from "./components";
 import { Loading, PageLoading } from "./loading";
 import { chatTypography, readChatAppearance } from "./chat-typography";
 import "./chat.css";
@@ -182,7 +182,7 @@ function ChatPreview({ value }: { value: ChatAppearance }) {
   );
 }
 
-/** 所有调整只改变页面草稿，保存成功后由全局偏好刷新实际对话。 */
+/** 界面偏好立即生效。对话排版仍然只改变页面草稿，保存后再刷新实际对话。 */
 export function AppearanceSettings({
   prefs,
   change,
@@ -190,6 +190,19 @@ export function AppearanceSettings({
   prefs: Prefs;
   change: (data: Partial<Prefs>) => Promise<boolean>;
 }) {
+  const [families, list] = useState<LocalFont[]>([]);
+  useEffect(() => {
+    let live = true;
+    void window.hub.call({ op: "localFonts" }).then(
+      (items) => {
+        if (live) list(items);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
   const [edits, setEdits] = useState<ChatAppearance>();
   const saved = readChatAppearance(prefs.chatAppearance);
   const draft = edits ?? saved;
@@ -214,96 +227,161 @@ export function AppearanceSettings({
     setStatus(ok ? "saved" : "failed");
   }
   return (
-    <div className="appearance-settings">
-      <div className="appearance-intro">
-        <div>
-          <h3>对话排版</h3>
-          <p>调整对话和画布讨论的排版，图片说明也沿用输入样式。</p>
-        </div>
-        <div className="appearance-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={saving}
-            onClick={() => update(defaultChatAppearance)}
+    <>
+      <Option title="外观主题" hint="界面偏好更改后立即生效。">
+        <Seg list={["跟随系统", "浅色", "深色"]} v={prefs.mode} set={(mode) => change({ mode })} />
+      </Option>
+      <div className="pref-grid">
+        <label>
+          界面缩放
+          <NativeSelect
+            aria-label="界面缩放"
+            value={prefs.zoom ?? "100"}
+            onChange={(e) => change({ zoom: e.target.value as Prefs["zoom"] })}
           >
-            <RotateCcw size={14} aria-hidden="true" />
-            恢复默认
-          </button>
-          <button
-            type="button"
-            className="btn primary"
-            disabled={saving || !dirty}
-            onClick={save}
+            {[90, 95, 100, 105, 110, 115, 120].map((n) => (
+              <option key={n} value={n}>
+                {n}%
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
+        <label>
+          强调色
+          <NativeSelect
+            aria-label="强调色"
+            value={prefs.accent ?? "blue"}
+            onChange={(e) => change({ accent: e.target.value as Prefs["accent"] })}
           >
-            {saving ? <Loading /> : <Save size={14} aria-hidden="true" />}
-            {saving ? "保存中…" : "保存"}
-          </button>
-        </div>
+            <option value="blue">靛蓝</option>
+            <option value="green">松绿</option>
+            <option value="purple">紫罗兰</option>
+            <option value="amber">琥珀</option>
+            <option value="rose">玫红</option>
+          </NativeSelect>
+        </label>
+        <label>
+          列表密度
+          <NativeSelect
+            aria-label="列表密度"
+            value={prefs.density ?? "regular"}
+            onChange={(e) => change({ density: e.target.value as Prefs["density"] })}
+          >
+            <option value="compact">紧凑</option>
+            <option value="regular">标准</option>
+            <option value="roomy">宽松</option>
+          </NativeSelect>
+        </label>
+        <label>
+          代码字体
+          <NativeSelect
+            aria-label="代码字体"
+            value={prefs.codeFont ?? ""}
+            onChange={(e) => change({ codeFont: e.target.value })}
+          >
+            <option value="">默认等宽字体</option>
+            {prefs.codeFont && !families.some((f) => f.family === prefs.codeFont) && (
+              <option value={prefs.codeFont}>{prefs.codeFont}</option>
+            )}
+            {families.map((f) => (
+              <option key={f.family} value={f.family}>
+                {f.label || f.family}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
       </div>
-      <div className="appearance-editor">
-        <fieldset
-          className="appearance-fields"
-          disabled={saving}
-          aria-label="对话排版"
-        >
-          <FontPicker font={draft.font} choose={(font) => update({ font })} />
-          <TypeSlider
-            label="正文字号"
-            scale="size"
-            value={draft.size}
-            update={(size) => update({ size })}
-          />
-          <TypeSlider
-            label="正文行高"
-            scale="line"
-            value={draft.lineHeight}
-            update={(lineHeight) => update({ lineHeight })}
-          />
-          <TypeSlider
-            label="输入字号"
-            scale="size"
-            value={draft.inputSize}
-            update={(inputSize) => update({ inputSize })}
-          />
-          <TypeSlider
-            label="输入行高"
-            scale="line"
-            value={draft.inputLineHeight}
-            update={(inputLineHeight) => update({ inputLineHeight })}
-          />
-          <TypeSlider
-            label="代码字号"
-            scale="code"
-            value={draft.codeSize}
-            update={(codeSize) => update({ codeSize })}
-          />
-          <div
-            className="appearance-spacing"
-            role="group"
-            aria-label="消息间距"
-          >
-            消息间距
-            <Seg
-              list={["紧凑", "标准", "宽松"]}
-              v={spacingOptions.indexOf(draft.spacing)}
-              set={(index) => update({ spacing: spacingOptions[index] })}
+      <button
+        className="link"
+        onClick={() =>
+          change({ mode: 0, zoom: "100", accent: "blue", density: "regular", codeFont: "" })
+        }
+      >
+        重置界面偏好
+      </button>
+      <div className="appearance-settings">
+        <div className="appearance-intro">
+          <div>
+            <h3>对话排版</h3>
+            <p>调整对话和画布讨论的排版，图片说明也沿用输入样式。</p>
+          </div>
+          <div className="appearance-actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => update(defaultChatAppearance)}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              恢复默认
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={saving || !dirty}
+              onClick={save}
+            >
+              {saving ? <Loading /> : <Save size={14} aria-hidden="true" />}
+              {saving ? "保存中…" : "保存"}
+            </button>
+          </div>
+        </div>
+        <div className="appearance-editor">
+          <fieldset className="appearance-fields" disabled={saving} aria-label="对话排版">
+            <FontPicker font={draft.font} choose={(font) => update({ font })} />
+            <TypeSlider
+              label="正文字号"
+              scale="size"
+              value={draft.size}
+              update={(size) => update({ size })}
             />
-          </div>
-          <div className="appearance-status" role="status">
-            {status === "failed"
-              ? "保存失败，请重新保存"
-              : saving
-                ? "正在保存…"
-                : dirty
-                  ? "有未保存的调整，离开此页将放弃更改"
-                  : status === "saved"
-                    ? "已保存到本机"
-                    : "调整后可实时预览，保存后生效"}
-          </div>
-        </fieldset>
-        <ChatPreview value={draft} />
+            <TypeSlider
+              label="正文行高"
+              scale="line"
+              value={draft.lineHeight}
+              update={(lineHeight) => update({ lineHeight })}
+            />
+            <TypeSlider
+              label="输入字号"
+              scale="size"
+              value={draft.inputSize}
+              update={(inputSize) => update({ inputSize })}
+            />
+            <TypeSlider
+              label="输入行高"
+              scale="line"
+              value={draft.inputLineHeight}
+              update={(inputLineHeight) => update({ inputLineHeight })}
+            />
+            <TypeSlider
+              label="代码字号"
+              scale="code"
+              value={draft.codeSize}
+              update={(codeSize) => update({ codeSize })}
+            />
+            <div className="appearance-spacing" role="group" aria-label="消息间距">
+              消息间距
+              <Seg
+                list={["紧凑", "标准", "宽松"]}
+                v={spacingOptions.indexOf(draft.spacing)}
+                set={(index) => update({ spacing: spacingOptions[index] })}
+              />
+            </div>
+            <div className="appearance-status" role="status">
+              {status === "failed"
+                ? "保存失败，请重新保存"
+                : saving
+                  ? "正在保存…"
+                  : dirty
+                    ? "有未保存的调整，离开此页将放弃更改"
+                    : status === "saved"
+                      ? "已保存到本机"
+                      : "调整后可实时预览，保存后生效"}
+            </div>
+          </fieldset>
+          <ChatPreview value={draft} />
+        </div>
       </div>
-    </div>
+    </>
   );
 }

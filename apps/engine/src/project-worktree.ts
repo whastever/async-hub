@@ -16,8 +16,11 @@ import { z } from "zod";
 import {
   Problem,
   type ChatRequest,
+  type DiskReport,
+  type ManagedTree,
   type ChatWorktree,
 } from "../../../packages/protocol/src";
+import { directoryUsage } from "./directory-usage";
 import { fingerprint } from "./agent-access";
 import { running } from "./project-development";
 import { identity, projectRootAvailable } from "./project-folders";
@@ -147,8 +150,18 @@ async function safeToRemove(path: string) {
     "--ignore-submodules=none",
     "-z",
   );
-  if (status)
-    throw new Problem("工作树仍有修改、未跟踪或忽略文件，请先保留或移走后重试");
+  if (status) {
+    const reasons = new Set<string>();
+    const entries = status.split("\0");
+    for (let i = 0; i < entries.length; i++) {
+      const code = entries[i].slice(0, 2);
+      if (!code) continue;
+      reasons.add(code === "!!" ? "忽略文件" : code === "??" ? "未跟踪文件" : "已修改文件");
+      // -z 模式下重命名和复制附带另一个路径，不把文件名解释成状态码。
+      if (/[RC]/.test(code)) i++;
+    }
+    throw new Problem("工作树仍有" + [...reasons].join("、") + "，请先保留或移走后重试");
+  }
   const flags = await git(path, "ls-files", "-v", "-z");
   if (flags.split("\0").some((line) => line && !line.startsWith("H ")))
     throw new Problem("存在跳过检查的文件，不能确认安全清理");
@@ -305,9 +318,108 @@ export class Worktrees {
       items,
     };
   }
+  /** 存储统计不执行 Git，不扫描已撤权的源目录。仅统计应用登记且文件身份匹配的工作树。 */
+  async inventory() {
+    const result: Pick<DiskReport, "trees" | "incomplete"> = { trees: [] };
+    const budget = { left: 100000, until: Date.now() + 6000 };
+    const seen = new Set<string>();
+    const threads = this.db.chatThreads();
+    const links = this.db.treeThreads();
+    const targets = this.db
+      .chatProjects()
+      .flatMap((project) => (project.folders ?? []).map((folder) => ({ project, folder })));
+    /** 工作树可与多个项目共享，只计算一份容量。 */
+    const row = (id: string): ManagedTree => {
+      const ids = new Set(links.filter((x) => x.tree === id).map((x) => x.thread));
+      return {
+        id,
+        path: join(this.home, id),
+        chats: threads
+          .filter((t) => ids.has(t.id) || t.snapshot?.worktree === id)
+          .map((t) => ({ id: t.id, title: t.title })),
+      };
+    };
+    for (const { project, folder } of targets) {
+      const dir = this.registry(folder);
+      if (!existsSync(dir)) continue;
+      try {
+        if (realpathSync.native(dir) !== dir) throw Error();
+        for (const id of readdirSync(dir)) {
+          if (!z.uuid().safeParse(id).success || seen.has(id)) continue;
+          seen.add(id);
+          const item = row(id);
+          item.target = {
+            projectId: project.id,
+            folderId: folder.id,
+            project: project.name,
+            source: folder.path,
+          };
+          result.trees.push(item);
+          try {
+            const file = join(dir, id);
+            if (
+              realpathSync.native(file) !== file ||
+              !lstatSync(file).isFile() ||
+              lstatSync(file).size > 4096
+            )
+              throw Error();
+            const saved = record.parse(JSON.parse(readFileSync(file, "utf8")));
+            if (saved.id !== id || identity(item.path) !== saved.identity) throw Error();
+            item.base = saved.base;
+            item.usage = await directoryUsage(item.path, saved.identity, budget);
+            if (!projectRootAvailable(folder)) item.blocked = "来源目录不可用，需重新绑定";
+            else if (this.occupied(item.path))
+              item.blocked = "目录仍在使用，请停止任务并撤销对应授权";
+          } catch {
+            item.blocked = invalid;
+          }
+        }
+      } catch {
+        result.incomplete = true;
+      }
+    }
+    // 解绑后的残留成果仅提示手工核对，不遍历其文件、不重新授权。
+    if (existsSync(this.home))
+      try {
+        if (realpathSync.native(this.home) !== this.home) throw Error();
+        for (const id of readdirSync(this.home)) {
+          if (z.uuid().safeParse(id).success && !seen.has(id))
+            result.trees.push({
+              ...row(id),
+              blocked: "未关联当前项目或登记不完整。请先核对原仓库并重新绑定。",
+            });
+        }
+      } catch {
+        result.incomplete = true;
+      }
+    return result;
+  }
+  /** 手动检查沿用清理保护，但不占用确认票据、不执行删除。 */
+  async check(target: Target & { worktree: string }) {
+    const source = this.root(target);
+    const { root } = await this.resolve(source, target.worktree);
+    const current = await head(root.path);
+    try {
+      this.checkIdle(source, root.path);
+      this.recovery.check(source);
+      this.recovery.check(root);
+      await safeToRemove(root.path);
+      return { head: current };
+    } catch (error) {
+      return { head: current, blocked: error instanceof Problem ? error.message : invalid };
+    }
+  }
   /** 系统文件管理器只打开复核过的目录。 */
   async open(target: Target & { worktree: string }) {
     return (await this.resolve(this.root(target), target.worktree)).root.path;
+  }
+  /** 只读检查和正式清理均保护进行中的目录与授权。 */
+  private checkIdle(source: ProjectRoot, path: string) {
+    if (
+      this.occupied(path) ||
+      [...running].some((p) => [source.path, path].some((r) => contains(r, p) || contains(p, r)))
+    )
+      throw new Problem("目录仍在使用，请先停止任务并撤销对应授权");
   }
   /** 操作和预览共享目录互斥；每次确认都重新检查 Git 状态、目录与回写保护。 */
   async manage(m: Mutation, action: string) {
@@ -327,13 +439,7 @@ export class Worktrees {
           ? randomUUID()
           : previous!.tree;
     const path = join(this.home, tree);
-    if (
-      this.occupied(path) ||
-      [...running].some((p) =>
-        [source.path, path].some((r) => contains(r, p) || contains(p, r)),
-      )
-    )
-      throw new Problem("目录仍在使用，请先停止任务并撤销对应授权");
+    this.checkIdle(source, path);
     this.recovery.check(source);
     running.add(source.path);
     running.add(path);

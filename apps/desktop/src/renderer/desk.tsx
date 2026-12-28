@@ -382,8 +382,6 @@ export function Health({
   log: (id: string) => void;
 }) {
   const [diagnostic, show] = useState(false);
-  const [data, set] = useState(state.policy ?? defaultPolicy),
-    [hint, msg] = useState("");
   return (
     <div className="health">
       <button className="btn" onClick={() => show(true)}>
@@ -410,6 +408,25 @@ export function Health({
           </button>
         ))}
       </details>
+      <NoticePolicy state={state} />
+      <details>
+        <summary>最近 50 条通知记录</summary>
+        {monitor?.deliveries.map((x) => (
+          <button className="widebtn" key={x.id} onClick={() => log(x.id)}>
+            {label(x.time)} · {x.name} · {x.delivery}
+          </button>
+        ))}
+        {!monitor?.deliveries.length && <p>暂无通知记录</p>}
+      </details>
+    </div>
+  );
+}
+
+/** 工作台和设置共用同一份规则与校验，不扩大检查任务通知的适用范围。 */
+export function NoticePolicy({ state }: { state: Snapshot }) {
+  const [data, set] = useState(state.policy ?? defaultPolicy),
+    [hint, msg] = useState("");
+  return (
       <details>
         <summary>任务通知偏好与工作时段</summary>
         <p>
@@ -476,15 +493,5 @@ export function Health({
         </button>{" "}
         {hint}
       </details>
-      <details>
-        <summary>最近 50 条通知记录</summary>
-        {monitor?.deliveries.map((x) => (
-          <button className="widebtn" key={x.id} onClick={() => log(x.id)}>
-            {label(x.time)} · {x.name} · {x.delivery}
-          </button>
-        ))}
-        {!monitor?.deliveries.length && <p>暂无通知记录</p>}
-      </details>
-    </div>
   );
 }

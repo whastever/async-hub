@@ -59,6 +59,7 @@ type Shared = {
   report: (message: string) => void;
 };
 type Props = Shared & {
+  templates: (section: "git" | "personal") => void;
   initial: ProjectViewState;
   save: (view: ProjectViewState) => void;
   start: () => void;
@@ -419,7 +420,9 @@ function ProjectSettings({
   refresh,
   report,
   folders,
+  templates,
 }: Shared & {
+  templates: Props["templates"];
   detail: ChatProjectDetail;
   edit: (d: ChatDialog) => void;
   folders: () => void;
@@ -453,6 +456,20 @@ function ProjectSettings({
           {project.pinned ? <PinOff size={14} /> : <Pin size={14} />}{" "}
           {project.pinned ? "取消置顶" : "置顶项目"}
         </button>
+      </div>
+      <div className="management-row">
+        <div>
+          <b>项目偏好与模板</b>
+          <small>为本项目覆盖默认回答方式、分支名、提交信息与合并请求说明。</small>
+        </div>
+        <div className="line">
+          <button className="btn" onClick={() => templates("personal")}>
+            个性化
+          </button>
+          <button className="btn" onClick={() => templates("git")}>
+            Git 模板
+          </button>
+        </div>
       </div>
       {a.blocked && (
         <p role="status" className="warn">
@@ -501,6 +518,7 @@ export function ChatProjectPage({
   project,
   list,
   initial,
+  templates,
   save,
   start,
   open,
@@ -632,6 +650,7 @@ export function ChatProjectPage({
         ) : (
           <ProjectSettings
             {...shared}
+            templates={templates}
             detail={info}
             edit={edit}
             folders={() => change({ tab: "源文件夹" })}
