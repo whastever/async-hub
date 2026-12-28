@@ -1,6 +1,6 @@
 import { Loading, PageLoading } from "./loading";
 import { useEffect, useState } from "react";
-import { Circle, PenLine, Plus } from "lucide-react";
+import { Circle, GripVertical, PenLine, Plus } from "lucide-react";
 import {
   enabledModels,
   modelDestination,
@@ -14,6 +14,27 @@ import { ProviderIcon } from "./model-catalog";
 import "./model-settings.css";
 
 const { call } = window.hub;
+
+// 仅保存本机展示顺序，避免排序影响引擎对默认模型的选择。
+const orderKey = "chat.providerOrder";
+
+/** 设置和对话共用供应商顺序，已删除的编号自然跳过，新供应商按创建顺序排在末尾。 */
+export async function loadModelProviders() {
+  const providers = await call({ op: "chatProviders" });
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(orderKey) ?? "null");
+    if (Array.isArray(ids) && ids.every((id) => typeof id === "string")) {
+      const rank = new Map(ids.map((id, i) => [id, i]));
+      providers.sort(
+        (a, b) =>
+          (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length),
+      );
+    }
+  } catch {
+    // 本机偏好不可读时，仍可按原顺序配置和使用模型。
+  }
+  return providers;
+}
 
 /** 新建会话使用默认模型，历史会话即使供应商被删除也不自动改投。 */
 export function defaultModel(
@@ -162,7 +183,7 @@ function Connection({
     }
   }
   return (
-    <div className="connection-row" role="group" aria-label={p.name}>
+    <>
       <div className="provider-tile">
         <ProviderIcon icon={p.icon} size={23} />
       </div>
@@ -208,7 +229,7 @@ function Connection({
           await refresh();
         }}
       />
-    </div>
+    </>
   );
 }
 
@@ -216,6 +237,92 @@ type ProviderActionProps = {
   guard: ExitGuard;
   refresh: () => Promise<void>;
 };
+
+/** 仅手柄启动拖动，整行接受放置。按供应商编号保留检查结果与编辑状态。 */
+function ConnectionList({
+  providers,
+  update,
+  ...actions
+}: ProviderActionProps & {
+  providers: ModelProvider[];
+  update: (next: ModelProvider[]) => void;
+}) {
+  const [drag, setDrag] = useState("");
+  const [target, setTarget] = useState("");
+  const from = providers.findIndex((p) => p.id === drag);
+
+  /** 放置和取消都清除拖动状态，避免移动 DOM 后丢失结束事件。 */
+  function endDrag() {
+    setDrag("");
+    setTarget("");
+  }
+
+  /** 以目标行的位置为最终下标，拖动途中只提示落点。 */
+  function move(start: number, end: number) {
+    if (start < 0 || start === end || end < 0 || end >= providers.length) return;
+    const next = [...providers];
+    const [moved] = next.splice(start, 1);
+    next.splice(end, 0, moved);
+    update(next);
+  }
+
+  return (
+    <div className="connection-list" role="group" aria-label="供应商列表">
+      {providers.map((p, i) => (
+        <div
+          key={p.id}
+          className="connection-row"
+          role="group"
+          aria-label={p.name}
+          data-drop={
+            from < 0 || target !== p.id || from === i
+              ? undefined
+              : from < i ? "after" : "before"
+          }
+          onDragOver={(e) => {
+            if (from < 0) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            setTarget(p.id);
+          }}
+          onDragLeave={(e) => {
+            if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)))
+              setTarget("");
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            endDrag();
+            move(from, i);
+          }}
+        >
+          <button
+            className="icon provider-grip"
+            aria-label={"排序 " + p.name}
+            title="拖动排序，或聚焦后按 ↑ ↓ 移动"
+            disabled={providers.length < 2}
+            draggable={providers.length > 1}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("application/x-orbit-provider", p.id);
+              setDrag(p.id);
+            }}
+            onDragEnd={endDrag}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+              e.preventDefault();
+              const handle = e.currentTarget;
+              move(i, i + (e.key === "ArrowUp" ? -1 : 1));
+              requestAnimationFrame(() => handle.focus());
+            }}
+          >
+            <GripVertical size={17} aria-hidden />
+          </button>
+          <Connection p={p} {...actions} />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** 新增入口和每个供应商行分别控制自己的弹窗，关闭即卸载整份草稿。 */
 function ProviderAction({
@@ -266,7 +373,7 @@ export function useModelSettings(guard: ExitGuard) {
     try {
       setError("");
       await action?.();
-      set(await call({ op: "chatProviders" }));
+      set(await loadModelProviders());
     } catch (e) {
       setError((e as Error).message);
     }
@@ -296,11 +403,23 @@ export function useModelSettings(guard: ExitGuard) {
           </p>
         )}
         {!!providers.length && (
-          <div className="connection-list" role="group" aria-label="供应商列表">
-            {providers.map((p) => (
-              <Connection key={p.id} p={p} guard={guard} refresh={refresh} />
-            ))}
-          </div>
+          <ConnectionList
+            providers={providers}
+            guard={guard}
+            refresh={refresh}
+            update={(next) => {
+              try {
+                localStorage.setItem(
+                  orderKey,
+                  JSON.stringify(next.map((p) => p.id)),
+                );
+                setError("");
+                set(next);
+              } catch {
+                setError("无法保存供应商顺序，请检查本机存储。");
+              }
+            }}
+          />
         )}
       </>
     ),

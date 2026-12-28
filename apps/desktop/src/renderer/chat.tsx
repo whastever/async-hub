@@ -31,7 +31,7 @@ import {
   type PromptInput,
 } from "../../../../packages/protocol/src";
 import { Icon, NativeSelect, Sheet } from "./components";
-import { defaultModel, usable } from "./model-settings";
+import { defaultModel, loadModelProviders, usable } from "./model-settings";
 import { ChatHistory } from "./chat-history";
 import { AccessMenu, AccessStatus, NativeApproval } from "./chat-access";
 import { ChatProjectPage,initialProjectView,type ProjectViewState } from "./chat-project";
@@ -381,7 +381,7 @@ export default function ChatPage({ session, settings, now }: Props) {
     let mounted = true;
     /** 首次进入或引擎恢复后重新读取可用模型，避免借用过期默认值。 */
     function init() {
-      void call({ op: "chatProviders" })
+      void loadModelProviders()
         .then((v) => {
           if (mounted) {
             setProviders(v);
