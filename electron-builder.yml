@@ -1,5 +1,8 @@
 appId: com.asynchub.desktop
 productName: Orbit
+# 已发布安装包的内部包名参与 Windows 安装路径计算，升级时沿用原值。
+extraMetadata:
+  name: async-hub
 directories:
   output: release
   buildResources: resources

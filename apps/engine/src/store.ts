@@ -804,7 +804,7 @@ export class Store {
     });
     return "new";
   }
-  /** 标记只作用于 Hub，不能向钉钉回写。 */
+  /** 标记只作用于 Orbit，不能向钉钉回写。 */
   acknowledgeMessage(auth: string, digest: string) {
     this.write(
       sql`UPDATE dws_receipts SET acknowledged=1 WHERE auth=${auth} AND digest=${digest}`,

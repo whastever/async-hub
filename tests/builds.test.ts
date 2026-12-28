@@ -93,7 +93,7 @@ const createParams = [
     _class: "hudson.model.BooleanParameterDefinition",
   },
 ];
-// Jenkins 默认勾选权限，Hub 必须要求显式传值，不能把缺失当成 false。
+// Jenkins 默认勾选权限，Orbit 必须要求显式传值，不能把缺失当成 false。
 const createForm = `<form method="post" action="build?delay=0sec">
 <div name="parameter"><input name="name" value="choice_project">
 <select name="value"><option value="请选择项目">请选择项目</option><option value="demo">demo</option></select></div>

@@ -153,7 +153,7 @@ try {
   const a = (await call({ op: "chatList" })).projects.find(
     (p) => p.name === "商品中台",
   ).id;
-  const b = await call({ op: "chatProject", name: "Async Hub", pinned: false });
+  const b = await call({ op: "chatProject", name: "Orbit", pinned: false });
   await call({ op: "chatProject", name: "研发笔记", pinned: false });
   const original = await call({ op: "chatProjectDetail", id: a });
   assert.equal(
@@ -241,8 +241,8 @@ try {
   // 项目会话移动后仍只影响自身；分支留在原项目。
   await button("管理对话 表单校验方案", projectPage()).click();
   await button("移动到项目", projectPage()).click();
-  await button("Async Hub", projectPage().locator(".chat-submenu:popover-open")).click();
-  await page.getByText(/将「表单校验方案」移至「Async Hub」/).waitFor();
+  await button("Orbit", projectPage().locator(".chat-submenu:popover-open")).click();
+  await page.getByText(/将「表单校验方案」移至「Orbit」/).waitFor();
   await button("确定").click();
   await page.waitForFunction(
     async ({ id, b }) =>
@@ -253,7 +253,7 @@ try {
     (await call({ op: "chatRead", id: branch })).thread.projectId,
     a,
   );
-  await openProject("Async Hub");
+  await openProject("Orbit");
   await button("表单校验方案", projectPage()).click();
   assert.equal(
     await page.getByLabel("输入消息", { exact: true }).inputValue(),
@@ -266,7 +266,7 @@ try {
   await editor.fill("商品中台的待发草稿");
   await page.getByLabel("对话项目").selectOption(b);
   assert.equal(await editor.inputValue(), "");
-  await editor.fill("Async Hub 草稿");
+  await editor.fill("Orbit 草稿");
   await page.getByLabel("对话项目").selectOption(a);
   assert.equal(await editor.inputValue(), "商品中台的待发草稿");
   await editor.fill("");

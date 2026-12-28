@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Async Hub 是本地运行的个人自动化工作台，通过只读连接器跟踪 GitLab 合并请求和禅道 Bug。桌面端使用 Electron 和 React，任务引擎在独立进程中运行。仓库使用 TypeScript 和 pnpm workspace。
+Orbit 是本地运行的个人自动化工作台，通过只读连接器跟踪 GitLab 合并请求和禅道 Bug。桌面端使用 Electron 和 React，任务引擎在独立进程中运行。仓库使用 TypeScript 和 pnpm workspace。
 
 ## 项目与文档职责
 

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 // iCloud 会给 .app 内的文件附加 Finder 元数据。仅把签名与制镜放到系统临时目录。
-const staging = mkdtempSync(join(tmpdir(), "async-hub-sign-"));
+const staging = mkdtempSync(join(tmpdir(), "orbit-sign-"));
 try {
   const args = [
     "--mac",

@@ -50,7 +50,9 @@ import {
 } from "../../../../packages/protocol/src";
 
 const mac = process.platform === "darwin";
-// 保留原包名、配置目录及系统 ID。品牌名只用于展示，避免改名后另建数据库或钥匙串条目。
+// Electron 在 ready 前按应用名初始化凭据服务。开发版与安装包沿用同一身份，避免找不到旧凭据。
+const legacyName = "async-hub";
+app.setName(legacyName);
 const productName = "Orbit";
 const iconDir = app.isPackaged
   ? __dirname
@@ -61,7 +63,7 @@ const local = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
 const ui = (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) || local;
 const bootArg = "--login-start";
 // 开发版和安装包沿用最初的目录名，单实例锁和数据库必须一起定位。显式指定的隔离目录不参与共享。
-const sharedProfile = join(app.getPath("appData"), "async-hub");
+const sharedProfile = join(app.getPath("appData"), legacyName);
 if (
   !app.commandLine.hasSwitch("user-data-dir") &&
   app.getPath("userData") !== sharedProfile &&

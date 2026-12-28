@@ -175,6 +175,7 @@ async function launch(login = false) {
     await desktop.secondLaunch(app);
   }
   await ready(await app.firstWindow({ timeout: 18000 }));
+  assert.equal(await app.evaluate(({ app }) => app.getName()), "Orbit");
   assert.equal((await engines()).length, 1);
   console.log("已启动", executablePath ? "安装包" : "开发构建");
 }

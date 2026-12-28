@@ -165,7 +165,7 @@ release/
 *.sqlite*
 test-results/
 
-# Async Hub local workspace
+# Orbit local workspace
 .idea/
 prototype/
 pnpm-lock [0-9]*.yaml

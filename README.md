@@ -363,6 +363,8 @@ Orbit 通过 [Telegram Bot API 长轮询](https://core.telegram.org/bots/api#get
 
 ## 本地开发
 
+工作区根包为 `orbit`，子包为 `@orbit/desktop`、`@orbit/engine` 和 `@orbit/protocol`。安装包和桌面显示名为 Orbit。升级时沿用原有的[数据目录](#数据与权限)和[系统标识](docs/TASK_0004.md#兼容性)。
+
 使用 Node.js 22.16+ 和项目指定的 pnpm 12，macOS 需要 Xcode Command Line Tools 以及带 Node-API 头文件的 Node.js。桌面测试另需 OpenSSL 和可用图形会话。开发和构建脚本会在 macOS 编译补丁写入器。首次单独运行补丁测试前执行 `node scripts/mac-patch.mjs`，生成 `resources/patch.node`。安装依赖与首次获取 Electron 运行时需要联网。
 
 ```sh
