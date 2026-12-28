@@ -7,8 +7,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  httpEfforts,
-  codexEffortLabels,
   mentionsSkill,
   enabledModels,
   modelDestination,
@@ -24,14 +22,15 @@ import {
   type ChatTurn,
   type PromptInput,
 } from "../../../../packages/protocol/src";
-import { Icon, NativeSelect } from "./components";
+import { Icon } from "./components";
 import { useSuggestions } from "./chat-suggestions";
 import { MessageInput, SendControl } from "./chat-input";
 import { questionText } from "./chat-mentions";
 import { ContextMeter } from "./chat-stats";
 import { Attachments } from "./chat-content";
 import { readAttachment } from "./chat-attachments";
-import { ModelSelect, usable } from "./model-settings";
+import { ChatModelPicker } from "./chat-model-picker";
+import { usable } from "./model-settings";
 
 export type ChatDraft = PromptInput & {
   // 首次发送时才校验主目录，完全访问不能通过草稿预选。
@@ -57,6 +56,8 @@ type Props = {
   permissions?: React.ReactNode;
   suspended?: boolean;
   projectRead?: boolean;
+  // 只在当前模型与项目授权匹配时显示授权账号详情。
+  accessAccount?: string;
   busy: boolean;
   running: boolean;
   preparing?: boolean;
@@ -81,15 +82,16 @@ export function ChatModelControls({
   const lastComplete = turns.findLast(t => t.status === "已完成");
   const measured = choice && lastComplete && choice.model === lastComplete.choice.model &&
     sameDestination(choice, lastComplete.choice) ? lastComplete : undefined;
-  const options = local
-    ? (codexModel?.efforts ?? [])
-    : Object.keys(httpEfforts);
   return <>
           {choice && <ContextMeter turn={measured} recovered={measured && history?.get(measured.id)} />}
           {enabled ? (
-            <ModelSelect
+            <ChatModelPicker
               choice={choice}
-              label="对话模型"
+              codexModel={codexModel}
+              settings={settings}
+              tune={(choice) => update({ ...draft, choice })}
+              hint={local && choice?.mode === "chat" && !draft.codexMode && !draft.tool && !draft.skills?.length
+                ? "按需联网、生图" : undefined}
               providers={providers}
               disabled={busy}
               select={(choice) => {
@@ -117,40 +119,6 @@ export function ChatModelControls({
               配置模型
             </button>
           ) : <span>尚未配置模型</span>}
-          {target &&
-            choice &&
-            choice.protocol !== "messages" &&
-            options.length > 0 && (
-              <NativeSelect
-                className="chat-effort"
-                aria-label="推理强度"
-                title={
-                  local
-                    ? "Codex 推理强度 · " + choice.effort
-                    : "推理强度 · 自动使用模型默认值"
-                }
-                disabled={busy}
-                value={choice.effort}
-                onChange={(e) =>
-                  update({
-                    ...draft,
-                    choice: { ...choice, effort: e.target.value },
-                  })
-                }
-              >
-                {codexModel &&
-                  !codexModel.defaultEffort &&
-                  !options.includes("auto") && (
-                    <option value="auto">自动</option>
-                  )}
-                {options.map((v) => (
-                  <option key={v} value={v} title={local ? v : undefined}>
-                    {codexEffortLabels.get(v) ?? v}
-                    {v === codexModel?.defaultEffort ? "（默认）" : ""}
-                  </option>
-                ))}
-              </NativeSelect>
-            )}
   </>;
 }
 
@@ -173,6 +141,7 @@ export function Composer({
   permissions,
   suspended,
   projectRead,
+  accessAccount,
   running,
   preparing,
   update,
@@ -389,8 +358,8 @@ export function Composer({
                 : running
                   ? "输入下一条消息，按 Enter 排队…"
                   : local
-                    ? "输入消息，@ 引用资料，/ 查看命令，$ 选择本机技能"
-                    : "输入消息，@ 引用资料，/ 查看命令")
+                    ? "输入消息，@ 引用资料，/ 命令，$ 技能"
+                    : "输入消息，@ 引用资料，/ 命令")
           }
           value={text}
           maxLength={100000}
@@ -529,7 +498,7 @@ export function Composer({
       <div className="chat-hint">
         {target ? (
           <span title={modelDestination(target.host)}>
-            {target.codexAuthName && target.codexAuthName + " · "}
+            {target.codexAuthName && <><span title={accessAccount}>{target.codexAuthName}</span> · </>}
             {plan ? "计划模式 · " : ""}
             {waiting && !catalogError
               ? <PageLoading variant="inline" label="正在读取本机 Codex 推理强度" />
@@ -539,9 +508,9 @@ export function Composer({
                   : draft.skills?.length
                     ? "将发送所选 SKILL.md 正文给 OpenAI · 无终端、项目文件或 MCP 权限"
                      : plan || draft.codexMode
-                      ? "通过本机 Codex App Server 将对话和附件发送给 OpenAI"
-                      : "本地 Codex · 按需联网、生图 · 当前对话和引用会发送给 OpenAI"
-                : "仅发送本对话内容和附件给 " + target.name}
+                      ? "对话和附件将发送至 OpenAI"
+                      : "对话和引用将发送至 OpenAI"
+                : "对话和附件将发送至 " + target.name}
           </span>
         ) : (
           <span>

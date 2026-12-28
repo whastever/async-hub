@@ -181,9 +181,11 @@ try {
   await page.screenshot({ path: "test-results/chat-context.png", scale: "css" });
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
-  await model.selectOption({ label: "demo-2" });
+  await model.click();
+  await page.getByRole("button", { name: "本机模拟 · demo-2", exact: true }).click();
   assert.equal(await context.count(), 0, "切换模型后不应沿用原模型的上下文");
-  await model.selectOption({ label: "demo" });
+  await page.getByRole("button", { name: "本机模拟 · demo", exact: true }).click();
+  await page.keyboard.press("Escape");
   await meter.waitFor();
   await stats.hover();
   // 切回时圆环可能在原指针下重新出现，等跨越浮层间隙的延迟收起完成。
@@ -416,7 +418,7 @@ try {
     generated.promise,
     new Promise((_, reject) => setTimeout(() => reject(Error("未收到补充请求")), 5500).unref()),
   ]);
-  assert.equal(await box.getAttribute("placeholder"), "输入消息，@ 引用资料，/ 查看命令");
+  assert.equal(await box.getAttribute("placeholder"), "输入消息，@ 引用资料，/ 命令");
   assert.equal(await preview.count(), 0);
   await box.fill("我先写自己的问题");
   const next = "能把插画改成横版吗？";

@@ -731,11 +731,8 @@ main.chat-page {
 .chat-toolbar .select > svg {
   right: 6px;
 }
-.chat-controls .model-select {
+.chat-controls .select.model-select {
   max-width: 47%;
-}
-.chat-controls .chat-effort {
-  flex: none;
 }
 .chat-plan {
   gap: 5px;

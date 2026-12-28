@@ -637,17 +637,14 @@ export function AccessStatus({
   return (
     <div className="chat-access-status">
       {access && <FolderLock size={14} />}
-      <span
-        title={access?.path}
-        className={access?.direct === "full" ? "chat-full-warning" : undefined}
-      >
+      <span title={access?.direct ? [access.path, access.account].join("\n") : access?.path}>
         {access?.direct
-          ? [
-              access.name,
-              approvalLabels[access.direct],
-              access.worktree ? "独立目录 · 未自动合并" : "修改立即生效",
-              access.account,
-            ].join(" · ")
+          ? <>
+              {access.direct === "full"
+                ? <span className="chat-full-warning">完全访问</span>
+                : approvalLabels[access.direct]}
+              {access.worktree ? " · 独立目录 · 未自动合并" : " · 修改立即生效"}
+            </>
           : access?.development
             ? [
                 access.name,

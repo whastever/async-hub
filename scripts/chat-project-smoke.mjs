@@ -87,6 +87,15 @@ try {
     codexAuthId: uuid(),
     host: "codex://local",
   };
+  db.putCodexAccount({
+    id: local.codexAuthId,
+    source: "managed",
+    homeKey: uuid(),
+    name: "测试认证",
+    identityKey: uuid(),
+    status: "已登录",
+    createdAt: Date.now(),
+  });
   db.putChatProvider({
     id: local.providerId,
     name: "本地测试",
@@ -549,10 +558,25 @@ try {
   await btn("帮我审批").click();
   await option("完全访问权限").click();
   await checkShield("完全访问权限", "#FE9B99");
+  // 输入区只突出高风险档位，真实授权目录与账号仍能悬停核对。
+  const status = page.locator(".chat-access-status > span");
+  const hint = page.locator(".chat-hint > span:first-child");
+  const box = page.getByLabel("输入消息", { exact: true });
+  assert.equal(await status.innerText(), "完全访问 · 独立目录 · 未自动合并");
+  assert.equal(await status.getAttribute("title"), folder + "\n临时账号");
+  assert.equal(await status.locator(".chat-full-warning").innerText(), "完全访问");
+  assert.equal(await hint.innerText(), "测试认证 · 对话和引用将发送至 OpenAI");
+  assert.equal(await hint.getByText("测试认证").getAttribute("title"), "临时账号");
+  assert.match(await page.locator(".chat-controls .chat-model-trigger").getAttribute("title"), /本地 Codex.*按需联网、生图/);
+  assert.equal(await box.getAttribute("placeholder"), "输入消息，@ 引用资料，/ 命令，$ 技能");
   console.log(
     "独立审批入口、三档盾牌、首次选择、Worktree 换档、取消授权与工具栏布局通过（授权替身）",
   );
   await page.getByText("旧版普通会话", { exact: true }).first().click();
+  await btn("普通对话").waitFor();
+  assert.equal(await status.count(), 0);
+  assert.equal(await box.getAttribute("placeholder"), "输入消息，@ 引用资料，/ 命令");
+  assert.equal(await hint.innerText(), "对话和附件将发送至 测试模型");
   fs.writeFileSync(path.join(wt.path, "sample.txt"), "edit");
   await btn("普通对话").click();
   await option("直接开发").click();

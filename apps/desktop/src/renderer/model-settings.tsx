@@ -45,18 +45,40 @@ export function usable(providers: ModelProvider[], choice?: ChatChoice) {
   );
 }
 
+/** 仅保留新目标仍适用的请求参数，切换模型后速度重新跟随配置。 */
+export function modelChoice(p: ModelProvider, model: string, choice?: ChatChoice): ChatChoice {
+  const { protocol } = modelRoute(p, model);
+  return {
+    providerId: p.id,
+    ...(p.codexAuthId && { codexAuthId: p.codexAuthId }),
+    host: p.host,
+    protocol,
+    model,
+    mode: choice?.mode ?? "chat",
+    // 切换本地模型时使用新模型的默认档位，离开时不把专属档位带到网关。
+    effort:
+      protocol === "messages" ||
+      protocol === "codex" ||
+      choice?.protocol === "codex"
+        ? "auto"
+        : (choice?.effort ?? "auto"),
+  };
+}
+
 /** 供应商和模型编号共同标识一个选项，允许多个网关提供同名模型。 */
 export function ModelSelect({
   providers,
   choice,
   select,
   label,
+  hint,
   disabled,
 }: {
   providers: ModelProvider[];
   choice?: ChatChoice;
   select: (value: ChatChoice) => void;
   label: string;
+  hint?: string;
   disabled?: boolean;
 }) {
   const current = usable(providers, choice);
@@ -74,7 +96,8 @@ export function ModelSelect({
             " · " +
             choice?.model +
             "\n" +
-            modelDestination(current.host)
+            modelDestination(current.host) +
+            (hint ? " · " + hint : "")
           : "请选择模型"
       }
       value={current ? JSON.stringify([current.id, choice?.model]) : ""}
@@ -82,22 +105,7 @@ export function ModelSelect({
       onChange={(e) => {
         const [id, model] = JSON.parse(e.target.value);
         const p = providers.find((p) => p.id === id)!;
-        const { protocol } = modelRoute(p, model);
-        select({
-          providerId: id,
-          ...(p.codexAuthId && { codexAuthId: p.codexAuthId }),
-          host: p.host,
-          protocol,
-          model,
-          mode: choice?.mode ?? "chat",
-          // 切换本地模型时使用新模型的默认档位，离开时不把专属档位带到网关。
-          effort:
-            protocol === "messages" ||
-            protocol === "codex" ||
-            choice?.protocol === "codex"
-              ? "auto"
-              : (choice?.effort ?? "auto"),
-        });
+        select(modelChoice(p, model, choice));
       }}
     >
       {!current && (

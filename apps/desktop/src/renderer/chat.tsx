@@ -961,6 +961,7 @@ export default function ChatPage({ session, settings, now }: Props) {
                 draft={{ ...(preview && !preview.retryId ? blank : draft), choice }}
                 suspended={suspended}
                 projectRead={!!access || suspended}
+                accessAccount={access?.direct && access.providerId === choice?.providerId ? access.account : undefined}
                 permissions={
                   inProject ? (
                     <AccessMenu
