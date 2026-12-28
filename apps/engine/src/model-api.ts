@@ -1,3 +1,4 @@
+import { modelFetch } from "./model-network";
 import { inlineBitmap } from "./chat-images";
 import {
   Problem,
@@ -113,7 +114,7 @@ async function request(access: Route, signal: AbortSignal, payload?: object) {
     else headers.Authorization = "Bearer " + token;
   }
   if (payload) headers["Content-Type"] = "application/json";
-  const response = await fetch(
+  const response = await modelFetch(
     host + (payload ? paths[protocol] : (access.catalogPath ?? "/models")),
     {
       method: payload ? "POST" : "GET",
@@ -206,7 +207,7 @@ export async function discoverModels(access: ModelAccess, signal: AbortSignal) {
 
 /** 价格源使用独立的匿名 GET。仅提取模型编号和美元单价，绝不把供应商凭据带给价格源。 */
 export async function fetchPrices(url: string, signal: AbortSignal) {
-  const response = await fetch(url, {
+  const response = await modelFetch(url, {
     method: "GET",
     redirect: "manual",
     credentials: "omit",

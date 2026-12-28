@@ -1138,9 +1138,11 @@ export class Engine {
       case "reviewDecision":
       case "reviewControl":
         return this.reviews.handle(m);
+      case "chatProxy":
+        return this.codexAccounts.configureProxy(m.address);
       case "codexLogin":
       case "codexAccounts": {
-        const result=await this.codexAccounts.handle(m);
+        const result = await this.codexAccounts.network.run(true, () => this.codexAccounts.handle(m));
         if(m.op==="codexAccounts"&&m.action.kind==="logout"){
           const id=m.action.id;
           this.chat.projectAccess.invalidate(g=>g.choice.codexAuthId===id);

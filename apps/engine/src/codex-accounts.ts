@@ -1,3 +1,5 @@
+import { ModelNetwork } from "./model-network";
+import { usesModelProxy, type ModelOption } from "../../../packages/protocol/src";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -9,12 +11,14 @@ import {
   type CodexAccountRequest,
 } from "../../../packages/protocol/src";
 import { AccountClient } from "./codex-account-client";
-import { codexLoginScope } from "./codex";
+import { codexLoginScope, CodexRuntime } from "./codex";
 import type { Store } from "./store";
 
 export type StoredCodexAccount = CodexAccount & {
   identityKey?: string;
   homeKey?: string;
+  // 换过运行目录后，无目录标记的旧绑定不能在新目录中恢复。
+  changedHome?: true;
   createdAt: number;
 };
 type Identity = NonNullable<Awaited<ReturnType<AccountClient["read"]>>>;
@@ -44,17 +48,52 @@ function summary({
 
 /** 账号维护与聊天运行时分离。一次只允许一项变更，列表不启动外部进程。 */
 export class CodexAccounts {
+  // 每个认证独占一组对话进程，旧版未绑定配置使用单独的默认组。
+  private runtimes = new Map<string | undefined, CodexRuntime>();
+
+  /** 仅供桌面对话和模型目录复用，维护、项目和后台任务不借用。 */
+  runtime(id?: string) {
+    let runtime = this.runtimes.get(id);
+    if (!runtime) {
+      runtime = new CodexRuntime();
+      this.runtimes.set(id, runtime);
+    }
+    return runtime;
+  }
+
+  /** 停用或改绑最后一个引用后，关闭该认证的目录与对话进程。 */
+  releaseUnused() {
+    const enabled = new Set(this.db.chatProviders()
+      .filter(p => p.enabled && p.protocol === "codex").map(p => p.codexAuthId));
+    for (const [id, runtime] of this.runtimes) {
+      if (enabled.has(id)) continue;
+      runtime.close();
+      this.runtimes.delete(id);
+    }
+  }
+
+  /** 更换模型代理时旧进程不得继续接收新请求。 */
+  configureProxy(address?: string) {
+    const previous = this.network.configure();
+    const next = this.network.configure(address);
+    if (previous !== next)
+      for (const runtime of this.runtimes.values()) runtime.invalidate();
+    return next;
+  }
   // 认证正在发送或读取模型时，不能同时注销、替换或删除其目录。
   private uses = new Map<string, number>();
   private changing?: string;
   private active?: AccountClient;
   private attempt?: Attempt;
   private stopped = false;
+  readonly network: ModelNetwork;
   /** 存储、时钟与现有引擎共用。 */
   constructor(
     private db: Store,
     private now: () => number = Date.now,
-  ) {}
+  ) {
+    this.network = new ModelNetwork(db);
+  }
   /** 只展示公开认证和供应商引用，不在设置快照中携带登录文件或指纹。 */
   list() {
     const accounts = this.db.codexAccounts();
@@ -77,8 +116,21 @@ export class CodexAccounts {
       throw new Problem("Codex 认证正在更新");
     return {
       identityKey: row.identityKey,
+      homeKey: row.homeKey,
+      changedHome: row.changedHome,
       root: row.source === "managed" ? this.directory(row.homeKey!) : undefined,
     };
+  }
+
+  /** 目录查询按供应商选择线路，模型请求还要应用单项开关。 */
+  useModel<T>(
+    provider: { codexAuthId?: string; useProxy?: boolean; modelOptions?: ModelOption[] },
+    model: string | undefined,
+    work: () => Promise<T>,
+  ) {
+    return this.network.run(usesModelProxy(provider, model), () =>
+      this.use(provider.codexAuthId, work),
+    );
   }
 
   /** 将一个供应商请求内的所有 Codex 子进程绑定到同一认证。 */
@@ -113,6 +165,10 @@ export class CodexAccounts {
     const target = statSync(path);
     if (local && local.dev === target.dev && local.ino === target.ino)
       throw new Problem("此目录正在用作本机 Codex 登录，已停止操作");
+    for (const name of ["sessions", "archived_sessions", "generated_images"]) {
+      const info = lstatSync(join(path, name), { throwIfNoEntry: false });
+      if (info && !info.isDirectory()) throw new Problem("独立登录的会话目录异常");
+    }
     for (const name of ["auth.json", "config.toml"]) {
       const stat = lstatSync(join(path, name), { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.nlink !== 1))
@@ -133,6 +189,9 @@ export class CodexAccounts {
   /** 中断维护并等待取消后的子进程退出，避免最后一次凭据写入晚于目录清理。 */
   async close() {
     this.stopped = true;
+    for (const runtime of this.runtimes.values()) runtime.close();
+    this.runtimes.clear();
+    this.network.close();
     if (this.attempt) await this.abort(this.attempt);
     await this.active?.close(true);
   }
@@ -174,6 +233,7 @@ export class CodexAccounts {
       name,
       ...profile,
       homeKey,
+      ...(old && { changedHome: true }),
       status: identityKey ? "已登录" : "身份待核实",
       checkedAt: time,
       createdAt: old?.createdAt ?? time,
@@ -185,8 +245,7 @@ export class CodexAccounts {
     cmd: Extract<CodexAccountRequest, { op: "codexLogin" }>,
     old?: StoredCodexAccount,
   ) {
-    if (old && old.source !== "managed")
-      throw new Problem("请在本机 Codex 中登录");
+    // 原本机关联可以原位转为独立登录，成功核对原身份前不替换或清理原认证。
     if (old && !old.identityKey)
       throw new Problem("原身份不完整，请移除后重新添加");
     const key = randomUUID();
@@ -353,6 +412,9 @@ export class CodexAccounts {
       all.some((a) => a.id !== old?.id && a.name === input.name)
     )
       throw new Problem("账号备注已存在");
+    // 登录维护前释放旧凭据对应的空闲进程，重登或退出后不继承其内存状态。
+    if (old && (cmd.op === "codexLogin" || cmd.action.kind !== "rename"))
+      this.runtimes.get(old.id)?.invalidate();
     if (cmd.op === "codexLogin") return this.begin(cmd, old);
     const action = cmd.action;
     if (action.kind === "link") await this.link(action.name);

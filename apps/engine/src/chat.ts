@@ -1,3 +1,4 @@
+import { usesModelProxy } from "../../../packages/protocol/src";
 import { runDirect } from "./project-direct";
 import { fingerprint } from "./agent-access";
 import { randomUUID } from "node:crypto";
@@ -42,7 +43,6 @@ import {
   listCodexTools,
   codexDirectory,
   codexEfforts,
-  CodexRuntime,
   codexSkills,
   codexModes,
   reviewAccount,
@@ -131,7 +131,6 @@ export class Chat {
   // 终态写入失败时保留当前回复供复制，避免后台异常中断任务引擎或重复扣费。
   private unsaved = new Map<string, ChatTurn>();
   private stopped = new AbortController();
-  private runtime = new CodexRuntime();
   // 启动预热和同时进入页面的目录查询共用一个请求，不缓存账号或凭据。
   private catalogs = new Map<string, ReturnType<typeof codexEfforts>>();
 
@@ -162,18 +161,20 @@ export class Chat {
       (id) => this.host.chatChanged?.("chat", id),
       host.patchAddon,
     );
-    // 仅旧配置复用常驻进程，显式绑定的认证在实际使用时才开短连接。
+    // 启动时仅预热旧配置。绑定认证在进入对应对话页读取目录时才预热。
     const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex" && !p.codexAuthId);
     if (local) void this.efforts(local).catch(() => {});
   }
 
   /** 冷启动不阻塞引擎就绪。每次刷新都会重新检查账号与目录。 */
   private efforts(provider: StoredProvider) {
-    const key = JSON.stringify([provider.id, provider.codexAuthId, provider.codexEffort]);
+    const key = JSON.stringify([provider.id, provider.codexAuthId, provider.codexEffort, provider.useProxy, this.accounts.network.configure()]);
     let request = this.catalogs.get(key);
     if (!request) {
       const signal = AbortSignal.any([this.stopped.signal, AbortSignal.timeout(30000)]);
-      request = this.accounts.use(provider.codexAuthId,()=>codexEfforts(signal, provider.codexEffort, this.runtime)).finally(() => {
+      request = this.accounts.useModel(provider, undefined, () =>
+        codexEfforts(signal, provider.codexEffort, this.accounts.runtime(provider.codexAuthId))
+      ).finally(() => {
         if (this.catalogs.get(key) === request) this.catalogs.delete(key);
       });
       this.catalogs.set(key, request);
@@ -181,11 +182,9 @@ export class Chat {
     return request;
   }
 
-  /** 禁用最后一个本地供应商时不再保留后台进程。 */
+  /** 供应商变化后丢弃旧目录请求，只保留仍有启用引用的认证进程。 */
   private releaseUnused() {
-    if (this.db.chatProviders().some(p => p.enabled && p.protocol === "codex" && !p.codexAuthId)) return;
-    this.runtime.close();
-    this.runtime = new CodexRuntime();
+    this.accounts.releaseUnused();
     this.catalogs.clear();
   }
   private readonly mentions: ChatMentions;
@@ -332,7 +331,7 @@ export class Chat {
     ]);
     try {
       if (m.op === "chatCodexDirectory") return await codexDirectory(signal);
-      if (m.op === "chatPrices") return await fetchPrices(m.url, signal);
+      if (m.op === "chatPrices") return await this.accounts.network.run(m.useProxy !== false, () => fetchPrices(m.url, signal));
       if (
         m.op === "chatCodexEfforts" ||
         m.op === "chatCodexShortcuts" ||
@@ -343,13 +342,13 @@ export class Chat {
         if (provider.protocol !== "codex" || !provider.enabled)
           throw new Problem("请选择已启用的本地 Codex 供应商");
         if (m.op === "chatCodexShortcuts") {
-          const { entries } = await this.accounts.use(provider.codexAuthId,()=>codexDirectory(signal));
+          const { entries } = await this.accounts.useModel(provider, undefined, ()=>codexDirectory(signal));
           const policy = this.db.settings().codexItems;
           return entries.filter((e) => codexEnabled(e, policy));
         }
         if (m.op === "chatCodexSkills")
-          return await this.accounts.use(provider.codexAuthId,()=>codexSkills(signal, this.db.settings().codexItems));
-        if (m.op === "chatCodexModes") return await this.accounts.use(provider.codexAuthId,()=>codexModes(signal));
+          return await this.accounts.useModel(provider, undefined, ()=>codexSkills(signal, this.db.settings().codexItems));
+        if (m.op === "chatCodexModes") return await this.accounts.useModel(provider, undefined, ()=>codexModes(signal));
         const enabled = new Set(enabledModels(provider));
         return (await this.efforts(provider)).filter((m) =>
           enabled.has(m.model),
@@ -359,9 +358,9 @@ export class Chat {
         m.data,
         m.op === "chatTest" && m.auth === "none",
       );
-      if (m.op === "chatModels") return await this.accounts.use(m.data.codexAuthId,()=>discoverModels(access, signal));
+      if (m.op === "chatModels") return await this.accounts.useModel(m.data, undefined, ()=>discoverModels(access, signal));
       const protocol = m.modelProtocol ?? access.protocol;
-      return await this.accounts.use(m.data.codexAuthId,()=>generate(
+      return await this.accounts.useModel(m.data, undefined, ()=>generate(
         { ...access, protocol, auth: m.auth },
         {
           providerId: m.data.id ?? randomUUID(),
@@ -501,8 +500,8 @@ export class Chat {
 
   /** 预览与正式发送必须使用同一条供应商认证，不能从其他登录签发确认。 */
   reviewAccount(choice:ChatChoice) {
-    this.checkChoice(choice);
-    return this.accounts.use(choice.codexAuthId,()=>reviewAccount(AbortSignal.timeout(15000)));
+    const provider = this.checkChoice(choice);
+    return this.accounts.useModel(provider, choice.model, ()=>reviewAccount(AbortSignal.timeout(15000)));
   }
 
   /** 解密期间配置可能改变，发送前和接纳回执时分别复核。 */
@@ -522,7 +521,7 @@ export class Chat {
     const access = await this.access(p, route.auth === "none");
     if (this.reviewBinding(choice) !== binding)
       throw new Problem("模型配置已变化");
-    const result = await this.accounts.use(p.codexAuthId,()=>reviewModel(
+    const result = await this.accounts.useModel(p, choice.model, ()=>reviewModel(
       { ...access, ...route },
       choice,
       account,
@@ -915,14 +914,26 @@ export class Chat {
         ? "（引用未重发）" : t.input.text };
     }
     const retained: ChatTurn["input"]["files"] = [];
-    const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, this.runtime, id, account => {
+    const runtime = !job.onFinish && turn.choice.protocol === "codex" && !job.project
+      ? this.accounts.runtime(turn.choice.codexAuthId) : undefined;
+    const updates = job.onFinish ? undefined : new ChatUpdates(turn, changed, runtime, id, (account, homeKey, changedHome) => {
       const latest = this.db.latestNativeBinding(id, turn.segment);
       if (!latest) return;
       const { binding } = latest;
       if (binding.projectKey !== job.project?.snapshot.key)
         throw new Problem("原线程的项目范围已变化，请重新授权");
-      if (binding.account !== account || !sameDestination(binding.pending?.choice ?? latest.choice, turn.choice))
+      const prior = binding.pending?.choice ?? latest.choice;
+      // 未绑定的旧供应商首次指定认证仍需经过发送前确认，且只能使用原账号。
+      const firstBinding = !prior.codexAuthId && !!turn.choice.codexAuthId &&
+        sameDestination({ ...prior, codexAuthId: turn.choice.codexAuthId }, turn.choice);
+      if (binding.account !== account || (!firstBinding && !sameDestination(prior, turn.choice)))
         throw new Problem("原 Codex 账号或供应商已变化，请切回原配置或新建对话");
+      // 跨目录仅用当前权限段内的 Orbit 问答。旧引用仍保持排除，绝不向新线程重放项目材料。
+      if (binding.temporary || !homeKey || firstBinding ||
+          (binding.homeKey ? binding.homeKey !== homeKey : changedHome)) {
+        if (job.project) throw new Problem("项目登录目录已变化，请重新授权并开始新段");
+        return;
+      }
       const through = binding.pending?.through ?? latest.turn;
       const end = through ? history.findIndex(t => t.id === through && t.status === "已完成") : -1;
       if (through && end < 0) throw new Problem("原线程与对话历史不一致，请新建对话");
@@ -974,9 +985,9 @@ export class Chat {
         }
         : undefined;
       if (protocol !== "codex") recheck?.();
-      route = { ...access, protocol, auth };
+      route = { ...access, protocol, auth, useProxy: usesModelProxy(provider, turn.choice.model) };
       // 验证轮次和开发轮次都使用独立副本，原始基准不能直接交由可写线程。
-      const execute = (copy?: Grant["snapshot"]) => this.accounts.use(provider.codexAuthId,()=>generate(
+      const execute = (copy?: Grant["snapshot"]) => this.accounts.useModel(provider, turn.choice.model, ()=>generate(
         route!,
         turn.choice,
         history,
@@ -1074,7 +1085,7 @@ export class Chat {
     // 限制后台等待，晚到结果没有重试价值。
     const signal = AbortSignal.any([controller.signal, this.stopped.signal, AbortSignal.timeout(30000)]);
     try {
-      const text = await this.accounts.use(turn.choice.codexAuthId,()=>generateFollowUp(route, turn, account, signal));
+      const text = await this.accounts.useModel({ ...route, codexAuthId: turn.choice.codexAuthId }, turn.choice.model, ()=>generateFollowUp(route, turn, account, signal));
       if (signal.aborted) return;
       const prediction = chatSuggestion(text);
       if (prediction && this.db.saveChatSuggestion(id, turn.id, prediction))
@@ -1136,7 +1147,6 @@ export class Chat {
   close() {
     this.stopped.abort();
     this.projectAccess.close();
-    this.runtime.close();
     for (const [id, job] of this.jobs) this.stop(id, job.turn.id);
   }
 

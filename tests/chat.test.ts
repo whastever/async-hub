@@ -5,7 +5,8 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import childProcess, { type SpawnOptions } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { createServer } from "node:http";
 import fs from "node:fs";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -151,6 +152,8 @@ function mockCodex(t: TestContext) {
   const messages: { method: string; params: Record<string, unknown> }[] = [];
   const state = {
     projectHome: "",
+    // 只记录合成测试代理的匹配结果，不保留启动环境或真实代理地址。
+    proxyRoutes: [] as string[],
     cliVersion: "0.180.0-alpha.5.1",
     userAgent: "",
     // 模拟初始化提交后连接中断，核对同一次确认不会重复执行脚本。
@@ -171,6 +174,9 @@ function mockCodex(t: TestContext) {
     starts: 0,
     ends: 0,
     disconnect: false,
+    // 挂起目录首帧，验证停止发送不会结束共用的目录预热。
+    delayCatalog: false,
+    resumeCatalog: undefined as undefined | (() => void),
     interruptTurn: false,
     duplicateEnd: false,
     imageOnly: false,
@@ -184,6 +190,7 @@ function mockCodex(t: TestContext) {
     busyWriter: false,
     rejectStart: false,
     keepMcp: false,
+    noMcp: false,
     // 配置发现与授权确认使用不同 CLI 进程，可分别模拟服务顺序和成员变化。
     extraServers: [] as string[],
     reviewReply: false,
@@ -295,6 +302,12 @@ function mockCodex(t: TestContext) {
         };
       }
       state.roots.push(root);
+      state.proxyRoutes.push(
+        options.env?.HTTPS_PROXY === "http://127.0.0.1:17890" &&
+        options.env.http_proxy === options.env.HTTPS_PROXY && !options.env.NO_PROXY
+          ? "代理"
+          : options.env?.NO_PROXY === "*" && !options.env.HTTPS_PROXY ? "直连" : "原环境",
+      );
       const stdin = new PassThrough(),
         stdout = new PassThrough();
       const probe = direct && state.exitProbe;
@@ -359,12 +372,12 @@ function mockCodex(t: TestContext) {
           ).result.contentItems[0].text;
         } else messages.push({ method, params });
         if (method === "initialized") return;
-        if (method === "initialize" && state.projectHome)
+        if (method === "initialize" && (state.projectHome || state.identities.has(root)))
           return write({
             id,
             result: {
               userAgent: state.userAgent || "test/" + state.cliVersion,
-              codexHome: state.projectHome,
+              codexHome: state.projectHome || root,
             },
           });
         if (method === "permissionProfile/list")
@@ -549,7 +562,7 @@ function mockCodex(t: TestContext) {
                     { enabled: !args.includes(`mcp_servers.${name}.enabled=false`) },
                   ])),
                   demo: {
-                    enabled: state.keepMcp || !args.includes("mcp_servers.demo.enabled=false"),
+                    enabled: !state.noMcp && (state.keepMcp || !args.includes("mcp_servers.demo.enabled=false")),
                     command: "private-command",
                     env: { KEY: "private-env" },
                   },
@@ -590,6 +603,12 @@ function mockCodex(t: TestContext) {
               ],
             },
           });
+        }
+        if (method === "model/list" && state.delayCatalog) {
+          state.resumeCatalog = () => write({ id, result: { data: [
+            { model: "first", hidden: false, isDefault: true, supportedReasoningEfforts: [] },
+          ] } });
+          return;
         }
         if (method === "model/list")
           return write({
@@ -874,7 +893,8 @@ function mockCodex(t: TestContext) {
 async function accountBindingFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "orbit-auth-choice-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { call, db, engine, end } = fixture(t, join(dir, "hub.sqlite"));
+  const file = join(dir, "hub.sqlite");
+  const { call, db, engine, end, queue, provider } = fixture(t, file);
   const { state, messages } = mockCodex(t);
   const [a, b] = ["个人", "工作"].map((name) => {
     const id = randomUUID(),
@@ -899,7 +919,7 @@ async function accountBindingFixture(t: TestContext) {
     });
     return { id, root };
   });
-  const data = { ...base, ...local, codexAuthId: a.id, models: ["first"] };
+  const data = { ...base, ...local, codexAuthId: a.id, models: ["first", "model-B"] };
   const providerId = await call({ op: "chatSaveProvider", data });
   const choice: ChatChoice = {
     ...local,
@@ -918,6 +938,7 @@ async function accountBindingFixture(t: TestContext) {
     messages,
     a,
     b,
+    file, queue, provider,
     data,
     providerId,
     choice,
@@ -1068,6 +1089,197 @@ test("Codex 认证绑定 · 原生线程拒绝跨账号重放，切回原认证�
   const resumed = await end(id);
   assert.equal(resumed.status, "已完成", resumed.error);
   assert.equal(db.nativeBinding(id, resumed.id).threadId, binding.threadId);
+});
+
+test("模型代理 · Codex 目录默认使用代理，单模型可直连，隔离目录和进程环境不变", async (t) => {
+  const { call, end, state, a, data, choice, providerId } = await accountBindingFixture(t);
+  const before = process.env.HTTPS_PROXY;
+  assert.equal(await call({ op: "chatProxy" }), "");
+  for (const address of ["http://user:pass@demo:80", "https://demo:80", "http://host:7890/a", "host:65536", "host:0", "host:80?q=1"])
+    assert(!request.safeParse({ op: "chatProxy", address }).success);
+  assert.equal(await call({ op: "chatProxy", address: "127.0.0.1:17890" }), "http://127.0.0.1:17890");
+  await call({ op: "chatSaveProvider", data: { ...data, id: providerId, modelOptions: [{ id: "model-B", useProxy: false }] } });
+  await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(state.proxyRoutes.at(-1), "代理");
+  for (const [model, route] of [["first", "代理"], ["model-B", "直连"]]) {
+    const id = await call({ op: "chatSend", choice: { ...choice, model }, input });
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(state.proxyRoutes.at(-1), route);
+  }
+  assert.deepEqual(new Set(state.roots), new Set([a.root]));
+  assert.equal(process.env.HTTPS_PROXY, before);
+});
+
+test("模型代理 · 实际 HTTP 请求按供应商和单模型分流，重启保留，代理故障不直连重发", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-proxy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "hub.sqlite");
+  const first = fixture(t, file);
+  // 真实请求只使用两个临时回环端口，代理替身直接回答，不转发。
+  const hits: string[] = [];
+  /** 两端均返回固定的目录和对话，按实际到达的服务区分网络路径。 */
+  async function listen(name: string) {
+    const server = createServer((req, res) => {
+      req.resume();
+      const path = new URL(req.url!, "http://localhost").pathname;
+      hits.push(name + path);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(req.method === "GET"
+        ? { data: [{ id: "model-A" }] }
+        : { choices: [{ message: { content: name }, finish_reason: "stop" }] }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    return { server, url: "http://127.0.0.1:" + address.port };
+  }
+  const proxy = await listen("代理");
+  const target = await listen("直连");
+  // 验证 HTTPS 只把目的地址交给代理，拒绝隧道后不重放到目标。
+  const tunnels: string[] = [];
+  proxy.server.on("connect", (req, socket) => {
+    tunnels.push(req.url!);
+    socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+  });
+  await first.call({ op: "chatProxy", address: proxy.url });
+  const choice = await first.provider({ host: target.url, modelOptions: [{ id: "model-B", useProxy: false }] });
+  first.engine.close();
+  t.mock.restoreAll();
+  const { call, end } = fixture(t, file);
+  t.mock.restoreAll();
+  assert.equal(await call({ op: "chatProxy" }), proxy.url);
+  const data = { host: target.url, protocol: "chat" as const };
+  await call({ op: "chatModels", data });
+  await call({ op: "chatModels", data: { ...data, useProxy: false } });
+  await assert.rejects(call({ op: "chatModels", data: { ...data, host: target.url.replace("http:", "https:") } }), /代理/);
+  assert.deepEqual(tunnels, [new URL(target.url).host]);
+  assert.deepEqual(hits, ["代理/models", "直连/models"]);
+  const send = { op: "chatSend" as const, choice, input };
+  for (const [model, route] of [["model-A", "代理"], ["model-B", "直连"]]) {
+    const turn = await end(await call({ ...send, choice: { ...choice, model } }));
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(turn.reply, route);
+  }
+  proxy.server.closeAllConnections();
+  await new Promise<void>(resolve => proxy.server.close(() => resolve()));
+  const count = hits.length;
+  await assert.rejects(call({ op: "chatModels", data }), /代理/);
+  assert.equal(hits.length, count);
+  assert.equal(await call({ op: "chatProxy", address: "" }), "");
+  await call({ op: "chatModels", data });
+  assert.equal(hits.at(-1), "直连/models");
+});
+
+test("对话隔离 · 旧本机绑定只使用临时线程，转独立后从 Orbit 问答重建，下一轮恢复独立线程", async (t) => {
+  const { call, db, state, choice, a, messages, end } =
+    await accountBindingFixture(t);
+  const managed = db.codexAccounts().find((row) => row.id === a.id)!;
+  const localHome = process.env.CODEX_HOME ?? "";
+  state.identities.set(localHome, a.id);
+  db.putCodexAccount({ ...managed, source: "local", homeKey: undefined });
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  const first = await end(id);
+  assert.equal(first.status, "已完成", first.error);
+  assert.equal(db.nativeBinding(id, first.id).temporary, true);
+  assert.deepEqual(db.missingChatStats(id), []);
+  const legacy = {
+    ...db.nativeBinding(id, first.id),
+    temporary: undefined,
+    threadId: randomUUID(),
+    turnId: randomUUID(),
+  };
+  db.putNativeBinding(id, first.id, legacy);
+  state.tips.set(legacy.threadId, randomUUID());
+  const fork = await call({
+    op: "chatFork",
+    id,
+    turnId: first.id,
+    before: false,
+  });
+  await call({ ...send, id: fork });
+  assert.equal((await end(fork)).status, "已完成");
+  assert.equal(messages.filter((m) => m.method === "thread/start").length, 2);
+  assert(
+    messages
+      .filter((m) => m.method === "thread/start")
+      .every((m) => m.params.ephemeral),
+  );
+  assert(
+    !messages.some(
+      (m) => m.method === "thread/fork" || m.method === "thread/resume",
+    ),
+  );
+  db.putCodexAccount({ ...managed, changedHome: true });
+  state.roots.length = 0;
+  await call({ ...send, id });
+  const next = await end(id);
+  assert.equal(next.status, "已完成", next.error);
+  const binding = db.nativeBinding(id, next.id);
+  assert.equal(binding.homeKey, managed.homeKey);
+  assert.equal(
+    db.missingChatStats(id).find((t) => t.id === next.id)?.homeKey,
+    managed.homeKey,
+  );
+  assert.notEqual(binding.threadId, legacy.threadId);
+  assert.equal(
+    messages.findLast((m) => m.method === "thread/start")?.params.ephemeral,
+    false,
+  );
+  assert.match(
+    JSON.stringify(
+      messages.findLast((m) => m.method === "thread/inject_items"),
+    ),
+    /本机回复/,
+  );
+  await call({ ...send, id });
+  assert.equal((await end(id)).status, "已完成");
+  assert.deepEqual(new Set(state.roots), new Set([a.root]));
+  assert.deepEqual(
+    messages
+      .filter((m) => m.method === "thread/resume")
+      .map((m) => m.params.threadId),
+    [binding.threadId],
+  );
+  assert(!JSON.stringify(messages).includes(legacy.threadId));
+  assert.equal(db.chatTurns(id).length, 3);
+});
+
+test("对话隔离 · CLI 回报其他账号目录时不创建线程也不发送历史", async (t) => {
+  const { state, messages, call, end, choice, b } =
+    await accountBindingFixture(t);
+  state.projectHome = b.root;
+  const id = await call({ op: "chatSend", choice, input });
+  const last = await end(id);
+  assert.equal(last.status, "失败");
+  assert.match(last.error!, /独立登录目录/);
+  assert(!messages.some((m) => /^(thread|turn)\//.test(m.method)));
+});
+
+test("对话隔离 · 旧未绑定账号不能启动项目线程，本机换号不重放普通聊天", async (t) => {
+  const f = projectFixture(t, true);
+  const { state, messages } = mockCodex(t);
+  const choice = await f.provider(local);
+  const { projectId, selected } = await f.create();
+  await assert.rejects(
+    f.engine.handle(
+      { op: "chatAccessSet", choice, projectId, folderId: selected[0] },
+      "preview",
+    ),
+    /独立登录/,
+  );
+  assert(!messages.some((m) => m.method === "thread/start"));
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await f.call(send);
+  assert.equal((await f.end(id)).status, "已完成");
+  state.reviewAccount = "other";
+  await f.call({ ...send, id });
+  assert.match((await f.end(id)).error!, /账号/);
+  assert(!messages.some((m) => m.method === "thread/inject_items"));
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
 });
 
 test("对话本地 Codex 拒绝混用网关地址、路径、协议和密钥，保持原默认项", async (t) => {
@@ -1261,7 +1473,8 @@ test("对话本地 Codex 常驻聊天切换时退订，并发停止互不影响�
   const threads = messages
     .filter((m) => m.method === "thread/unsubscribe")
     .map((m) => m.params.threadId);
-  assert.equal(new Set(threads).size, 1);
+  assert.equal(new Set(threads).size, 2);
+  assert(messages.filter(m => m.method === "thread/start").every(m => m.params.ephemeral));
   state.hold = true;
   const id = await call(send);
   for (
@@ -1530,6 +1743,7 @@ test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完�
   const first = messages.findLast((m) => m.method === "thread/start")!.params;
   assert.match(String(first.baseInstructions), /Orbit/);
   assert.match(String(first.developerInstructions), /计划模式/);
+  assert.doesNotMatch(String(first.developerInstructions), /commentary/);
   assert.equal(first.isolatedDynamicTools, true);
   assert.deepEqual(first.dynamicTools, []);
   assert.equal(first.sandbox, "read-only");
@@ -1600,10 +1814,102 @@ test("对话本地 Codex 通用附件按轮取用，历史排除引用，换机�
   assert.equal((await call({ op: "chatRead", id })).turns.length, 2);
 });
 
+test("对话本地 Codex 常驻绑定账号合并目录预热，逐次验号并复查持久线程末轮", async (t) => {
+  const { call, end, state, messages, choice, providerId, a, db } = await accountBindingFixture(t);
+  state.noMcp = true;
+  const query = call({ op: "chatCodexEfforts", id: providerId });
+  const send = { op: "chatSend" as const, choice, input };
+  const id = await call(send);
+  await query;
+  const first = await end(id);
+  assert.equal(first.status, "已完成", first.error);
+  assert.equal(state.starts, 1);
+  await call({ ...send, id });
+  const second = await end(id);
+  assert.equal(second.status, "已完成", second.error);
+  assert.equal(state.starts, 1);
+  assert.equal(messages.filter(m => m.method === "initialize").length, 1);
+  assert.equal(messages.filter(m => m.method === "account/read").length, 3);
+  assert.equal(messages.filter(m => m.method === "thread/unsubscribe").length, 2);
+  assert.equal(messages.filter(m => m.method === "thread/turns/list").length, 1);
+  state.tips.set(db.nativeBinding(id, second.id).threadId, randomUUID());
+  await call({ ...send, id });
+  assert.match((await end(id)).error!, /不一致/);
+  assert.equal(messages.filter(m => m.method === "turn/start").length, 2);
+  await call({ op: "chatCodexEfforts", id: providerId });
+  const before = state.starts;
+  fs.writeFileSync(join(a.root, "config.toml"), "# changed");
+  await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(state.starts, before + 1);
+  fs.writeFileSync(join(a.root, "auth.json"), "{}");
+  await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(state.starts, before + 2);
+  await call({ op: "chatRemoveProvider", id: providerId });
+  await tick();
+  assert.equal(state.ends, state.starts);
+});
+
+test("对话本地 Codex 常驻预热期间停止一轮不打断目录，也不迟到补发", async (t) => {
+  const { call, state, messages, choice, providerId, end } = await accountBindingFixture(t);
+  state.noMcp = true;
+  state.delayCatalog = true;
+  const query = call({ op: "chatCodexEfforts", id: providerId });
+  for (let i = 0; i < 80 && !state.resumeCatalog; i++) await tick();
+  assert.ok(state.resumeCatalog);
+  const id = await call({ op: "chatSend", choice, input });
+  await tick();
+  assert.equal(state.starts, 1);
+  const turn = (await call({ op: "chatRead", id })).turns[0];
+  await call({ op: "chatStop", id, turnId: turn.id });
+  assert.equal((await end(id)).status, "已停止");
+  state.delayCatalog = false;
+  state.resumeCatalog();
+  assert.equal((await query)[0].model, "first");
+  await tick();
+  assert.ok(!messages.some(m => m.method === "turn/start"));
+  assert.equal((await end(await call({ op: "chatSend", choice, input }))).status, "已完成");
+  assert.equal(state.starts, 1);
+  assert.equal(messages.filter(m => m.method === "turn/start").length, 1);
+});
+
+test("对话本地 Codex 常驻不同认证和代理线路不串用，撤销只清理目标账号", async (t) => {
+  const { call, state, a, b, data, providerId } = await accountBindingFixture(t);
+  const other = await call({ op: "chatSaveProvider", data: { ...data, name: "另一个", codexAuthId: b.id } });
+  for (const id of [providerId, other, providerId, other])
+    await call({ op: "chatCodexEfforts", id });
+  assert.deepEqual(state.roots, [a.root, b.root]);
+  await call({ op: "chatRemoveProvider", id: other });
+  await tick();
+  assert.equal(state.ends, 1);
+  await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(state.starts, 2);
+  await call({ op: "chatProxy", address: "127.0.0.1:17890" });
+  await tick();
+  assert.equal(state.ends, 2);
+  await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(state.starts, 3);
+  assert.equal(state.proxyRoutes.at(-1), "代理");
+});
+
+test("对话本地 Codex 普通聊天无 MCP 复用预检连接，有 MCP 独立禁用并复查", async (t) => {
+  const { call, end, state, messages, choice } = await accountBindingFixture(t);
+  for (const noMcp of [true, false]) {
+    state.noMcp = noMcp;
+    const starts = state.starts;
+    const offset = messages.length;
+    const turn = await end(await call({ op: "chatSend", choice, input }));
+    assert.equal(turn.status, "已完成");
+    // 第二轮复用预检进程，但启用 MCP 后必须另开已禁用对应服务的进程。
+    assert.equal(state.starts - starts, 1);
+    assert.equal(state.starts, noMcp ? 1 : 2);
+    const methods = messages.slice(offset).map(m => m.method);
+    assert.equal(methods.filter(m => m === "config/read").length, 2);
+    assert.equal(methods.filter(m => m === "turn/start").length, 1);
+  }
+});
+
 test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图并按能力回退", async (t) => {
-  const { provider, call, end } = fixture(t);
-  const { state, messages } = mockCodex(t);
-  const choice = await provider(local);
+  const { call, end, state, messages, choice } = await accountBindingFixture(t);
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const item = {
@@ -1683,12 +1989,8 @@ test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图�
 });
 
 test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建议和按需搜索", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "orbit-native-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const file = join(root, "orbit.db");
-  const { state, messages } = mockCodex(t);
-  const first = fixture(t, file);
-  const choice = await first.provider(local);
+  const first = await accountBindingFixture(t);
+  const { file, state, messages, choice } = first;
   state.canDraw = false;
   state.canSearch = true;
   state.events = [
@@ -1707,7 +2009,6 @@ test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建�
   const start = messages.find(m=>m.method==="thread/start")!.params;
   assert.equal(start.ephemeral,false);
   assert.equal(start.useSearchMcp,false);
-  assert.match(String(start.developerInstructions),/网页搜索/);
   const binding = first.db.nativeBinding(id,one.id);
   assert(binding);
   state.events = [];
@@ -1727,6 +2028,12 @@ test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建�
   const forked = await second.end(branch);
   assert.equal(forked.status,"已完成");
   assert.equal(messages.find(m=>m.method==="thread/fork")?.params.lastTurnId,binding.turnId);
+  for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
+    const params = messages.find(m => m.method === method)!.params;
+    assert.equal(params.baseInstructions, undefined);
+    assert.match(String(params.developerInstructions), /查询词/);
+    assert.doesNotMatch(String(params.developerInstructions), /commentary|Orbit 的对话助手/);
+  }
   assert.notEqual(second.db.nativeBinding(branch,forked.id).threadId,binding.threadId);
   assert(!messages.some(m=>m.method==="thread/inject_items"));
   const read = await second.call({op:"chatRead",id});
@@ -1761,9 +2068,8 @@ test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建�
 });
 
 test("对话本地 Codex 首次提交失败后仍复用已分配的线程", async t => {
-  const { call, provider, end, db } = fixture(t);
-  const { state, messages } = mockCodex(t);
-  const send = { op: "chatSend" as const, choice: await provider(local), input };
+  const { call, end, db, state, messages, choice } = await accountBindingFixture(t);
+  const send = { op: "chatSend" as const, choice, input };
   state.rejectStart = true;
   const id = await call(send);
   const failed = await end(id);
@@ -1776,10 +2082,59 @@ test("对话本地 Codex 首次提交失败后仍复用已分配的线程", asyn
   assert.equal(db.nativeBinding(id, retry.id).threadId, messages.find(m => m.method === "turn/start")!.params.threadId);
 });
 
+test("存储位置 · 混合模型迁移中退出，重启续用独立 Codex 线程，恢复默认不重发", async (t) => {
+  const first = await accountBindingFixture(t);
+  const { file, messages, choice, state, a } = first;
+  const dest = fs.realpathSync.native(mkdtempSync(join(tmpdir(), "orbit-mixed-")));
+  t.after(() => rmSync(dest, { recursive: true, force: true }));
+  const api = await first.provider({ name: "HTTP" });
+  const send = { op: "chatSend" as const, choice, input, confirmHistory: true };
+  const id = await first.call(send);
+  const one = await first.end(id);
+  assert.equal(one.status, "已完成", one.error);
+  const binding = first.db.nativeBinding(id, one.id);
+  const attachment = { name: "样本.txt", type: "text" as const, data: "示例材料" };
+  first.queue.push(answer("接口回答"));
+  await first.call({ ...send, id, choice: api, input: { text: "接口提问", files: [attachment] } });
+  const two = await first.end(id);
+  assert.equal(two.status, "已完成", two.error);
+  const read = { op: "chatStorage" as const, action: "read" as const };
+  const initial = await first.call(read);
+  const sub = join(...new Date(one.time).toISOString().slice(0, 10).split("-"), id);
+  const original = join(initial.path, sub, "conversation.jsonl");
+  await tick();
+  assert(fs.existsSync(original));
+  await first.engine.handle({ op: "chatStorage", action: "pick" }, dest);
+  first.engine.close();
+  const second = fixture(t, file);
+  const custom = join(dest, "Orbit Sessions");
+  const target = join(custom, sub, "conversation.jsonl");
+  assert.equal((await second.call(read)).path, custom);
+  await tick();
+  assert(!fs.existsSync(original));
+  const lines = fs.readFileSync(target, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(lines.map(line => line.protocol), ["codex", "codex", "chat", "chat"]);
+  assert.equal(fs.readFileSync(join(custom, sub, lines[2].attachments[0].path), "utf8"), attachment.data);
+  assert.deepEqual(second.db.nativeBinding(id, one.id), binding);
+  assert.equal(messages.filter(m => m.method === "turn/start").length, 1);
+  await second.call({ ...send, id, choice: { ...choice, model: "model-B" } });
+  const three = await second.end(id);
+  assert.equal(three.status, "已完成", three.error);
+  assert.equal(second.db.nativeBinding(id, three.id).threadId, binding.threadId);
+  assert.deepEqual(new Set(state.roots), new Set([a.root]));
+  assert.equal(messages.filter(m => m.method === "thread/inject_items").length, 1);
+  assert.match(JSON.stringify(messages.find(m => m.method === "thread/inject_items")), /接口回答/);
+  await second.call({ op: "chatStorage", action: "reset" });
+  await tick();
+  assert.equal((await second.call(read)).path, initial.path);
+  assert.deepEqual(fs.readdirSync(custom), []);
+  assert.match(fs.readFileSync(original, "utf8"), /model-B/);
+  assert.equal(messages.filter(m => m.method === "turn/start").length, 2);
+  assert.equal(second.db.chatTurns(id).length, 3);
+});
+
 test("对话本地 Codex 切换接口后只补入中间问答，账号变化不会开新线程", async t => {
-  const { call, provider, end, queue, db } = fixture(t);
-  const { messages, state } = mockCodex(t);
-  const choice = await provider(local);
+  const { call, provider, end, queue, db, messages, state, choice } = await accountBindingFixture(t);
   const api = await provider({ name: "HTTP" });
   const send = { op: "chatSend" as const, choice, input, confirmHistory: true };
   const id = await call(send);
@@ -1808,9 +2163,7 @@ test("对话本地 Codex 切换接口后只补入中间问答，账号变化不�
 });
 
 test("对话本地 Codex 线程后续添加通用附件保持原编号，旧线程缺少工具时不拆分", async t => {
-  const { call, provider, end, db } = fixture(t);
-  const { messages, state } = mockCodex(t);
-  const choice = await provider(local);
+  const { call, end, db, messages, state, choice } = await accountBindingFixture(t);
   const send = { op: "chatSend" as const, choice, input };
   const id = await call(send);
   const first = await end(id);
@@ -2287,9 +2640,7 @@ test("对话摘要 · 计划增量只保留本轮最新公开快照，停止后�
 });
 
 test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本轮推送的预测，不混入历史", async (t) => {
-  const { provider, call, end } = fixture(t);
-  const { state, messages } = mockCodex(t);
-  const choice = await provider(local);
+  const { call, end, state, messages, choice } = await accountBindingFixture(t);
   const method = "item/reasoning/summaryTextDelta";
   const item = { itemId: "r", summaryIndex: 0 };
   const prediction = "thread/prediction/updated";
@@ -2388,7 +2739,7 @@ test("对话本地 Codex 按轮合并公开摘要和进度说明，只接收本�
   assert.equal(followUp(first), result.text);
   assert.equal(
     messages.find((m) => m.method === "turn/start")?.params.summary,
-    "detailed",
+    undefined,
   );
   assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
   assert(!messages.some((m) => m.method === "thread/prediction/request"));
@@ -4059,15 +4410,40 @@ function projectFixture(t: TestContext, separateData = false) {
 }
 
 
+/** 原生线程和项目测试必须使用引擎生成的独立账号目录。 */
+async function managedProjectChoice(
+  f: ReturnType<typeof projectFixture>,
+  state: ReturnType<typeof mockCodex>["state"],
+) {
+  const homeKey = randomUUID(),
+    codexAuthId = randomUUID();
+  state.projectHome = join(f.db.codexRoot(), homeKey);
+  fs.mkdirSync(state.projectHome, { recursive: true });
+  state.identities.set(state.projectHome, "account");
+  state.reviewAccount = "test@example.invalid";
+  f.db.putCodexAccount({
+    id: codexAuthId,
+    name: "项目",
+    homeKey,
+    source: "managed",
+    status: "已登录",
+    checkedAt: 1,
+    createdAt: 1,
+    displayEmail: "t***",
+    plan: "plus",
+    identityKey: codexIdentity({
+      userId: "account",
+      workspaceRouting: { chatgptAccountId: "demo" },
+    }),
+  });
+  return { ...(await f.provider({ ...local, codexAuthId })), codexAuthId };
+}
+
 /** 独立数据目录与合成账号模拟主进程的私有确认通道。 */
 async function readFixture(t: TestContext) {
   const { state, messages } = mockCodex(t);
   const f = projectFixture(t, true);
-  state.projectHome = join(f.root, "home");
-  fs.mkdirSync(state.projectHome);
-  state.identities.set(process.env.CODEX_HOME ?? "", "account");
-  state.reviewAccount = "test@example.invalid";
-  const choice = await f.provider(local);
+  const choice = await managedProjectChoice(f, state);
   const { projectId, selected } = await f.create();
   const selection = {
     op: "chatAccessSet" as const,
@@ -4291,7 +4667,7 @@ test(
     assert.match(b.error!, /未确认/);
     state.configDrift = false;
     const h = await authorize(id);
-    state.identities.set(process.env.CODEX_HOME ?? "", "changed");
+    state.identities.set(state.projectHome, "changed");
     await send(h, "账号改变");
     const c = await end(id);
     assert.equal(c.status, "失败");
@@ -4854,9 +5230,10 @@ test("对话源文件夹 · 发送确认副本，换机隔离路径，解绑后�
 });
 
 test("对话源文件夹 · 本地 Codex 只接收所选副本，撤销后禁止沿用旧线程", async (t) => {
-  const { call, root, create, provider, end } = projectFixture(t);
-  const { messages } = mockCodex(t);
-  const choice = await provider({ ...local, models: ["first"] });
+  const f = projectFixture(t);
+  const { call, root, create, end } = f;
+  const { messages, state } = mockCodex(t);
+  const choice = await managedProjectChoice(f, state);
   const { projectId, selected } = await create();
   const { items } = await call({
     op: "chatFolderFiles",
@@ -5170,9 +5547,7 @@ test("对话 @ 知识校验授权目录及版本，记忆只允许有效确认�
   assert.equal(seen.length, 0);
 });
 test("对话 @ 本地 Codex 按标记发送，多轮保留普通附件，来源变化阻止重试", async (t) => {
-  const { call, provider, db, end } = fixture(t);
-  const { messages, state } = mockCodex(t);
-  const choice = await provider({ ...local, models: ["first"] });
+  const { call, db, end, messages, state, choice } = await accountBindingFixture(t);
   const id = randomUUID();
   const record = {
     id,
@@ -5944,9 +6319,17 @@ for (const legacy of [false,true]) test(
     await authorize(e, projectId, selected[1]);
     e.releaseProjectAccess();
     state.trustedRoot = first;
-    state.identities.set(process.env.CODEX_HOME ?? "", "changed");
+    state.identities.set(state.projectHome, "changed");
+    await assert.rejects(authorize(e, projectId, selected[0], id), /认证已变化/);
+    // 独立登录先拦截错号。再模拟已核对的新身份，单独证明跨身份仍不能绕过回写保护。
+    const originalAuth = reopened.db.codexAccounts()[0];
+    reopened.db.putCodexAccount({
+      ...originalAuth,
+      identityKey: codexIdentity({ userId: "changed", workspaceRouting: { chatgptAccountId: "demo" } }),
+    });
     await assert.rejects(authorize(e, projectId, selected[0], id), /待恢复/);
-    state.identities.set(process.env.CODEX_HOME ?? "", "account");
+    reopened.db.putCodexAccount(originalAuth);
+    state.identities.set(state.projectHome, "account");
     state.cliVersion = "0.181.0";
     await assert.rejects(authorize(e, projectId, selected[0], id), /CLI/);
     state.login = false;

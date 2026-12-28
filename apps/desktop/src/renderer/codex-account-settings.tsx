@@ -178,7 +178,7 @@ function AccountEditor({
   removing?: boolean;
 }) {
   const [name, setName] = useState(account?.name ?? "");
-  const [source, setSource] = useState(canLink ? 0 : 1);
+  const [source, setSource] = useState(1);
   const [device, setDevice] = useState(0);
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState<"remove" | "logout" | undefined>(
@@ -360,13 +360,16 @@ function AccountEditor({
                 onChange={(e) => setName(e.target.value)}
               />
             </Field>
-            {local ? (
-              <p>仅读取本机登录身份。登录或切换账号请在 Codex 中操作。</p>
-            ) : (
+            {local && (
+              <p>本机关联仅支持临时线程，聊天保存在 Orbit。项目只读与开发需要独立登录。</p>
+            )}
+            {(!local || account) && (
               <>
                 <p>
                   {account
-                    ? "重新登录时请选择原用户和工作区。"
+                    ? local
+                      ? "转换时请选择原用户和工作区。保留供应商和历史记录，项目需重新授权，不影响本机 Codex 登录。"
+                      : "重新登录时请选择原用户和工作区。"
                     : "Codex 会在独立目录中保存新账号的登录凭据，不影响本机和其他账号的登录状态。"}
                 </p>
                 <Seg
@@ -378,6 +381,13 @@ function AccountEditor({
                   <p>需要先在 ChatGPT 安全设置或工作区中允许设备码登录。</p>
                 )}
               </>
+            )}
+            {account && local && (
+              <div className="codex-account-actions">
+                <button className="btn" disabled={!!busy} onClick={authorize}>
+                  转为独立登录
+                </button>
+              </div>
             )}
             {account && !local && (
               <div className="codex-account-actions">

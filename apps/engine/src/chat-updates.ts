@@ -13,6 +13,9 @@ import {
 export type NativeBinding = {
   // 只有目录、快照内容、接收方和隔离策略都一致，才可再授权恢复。
   projectKey?: string;
+  // 原生定位仅在产生它的独立目录有效。临时线程只保留接收方核对信息。
+  homeKey?: string;
+  temporary?: true;
   owner: string;
   account: string;
   threadId: string;
@@ -102,7 +105,7 @@ export class ChatUpdates {
     private changed: () => void,
     readonly runtime?: CodexRuntime,
     readonly owner?: string,
-    readonly restore?: (account: string) => (NativeBinding & { through: string }) | undefined,
+    readonly restore?: (account: string, homeKey?: string, changedHome?: boolean) => (NativeBinding & { through: string }) | undefined,
     private now: () => number = Date.now,
     readonly checkpoint?: (binding: NativeBinding) => void,
   ) {}

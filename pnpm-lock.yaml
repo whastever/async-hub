@@ -271,6 +271,9 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+      undici:
+        specifier: 7.30.5
+        version: 7.30.5
       unpdf:
         specifier: ^3.1.0
         version: 3.1.0
@@ -6007,8 +6010,7 @@ snapshots:
 
   undici@6.29.2: {}
 
-  undici@7.30.5:
-    optional: true
+  undici@7.30.5: {}
 
   unified@11.0.5:
     dependencies:

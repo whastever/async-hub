@@ -180,7 +180,7 @@ export class ProjectAccess {
     try {
       const { root, project, thread, provider } = this.resolve(m);
       const base = dirname(dirname(this.db.codexRoot()));
-      const account = await this.accounts.use(provider.codexAuthId, () =>
+      const account = await this.accounts.useModel(provider, m.choice.model, () =>
         readIdentity(signal),
       );
       signal.throwIfAborted();
@@ -344,7 +344,7 @@ export class ProjectAccess {
         ? await development.preflight(signal)
         : snapshot;
       const checkProject = () =>
-        this.accounts.use(provider.codexAuthId, () =>
+        this.accounts.useModel(provider, m.choice.model, () =>
           verifyProject(sample, signal, m.setup),
         );
       if (tree && m.setup)
@@ -534,7 +534,7 @@ export class ProjectAccess {
         if (!sample) throw new Problem(expired);
         const p = this.check(grant.choice);
         try {
-          await this.accounts.use(p.codexAuthId, () =>
+          await this.accounts.useModel(p, grant.choice.model, () =>
             verifyProject(sample, AbortSignal.timeout(30000)),
           );
         } catch {

@@ -242,6 +242,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "replyReveal":
     case "replySave":
     case "state":
+    case "chatProxy":
     case "chatProviders":
     case "codexAccounts":
     case "codexLogin":

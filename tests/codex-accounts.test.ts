@@ -192,7 +192,7 @@ function fixture(t: TestContext) {
 }
 
 test("Codex 账号 · 仅查列表不启动进程，本机只读，身份变化不覆盖原关联", async (t) => {
-  const { run, start, db, local, profiles, methods } = fixture(t);
+  const { run, db, local, profiles, methods } = fixture(t);
   assert.deepEqual(await run({ kind: "list" }), []);
   assert.deepEqual(methods, []);
   const [account] = await run({ kind: "link", name: "本机" });
@@ -201,7 +201,6 @@ test("Codex 账号 · 仅查列表不启动进程，本机只读，身份变化�
   const id = account.id,
     original = db.codexAccounts()[0].identityKey;
   await assert.rejects(run({ kind: "link", name: "重复" }), /已关联/);
-  await assert.rejects(start({ id }), /本机/);
   await assert.rejects(run({ kind: "logout", id }), /本机/);
   profiles.set(local, "another");
   assert.equal((await run({ kind: "refresh", id }))[0].status, "身份变化");
@@ -209,6 +208,28 @@ test("Codex 账号 · 仅查列表不启动进程，本机只读，身份变化�
   assert.deepEqual(await run({ kind: "remove", id }), []);
   assert.equal(profiles.get(local), "another");
 });
+test("Codex 账号 · 本机关联原位转独立登录，取消或身份不符保留原认证", async (t) => {
+  const { run, login, start, db, local, profiles, state } = fixture(t);
+  const [before] = await run({ kind: "link", name: "已有认证" });
+  const target = { id: before.id };
+  const original = db.codexAccounts();
+  await run({ kind: "cancel", ticket: await start(target) });
+  await assert.rejects(login(target), /工作区/);
+  assert.deepEqual(db.codexAccounts(), original);
+  state.person = "local";
+  const [after] = await login(target, true);
+  assert.equal(after.source, "managed");
+  assert.equal(after.id, before.id);
+  assert.equal(after.name, before.name);
+  assert.equal(db.codexAccounts()[0].changedHome, true);
+  assert.equal(profiles.get(local), "local");
+  assert.ok(
+    fs.existsSync(
+      join(db.codexRoot(), db.codexAccounts()[0].homeKey!, "auth.json"),
+    ),
+  );
+});
+
 test("Codex 账号 · 双登录、设备码、备注、退出、重新登录和移除相互隔离", async (t) => {
   const { login, db, state, run, file } = fixture(t);
   const [a] = await login({ name: "个人" });

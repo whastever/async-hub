@@ -522,16 +522,19 @@ export class Store {
     return this.rows<{
       id: string;
       auth: string | null;
+      homeKey: string | null;
       thread: string;
       turn: string;
       elapsed: number;
     }>(sql`
       SELECT json_object('id', t.id, 'auth', json_extract(t.data,'$.choice.codexAuthId'),
+        'homeKey', json_extract(b.data,'$.homeKey'),
         'thread', json_extract(b.data,'$.threadId'), 'turn', json_extract(b.data,'$.turnId'),
         'elapsed', json_extract(t.data,'$.elapsedMs')) AS data
       FROM chat_turns t JOIN codex_bindings b ON b.thread=t.thread AND b.turn=t.id
       WHERE t.thread=${thread} AND json_extract(t.data,'$.choice.protocol')='codex'
         AND json_extract(t.data,'$.status')='已完成' AND json_extract(b.data,'$.pending') IS NULL
+        AND json_extract(b.data,'$.temporary') IS NULL
         AND json_extract(t.data,'$.stats.contextTokens') IS NULL
         AND json_extract(t.data,'$.elapsedMs') IS NOT NULL`);
   }

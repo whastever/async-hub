@@ -34,6 +34,7 @@ const modelOption = z.strictObject({
   id: modelId,
   name: name.optional(),
   disabled: z.boolean().optional(),
+  useProxy: z.boolean().optional(),
   protocol: protocol.optional(),
   auth: auth.optional(),
   inputPrice: price.optional(),
@@ -81,10 +82,32 @@ function validDestination(data: { host: string; protocol: string; codexAuthId?: 
 export function modelDestination(host: string) {
   return host === codexHost ? "本地 Codex · ChatGPT" : host;
 }
+// 只保存不含认证、路径及参数的 HTTP 代理。空串清除本机设置。
+export const modelProxyAddress = z.string().trim().max(512).transform((value, ctx) => {
+  if (!value) return "";
+  const raw = /^http:\/\//i.test(value) ? value : "http://" + value;
+  if (/^http:\/\/(?:[a-z0-9._-]+|\[[a-f0-9:]+\]):[0-9]{1,5}\/?$/i.test(raw)) {
+    try {
+      const url = new URL(raw);
+      if (url.port !== "0") return url.origin + (url.port ? "" : ":80");
+    } catch {
+      // 无效端口、IPv4 或 IPv6 地址使用同一提示。
+    }
+  }
+  ctx.addIssue({ code: "custom", message: "请填写 HTTP 代理地址和端口，不含账号、路径或参数" });
+  return z.NEVER;
+});
+
+/** 供应商默认走模型代理，单个模型可以退出。旧记录无需写回默认值。 */
+export function usesModelProxy(provider: {useProxy?: boolean; modelOptions?: ModelOption[]}, model?: string) {
+  return provider.useProxy !== false && (!model || provider.modelOptions?.find(o => o.id === model)?.useProxy !== false);
+}
+
 const access = z
   .strictObject({
     id: id.optional(),
     ...destination,
+    useProxy: z.boolean().optional(),
     catalogPath: catalogPath.optional(),
     // 省略保留同一端点的旧凭据，空串明确清除凭据。
     token: z
@@ -690,6 +713,7 @@ export type ChatProgress = Pick<
   revision: number;
 };
 export const chatRequests = [
+  z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional() }),
   z.strictObject({ op: z.literal("chatProviders") }),
   z.strictObject({ op: z.literal("chatModels"), data: access }),
   z.strictObject({ op: z.literal("chatCodexEfforts"), id }),
@@ -727,7 +751,7 @@ export const chatRequests = [
     .refine(
       (m) => m.data.protocol !== "codex" || (!m.modelProtocol && !m.auth),
     ),
-  z.strictObject({ op: z.literal("chatPrices"), url: modelHost }),
+  z.strictObject({ op: z.literal("chatPrices"), useProxy: z.boolean().optional(), url: modelHost }),
   z.strictObject({ op: z.literal("chatSaveProvider"), data: providerInput }),
   z.strictObject({ op: z.literal("chatRemoveProvider"), id }),
   z.strictObject({ op: z.literal("chatDefault"), id, model: modelId }),
@@ -920,6 +944,7 @@ export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
 export type ChatReplies = {
   chatMentions: { items: MentionHit[]; note?: string };
   chatMentionRead: ChatFile;
+  chatProxy: string;
   chatProviders: ModelProvider[];
   chatModels: string[];
   chatCodexEfforts: CodexModel[];
