@@ -170,9 +170,11 @@ async function activeServers(client: Client) {
       }),
     })
     .parse(await client.call("config/read", { includeLayers: false }));
+  // CLI 跨进程返回的服务顺序不固定。按名称排序，避免同一禁用名单产生不同的项目授权摘要。
   return Object.entries(config.mcp_servers ?? {})
     .filter(([, server]) => server.enabled !== false)
-    .map(([name]) => name);
+    .map(([name]) => name)
+    .sort();
 }
 
 /** 按请求累计响应大小，不能让常驻进程把多轮正常消息累计到上限。 */

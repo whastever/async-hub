@@ -184,6 +184,8 @@ function mockCodex(t: TestContext) {
     busyWriter: false,
     rejectStart: false,
     keepMcp: false,
+    // 配置发现与授权确认使用不同 CLI 进程，可分别模拟服务顺序和成员变化。
+    extraServers: [] as string[],
     reviewReply: false,
     reviewAccount: "test-A",
     isolated: true,
@@ -542,6 +544,10 @@ function mockCodex(t: TestContext) {
                 project_doc_max_bytes:32768,
                 model_reasoning_effort: state.configuredEffort,
                 mcp_servers: {
+                  ...Object.fromEntries(state.extraServers.map((name) => [
+                    name,
+                    { enabled: !args.includes(`mcp_servers.${name}.enabled=false`) },
+                  ])),
                   demo: {
                     enabled: state.keepMcp || !args.includes("mcp_servers.demo.enabled=false"),
                     command: "private-command",
@@ -6305,6 +6311,28 @@ test(
     state.deniedRoot = "";
     await enable();
     assert.deepEqual(state.sessionTrust, [first]);
+  },
+);
+
+test(
+  "当前工作区 · 新对话确认完全访问时允许 MCP 顺序变化，拒绝服务增减",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const { state, engine, select, messages } = await directFixture(t);
+    const command = { ...select, approval: "full" as const };
+    /** 模拟系统确认前后两次独立的配置读取，保持请求和授权票据配对。 */
+    async function confirmWith(servers: string[]) {
+      state.extraServers = ["beta", "alpha"];
+      const { ticket } = (await engine.handle(command, "preview")) as { ticket: string };
+      state.extraServers = servers;
+      return engine.handle(command, "accept:" + ticket);
+    }
+    await assert.rejects(confirmWith(["alpha"]), /授权已失效/);
+    await assert.rejects(confirmWith(["alpha", "beta", "gamma"]), /授权已失效/);
+    const grant = (await confirmWith(["alpha", "beta"])) as ChatReadAccess;
+    assert.equal(grant.direct, "full");
+    assert.equal(grant.folderId, command.folderId);
+    assert.ok(!messages.some((m) => m.method === "thread/start"));
   },
 );
 
