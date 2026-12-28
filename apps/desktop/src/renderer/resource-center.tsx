@@ -3,6 +3,7 @@ import {
   BookOpen,
   RefreshCw,
   FolderPlus,
+  FolderOpen,
   Link2,
   ShieldCheck,
 } from "lucide-react";
@@ -10,6 +11,8 @@ import type {
   KnowledgeReplies,
   KnowledgeSource,
   ChatResources,
+  ChatReplies,
+  ChatRequest,
 } from "../../../../packages/protocol/src";
 import { Badge, NativeSelect, Sheet } from "./components";
 import { SearchInput } from "./search-input";
@@ -19,7 +22,7 @@ import { PageLoading } from "./loading";
 import { ManagementTabs } from "./management-tabs";
 import "./project-management.css";
 const { call } = window.hub;
-const tabs = ["源文件夹", "知识目录", "引用与权限"] as const;
+const tabs = ["源文件夹", "知识目录", "引用与权限", "存储位置"] as const;
 
 /** 跨项目管理知识来源元数据；只有选择原生目录才新建或修复授权。 */
 function KnowledgeResources() {
@@ -454,6 +457,99 @@ function References({ openModels }: { openModels: () => void }) {
     </div>
   );
 }
+/** 路径由引擎返回。选择和打开目录仅交给主进程，不接受手输路径。 */
+function StorageLocation() {
+  const [info, show] = useState<ChatReplies["chatStorage"]>();
+  const [error, fail] = useState("");
+  const [busy, wait] = useState(false);
+  useEffect(() => {
+    if (busy) return;
+    let active = true;
+    let timer: number | undefined;
+    /** 重建完成后停止查询，切换页签或再次选择时丢弃旧回执。 */
+    async function refresh() {
+      try {
+        const value = await call({ op: "chatStorage", action: "read" });
+        if (!active) return;
+        show(value);
+        if (value.pending) timer = window.setTimeout(refresh, 600);
+      } catch (e) {
+        if (active) fail((e as Error).message);
+      }
+    }
+    void refresh();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [busy]);
+
+  /** 取消选择时沿用之前的路径，磁盘失败时允许直接恢复默认位置。 */
+  async function run(action: Extract<ChatRequest, { op: "chatStorage" }>["action"]) {
+    wait(true);
+    fail("");
+    try {
+      show(await call({ op: "chatStorage", action }));
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+
+  return (
+    <section className="project-resources" aria-label="聊天副本存储位置">
+      <div className="management-heading">
+        <div>
+          <h3>聊天副本</h3>
+          <p>所有模型的 JSONL 记录、附件和图片共用此位置。数据库和 Codex 登录目录保持不变。</p>
+        </div>
+      </div>
+      {info ? (
+        <>
+          <div className="management-row">
+            <FolderOpen size={18} />
+            <div>
+              <b>{info.custom ? "自定义目录" : "默认目录"}</b>
+              <small className="storage-path">{info.path}</small>
+            </div>
+            <button className="btn" disabled={busy || !info.available} onClick={() => run("open")}>
+              打开目录
+            </button>
+            <button className="btn primary" disabled={busy} onClick={() => run("pick")}>
+              更改位置
+            </button>
+          </div>
+          {info.custom && (
+            <div className="management-row">
+              <div>
+                <b>默认目录</b>
+                <small className="storage-path">{info.defaultPath}</small>
+              </div>
+              <button className="btn" disabled={busy} onClick={() => run("reset")}>
+                恢复默认
+              </button>
+            </div>
+          )}
+          <p className="note">更改位置后，Orbit 会在所选文件夹内创建 Orbit Sessions，逐个重建副本，成功后清理旧位置的对应文件。请选择仅自己可访问的目录。</p>
+          {!!info.pending && <p role="status" className="note">正在更新，还有 {info.pending} 个对话待处理。</p>}
+          {(!info.available || !!info.failed || (!info.pending && !!info.cleanup)) && (
+            <div role="alert" className="management-row">
+              <div className="danger">
+                {!info.available ? "目录不可用，请检查连接或重新选择位置。" :
+                  info.failed ? "部分副本写入失败，请检查磁盘空间和权限。" :
+                  "旧位置有副本未清理，请接回原磁盘后重新检查。"}
+              </div>
+              <button className="btn" disabled={busy} onClick={() => run("retry")}>重新检查</button>
+            </div>
+          )}
+        </>
+      ) : !error && <PageLoading label="读取存储位置" variant="section" />}
+      {error && <p className="danger" role="alert">{error}</p>}
+    </section>
+  );
+}
+
 /** 全局资源页与项目页复用同一个目录编辑器和引擎记录，不复制授权。 */
 export function ResourceCenter({ openModels }: { openModels: () => void }) {
   const [tab, choose] = useState<(typeof tabs)[number]>("源文件夹");
@@ -470,6 +566,8 @@ export function ResourceCenter({ openModels }: { openModels: () => void }) {
           <ProjectResources />
         ) : tab === "知识目录" ? (
           <KnowledgeResources />
+        ) : tab === "存储位置" ? (
+          <StorageLocation />
         ) : (
           <References openModels={openModels} />
         )}

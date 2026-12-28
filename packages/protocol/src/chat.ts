@@ -841,6 +841,10 @@ export const chatRequests = [
     // 只有同轮且版本相同才省略图片，切换会话后第一次读取仍可获得完整快照。
     knownImages: z.strictObject({ turnId: id, revision: z.int().nonnegative() }).optional(),
   }),
+  z.strictObject({
+    op: z.literal("chatStorage"),
+    action: z.enum(["read", "open", "pick", "reset", "retry"]),
+  }),
   z.strictObject({ op: z.literal("chatFolderReveal"), projectId: id, folderId: id }),
   z.strictObject({ op: z.literal("chatFolders"), projectId: id.optional() }),
   z.strictObject({
@@ -972,6 +976,15 @@ export type ChatReplies = {
   chatProjectSend: string;
   chatQueueTake: { choice: ChatChoice; input: PromptInput };
   chatFork: string;
+  chatStorage: {
+    path: string;
+    defaultPath: string;
+    custom: boolean;
+    available: boolean;
+    pending: number;
+    failed: number;
+    cleanup: number;
+  };
   chatFolders: FolderProject[];
   chatFolderPick: ChatFolder[];
   chatFolderDiscard: void;

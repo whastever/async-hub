@@ -1025,6 +1025,7 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if (m.op === "chatStorage") return this.db.chatStorage(m.action, selectedPath);
     if(m.op==="chatRecoveryStop")return this.chat.projectAccess.recovery.stop(m.batch);
     if(m.op==="chatRecoveryList")return this.chat.projectAccess.recovery.list();
     if(m.op==="chatRecoverWrite"){

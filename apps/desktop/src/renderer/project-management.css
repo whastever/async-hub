@@ -291,6 +291,11 @@
 .resource-center {
   padding-top: 6px;
 }
+.resource-center .storage-path {
+  user-select: text;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
 .resource-center .project-resources {
   padding-top: 14px;
 }

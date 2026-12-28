@@ -741,6 +741,26 @@ async function dispatch(cmd: Request) {
     });
     return { data: undefined };
   }
+  if (cmd.op === "chatStorage") {
+    const target = win, source = worker;
+    if (!target || !source) throw new Problem("请打开主窗口");
+    if (cmd.action === "pick") {
+      const result = await dialog.showOpenDialog(target, {
+        title: "选择聊天副本的存储位置",
+        message: "在所选位置创建 Orbit Sessions，存放已有和新增的聊天、附件与图片副本。",
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (win !== target || target.isDestroyed() || worker !== source)
+        throw new Problem("窗口或引擎已变化，请重新选择存储位置");
+      if (result.canceled || !result.filePaths.length)
+        return { data: await call({ op: "chatStorage", action: "read" }) };
+      return { data: await call(cmd, result.filePaths[0]) };
+    }
+    const data = await call(cmd);
+    if (cmd.action === "open" && await shell.openPath(data.path))
+      throw new Problem("无法打开聊天副本目录，请检查目录权限");
+    return { data };
+  }
   if (cmd.op === "chatFolderReveal") {
     // 页面只传绑定编号。定位前由引擎重新校验所属项目、目录身份及可读性。
     const [project] = await call({ op: "chatFolders", projectId: cmd.projectId });

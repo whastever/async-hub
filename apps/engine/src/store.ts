@@ -1,3 +1,4 @@
+import { ChatSessions, sessionSchema, sessionTriggers } from "./chat-sessions";
 import type { NativeBinding } from "./chat-updates";
 import type { StoredCodexAccount } from "./codex-accounts";
 import { dirname, join } from "node:path";
@@ -44,6 +45,7 @@ import {
   type PendingItem,
   type ModelProvider,
   type ChatChoice,
+  type ChatRequest,
   type ChatProject,
   type ProjectInstructions,
   type ChatThreadMeta,
@@ -90,6 +92,7 @@ const resolved = sql`SELECT json_set(connections.data,
 /** 唯一写入点为引擎进程。绑定参数交给 Drizzle，执行使用 Electron 内置 SQLite，避免原生 ABI 重编译。 */
 export class Store {
   private db: DatabaseSync;
+  private sessions?: ChatSessions;
   readonly assets: AssetCatalog;
   readonly retention: Retention;
   readonly summaries: SummaryIndex;
@@ -109,6 +112,7 @@ export class Store {
     this.retention = new Retention(this.db);
     try {
       this.initialize(prior);
+      if (path !== ":memory:") this.sessions = new ChatSessions(this.db, path);
     } catch (error) {
       this.db.close();
       throw error;
@@ -141,6 +145,10 @@ export class Store {
       "chat_providers",
       "chat_projects",
       "chat_threads",
+      "chat_session_files",
+      "chat_session_manifest",
+      "chat_storage",
+      "chat_storage_cleanup",
       "chat_turns",
       "codex_bindings",
       "codex_accounts",
@@ -171,6 +179,7 @@ export class Store {
       demandSourceTables.some((name) => !existingTables.has(name)) ||
       sourceTriggers.some((name) => !registered.has(name));
     if (
+      sessionTriggers.some(name => !registered.has(name)) ||
       upgradeSources || discussionTriggers.some(name=>!registered.has(name)) ||
       Object.keys(summaryIndexes).some((name) => !existingIndexes.has(name)) ||
       version < 3 ||
@@ -252,6 +261,7 @@ export class Store {
                 definition,
             );
           this.db.exec(discussionSchema);
+          this.db.exec(sessionSchema);
           if (upgradeSources) this.demandSources.migrate();
           this.db.exec("PRAGMA user_version=3");
         });
@@ -345,11 +355,17 @@ export class Store {
     try {
       const result = work();
       this.db.exec("COMMIT");
+      this.sessions?.schedule();
       return result;
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+  /** 仅桌面主进程提供系统选择器的路径，当前设置不参加配置导出。 */
+  chatStorage(action: Extract<ChatRequest, { op: "chatStorage" }>["action"], selectedPath?: string) {
+    if (!this.sessions) throw new Problem("当前数据库没有本机存储目录");
+    return this.sessions.storage(action, selectedPath);
   }
   /** 账号目录由本机数据库位置推导，不接受窗口或备份指定的路径。 */
   codexRoot() {
@@ -470,6 +486,7 @@ export class Store {
   }
   /** 使用更新语义保留原行，避免替换时触发消息级联删除。 */
   putChatThread(thread: ChatThread) {
+    this.sessions?.schedule();
     this.write(
       sql`INSERT INTO chat_threads VALUES(${thread.id},${JSON.stringify(thread)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
     );
@@ -478,6 +495,7 @@ export class Store {
   }
   /** 仅删除指定会话及其消息，分支独立保留。 */
   removeChatThread(id: string) {
+    this.sessions?.schedule();
     this.write(sql`DELETE FROM chat_threads WHERE id=${id}`);
   }
   /** 需求引用仅核对指定会话的一轮，避免翻页时读取整段原对话和无关附件。 */
@@ -494,6 +512,7 @@ export class Store {
   }
   /** 生成期间只在内存追加，开始和终止时分别持久化一次。 */
   putChatTurn(thread: string, turn: ChatTurn) {
+    this.sessions?.schedule();
     this.write(
       sql`INSERT INTO chat_turns VALUES(${thread},${turn.id},${JSON.stringify(turn)}) ON CONFLICT(thread,id) DO UPDATE SET data=excluded.data`,
     );
@@ -552,10 +571,13 @@ export class Store {
       WHERE thread=${thread} AND id=${turn} AND json_extract(data,'$.status')='已完成'
       AND json_extract(data,'$.prediction') IS NULL
       AND rowid=(SELECT MAX(rowid) FROM chat_turns WHERE thread=${thread})`);
-    return stmt.run(...args).changes === 1;
+    const saved = stmt.run(...args).changes === 1;
+    if (saved) this.sessions?.schedule();
+    return saved;
   }
   /** 重试仅替换末尾未完成的轮次。 */
   removeChatTurn(thread: string, id: string) {
+    this.sessions?.schedule();
     this.write(sql`DELETE FROM chat_turns WHERE thread=${thread} AND id=${id}`);
   }
   /** 在升级事务中原样搬迁密文。原绑定编号参与解密，授权也只能归属这一个编号。 */
@@ -1388,6 +1410,7 @@ export class Store {
   }
   /** 退出时关闭数据库句柄。 */
   close() {
+    this.sessions?.close();
     this.db.close();
   }
 }
