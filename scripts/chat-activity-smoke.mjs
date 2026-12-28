@@ -95,6 +95,24 @@ try {
   updates.operation("command", "c4", true, { command: "pnpm build:demo" });
   turn.stats = updates.finishStats(turn.elapsedMs);
   store.putChatTurn(id, turn);
+  // 独立会话回看一次生图，保留公开说明，不从本轮提问拼接操作标题。
+  const poster = randomUUID();
+  store.putChatThread({
+    id: poster, choice, title: "生图说明复核", pinned: false, archived: false, updated: time + 1,
+  });
+  const drawing = {
+    id: randomUUID(), choice, time, providerName: "本地 Codex", status: "已完成",
+    input: { text: "帮我出一张 古典汉服与现代时装融合的 海报", files: [] },
+    reply: "海报已完成。",
+    elapsedMs: 72000,
+  };
+  const events = new ChatUpdates(drawing, () => {});
+  events.step("intro", "我会把**交领和西装剪裁**融入同一套造型。");
+  events.operation("search", "query", false, { query: "汉服交领" });
+  events.step("next", "接下来制作竖版海报。");
+  events.imageStep("poster", false, false, "data:image/png;base64," + screenshot.data);
+  drawing.stats = events.finishStats(drawing.elapsedMs);
+  store.putChatTurn(poster, drawing);
   store.close();
   app = await desktop.launch();
   const page = await app.firstWindow();
@@ -106,9 +124,15 @@ try {
     .first()
     .click();
   const outer = page.locator(".chat-activity > summary");
-  await outer.click();
   const groups = page.locator(".chat-operation summary");
   await groups.nth(4).waitFor();
+  assert.match(await page.locator(".chat-activity ol").innerText(), /我会先查看当前分支/);
+  assert.equal(await page.locator(".chat-operation-row:visible").count(), 0);
+  await outer.click();
+  await groups.first().waitFor({ state: "hidden" });
+  await outer.click();
+  await groups.nth(4).waitFor();
+  for (const group of await groups.all()) await group.click();
   assert.deepEqual(await groups.allInnerTexts(), [
     "已运行命令 2 次",
     "已搜索网页 4 次",
@@ -142,6 +166,27 @@ try {
   await page
     .locator(".chat-receipt")
     .screenshot({ path: "test-results/operations.png", scale: "css" });
+  await page.locator(".chat-link").filter({ hasText: "生图说明复核" }).first().click();
+  const timeline = page.locator(".chat-activity ol");
+  await timeline.getByText("已生成图片", {exact: true}).waitFor();
+  assert.equal(await outer.innerText(), "用时 1 分钟 12 秒");
+  assert.equal(await page.locator(".chat-stages").count(), 0);
+  assert.deepEqual(await timeline.locator("li").allInnerTexts(), [
+    "我会把交领和西装剪裁融入同一套造型。",
+    "已搜索网页：汉服交领",
+    "接下来制作竖版海报。",
+    "已生成图片",
+  ]);
+  assert.equal(await timeline.locator("strong").innerText(), "交领和西装剪裁");
+  assert.equal(await timeline.locator("details").count(), 0);
+  assert.equal(await page.locator(".chat-answer").innerText(), "海报已完成。");
+  await outer.click();
+  await timeline.waitFor({ state: "hidden" });
+  await outer.click();
+  await timeline.waitFor();
+  await page.locator(".chat-receipt").screenshot({
+    path: "test-results/drawing-activity.png", scale: "css",
+  });
   console.log("通过 · 命令、耗时、分组、搜索、失败和未返回");
 } finally {
   await app?.close();

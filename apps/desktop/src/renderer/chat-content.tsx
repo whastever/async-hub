@@ -12,7 +12,7 @@ import { TurnStats } from "./chat-stats";
 import { streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
-import { approvalLabels, parseSeed } from "../../../../packages/protocol/src";
+import { approvalLabels, parseSeed, type ChatImageTiming } from "../../../../packages/protocol/src";
 import {
   memo,
   useCallback,
@@ -30,7 +30,6 @@ import {
   GitBranch,
   Pencil,
   RefreshCw,
-  Layers,
   ImageIcon,
 } from "lucide-react";
 import { Answer } from "./reply-markdown";
@@ -89,25 +88,47 @@ function StreamAnswer({ text, running }: { text: string; running: boolean }) {
   );
 }
 
+/** 执行中和结束时均从发送开始计时，避免准备阶段切换时反复归零。 */
+function turnDuration(ms: number) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  if (seconds < 60) return seconds + " 秒";
+  return Math.floor(seconds / 60) + " 分钟" + (seconds % 60 ? " " + seconds % 60 + " 秒" : "");
+}
+
 /** 计时组件独立刷新，长回答无需每秒重新渲染 Markdown。 */
-function TurnTime({ start, title }: { start: number; title: string }) {
+function TurnTime({ start }: { start: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  const seconds = Math.floor(Math.max(0, now - start) / 1000);
   return (
-    <span className="chat-elapsed" title={title}>
-      {seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : ""}
-      {seconds % 60} 秒
+    <span className="chat-elapsed" title="从发送到现在的用时">
+      {turnDuration(now - start)}
     </span>
   );
 }
 
-/** 已完成图片立即可预览。待生成位置只显示服务发来的真实中间帧，不模拟完成度。 */
+/** 只刷新占位文字。达到参考时长时显示约 90%，留出慢请求的余量。 */
+function ImageEstimate({ timing }: { timing: ChatImageTiming }) {
+  const [now, setNow] = useState(Date.now);
+  const percent = Math.min(95, Math.floor(Math.max(0, now - timing.since) * 90 / timing.estimateMs));
+  const waiting = percent < 95;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+  return <span className="chat-image-estimate" aria-live="off"
+    title={(timing.historical ? "按近期生图耗时估算" : "暂无历史样本，按默认时长估算") + "，实际进度以成图为准"}>
+    · 约 {percent}%
+  </span>;
+}
+
+/** 中间帧与估算分别来自实际图片和耗时。历史图片不重播完成提示。 */
 function TurnImages({ turn }: { turn: ChatTurn }) {
   const ready = turn.generatedImages ?? [];
+  const [initialCount] = useState(ready.length);
   const slots =
     turn.imageSlots ?? (turn.imageGeneration ? [null] : ready.map((_, i) => i));
   if (!slots.length) return null;
@@ -118,6 +139,7 @@ function TurnImages({ turn }: { turn: ChatTurn }) {
           <ReplyImage
             key={index}
             src={ready[slot]}
+            showCompletion={slot >= initialCount}
             alt={`生成图片 ${index + 1}`}
           />
         ) : (
@@ -130,6 +152,7 @@ function TurnImages({ turn }: { turn: ChatTurn }) {
             <span>
               <Loading size={18} />
               正在生成图片{slots.length > 1 && " " + (index + 1)}
+              {turn.imageTimings?.[index] && <ImageEstimate key={turn.imageTimings[index].since} timing={turn.imageTimings[index]} />}
             </span>
           </div>
         ),
@@ -138,7 +161,7 @@ function TurnImages({ turn }: { turn: ChatTurn }) {
   );
 }
 
-/** 只展示公开事件。生成期间允许主动收起，进入终态时自动折叠并停止计时。 */
+/** 默认只呈现当前状态，结束后用总耗时展开真实的过程记录。 */
 const Activity = memo(function Activity({
   turn,
   recovered,
@@ -146,85 +169,67 @@ const Activity = memo(function Activity({
   turn: ChatTurn;
   recovered?: ChatStats;
 }) {
-  const stats = turn.stats ?? recovered;
   const running = turn.status === "生成中";
-  const [expanded, expand] = useState(running);
   const progress = turn.progress;
   const writing = !!turn.reply && (!progress || progress.stage === "生成回复");
-  // 有些进度说明直到定稿才标明身份。正文撤回或重新进入工具阶段时恢复展开，保留手动收起。
-  const collapsed = useRef(false);
-  useLayoutEffect(() => {
-    expand(running && !writing && !collapsed.current);
-  }, [running, writing]);
   const lines = turn.activity ?? [];
-  const reasoning = progress?.reasoningMs ?? 0;
-  if (!running && !lines.length && !progress && turn.elapsedMs === undefined)
+  // 保留公开说明和操作标题。只有推理摘要时随正文收起，用户手动切换优先。
+  const [manual, expand] = useState<boolean>();
+  const expanded = manual ?? ((running && !writing) ||
+    lines.some((_, index) => turn.operations?.[index]?.kind !== "note"));
+  if (!running && !lines.length && !progress && turn.elapsedMs === undefined && !turn.stats && !recovered)
     return null;
   const latest = lines.at(-1)?.trim().split("\n", 1)[0].replace(/\*\*/g, "");
   const stage = progress?.stage;
   const pending = Object.values(turn.operations ?? {}).findLast(
     (op) => op.state === "running",
   );
+  const stageLabels = {
+    连接服务: "处理中",
+    准备上下文: "处理中",
+    等待响应: "处理中",
+    推理中: "思考中",
+    联网搜索: "正在搜索网页",
+    运行命令: "正在运行命令",
+    生成图片: "正在生成图片",
+    生成回复: "正在生成回复",
+  };
   const label = turn.imageGeneration
-    ? "正在生成图片"
+    ? stageLabels.生成图片
     : writing
-      ? "正在生成回复"
+      ? stageLabels.生成回复
       : pending && pending.kind !== "note"
-        ? pending.kind === "command" ? "正在运行命令" : operationLabels[pending.kind].running
-        : stage === "联网搜索"
-          ? "正在搜索网页"
-          : stage === "准备上下文"
-            ? "正在准备上下文"
-            : stage === "等待响应"
-              ? "等待模型响应"
-              : "思考中";
+        ? pending.kind === "command" ? stageLabels.运行命令 : operationLabels[pending.kind].running
+        : stage ? stageLabels[stage] : "处理中";
   const header = !running ? (
-    <>
-      <Layers size={14} />
-      <span>{stats?.toolCalls ? stats.toolCalls + " 项操作" : "过程摘要"}</span>
-    </>
+    <span className="chat-total">
+      {turn.elapsedMs === undefined ? "过程摘要" :
+        turn.elapsedMs < 1000 ? "用时不到 1 秒" : "用时 " + turnDuration(turn.elapsedMs)}
+    </span>
   ) : (
     <>
       <Loading size={18} />
-      <span>{label}</span>
-      <TurnTime
-        start={progress?.since ?? turn.time}
-        title={progress ? "当前阶段用时" : "从发送到现在的用时"}
-      />
-      {reasoning > 0 && stage !== "推理中" && (
-        <span className="chat-duration">
-          推理 {(reasoning / 1000).toFixed(1)} 秒
-        </span>
-      )}
+      <span className="chat-stage-label">{label}</span>
+      <TurnTime start={turn.time} />
     </>
   );
   // 只有绘图卡片时不提供空的折叠区。
-  if (
-    running &&
-    (!lines.length ||
-      (turn.imageGeneration &&
-        lines.every((_, i) => turn.operations?.[i]?.kind === "draw")))
-  )
-    return (
-      <div className="chat-generating" role="status">
-        {header}
-      </div>
-    );
-  const activity = lines.length ? (
+  const drawingOnly = running && turn.imageGeneration &&
+    lines.every((_, i) => turn.operations?.[i]?.kind === "draw");
+  const activity = !drawingOnly && lines.length > 0 ? (
     <details
       className="chat-activity"
-      data-running={running}
+      data-running={running && !writing}
       open={expanded}
       onToggle={(e) => {
         if (e.target !== e.currentTarget || e.currentTarget.open === expanded) return;
-        collapsed.current = !e.currentTarget.open;
         expand(e.currentTarget.open);
       }}
     >
       <summary>
         {header}
         <ChevronRight size={14} />
-        {!expanded && running && (
+        {!expanded && running && latest && (
           <span className="chat-latest" role="status">
             {latest}
           </span>
@@ -233,10 +238,10 @@ const Activity = memo(function Activity({
       {expanded && <ActivityLines turn={turn} />}
     </details>
   ) : null;
-  if (running) return activity;
+  if (running) return activity ?? <div className="chat-generating" role="status">{header}</div>;
   return (
     <div className="chat-receipt">
-      {activity}
+      {activity ?? (turn.elapsedMs !== undefined && header)}
       <TurnStats turn={turn} recovered={recovered} />
     </div>
   );
@@ -523,13 +528,21 @@ export function Timeline({
                 </div>
               </div>
               <Activity turn={t} recovered={history?.get(t.id)} />
+              {t.imageError && t.imageError !== t.error && (
+                <p role="status" className="danger chat-image-error">
+                  {t.generatedImages?.length ? "此前生图失败 · " : ""}{t.imageError}
+                </p>
+              )}
               {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
               <TurnImages turn={t} />
               {t.status !== "生成中" && (
                 <>
                   {t.status !== "已完成" && (
                     <p role="status" className={t.error ? "danger" : ""}>
-                      {t.error || "已停止生成"}
+                      {t.status === "失败" && t.progress && (
+                        <span>最后阶段 · {t.progress.stage}　</span>
+                      )}
+                      {t.error || (t.status === "失败" ? "生成失败" : "已停止生成")}
                     </p>
                   )}
                   <div className="chat-message-tools">

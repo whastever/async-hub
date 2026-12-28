@@ -3,7 +3,15 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  column-gap: 10px;
   margin: 0 0 7px;
+}
+/* 让展开列表的间距和正文首段外边距合并，避免统计条出现时正文跳动。 */
+.chat-receipt:has(.chat-activity[open]) {
+  margin-bottom: 14px;
+}
+.chat-receipt .chat-activity ol {
+  margin-bottom: 0;
 }
 .chat-receipt .chat-activity {
   display: contents;
@@ -13,23 +21,13 @@
   flex: 0 0 100%;
   min-width: 0;
 }
-.chat-receipt .chat-activity > summary,
-.chat-stats-trigger {
-  background: var(--fill);
-  height: 25px;
-  border-radius: 7px;
-  padding: 0 9px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  gap: 6px;
+.chat-total {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
-.chat-receipt .chat-activity > summary {
-  border-radius: 7px 0 0 7px;
-  border-right: 1px solid var(--line);
-}
-.chat-receipt .chat-activity + .chat-stats .chat-stats-trigger {
-  border-radius: 0 7px 7px 0;
+.chat-receipt > .chat-total {
+  color: var(--sub);
+  line-height: 25px;
 }
 .chat-stats {
   display: flex;
@@ -39,6 +37,10 @@
   font-variant-numeric: tabular-nums;
 }
 .chat-stats-trigger {
+  height: 25px;
+  border-radius: 6px;
+  padding: 0 6px;
+  font-size: 12px;
   gap: 10px;
   cursor: pointer;
 }
@@ -54,9 +56,6 @@
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-}
-.chat-stats-trigger .chat-elapsed::before {
-  content: none;
 }
 .chat-stats svg {
   width: 13px;
@@ -90,7 +89,7 @@
 }
 .stats-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 54px minmax(0, 1fr);
   align-items: start;
   gap: 10px;
 }

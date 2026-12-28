@@ -1060,6 +1060,13 @@ main.chat-page {
   width: 22px;
   vertical-align: middle;
 }
+/* 当前状态跟在最近一条说明后面。正文开始后让出顶部的总用时位置。 */
+.chat-activity[data-running="true"] {
+  display:flex;
+  flex-direction:column;
+}
+.chat-activity[data-running="true"]::details-content { order:-1 }
+.chat-activity[data-running="true"] ol { margin-block:0 8px }
 .chat-generating,
 .chat-activity summary {
   display:flex;
@@ -1071,8 +1078,11 @@ main.chat-page {
   min-height:25px;
 }
 .chat-generating, .chat-activity summary { flex-wrap:wrap; row-gap:2px }
-.chat-duration { font-size:12px; font-variant-numeric:tabular-nums; color:var(--sub) }
-.chat-duration::before { content:"·"; margin-right:7px }
+.chat-stage-label {
+  min-width:0;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
 .chat-generating svg, .chat-activity summary svg { flex:none }
 .chat-elapsed { font-variant-numeric:tabular-nums; font-size:12px }
 .chat-elapsed::before { content:"·"; margin-right:7px }
@@ -1093,6 +1103,7 @@ main.chat-page {
   white-space:pre-wrap;
   overflow-wrap:anywhere;
 }
+.chat-image-error { overflow-wrap:anywhere; font-size:13px; line-height:1.6; margin:6px 0 }
 .chat-activity li { position:relative }
 .chat-activity li + li { margin-top:8px }
 .chat-activity li::before {
@@ -1103,17 +1114,20 @@ main.chat-page {
 .chat-activity li[data-current="true"] { color:var(--text) }
 .chat-activity li[data-current="true"]::before { background:var(--accent) }
 .chat-activity li[data-tool="true"] svg { vertical-align:-2px; margin-right:6px }
-/* 操作组已有图标和缩进线，不重复显示外层时间线圆点。 */
-.chat-activity:has(.chat-operation) > ol {
+/* 公开说明沿用答复的排版，收到第一项操作前后保持相同的左边界。 */
+.chat-activity > ol:has(> .chat-operation, > [data-tool="false"]) {
   margin-left:0;
   padding-left:0;
   border:0;
 }
-.chat-activity:has(.chat-operation) > ol > li::before { display:none }
-.chat-activity:has(.chat-operation) > ol > li:not(.chat-operation,[data-tool="true"]) {
+.chat-activity > ol:has(> .chat-operation, > [data-tool="false"]) > li::before { display:none }
+.chat-activity > ol > li[data-tool="false"] {
   color:var(--ink);
-  font-size:14px;
+  font-family:var(--chat-font);
+  font-size:var(--chat-size);
 }
+.chat-operation-label { display:flex; align-items:baseline; gap:7px }
+.chat-operation-label svg { flex:none; align-self:flex-start; margin-top:4px }
 .chat-operation summary { color:inherit; white-space:normal; flex-wrap:nowrap }
 .chat-operation details > div {
   margin:6px 0 2px 7px;
@@ -1166,7 +1180,7 @@ main.chat-page {
   gap:10px;
   margin:12px 0;
 }
-.chat-turn-images .chat-reply-image { margin:0; align-self:start }
+.chat-turn-images .chat-reply-image { position:relative; margin:0; align-self:start }
 .chat-drawing {
   position:relative;
   display:grid;
@@ -1190,7 +1204,8 @@ main.chat-page {
     radial-gradient(ellipse at 75% 69%,color-mix(in srgb,var(--violet) 19%,transparent),transparent 56%);
 }
 .chat-drawing img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
-.chat-drawing > span {
+.chat-image-estimate { font-variant-numeric:tabular-nums; white-space:nowrap }
+.chat-drawing > span, .chat-image-complete {
   position:absolute;
   bottom:16px;
   display:flex;
@@ -1204,6 +1219,21 @@ main.chat-page {
   background:color-mix(in srgb,var(--paper) 90%,transparent);
   backdrop-filter:blur(10px);
 }
+/* 只有新成图解码成功才短暂展示 100%，不拦截放大操作。 */
+.chat-image-complete {
+  visibility:hidden;
+  left:50%;
+  transform:translateX(-50%);
+  white-space:nowrap;
+  pointer-events:none;
+}
+.chat-reply-image img[data-loaded] + .chat-image-complete {
+  animation:chat-image-finished 1.8s ease-out;
+}
+@keyframes chat-image-finished {
+  0%, 80% { visibility:visible; opacity:1 }
+  100% { visibility:visible; opacity:0 }
+}
 .chat-image-note, .chat-svg-source summary { color:var(--sub); font-size:13px }
 .chat-svg-source summary { cursor:pointer }
 .chat-adopt {
@@ -1213,7 +1243,7 @@ main.chat-page {
   .chat-intro h2 {
     font-size: 23px;
   }
-  .chat-controls .model-select {
+  .chat-controls .select.model-select {
     max-width: 39%;
   }
   .chat-controls {

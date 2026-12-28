@@ -47,7 +47,7 @@ export const embeddedImage =
   /^data:image\/(?:svg\+xml|png|jpeg|gif|webp|avif)(?:;(?:charset=utf-8|utf8))?(?:;base64)?,/i;
 
 /** SVG 始终通过浏览器的图片解码器展示，不注入页面或在独立文档中执行。 */
-export function ReplyImage({ src, alt }: { src?: string; alt: string }) {
+export function ReplyImage({ src, alt, showCompletion }: { src?: string; alt: string; showCompletion?: boolean }) {
   const [broken, fail] = useState(false);
   const [preview, open] = useState(false);
   if (!src || !embeddedImage.test(src) || broken) {
@@ -74,6 +74,7 @@ export function ReplyImage({ src, alt }: { src?: string; alt: string }) {
           onLoad={(e) => (e.currentTarget.dataset.loaded = "true")}
           onError={() => fail(true)}
         />
+        {showCompletion && <span className="chat-image-complete">已生成 · 100%</span>}
       </button>
       {preview && <ImagePreview src={src} name={alt} close={() => open(false)} />}
     </>

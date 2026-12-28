@@ -56,16 +56,14 @@ export function TurnStats({
       ? Math.round((model / elapsed) * 100)
       : undefined;
   const first = stats?.firstTextMs ?? progress?.firstTextMs;
+  const message = stats?.firstMessageMs;
 
   return (
     <StatsPopover
       label="本轮统计"
       triggerContent={
         <>
-          <span className="chat-elapsed">
-            <Clock3 />
-            {duration(elapsed)}
-          </span>
+          {!rate && total === undefined && <CircleGauge />}
           {rate && (
             <span>
               <Zap />
@@ -126,7 +124,25 @@ export function TurnStats({
             </div>
           </div>
         )}
-        {(rate || first !== undefined || stats?.requests !== undefined) && (
+        {(stats?.connectionMs !== undefined || stats?.contextPrepMs !== undefined) && (
+          <div className="stats-row">
+            <strong>
+              <Clock3 />
+              准备
+            </strong>
+            <div>
+              {stats.connectionMs !== undefined && (
+                <span title={turn.choice.protocol === "codex" ? "本地 Codex 连接与账号校验" : "发出请求到收到响应头"}>
+                  连接服务 <b>{duration(stats.connectionMs)}</b>
+                </span>
+              )}
+              {stats.contextPrepMs !== undefined && (
+                <span>准备上下文 <b>{duration(stats.contextPrepMs)}</b></span>
+              )}
+            </div>
+          </div>
+        )}
+        {(rate || message !== undefined || first !== undefined || stats?.requests !== undefined) && (
           <div className="stats-row">
             <strong>
               <Zap />
@@ -138,9 +154,14 @@ export function TurnStats({
                   输出速率 <b>{rate}</b>
                 </span>
               )}
-              {first !== undefined && (
+              {message !== undefined && (
+                <span title="从发送到收到首段公开说明或正文">
+                  首条消息 <b>{duration(message)}</b>
+                </span>
+              )}
+              {first !== undefined && first !== message && (
                 <span title="从发送到收到首段正文">
-                  首次响应延迟 <b>{duration(first)}</b>
+                  正文首字 <b>{duration(first)}</b>
                 </span>
               )}
               {stats?.requests !== undefined && (
@@ -158,6 +179,10 @@ export function TurnStats({
           耗时
         </strong>
         <div>
+          {elapsed !== undefined && (
+            <span>总耗时 <b>{duration(elapsed)}</b></span>
+          )}
+          {!!stats?.toolCalls && <span>操作 <b>{stats.toolCalls} 次</b></span>}
           {percent !== undefined && (
             <div className="stats-bar" aria-hidden="true">
               {model !== undefined && model > 0 && (
@@ -168,11 +193,7 @@ export function TurnStats({
               )}
             </div>
           )}
-          {model === undefined ? (
-            <span>
-              总耗时 <b>{duration(elapsed)}</b>
-            </span>
-          ) : (
+          {model !== undefined && (
             <>
               <span title="总耗时扣除可观测的工具执行时间，包含准备与等待">
                 <i />

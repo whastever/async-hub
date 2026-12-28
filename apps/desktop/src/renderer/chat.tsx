@@ -427,9 +427,10 @@ export default function ChatPage({ session, settings, now }: Props) {
                 ...prior.turns.slice(0, -1),
                 {
                   ...last, reply: delta.reply, plan: delta.plan, activity: delta.activity, operations: delta.operations,
-                  toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration, progress: delta.progress,
+                  toolActivity: delta.toolActivity, imageGeneration: delta.imageGeneration,
+                  imageError: delta.imageError, progress: delta.progress,
                   ...(delta.imageRevision !== last.imageRevision && {
-                    imageRevision: delta.imageRevision, imageSlots: delta.imageSlots,
+                    imageRevision: delta.imageRevision, imageSlots: delta.imageSlots, imageTimings: delta.imageTimings,
                     generatedImages: delta.generatedImages, activityImages: delta.activityImages,
                   }),
                 },

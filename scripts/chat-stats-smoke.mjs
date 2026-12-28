@@ -46,6 +46,16 @@ try {
     },
   };
   store.putChatTurn(id, turn);
+  // 旧轮没有准备计时，且没有可展开的操作。失败时只显示最后观察到的阶段。
+  const failedId = randomUUID();
+  store.putChatThread({
+    id: failedId, choice, title: "异常阶段复核", pinned: false, archived: false, updated: time,
+  });
+  store.putChatTurn(failedId, {
+    ...turn, id: randomUUID(), status: "失败", reply: "", elapsedMs: 500,
+    error: "模拟连接中断", progress: {stage: "连接服务", since: time, reasoningMs: 0},
+    stats: {connectionMs: 500, toolCalls: 0, toolMs: 0},
+  });
   store.putChatTurn(id, {
     ...turn,
     id: randomUUID(),
@@ -54,6 +64,7 @@ try {
     stats: {
       inputTokens: 9200,
       outputTokens: 1080,
+      firstMessageMs: 3200,
       firstTextMs: 13400,
       toolMs: 0,
       toolCalls: 0,
@@ -127,17 +138,22 @@ try {
   const stats = page.locator(".chat-stats-trigger");
   const panel = page.getByRole("tooltip");
   await stats.nth(2).filter({ hasText: "11.4K" }).waitFor();
+  assert.equal(await page.locator(".chat-activity").count(), 0);
+  assert.equal(await page.locator(".chat-receipt > .chat-total").first().innerText(), "用时 1 分钟 34 秒");
   for (const n of [2, 1, 0]) {
     await stats.nth(n).hover();
     await panel.waitFor();
     const title = await panel.innerText();
     assert.match(title, /13\.4s/);
     assert.match(title, /5\.9s/);
+    assert.doesNotMatch(title, /连接服务|准备上下文/);
     if (n === 2) {
       assert.match(title, /输入\s*8\.8K\s*输出\s*2\.6K/);
       assert.match(title, /~27\.7 t\/s/);
       assert.match(title, /请求\s*1/);
     } else if (n === 1) {
+      assert.match(title, /首条消息\s*3\.2s/);
+      assert.match(title, /正文首字\s*13\.4s/);
       assert.match(title, /9\.2K/);
       assert.match(title, /~11\.5 t\/s/);
       assert.match(title, /请求\s*1/);
@@ -169,6 +185,13 @@ try {
     id,
   );
   assert.equal(turns[2].stats, undefined);
+  await page.locator(".chat-link").filter({hasText: "异常阶段复核"}).first().click();
+  await page.getByText(/最后阶段 · 连接服务.*模拟连接中断/).waitFor();
+  assert.equal(await page.locator(".chat-activity").count(), 0);
+  await stats.focus();
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /连接服务\s*0\.5s/);
+  assert.doesNotMatch(await panel.innerText(), /准备上下文/);
   console.log("通过 · 已保存、缺失和本机补读的统计分开显示，补读未改写旧回复");
 } finally {
   await app?.close();

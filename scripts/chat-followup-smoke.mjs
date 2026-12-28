@@ -10,6 +10,8 @@ const progress = "正在排查 Orbit 对话框的下一步建议";
 const suggestion = "请补充键盘操作的验证步骤。";
 // 延后补充请求的结果，核实桌面静默等待并允许用户先写草稿。
 const generated = Promise.withResolvers();
+// 让首轮保持在成功响应头之前，单独验证连接阶段。
+const received = Promise.withResolvers();
 let supplements = 0;
 let app,
   response,
@@ -27,7 +29,7 @@ const server = createServer(async (req, res) => {
   count++;
   response = res;
   res.writeHead(200, { "content-type": "text/event-stream" });
-  if(count===1)return;
+  if (count === 1) { received.resolve(); return; }
   publish();
 });
 
@@ -92,8 +94,16 @@ try {
   assert.equal(await context.count(), 0, "没有用量时不应占用输入栏空间");
   await box.fill(question);
   await box.press("Enter");
-  await page.locator(".chat-generating").filter({hasText:"思考中"}).waitFor();
-  await page.locator(".chat-elapsed").filter({hasText:/[1-9]\d* 秒/}).waitFor();
+  const statusLine = page.locator(".chat-generating");
+  await statusLine.filter({hasText:"处理中"}).waitFor();
+  await received.promise;
+  assert.equal(await page.locator(".chat-stages, .chat-activity").count(), 0);
+  // 模拟慢连接，响应头到达后仍应沿用发送时间。
+  await statusLine.locator(".chat-elapsed").filter({hasText:/[1-9]\d* 秒/}).waitFor();
+  response.flushHeaders();
+  assert.equal(await statusLine.locator(".chat-stage-label").innerText(), "处理中");
+  assert.doesNotMatch(await page.locator(".chat-turn").innerText(), /已准备上下文|已连接模型服务|等待模型响应/);
+  await page.screenshot({ path: "test-results/chat-waiting.png", scale: "css" });
   assert(response);
   await box.press("ArrowUp");
   assert.equal(await box.inputValue(), question);
@@ -109,6 +119,10 @@ try {
   assert.equal(await box.inputValue(), "");
   publish();
   await live.waitFor();
+  const current = page.locator(".chat-activity > summary");
+  await current.filter({hasText:"处理中"}).waitFor();
+  assert.match(await current.innerText(), /[1-9]\d* 秒/);
+  assert.ok((await live.boundingBox()).y < (await current.boundingBox()).y);
   emit({type:"response.reasoning_summary_text.delta",item_id:"demo",summary_index:1,delta:"核对键盘操作与图片预览"});
   await page.locator(".chat-activity[open] li").nth(1).waitFor();
   await page.locator(".chat-activity > summary").click();
@@ -146,7 +160,8 @@ try {
   await page.locator(".chat-activity > summary").filter({hasText:"正在生成回复"}).waitFor();
   // 生成结束时统计条替换原进度，正在阅读的首段应保持原位。
   const answer = page.locator(".chat-answer");
-  await page.locator(".chat-activity:not([open])").waitFor();
+  await group.waitFor();
+  await rows.first().waitFor({ state: "hidden" });
   const answerOffset = await answer.evaluate((el) => el.offsetTop);
   finish("输入框的交互。\n\n**下一步建议**：" + suggestion, {
     context_window: 128000,
@@ -154,7 +169,8 @@ try {
     output_tokens: 338,
   });
   await preview.waitFor();
-  await page.locator(".chat-receipt:has(.chat-activity:not([open])) .chat-elapsed").waitFor();
+  await page.locator(".chat-receipt .chat-activity[open] > summary .chat-total").filter({hasText:"用时"}).waitFor();
+  assert.equal(await page.locator(".chat-stages, .chat-elapsed").count(), 0);
   assert.equal(await answer.evaluate((el) => el.offsetTop), answerOffset);
   const stats = button("本轮统计");
   const panel = page.getByRole("tooltip");
@@ -175,6 +191,10 @@ try {
   await panel.waitFor();
   assert.match(await stats.innerText(), /97.3K/);
   assert.match(await panel.innerText(), /输入\s*97K\s*输出\s*338/);
+  assert.match(await panel.innerText(), /连接服务\s*[\d.]+s/);
+  assert.match(await panel.innerText(), /准备上下文\s*[\d.]+m?s/);
+  assert.match(await panel.innerText(), /操作\s*2 次/);
+  await panel.screenshot({path: "test-results/chat-preparation.png", scale: "css"});
   assert.match(await panel.innerText(), /请求\s*1/);
   await panel.hover();
   await page.waitForTimeout(200);
@@ -229,7 +249,6 @@ try {
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].setSize(920, 640),
   );
-  await page.locator(".chat-activity > summary").click();
   await group.filter({ hasText: "已搜索网页 2 次" }).waitFor();
   assert.equal(await rows.count(), 2);
   await page
@@ -332,6 +351,17 @@ try {
   await box.press("Tab");
   await box.press("Enter");
   await live.waitFor();
+  // 插件失败要在整轮仍运行时可见，后续流式正文照常到达。
+  const imageError = page.locator(".chat-image-error");
+  for (const id of ["first", "second"]) {
+    emit({ type: "response.output_item.done", item: {
+      type: "image_generation_call", id, status: "failed",
+      error: { message: "Output blocked.", code: "moderation_blocked" },
+    }});
+  }
+  await imageError.waitFor();
+  assert.equal(await imageError.innerText(), "Output blocked. (moderation_blocked)");
+  assert.equal(await button("停止生成").isVisible(), true);
   // 分两次送入同一行。第一格到达就应可读，不依赖下一次换行或回复定稿。
   const table = page.locator(".chat-turn").last().locator(".chat-table");
   emit({ type: "response.output_text.delta", delta: "|主题|说明|\n|---|---|\n|流式预览" });
@@ -358,6 +388,7 @@ try {
   assert.equal(await preview.count(), 0);
   await button("重试").click();
   await live.waitFor();
+  await imageError.waitFor({state: "hidden"});
   const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 166" width="440" height="166">'+
     Array.from({length:13},(_,i)=>'<ellipse cx="'+(40+60*(i%7)+(i>=7?30:0))+'" cy="'+(i<7?45:121)+'" rx="23" ry="32" fill="#ffebc6" stroke="#a86e35"/>').join("")+'</svg>';
   finish(["![13个鸡蛋插画](data:image/svg+xml,"+encodeURIComponent(svg)+")",

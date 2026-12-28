@@ -29,6 +29,13 @@ const icons = {
   note: BookOpen,
 };
 
+/** 进度只解析成对的粗体标记，其余内容作为纯文本，避免加载模型给出的外部资源。 */
+function commentary(text: string) {
+  return text.split(/\*\*([^*\n]+)\*\*/g).map((part, index) =>
+    index % 2 ? <strong key={index}>{part}</strong> : part,
+  );
+}
+
 /** 将相邻文件操作与命令放在同一段，遇到下一条说明就另起一组。 */
 function category(kind: ChatOperation["kind"]) {
   return kind === "read" || kind === "fileSearch" ? "command" : kind;
@@ -118,16 +125,28 @@ function OperationGroup({
     heading =
       (files ? "文件与命令" : titles.title) + " " + items.length + " 次";
   else if (local) heading = localSummary(items);
-  else if (kind === "view" || kind === "draw")
+  else if (kind === "view")
     heading =
-      (kind === "view" ? "已查看 " : "已生成 ") +
+      "已查看 " +
       items.reduce((sum, item) => sum + (item.previewIndexes?.length || 1), 0) +
       " 张图像";
   // 生图时已有独立的预览和进度，避免为每个占位重复显示三遍相同文案。
   if (active && kind === "draw") return null;
+  // 成图在正文下方单独展示。没有更多明细时，直接显示一行，避免展开后重复同一句。
+  const line = turn.activity![start];
+  const shortSearch = kind === "search" && items.length === 1 && line.length <= 48;
+  const compact = kind === "draw" || shortSearch;
+  if (compact && !failed && (active || !pending.length)) {
+    return (
+      <li className="chat-operation chat-operation-label" data-current={active} role={active ? "status" : undefined}>
+        <Icon size={15} />
+        <span>{items.length === 1 ? line : "已生成 " + items.length + " 张图像"}</span>
+      </li>
+    );
+  }
   return (
     <li className="chat-operation" data-current={active}>
-      <details open>
+      <details open={running && (!turn.reply || active)}>
         <summary>
           <Icon size={15} />
           <span>
@@ -222,7 +241,7 @@ export function ActivityLines({ turn }: { turn: ChatTurn }) {
         {Icon && <Icon size={14} />}
         {tool && !running && line.startsWith("正在调用工具 · ")
           ? line.replace("正在调用工具 · ", "工具未返回 · ")
-          : line.trim().replace(/\*\*/g, "")}
+          : operation ? line.trim().replace(/\*\*/g, "") : commentary(line.trim())}
       </li>,
     );
     index++;

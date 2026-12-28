@@ -69,6 +69,13 @@ try {
   await cards.nth(1).waitFor();
   assert.equal(await cards.locator(".orbit-loading").count(), 2);
   await page.locator(".chat-generating .orbit-loading").waitFor();
+  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片");
+  assert.equal(await page.locator(".chat-stages, .chat-activity").count(), 0);
+  assert.equal(await page.locator(".chat-generating").count(), 1);
+  const estimates = cards.locator(".chat-image-estimate");
+  assert.equal(await estimates.count(), 2);
+  assert.match(await estimates.first().getAttribute("title"), /默认时长/);
+  await estimates.first().filter({ hasText: /约 [1-9]\d*%/ }).waitFor();
   await page.screenshot({ path: "test-results/drawing.png", scale: "css" });
   const partial = {
     type: "response.image_generation_call.partial_image",
@@ -86,6 +93,7 @@ try {
   };
   emit({ type: "response.output_item.done", item: first });
   await ready.waitFor();
+  await page.getByText("已生成 · 100%", {exact:true}).waitFor();
   assert.equal(await cards.count(), 1);
   await page.locator(".chat-turn-images > .chat-drawing:first-child").waitFor();
   assert.ok((await preview.getAttribute("src")).endsWith(dark));
@@ -107,6 +115,8 @@ try {
   emit({ type: "response.completed", response: { output: [first, second] } });
   response.end();
   await button("停止生成").waitFor({ state: "hidden" });
+  await page.getByText("已生成 2 张图像", { exact: true }).waitFor();
+  assert.equal(await page.locator(".chat-operation-row").count(), 0);
   assert.equal(await ready.count(), 2);
   assert.ok((await ready.first().getAttribute("src")).endsWith(dark));
   await app.evaluate(({ BrowserWindow }) =>
@@ -115,6 +125,10 @@ try {
   await box.fill("再生成两张");
   await box.press("Enter");
   await cards.nth(1).waitFor();
+  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片");
+  assert.match(await estimates.first().getAttribute("title"), /近期生图耗时/);
+  await estimates.nth(1).filter({hasText:"约 95%"}).waitFor();
+  assert.equal(await estimates.filter({hasText:"100%"}).count(), 0);
   emit({ ...partial, partial_image_index: 0, partial_image_b64: light });
   await preview.waitFor();
   assert.ok(
