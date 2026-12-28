@@ -205,6 +205,7 @@ class SessionFiles {
       decisions: turn.nativeDecisions,
       plan: turn.plan,
       error: turn.error,
+      imageError: turn.imageError,
     });
   }
 

@@ -1,3 +1,4 @@
+import { modelError } from "./model-error";
 import { modelFetch } from "./model-network";
 import { inlineBitmap } from "./chat-images";
 import {
@@ -102,7 +103,7 @@ function body(
 }
 
 /** 凭据只用于本次指定端点，禁止跳转、自动重发和回显网关错误页。 */
-async function request(access: Route, signal: AbortSignal, payload?: object) {
+async function request(access: Route, signal: AbortSignal, payload?: object, chat = false) {
   const { protocol, host, token } = access;
   if (protocol === "codex") throw new Problem("本地 Codex 不支持 HTTP 接口");
   const headers: Record<string, string> = {};
@@ -126,8 +127,11 @@ async function request(access: Route, signal: AbortSignal, payload?: object) {
     },
   );
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
     const code = response.status;
+    if (chat && code >= 400 && response.body) {
+      const detail = await httpError(response.body, token);
+      if (detail) throw new Problem("HTTP " + code + " · " + detail);
+    } else await response.body?.cancel();
     if (code >= 300 && code < 400)
       throw new Problem("接口返回重定向，请填写最终 API 地址");
     if (code === 401 || code === 403)
@@ -142,6 +146,28 @@ async function request(access: Route, signal: AbortSignal, payload?: object) {
     );
   }
   return response.body;
+}
+
+/** 只在有限错误正文里读取结构化消息，禁止回显代理错误页和完整请求。 */
+async function httpError(body: ReadableStream<Uint8Array>, token?: string) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0, text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 16384) return;
+      text += decoder.decode(value, { stream: true });
+    }
+    const row = JSON.parse(text + decoder.decode());
+    return modelError(row?.error ?? object(row), token);
+  } catch {
+    return;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
 }
 
 /** 逐块解码，限制异常服务响应大小，避免一次性读取无界正文。 */
@@ -329,6 +355,7 @@ function responseActivity(
   updates: ChatUpdates,
   row: Record<string, unknown>,
   json: boolean,
+  token?: string,
 ) {
   // 不更改供应商请求参数。仅在服务返回真实图片帧时替换等待占位。
   if (
@@ -393,6 +420,10 @@ function responseActivity(
         if (!url && !failed && row.type === "response.output_item.done")
           continue;
         updates.imageStep(id, started, !started && (!url || failed), url);
+        if (failed && !started) {
+          const detail = modelError(object(item).error ?? object(item).failure, token);
+          updates.reportImageError(detail);
+        }
       } else updates.operation(kind, id, started, object(item));
       continue;
     }
@@ -429,6 +460,7 @@ export async function generate(
       undefined,
       updates,
     );
+  updates?.stage("准备上下文");
   return generateHttp(access, choice, body(choice, history, input, !!updates), signal, append, updates);
 }
 
@@ -514,7 +546,10 @@ async function generateHttp(
   const tail =
     updates && choice.protocol === "chat" ? new AbortController() : undefined;
   updates?.httpRequest();
-  const stream = await request(access, signal, payload);
+  updates?.stage("连接服务");
+  const stream = await request(access, signal, payload, true);
+  // 收到成功响应头才能确认 HTTP 连接，正文和操作可能还在路上。
+  updates?.stage("等待响应");
   let complete = false,
     received = false,
     streaming = false;
@@ -526,8 +561,10 @@ async function generateHttp(
       break;
     }
     const row = parse(data);
-    if (row.error || row.type === "error" || row.type === "response.failed")
-      throw new Problem("供应商返回错误，请核对模型、参数和额度");
+    if (row.error || row.type === "error" || row.type === "response.failed" || row.status === "failed") {
+      const detail = row.error ?? object(row.response).error ?? row;
+      throw new Problem(modelError(detail, access.token) ?? "供应商未返回错误详情");
+    }
     if (updates) responseStats(updates, choice.protocol, row);
     let text = "";
     if (choice.protocol === "chat") {
@@ -539,7 +576,7 @@ async function generateHttp(
     } else if (choice.protocol === "responses") {
       if (row.type === "response.incomplete" || row.status === "incomplete")
         throw new Problem(incomplete);
-      if (updates) responseActivity(updates, row, json);
+      if (updates) responseActivity(updates, row, json, access.token);
       if (
         row.type === "response.output_text.delta" &&
         typeof row.delta === "string"
@@ -563,6 +600,7 @@ async function generateHttp(
       complete ||= json || row.type === "message_stop";
     }
     if (text) {
+      updates?.stage("生成回复");
       append(text);
       received ||= !!text.trim();
     }
@@ -585,6 +623,7 @@ async function generateHttp(
     }
     break;
   }
+  if (updates?.imageError && !updates.hasImages) throw new Problem(updates.imageError);
   if (!received && !updates?.hasImages) throw new Problem(invalid);
   if (!complete) throw new Problem(incomplete);
   return { streaming };

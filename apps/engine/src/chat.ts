@@ -35,7 +35,7 @@ import { primaryFolderId, ProjectFolders } from "./project-folders";
 import { ProjectAccess, type Grant } from "./project-access";
 import { ReadScopeError } from "./project-codex";
 import { Knowledge } from "./knowledge";
-import { historyStats } from "./codex-history-stats";
+import { historyStats, restoreImageErrors } from "./codex-history-stats";
 import { ChatUpdates } from "./chat-updates";
 import { CodexAccounts } from "./codex-accounts";
 import {
@@ -47,6 +47,22 @@ import {
   codexModes,
   reviewAccount,
 } from "./codex";
+
+/** 按来源隔离生图样本，只保留最近九次耗时，不扫描包含图片的对话历史。 */
+function imageHistory(db: Store, choice: ChatChoice, append?: number[]) {
+  const key = JSON.stringify([choice.providerId, choice.codexAuthId, choice.protocol, choice.model]);
+  try {
+    const stored = db.record<unknown>("chatImageDurations", key);
+    const samples: number[] = Array.isArray(stored)
+      ? stored.filter(ms => Number.isSafeInteger(ms) && ms > 0).slice(-9)
+      : [];
+    if (append?.length) db.putRecord("chatImageDurations", key, [...samples, ...append].slice(-9));
+    return samples;
+  } catch {
+    // 辅助统计损坏或不可写时仍要交付成图。
+    return [];
+  }
+}
 
 type ProjectSend = Extract<ChatRequest, { op: "chatProjectSend" }>;
 // 旧数据没有权限字段。损坏的字段不允许按旧会话重放。
@@ -964,7 +980,7 @@ export class Chat {
       signal.throwIfAborted();
       if (job.project) binding.projectKey = job.project.snapshot.key;
       this.db.putNativeBinding(id, turn.id, binding);
-    });
+    }, () => imageHistory(this.db, turn.choice));
     job.updates = updates;
     let route: Parameters<typeof generate>[0] | undefined;
     let invalidScope = false;
@@ -1103,7 +1119,9 @@ export class Chat {
     // 过程截图与操作索引同轮提交，未完成的生图占位和中间帧不写入历史。
     delete job.turn.imageGeneration;
     delete job.turn.imageSlots;
+    delete job.turn.imageTimings;
     delete job.turn.imageRevision;
+    if (job.turn.error === job.turn.imageError) delete job.turn.imageError;
     job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
     if (job.updates) job.turn.stats = job.updates.finishStats(job.turn.elapsedMs);
     if (job.turn.status !== "已完成") delete job.turn.prediction;
@@ -1113,6 +1131,8 @@ export class Chat {
         if (job.binding && job.turn.status === "已完成")
           this.db.putNativeBinding(id, job.turn.id, job.binding);
       });
+      if (job.turn.status === "已完成" && job.updates?.imageDurations.length)
+        imageHistory(this.db, job.turn.choice, job.updates.imageDurations);
     } catch {
       this.unsaved.set(id, {
         ...job.turn,
@@ -1338,7 +1358,7 @@ export class Chat {
         const job = this.jobs.get(m.id);
         if (!job) return null;
         const { id, reply, activity, operations, toolActivity, imageGeneration, progress } = job.turn;
-        const { imageRevision, imageSlots, generatedImages, activityImages } =
+        const { imageRevision, imageSlots, imageTimings, generatedImages, activityImages } =
           job.turn;
         const same =
           m.knownImages?.turnId === id &&
@@ -1351,11 +1371,12 @@ export class Chat {
           operations,
           toolActivity,
           imageGeneration,
+          imageError: job.turn.imageError,
           progress,
           revision: job.revision,
           imageRevision,
           ...(!same &&
-            imageRevision && { imageSlots, generatedImages, activityImages }),
+            imageRevision && { imageSlots, imageTimings, generatedImages, activityImages }),
         };
       }
       case "chatHistoryStats":
@@ -1367,7 +1388,7 @@ export class Chat {
         const turns = this.db
           .chatTurns(m.id)
           .map((t) => t.id === pending?.id ? pending : t);
-        return {
+        const view = {
           thread,
           turns,
           queue: this.queueView(m.id, job),
@@ -1375,6 +1396,7 @@ export class Chat {
           nativeReviews: job?.native?.views(),
           revision: job?.revision,
         };
+        return restoreImageErrors(this.db, this.accounts, m.id, turns.filter(t => t !== pending)).then(() => view);
       }
       case "chatFolders":
         return this.folders.list(m.projectId);

@@ -593,7 +593,12 @@ export type ChatStats = {
   contextTokens?: number;
   contextWindow?: number;
   requests?: number;
+  // Codex 首段公开消息可以是进度说明，也可以直接是正文。
+  firstMessageMs?: number;
   firstTextMs?: number;
+  // 新轮次按实际阶段边界计时。旧记录和未进入的阶段保持缺失。
+  connectionMs?: number;
+  contextPrepMs?: number;
   toolCalls: number;
   toolMs?: number;
 };
@@ -647,6 +652,8 @@ export type NativeReview = {
   deadline: number;
   checking: boolean;
 };
+// 仅用于估计等待进度。计时来自每张图片的首次事件，非服务端的进度回执。
+export type ChatImageTiming = { since: number; estimateMs: number; historical: boolean };
 export type ChatTurn = {
   // 计划来自本轮公开通知，旧轮次可能没有步骤。
   plan?: { step: string; status: "pending" | "inProgress" | "completed" }[];
@@ -661,14 +668,20 @@ export type ChatTurn = {
   reply: string;
   // 仅在收到本轮真实生图开始事件后标记绘制中。
   imageGeneration?: boolean;
+  // 单次生图的脱敏错误独立于整轮状态，模型仍可继续回答或返回其他图片。
+  imageError?: string;
   // 仅生成期间使用。按开画顺序排列，数字索引指向成图，字符串是真实预览帧，空位表示等待。
   imageSlots?: (number | string | null)[];
+  // 和 imageSlots 同版本同下标，已完成的位置为空，不随对话存档。
+  imageTimings?: (ChatImageTiming | null)[];
   imageRevision?: number;
   // 本轮工具返回的位图，随操作索引保存在本机，仅供回看。
   activityImages?: string[];
   // 仅对实际收到的公开事件计时，阶段和正文使用同一个时间起点。
   progress?: {
-    stage: "准备上下文" | "等待响应" | "推理中" | "联网搜索" | "运行命令" | "生成回复";
+    stage: "连接服务" | "准备上下文" | "等待响应" | "推理中" | "联网搜索" | "运行命令" | "生成图片" | "生成回复";
+    // 按实际顺序记录一次性步骤，旧记录缺失时不从耗时或最终状态倒推。
+    completed?: ("连接服务" | "准备上下文" | "等待响应")[];
     since: number;
     reasoningMs: number;
     firstTextMs?: number;
@@ -712,7 +725,9 @@ export type ChatProgress = Pick<
   | "operations"
   | "toolActivity"
   | "imageGeneration"
+  | "imageError"
   | "imageSlots"
+  | "imageTimings"
   | "imageRevision"
   | "generatedImages"
   | "activityImages"

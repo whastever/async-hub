@@ -3,7 +3,8 @@ import { lstat, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { ChatStats } from "../../../packages/protocol/src";
+import { ImageFailure } from "./model-error";
+import type { ChatStats, ChatTurn } from "../../../packages/protocol/src";
 import type { CodexAccounts } from "./codex-accounts";
 import type { Store } from "./store";
 
@@ -157,6 +158,108 @@ export async function readCodexStats(
 ) {
   const wanted = new Set(turns.filter((id) => uuid.safeParse(id).success));
   if (!wanted.size) return;
+  return readRollout(root, thread, (lines) => readTurns(lines, thread, wanted));
+}
+
+/** 按真实失败尝试匹配，不能用上一轮成功的 turnId 或相邻轮的工具输出。 */
+export async function readImageError(
+  root: string,
+  thread: string,
+  attempt: string,
+) {
+  if (!uuid.safeParse(attempt).success) return;
+  return readRollout(root, thread, async (lines) => {
+    const failure = new ImageFailure();
+    let verified = false,
+      active = false;
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const { type, payload } = JSON.parse(line);
+      if (!verified) {
+        if (type !== "session_meta" || payload?.id !== thread) return;
+        verified = true;
+        continue;
+      }
+      if (
+        type === "session_meta" ||
+        (payload.thread_id && payload.thread_id !== thread)
+      )
+        break;
+      if (type === "event_msg" && payload.type === "task_started") {
+        if (active) break;
+        active = payload.turn_id === attempt;
+      }
+      if (!active || (payload.turn_id && payload.turn_id !== attempt)) continue;
+      if (type === "response_item") failure.observe(payload);
+      if (type === "event_msg" && payload.turn_id === attempt) {
+        if (payload.type === "task_complete" || payload.type === "turn_aborted")
+          break;
+        const item = payload.item;
+        if (
+          payload.type === "item_completed" &&
+          payload.thread_id === thread &&
+          item?.kind === "image_gen.generation" &&
+          item.status === "failed"
+        )
+          failure.fail(item.failure);
+      }
+      if (failure.message) return failure.message;
+    }
+  });
+}
+
+/** 旧版本提前中断了生图。只在原独立账号仍匹配时补显错误，不修改历史或重发。 */
+export async function restoreImageErrors(
+  db: Store,
+  accounts: CodexAccounts,
+  thread: string,
+  turns: ChatTurn[],
+) {
+  for (const turn of turns) {
+    if (turn.status === "生成中" || !turn.choice.codexAuthId || turn.imageError)
+      continue;
+    const missing =
+      turn.status === "失败" &&
+      (turn.error === "Codex 生图未完成，请检查图片额度和提示词" ||
+        turn.error === "Codex 生图未完成");
+    // 旧版在后续成图或停止后不保存单次错误，回看时只补操作原因，不改变整轮状态。
+    if (!missing && turn.status === "失败") continue;
+    if (
+      !missing &&
+      !Object.values(turn.operations ?? {}).some(
+        (op) => op.kind === "draw" && op.state === "failed",
+      )
+    )
+      continue;
+    if (missing) turn.error = "Codex 生图未完成";
+    const binding = db.nativeBinding(thread, turn.id);
+    if (!binding?.homeKey) continue;
+    const attempt =
+      turn.status === "已完成" ? binding.turnId : binding.pending?.attempt;
+    if (!attempt) continue;
+    try {
+      const scope = accounts.resolve(turn.choice.codexAuthId);
+      if (!scope.root || scope.homeKey !== binding.homeKey) continue;
+      const message = await readImageError(
+        scope.root,
+        binding.threadId,
+        attempt,
+      );
+      if (!message || message === turn.error) continue;
+      if (missing) turn.error = message;
+      else turn.imageError = message;
+    } catch {
+      // 失效账号不影响历史可读性。
+    }
+  }
+}
+
+/** 统计和生图诊断共用文件边界，拒绝链接、替换文件和无界读取。 */
+async function readRollout<T>(
+  root: string,
+  thread: string,
+  read: (lines: AsyncIterable<string>) => Promise<T>,
+) {
   try {
     const file = await locate(root, thread);
     if (!file) return;
@@ -175,11 +278,7 @@ export async function readCodexStats(
         !current.size
       )
         return;
-      return await readTurns(
-        handle.readLines({ end: current.size - 1 }),
-        thread,
-        wanted,
-      );
+      return await read(handle.readLines({ end: current.size - 1 }));
     } finally {
       await handle.close();
     }
@@ -197,18 +296,18 @@ export async function historyStats(
   const missing = db.missingChatStats(id);
   const groups = new Map<string, typeof missing>();
   for (const row of missing) {
-    const key = JSON.stringify([row.auth, row.thread]);
+    const key = JSON.stringify([row.auth, row.homeKey, row.thread]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(row);
   }
   const result: { id: string; stats: ChatStats }[] = [];
   for (const rows of groups.values()) {
-    const { auth, thread } = rows[0];
+    const { auth, homeKey, thread } = rows[0];
     try {
-      const root =
-        (auth ? accounts.resolve(auth).root : undefined) ||
-        process.env.CODEX_HOME ||
-        join(homedir(), ".codex");
+      const scope = auth ? accounts.resolve(auth) : undefined;
+      // 换过目录的记录不在当前目录猜测匹配，也不回退到本机查找独立线程。
+      if (homeKey ? homeKey !== scope?.homeKey : scope?.changedHome) continue;
+      const root = scope?.root || process.env.CODEX_HOME || join(homedir(), ".codex");
       const recovered = await readCodexStats(
         root,
         thread,

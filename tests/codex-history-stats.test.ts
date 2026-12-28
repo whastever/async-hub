@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readCodexStats } from "../apps/engine/src/codex-history-stats";
+import { readCodexStats, readImageError } from "../apps/engine/src/codex-history-stats";
 import { request } from "../packages/protocol/src";
 
 const thread = "01941f29-7c00-7000-8000-000000000001";
@@ -171,4 +171,58 @@ test("对话历史统计拒绝窗口指定文件、路径穿越和链接文件",
     symlinkSync(other, file);
     assert.equal(await readCodexStats(root, thread, [one]), undefined);
   }
+});
+
+test("对话生图历史只读匹配独立线程、失败尝试及生图工具，不取相邻轮或其他命令", async (t) => {
+  const { root, save } = fixture(t);
+  const call = {
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call",
+      name: "exec",
+      input: "image_gen",
+      call_id: "draw",
+    },
+  };
+  const output = {
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output",
+      call_id: "draw",
+      output: [
+        {
+          type: "input_text",
+          text: JSON.stringify({
+            error: {
+              type: "image_generation_user_error",
+              message: "Output blocked.",
+              code: "moderation_blocked",
+            },
+          }),
+        },
+      ],
+    },
+  };
+  const rows = [
+    event(one, "task_started"),
+    call,
+    event(one, "item_completed", {
+      item: { kind: "image_gen.generation", status: "failed", failure: null },
+    }),
+  ];
+  save([...rows, event(two, "task_started"), output]);
+  assert.equal(await readImageError(root, thread, one), undefined);
+  save([
+    ...rows,
+    { ...output, payload: { ...output.payload, call_id: "other" } },
+  ]);
+  assert.equal(await readImageError(root, thread, one), undefined);
+  save([...rows, output, event(one, "turn_aborted")]);
+  assert.equal(
+    await readImageError(root, thread, one),
+    "Output blocked. (moderation_blocked)",
+  );
+  assert.equal(await readImageError(root, thread, two), undefined);
+  save([...rows, output], randomUUID());
+  assert.equal(await readImageError(root, thread, one), undefined);
 });

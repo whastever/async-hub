@@ -80,7 +80,7 @@ function fixture(t: TestContext) {
 test("对话副本 · 升级前保护旧库，混合模型按顺序回填，附件和图片独立保存，丢失可重建", async (t) => {
   const { db, root, path, thread, turn, log, settled, reopen } = fixture(t);
   db.putChatThread(thread);
-  db.putChatTurn(thread.id, turn);
+  db.putChatTurn(thread.id, { ...turn, imageError: "Output blocked. (moderation_blocked)" });
   db.putChatTurn(thread.id, {
     ...turn,
     id: randomUUID(),
@@ -115,6 +115,7 @@ test("对话副本 · 升级前保护旧库，混合模型按顺序回填，附�
   );
   assert.equal(entries[0].content, turn.input.text);
   assert.equal(entries[2].content, turn.reply);
+  assert.equal(entries[2].imageError, "Output blocked. (moderation_blocked)");
   assert.equal(entries[3].model, "b");
   assert.equal(entries[5].status, "已停止");
   assert.equal(

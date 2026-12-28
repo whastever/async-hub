@@ -4,6 +4,7 @@ import {
   operationLabels,
   redact,
   type ChatOperation,
+  type ChatImageTiming,
   type ChatStats,
   type ChatTurn,
   type ChatChoice,
@@ -108,6 +109,7 @@ export class ChatUpdates {
     readonly restore?: (account: string, homeKey?: string, changedHome?: boolean) => (NativeBinding & { through: string }) | undefined,
     private now: () => number = Date.now,
     readonly checkpoint?: (binding: NativeBinding) => void,
+    private readonly imageHistory?: () => number[],
   ) {}
 
   // 只在本轮原生输入通道就绪期间接受补充消息。
@@ -167,6 +169,11 @@ export class ChatUpdates {
     this.stats.requests = (this.stats.requests ?? 0) + 1;
   }
 
+  /** 仅 Codex 的公开助手消息计时，不将工具回执、推理或本地等待状态算作首句。 */
+  firstMessage() {
+    this.stats.firstMessageMs ??= Math.max(0, this.now() - this.turn.time);
+  }
+
   /** 首次收到可见正文时计时，公开推理、工具消息和空分片不计入。 */
   firstText() {
     this.stats.firstTextMs ??= Math.max(0, this.now() - this.turn.time);
@@ -191,9 +198,21 @@ export class ChatUpdates {
     }
   }
 
-  /** 停止或失败时截断尚在运行的工具，晚到事件不修改已保存的统计。 */
+  /** Codex 与 HTTP 的准备顺序不同，按当前阶段计时，不从首段正文的延迟反推。 */
+  private recordPreparation(stats: ChatStats, end: number) {
+    const progress = this.turn.progress;
+    if (!progress) return;
+    const ms = Math.max(0, end - progress.since);
+    if (progress.stage === "连接服务")
+      stats.connectionMs = (stats.connectionMs ?? 0) + ms;
+    if (progress.stage === "准备上下文")
+      stats.contextPrepMs = (stats.contextPrepMs ?? 0) + ms;
+  }
+
+  /** 停止或失败时截断当前准备阶段和工具，晚到事件不修改已保存的统计。 */
   finishStats(elapsed: number): ChatStats {
     const stats = { ...this.stats };
+    this.recordPreparation(stats, this.turn.time + elapsed);
     if (stats.toolMs !== undefined) {
       const pending = this.activeTools.size
         ? this.turn.time + elapsed - this.toolStart
@@ -208,13 +227,25 @@ export class ChatUpdates {
     const previous = this.turn.progress;
     if (previous?.stage === stage) return;
     const now = this.now();
+    this.recordPreparation(this.stats, now);
     const reasoningMs =
       (previous?.reasoningMs ?? 0) +
       (previous?.stage === "推理中" ? Math.max(0, now - previous.since) : 0);
     const firstTextMs =
       previous?.firstTextMs ??
       (stage === "生成回复" ? Math.max(0, now - this.turn.time) : undefined);
-    this.turn.progress = { stage, since: now, reasoningMs, firstTextMs };
+    // 只有真实事件推进阶段才确认上一步，停止、超时和失败不会补勾。
+    const finished = previous?.stage;
+    let completed = previous?.completed;
+    if ((finished === "连接服务" || finished === "准备上下文" || finished === "等待响应") &&
+        !completed?.includes(finished)) {
+      completed = [...(completed ?? []), finished];
+    }
+    this.turn.progress = {
+      stage, since: now, reasoningMs,
+      ...(firstTextMs !== undefined && { firstTextMs }),
+      ...(completed && { completed }),
+    };
     this.changed();
   }
 
@@ -230,8 +261,21 @@ export class ChatUpdates {
   // Map 保持开始顺序。条目标识只在引擎内使用，完成回执不会改变卡片位置。
   private drawings = new Map<
     string,
-    { frame: number; preview?: string } | { result?: string }
+    { frame: number; preview?: string; timing: ChatImageTiming; observedStart: boolean } | { result?: string }
   >();
+
+  // 只收集明确收到开始和有效成图的样本，整轮成功后由引擎统一保存。
+  readonly imageDurations: number[] = [];
+
+  /** 以近期中位数降低异常慢请求的影响，首轮参考本机海报实测的 41～44 秒。 */
+  private imageTiming(): ChatImageTiming {
+    const samples = (this.imageHistory?.() ?? []).slice().sort((a, b) => a - b);
+    const middle = Math.floor(samples.length / 2);
+    const estimateMs = samples.length
+      ? (samples[middle] + samples[Math.floor((samples.length - 1) / 2)]) / 2
+      : 45_000;
+    return { since: this.now(), estimateMs, historical: samples.length > 0 };
+  }
 
   /** 仅在图片内容或占位变化时推进版本，避免每个正文分片重复携带大图。 */
   private imageChanged() {
@@ -243,23 +287,49 @@ export class ChatUpdates {
   private publishDrawings() {
     const images: string[] = [];
     const slots: NonNullable<ChatTurn["imageSlots"]> = [];
+    const timings: NonNullable<ChatTurn["imageTimings"]> = [];
     for (const item of this.drawings.values()) {
-      if ("frame" in item) slots.push(item.preview ?? null);
-      else if (item.result) slots.push(images.push(item.result) - 1);
+      if ("frame" in item) {
+        slots.push(item.preview ?? null);
+        timings.push(item.timing);
+      } else if (item.result) {
+        slots.push(images.push(item.result) - 1);
+        timings.push(null);
+      }
     }
     this.turn.generatedImages = images.length ? images : undefined;
-    this.turn.imageGeneration = slots.length > images.length;
-    this.turn.imageSlots = this.turn.imageGeneration ? slots : undefined;
+    // 多张图并行时，从第一个真实占位计时，最后一个结束才退出绘制阶段。
+    const drawing = slots.length > images.length;
+    if (drawing && !this.turn.imageGeneration) this.stage("生成图片");
+    if (!drawing && this.turn.progress?.stage === "生成图片") this.stage("等待响应");
+    this.turn.imageGeneration = drawing;
+    this.turn.imageSlots = drawing ? slots : undefined;
+    this.turn.imageTimings = drawing ? timings : undefined;
     this.imageChanged();
   }
 
+  /** 错误可能晚于失败占位或早于正文，单独通知界面，不重置阶段和计时。 */
+  reportImageError(message?: string) {
+    if (!message || this.turn.status !== "生成中" || this.turn.imageError === message) return;
+    this.turn.imageError = message;
+    this.changed();
+  }
+
   /** 每个真实开始事件对应一个占位。重复回执不重新计数或覆盖成图。 */
-  imageStep(id: string, started: boolean, failed = false, url?: string) {
+  imageStep(id: string, start: boolean | "reading", failed = false, url?: string) {
+    // 仅收到成图引用时仍需占位等待本机读取，读取时间不能当作绘制样本。
+    const started = start !== false;
     const prior = this.drawings.get(id);
     if (!id || (prior && (started || !("frame" in prior)))) return;
+    if (!started && !failed && url && prior && "frame" in prior && prior.observedStart) {
+      const duration = this.now() - prior.timing.since;
+      if (duration > 0) this.imageDurations.push(duration);
+    }
     this.drawings.set(
       id,
-      started ? { frame: -1 } : { result: failed ? undefined : url },
+      started
+        ? { frame: -1, timing: this.imageTiming(), observedStart: start === true }
+        : { result: failed ? undefined : url },
     );
     if (!started && !failed && url) this.removeDrawingEcho(url);
     this.operation("draw", id, started, failed ? { status: "failed" } : {});
@@ -305,8 +375,18 @@ export class ChatUpdates {
     const item = this.drawings.get(id);
     if (item && (!("frame" in item) || index <= item.frame)) return;
     if (!item) this.operation("draw", id, true, {});
-    this.drawings.set(id, { frame: index, preview: src });
+    // 首帧可启动估算，但缺少开始回执时不能用预览到成图的耗时估计后续进度。
+    this.drawings.set(id, {
+      frame: index, preview: src,
+      timing: item?.timing ?? this.imageTiming(),
+      observedStart: item?.observedStart ?? false,
+    });
     this.publishDrawings();
+  }
+
+  /** 终态复用已公开的失败原因，无需再次读取原始响应。 */
+  get imageError() {
+    return this.turn.imageError;
   }
 
   /** 仅已校验的成图可以独立构成一次有效回答。 */
@@ -391,11 +471,8 @@ export class ChatUpdates {
       return;
     }
     this.tool(key, started);
-    // 本地 Codex 有独立阶段计时，并行操作结束一项时仍以其余在途操作为准。
-    if (
-      this.turn.choice.protocol === "codex" &&
-      (kind === "search" || kind === "command")
-    ) {
+    // 原生端和 HTTP 都按实际搜索/命令回执计时，并行时优先显示仍在执行的操作。
+    if (kind === "search" || kind === "command") {
       const active = [...this.activeTools].findLast(
         (key) => key.startsWith("command:") || key.startsWith("search:"),
       );
@@ -459,6 +536,13 @@ export class ChatUpdates {
     const full = (append ? (previous ?? "") : "") + text;
     const next = full.length > 2000 ? full.slice(0, 1999) + "…" : full;
     if (previous === next && !operation) return;
+    // 公开说明或只发完成帧的工具可能先于正文到达，不能继续显示为等待首次响应。
+    const progress = this.turn.progress;
+    if (progress?.stage === "等待响应" && next.trim() && !progress.completed?.includes("等待响应")) {
+      this.turn.progress = {
+        ...progress, since: this.now(), completed: [...(progress.completed ?? []), "等待响应"],
+      };
+    }
     this.lines.set(key, { text: next, operation });
     // 保留原有 48,000 字符预算，短操作较多时也能保留前面各环节的说明。
     this.characters += next.length - (previous?.length ?? 0);
@@ -505,7 +589,10 @@ export class ChatUpdates {
 
   /** 部分 Codex 版本直到消息完成才标注 commentary，须从已经流出的正文中移出。 */
   replaceReply(text: string) {
-    if (!text) delete this.stats.firstTextMs;
+    if (!text.trim()) {
+      delete this.stats.firstTextMs;
+      if (this.turn.progress) delete this.turn.progress.firstTextMs;
+    }
     this.turn.reply = text;
     this.changed();
   }

@@ -1902,6 +1902,7 @@ test("对话本地 Codex 常驻预热期间停止一轮不打断目录，也不�
   await tick();
   assert.equal(state.starts, 1);
   const turn = (await call({ op: "chatRead", id })).turns[0];
+  assert.equal(turn.progress?.stage, "连接服务");
   await call({ op: "chatStop", id, turnId: turn.id });
   assert.equal((await end(id)).status, "已停止");
   state.delayCatalog = false;
@@ -1947,6 +1948,7 @@ test("对话本地 Codex 普通聊天无 MCP 复用预检连接，有 MCP 独立
     const methods = messages.slice(offset).map(m => m.method);
     assert.equal(methods.filter(m => m === "config/read").length, 2);
     assert.equal(methods.filter(m => m === "turn/start").length, 1);
+    assert.equal(typeof turn.stats?.firstMessageMs, "number");
   }
 });
 
@@ -1982,6 +1984,14 @@ test("对话本地 Codex 普通聊天自动接收图片、复用最近生成图�
   assert.equal(first.status, "已完成");
   assert.deepEqual(first.generatedImages, ["data:image/png;base64," + png]);
   assert.doesNotMatch(JSON.stringify(first), /private\/image/);
+  const start = messages.find((m) => m.method === "thread/start")!.params;
+  assert.equal(start.baseInstructions, undefined);
+  assert.doesNotMatch(String(start.developerInstructions), /commentary|image_generation|Orbit 的对话助手/);
+  assert.match(String(start.developerInstructions), /禁止访问本机文件系统/);
+  assert.equal(first.stats?.firstMessageMs, undefined);
+  assert.equal(start.sandbox, "read-only");
+  assert.deepEqual(start.environments, []);
+  assert.deepEqual(first.activity, ["已生成图片"]);
   assert.equal(
     messages.find((m) => m.method === "thread/start")?.params
       .isolatedDynamicTools,
@@ -2047,6 +2057,7 @@ test("对话本地 Codex 原生续聊、重启恢复、历史分叉、独立建�
   const one = await first.end(id);
   assert.deepEqual(one.activity,["核实公开信息","已搜索网页：公开资料"]);
   assert.equal(one.progress?.stage,"生成回复");
+  assert.deepEqual(one.progress.completed, ["连接服务", "准备上下文", "等待响应"]);
   assert.equal(typeof one.progress.firstTextMs,"number");
   const start = messages.find(m=>m.method==="thread/start")!.params;
   assert.equal(start.ephemeral,false);
@@ -2116,6 +2127,10 @@ test("对话本地 Codex 首次提交失败后仍复用已分配的线程", asyn
   const id = await call(send);
   const failed = await end(id);
   assert.equal(failed.status, "失败");
+  assert.deepEqual(failed.progress?.completed, ["连接服务"]);
+  assert.equal(failed.progress.stage, "准备上下文");
+  assert.equal(typeof failed.stats?.connectionMs, "number");
+  assert.equal(typeof failed.stats?.contextPrepMs, "number");
   state.rejectStart = false;
   await call({ ...send, id, retry: failed.id });
   const retry = await end(id);
@@ -2226,6 +2241,279 @@ test("对话本地 Codex 线程后续添加通用附件保持原编号，旧线�
   assert.equal(messages.filter(m => m.method === "thread/start").length, 2);
 });
 
+test("对话原生错误 · 生图失败等同轮回执，原线程可以手动重试", async (t) => {
+  const { call, end, state, messages, choice } = await accountBindingFixture(t);
+  const send = { op: "chatSend" as const, choice, input };
+  const error = {
+    type: "image_generation_user_error",
+    message: "Output blocked.",
+    code: "moderation_blocked",
+  };
+  const output = [
+    {
+      type: "input_text",
+      text: "HTTP 400: Body(" + JSON.stringify(JSON.stringify({ error })) + ")",
+    },
+  ];
+  const method = "rawResponseItem/completed";
+  state.events = [
+    {
+      method,
+      params: {
+        item: {
+          type: "custom_tool_call",
+          name: "exec",
+          input: "image_gen",
+          call_id: "draw",
+        },
+      },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          type: "imageGeneration",
+          id: "picture",
+          status: "failed",
+          failure: null,
+        },
+      },
+    },
+    {
+      method,
+      params: {
+        item: { type: "custom_tool_call_output", call_id: "draw", output },
+      },
+    },
+  ];
+  state.imageOnly = true;
+  const id = await call(send);
+  const failed = await end(id);
+  assert.equal(failed.status, "失败");
+  assert.equal(failed.error, "Output blocked. (moderation_blocked)");
+  assert.equal(failed.imageError, undefined);
+  assert.equal(failed.operations?.[0]?.state, "failed");
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+  state.events = [];
+  state.imageOnly = false;
+  await call({ ...send, id, retry: failed.id });
+  const retry = await end(id);
+  assert.equal(retry.status, "已完成", retry.error);
+  assert.equal(messages.filter((m) => m.method === "thread/start").length, 1);
+});
+
+test("对话原生错误 · 两次生图失败立即可见，后续说明和第三次成图照常接收", async (t) => {
+  const { provider, call, end } = fixture(t);
+  const { state, messages } = mockCodex(t);
+  const choice = await provider(local);
+  const method = "rawResponseItem/completed";
+  const error = {
+    type: "image_generation_user_error",
+    message: "Output blocked.",
+    code: "moderation_blocked",
+  };
+  const output = [{ type: "input_text", text: JSON.stringify({ error }) }];
+  const detail = "Output blocked. (moderation_blocked)";
+  state.hold = true;
+  for (const id of ["first", "second"]) {
+    state.events.push(
+      {
+        method,
+        params: {
+          item: {
+            type: "custom_tool_call",
+            name: "exec",
+            call_id: id,
+            input: "image_gen",
+          },
+        },
+      },
+      {
+        method: "item/completed",
+        params: {
+          item: {
+            type: "imageGeneration",
+            status: "failed",
+            id,
+            failure: null,
+          },
+        },
+      },
+      {
+        method,
+        params: {
+          item: { type: "custom_tool_call_output", call_id: id, output },
+        },
+      },
+    );
+  }
+  state.events.push(
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          type: "agentMessage",
+          phase: "commentary",
+          id: "update",
+          text: "继续处理。",
+        },
+      },
+    },
+    {
+      method: "item/started",
+      params: {
+        item: { type: "imageGeneration", status: "in_progress", id: "third" },
+      },
+    },
+  );
+  const id = await call({ op: "chatSend", input, choice });
+  let delta = await call({ op: "chatProgress", id });
+  for (let i = 0; i < 80 && !delta?.imageGeneration; i++) {
+    await tick();
+    delta = await call({ op: "chatProgress", id });
+  }
+  assert.equal(delta?.imageError, detail);
+  assert.equal(delta.imageGeneration, true);
+  assert.ok(delta.activity?.includes("继续处理。"));
+  assert.equal(messages.filter((m) => m.method === "turn/interrupt").length, 0);
+  await call({ op: "chatStop", id, turnId: delta.id });
+  const stopped = await end(id);
+  assert.equal(stopped.imageError, detail);
+  state.hold = false;
+  state.events.push({
+    method: "item/completed",
+    params: {
+      item: {
+        type: "imageGeneration",
+        status: "completed",
+        id: "third",
+        result: sampleBitmap,
+      },
+    },
+  });
+  const success = await end(await call({ op: "chatSend", input, choice }));
+  assert.equal(success.status, "已完成", success.error);
+  assert.equal(success.generatedImages?.length, 1);
+  assert.equal(success.imageError, detail);
+  assert.ok(success.reply);
+});
+
+test("对话原生错误 · 旧记录按原账号补显错误，不回写聊天或读取换绑目录", async (t) => {
+  const { call, end, db, state, choice, a } = await accountBindingFixture(t);
+  state.imageOnly = true;
+  state.events = [
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          type: "imageGeneration",
+          id: "picture",
+          status: "failed",
+          failure: null,
+        },
+      },
+    },
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const turn = await end(id);
+  assert.equal(turn.error, "Codex 生图未完成");
+  const original = "Codex 生图未完成，请检查图片额度和提示词";
+  db.putChatTurn(id, { ...turn, error: original });
+  const binding = db.nativeBinding(id, turn.id);
+  const threadId = "01941f29-7c00-7000-8000-000000000001";
+  const attempt = randomUUID();
+  const day = join(a.root, "sessions", "2025", "01", "01");
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(
+    join(day, "rollout-2025-01-01T00-00-00-" + threadId + ".jsonl"),
+    [
+      { type: "session_meta", payload: { id: threadId } },
+      {
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: attempt },
+      },
+      {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          thread_id: threadId,
+          turn_id: attempt,
+          item: {
+            kind: "image_gen.generation",
+            status: "failed",
+            failure: { message: "Output blocked." },
+          },
+        },
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  const saved = {
+    ...binding,
+    threadId,
+    pending: { ...binding.pending!, attempt },
+  };
+  db.putNativeBinding(id, turn.id, saved);
+  assert.equal(
+    (await call({ op: "chatRead", id })).turns[0].error,
+    "Output blocked.",
+  );
+  assert.equal(db.chatTurns(id)[0].error, original);
+  db.putNativeBinding(id, turn.id, { ...saved, homeKey: randomUUID() });
+  assert.equal(
+    (await call({ op: "chatRead", id })).turns[0].error,
+    "Codex 生图未完成",
+  );
+  db.putNativeBinding(id, turn.id, saved);
+  db.putChatTurn(id, {
+    ...turn,
+    error: undefined,
+    status: "已停止",
+    generatedImages: [sampleUrl],
+  });
+  const stopped = (await call({ op: "chatRead", id })).turns[0];
+  assert.equal(stopped.status, "已停止");
+  assert.equal(stopped.error, undefined);
+  assert.equal(stopped.imageError, "Output blocked.");
+  assert.deepEqual(stopped.generatedImages, [sampleUrl]);
+  assert.equal(db.chatTurns(id)[0].imageError, undefined);
+});
+
+test("对话原生错误 · Codex 和 HTTP 只显示脱敏消息与错误码", async (t) => {
+  const { call, end, queue, provider } = fixture(t);
+  const { state } = mockCodex(t);
+  const error = {
+    message: "Model unavailable. Bearer private-token",
+    code: "model_offline",
+    details: "私有调试信息",
+  };
+  state.events = [{ method: "error", params: { error, willRetry: false } }];
+  const codex = await provider(local);
+  const native = await end(
+    await call({ op: "chatSend", choice: codex, input }),
+  );
+  assert.equal(native.error, "Model unavailable. [已隐藏] (model_offline)");
+  const choice = await provider({ name: "HTTP", protocol: "responses" });
+  queue.push(
+    Response.json({ error }, { status: 400 }),
+    stream({ type: "response.failed", response: { error } }),
+    stream({
+      type: "response.output_item.done",
+      item: {
+        type: "image_generation_call",
+        id: "picture",
+        status: "failed",
+        error,
+      },
+    }),
+  );
+  for (const prefix of ["HTTP 400 · ", "", ""]) {
+    const result = await end(await call({ op: "chatSend", choice, input }));
+    assert.equal(result.error, prefix + native.error);
+  }
+});
+
 test("对话接口冲突只在原会话手动重试，三种协议都不重发", async t => {
   const { call, provider, queue, end, seen, db } = fixture(t);
   for (const protocol of ["chat", "responses", "messages"] as const) {
@@ -2299,11 +2587,14 @@ test("对话图片 在整轮结束前按条目展示成图、合并重复回执�
   assert.deepEqual(delta?.generatedImages, [sampleUrl, sampleUrl]);
   assert.equal(delta?.reply, "仍在继续");
   assert.deepEqual(delta?.imageSlots, [null, 0, 1]);
+  assert.equal(delta?.imageTimings?.[0]?.historical, false);
+  assert.deepEqual(delta?.imageTimings?.slice(1), [null, null]);
   assert.ok(delta?.imageRevision);
   const knownImages = { turnId: delta.id, revision: delta.imageRevision };
   const same = await call({ op: "chatProgress", id, knownImages });
   assert.equal(same?.generatedImages, undefined);
   assert.equal(same?.imageSlots, undefined);
+  assert.equal(same?.imageTimings, undefined);
   assert.deepEqual(
     (
       await call({
@@ -2624,15 +2915,158 @@ test("对话图片 仅有中间帧时不存为成图，终态清除预览", asyn
   assert.doesNotMatch(JSON.stringify(db.chatTurns(id)), /iVBOR/);
 });
 
+test("对话执行阶段 · 后补标记的进度保留首条消息计时，正文另计", async (t) => {
+  const { provider } = fixture(t);
+  const choice = await provider(local);
+  let now = 1000;
+  const turn: ChatTurn = {
+    id: "turn", time: now, choice, providerName: "模拟", input, reply: "", status: "生成中",
+  };
+  const updates = new ChatUpdates(turn, () => {}, undefined, undefined, undefined, () => now);
+  now += 1000;
+  updates.firstMessage();
+  updates.stage("生成回复");
+  updates.firstText();
+  updates.replaceReply("");
+  assert.equal(turn.progress?.firstTextMs, undefined);
+  assert.equal(updates.finishStats(now - turn.time).firstTextMs, undefined);
+  now += 2000;
+  updates.firstMessage();
+  updates.firstText();
+  const stats = updates.finishStats(now - turn.time);
+  assert.equal(stats.firstMessageMs, 1000);
+  assert.equal(stats.firstTextMs, 3000);
+});
+
+test("对话执行阶段 · 连接与上下文按实际顺序计时，停止只截断当前阶段", async (t) => {
+  const { provider } = fixture(t);
+  const choice = await provider(local);
+  for (const first of ["连接服务", "准备上下文"] as const) {
+    let now = 1000;
+    const turn: ChatTurn = {
+      id: "turn", time: now, choice, providerName: "模拟", input, reply: "", status: "生成中",
+    };
+    const updates = new ChatUpdates(turn, () => {}, undefined, undefined, undefined, () => now);
+    updates.stage(first);
+    now += 25;
+    updates.stage(first);
+    const partial = updates.finishStats(now - turn.time);
+    now += 50;
+    updates.stage(first === "连接服务" ? "准备上下文" : "连接服务");
+    now += 200;
+    updates.stage("等待响应");
+    now += 3000;
+    updates.step("message:1", "先核对资料。");
+    const final = updates.finishStats(now - turn.time);
+    assert.equal(partial.connectionMs, first === "连接服务" ? 25 : undefined);
+    assert.equal(partial.contextPrepMs, first === "准备上下文" ? 25 : undefined);
+    assert.equal(final.connectionMs, first === "连接服务" ? 75 : 200);
+    assert.equal(final.contextPrepMs, first === "准备上下文" ? 75 : 200);
+    assert.equal(final.firstTextMs, undefined);
+  }
+});
+
+test("对话执行阶段 · Codex 无摘要时仍记录已确认步骤，停止不补造响应", async (t) => {
+  const { provider, call, end } = fixture(t);
+  const { state } = mockCodex(t);
+  const choice = await provider(local);
+  state.hold = true;
+  const id = await call({ op: "chatSend", choice, input });
+  let delta = await call({ op: "chatProgress", id });
+  for (let i = 0; i < 80 && delta?.progress?.stage !== "等待响应"; i++) {
+    await tick();
+    delta = await call({ op: "chatProgress", id });
+  }
+  assert.equal(delta?.progress?.stage, "等待响应");
+  assert.deepEqual(delta.progress.completed, ["连接服务", "准备上下文"]);
+  assert.equal(delta.progress.reasoningMs, 0);
+  assert.equal(delta.reply, "");
+  assert.equal(delta.activity, undefined);
+  assert.equal(delta.operations, undefined);
+  await call({ op: "chatStop", id, turnId: delta.id });
+  const stopped = await end(id);
+  assert.deepEqual(stopped.progress, delta.progress);
+  assert.equal(stopped.stats?.toolCalls, 0);
+  assert.equal(typeof stopped.stats.connectionMs, "number");
+  assert.equal(typeof stopped.stats.contextPrepMs, "number");
+});
+
+test("对话执行阶段 · 多张并行生图不重复计时，结束后继续保留公开说明", async (t) => {
+  const { provider } = fixture(t);
+  let now = 1000;
+  const turn: ChatTurn = {
+    id: "turn", time: now, choice: await provider(local), providerName: "模拟",
+    reply: "", input, status: "生成中",
+  };
+  const updates = new ChatUpdates(turn, () => {}, undefined, undefined, undefined, () => now);
+  updates.stage("连接服务");
+  updates.stage("准备上下文");
+  updates.stage("等待响应");
+  now += 9000;
+  updates.step("message:1", "先准备图片。");
+  assert.deepEqual(turn.progress?.completed, ["连接服务", "准备上下文", "等待响应"]);
+  now += 1000;
+  const started = now;
+  updates.imageStep("a", true);
+  now += 2000;
+  updates.imageStep("b", true);
+  updates.imageStep("a", false, true);
+  assert.equal(turn.progress?.stage, "生成图片");
+  assert.equal(turn.progress?.since, started);
+  updates.imageStep("b", false, false, sampleUrl);
+  assert.equal(turn.progress?.stage, "等待响应");
+  assert.equal(turn.progress?.since, now);
+  assert.equal(turn.activity?.[0], "先准备图片。");
+  assert.deepEqual(turn.progress?.completed, ["连接服务", "准备上下文", "等待响应"]);
+  assert.equal(updates.finishStats(now - turn.time).toolCalls, 2);
+});
+
+test("生图估算逐张冻结中位数，预览、失败和无开始回执不污染样本", async t => {
+  const { provider } = fixture(t);
+  let now = 1000;
+  const turn: ChatTurn = {
+    id: "turn", time: now, choice: await provider(local), providerName: "模拟",
+    reply: "", input, status: "生成中",
+  };
+  const samples = [40_000, 160_000, 50_000];
+  const updates = new ChatUpdates(turn, () => {}, undefined, undefined, undefined, () => now, undefined, () => samples);
+  updates.imageStep("a", true);
+  const first = { since: now, historical: true, estimateMs: 50_000 };
+  samples.push(20_000);
+  now += 4000;
+  updates.partialImage("a", 1, sampleUrl);
+  updates.imageStep("a", true);
+  updates.imageStep("b", true);
+  const second = { since: now, historical: true, estimateMs: 45_000 };
+  assert.deepEqual(turn.imageTimings, [first, second]);
+  now += 2000;
+  updates.imageStep("a", false, true);
+  assert.deepEqual(turn.imageTimings, [second]);
+  updates.partialImage("preview", 1, sampleUrl);
+  updates.imageStep("file", "reading");
+  now += 3000;
+  for (const id of ["b", "b", "preview", "file", "only-result"])
+    updates.imageStep(id, false, false, sampleUrl);
+  assert.deepEqual(updates.imageDurations, [5000]);
+  assert.equal(turn.imageTimings, undefined);
+});
+
 test("对话本地 Codex 生图进度通过增量同步，停止后清除", async (t) => {
   const { provider, call, end } = fixture(t);
   const { state } = mockCodex(t);
   const choice = await provider(local);
   state.hold = true;
-  state.events.push({
-    method: "item/started",
-    params: { item: { type: "imageGeneration", id: "img", status: "in_progress" } },
-  });
+  const message = { type: "agentMessage", id: "intro", phase: "commentary" };
+  const text = "我会把交领和西装剪裁融入同一套造型。";
+  state.events.push(
+    { method: "item/started", params: { item: message } },
+    { method: "item/agentMessage/delta", params: { itemId: message.id, delta: "我会" } },
+    { method: "item/completed", params: { item: { ...message, text } } },
+    {
+      method: "item/started",
+      params: { item: { type: "imageGeneration", id: "img", status: "in_progress" } },
+    },
+  );
   const id = await call({ op: "chatSend", choice, input });
   /** 仅读取窗口订阅的增量，避免全量读取掩盖缺失字段。 */
   const progress = () => call({ op: "chatProgress", id });
@@ -2642,10 +3076,18 @@ test("对话本地 Codex 生图进度通过增量同步，停止后清除", asyn
     delta = await progress();
   }
   assert.equal(delta?.imageGeneration, true);
+  assert.equal(delta.imageTimings?.[0]?.estimateMs, 45_000);
+  assert.deepEqual(delta.activity, [text, "正在生成图片"]);
+  assert.deepEqual(delta.operations, { 1: { kind: "draw", state: "running" } });
+  assert.equal(delta.progress?.stage, "生成图片");
+  assert.deepEqual(delta.progress.completed, ["连接服务", "准备上下文", "等待响应"]);
   await call({ op: "chatStop", id, turnId: delta.id });
   const stopped = await end(id);
   assert.equal(stopped.status, "已停止");
   assert.equal(stopped.imageGeneration, undefined);
+  assert.equal(stopped.imageTimings, undefined);
+  assert.equal(stopped.activity?.[0], text);
+  assert.equal(stopped.reply, "");
 });
 
 test("对话摘要 · 计划增量只保留本轮最新公开快照，停止后仍可查看", async (t) => {
@@ -3477,6 +3919,7 @@ test("对话 Responses 正文为空时也推送公开进度，定稿覆盖片段
   const progress = (await call({ op: "chatProgress", id }))!;
   assert.equal(progress.reply, "");
   assert.deepEqual(progress.activity, ["正在核对消息"]);
+  assert.deepEqual(progress.progress?.completed, ["准备上下文", "连接服务", "等待响应"]);
   const updated = nextProgress();
   emit({
     type: "response.reasoning_summary_text.done",

@@ -1,3 +1,5 @@
+import { readImageError } from "./codex-history-stats";
+import { ImageFailure, modelError } from "./model-error";
 import { codexNetworkEnv, modelNetworkKey } from "./model-network";
 import { approvalMethod, NativeApprovals } from "./native-approvals";
 import { imageUrl, inlineBitmap, toolBitmaps } from "./chat-images";
@@ -72,7 +74,7 @@ const incompatible =
   "本机 Codex 未确认无工具会话，请更新 ChatGPT 或 Codex 后重试";
 const disconnected = "无法连接本机 Codex，请检查安装、登录和网络";
 const login = "请先在本机 Codex 中使用 ChatGPT 登录";
-const failed = "Codex 未完成回复，请检查模型权限、额度和网络";
+const failed = "Codex 未完成回复";
 // 只提取协议所需的字段，不将用户身份、诊断、原始推理或工具内容交给窗口。
 const frame = z.object({
   id: z.union([z.string(), z.number()]).nullish(),
@@ -1218,6 +1220,7 @@ export async function generateWithCodex(
     throw new Problem("项目只读仅支持桌面对话与计划");
   const automatic = !project && !!updates && !review && choice.mode === "chat" &&
     !input.tool && !input.skills?.length && !input.codexMode;
+  updates?.stage("连接服务");
   const skillParts = input.skills?.length
     ? await withCodex(
         signal,
@@ -1228,6 +1231,7 @@ export async function generateWithCodex(
   return withGenerationClient(
     signal,
     async (client) => {
+      // 已完成本轮握手与身份校验，正式提交前仍需复核工具隔离。
       updates?.stage("准备上下文");
       if (
         review &&
@@ -1452,6 +1456,7 @@ export async function generateWithCodex(
       const calls = new Set<string>();
       // 仅把本轮已出现的工具调用与输出配对，排除回显的历史附件、引导和普通消息。
       const pictureCalls = new Set<string>();
+      const imageFailure = new ImageFailure();
       // 在生成循环离开时收回所有未决票据，包括断连、校验失败和提前返回。
       using approvals =
         project && (access?.project?.execution || access?.project?.direct) && access.native
@@ -1561,8 +1566,18 @@ export async function generateWithCodex(
           approvals?.complete();
           if (updates) updates.steer = undefined;
           client.track();
+          // 生图条目往往先于带错误码的工具回执到达，等本轮结束再判定。
+          if (imageFailure.failed && !readyImages.size && !deferredImages.size) {
+            // 插件失败时线程本身仍可能正常结束。保存已确认的末轮，重试仍须核对线程身份。
+            if (result.status === "completed" && !result.error && !input.files.length)
+              checkpoint(threadId, turn.id, turn.id);
+            const reason = imageFailure.message ?? updates?.imageError ?? (scope?.root
+              ? await readImageError(scope.root, threadId, turn.id)
+              : undefined);
+            throw new Problem(reason ?? modelError(result.error) ?? "Codex 生图未完成");
+          }
           if (result.status !== "completed" || result.error)
-            throw new Problem(failed);
+            throw new Problem(modelError(result.error) ?? failed);
           // 整轮结束可能早于读图回执。先收完在途回执，避免重复发起读取。
           while (imageRequests.size) {
             const message = await client.next();
@@ -1629,6 +1644,10 @@ export async function generateWithCodex(
             const url = inlineBitmap(item.result);
             if (url) publishImage(item.id, url);
           }
+          if (draw && item) {
+            imageFailure.observe(item);
+            updates.reportImageError(imageFailure.message);
+          }
           if (typeof item?.call_id === "string" && item.call_id) {
             if (
               (item.type === "function_call" ||
@@ -1692,13 +1711,14 @@ export async function generateWithCodex(
           }
         }
         if (method === "error" && (review || !p.willRetry))
-          throw new Problem(failed);
+          throw new Problem(imageFailure.message ?? modelError(p.error) ?? failed);
         if (
           method === "item/agentMessage/delta" &&
           typeof p.delta === "string" &&
           typeof p.itemId === "string"
         ) {
           streaming = true;
+          if (p.delta.trim()) updates?.firstMessage();
           sent.set(p.itemId, (sent.get(p.itemId) ?? "") + p.delta);
           if (commentary.has(p.itemId))
             updates?.step("message:" + p.itemId, p.delta, true);
@@ -1720,12 +1740,19 @@ export async function generateWithCodex(
                 (!result && !fileId)
               ) {
                 updates.imageStep(id, false, true);
-                throw new Problem("Codex 生图未完成，请检查图片额度和提示词");
+                imageFailure.fail(failure);
+                updates.reportImageError(imageFailure.message);
+                // 恢复的线程可能没有原始通知。仅查本轮独立记录，不阻塞后续事件。
+                if (!imageFailure.message && scope?.root) {
+                  void readImageError(scope.root, threadId, turn.id).then((reason) => {
+                    if (!signal.aborted && !imageFailure.message) updates.reportImageError(reason);
+                  });
+                }
               } else if (result) {
                 publishImage(id, imageUrl(result));
               } else if (!deferredImages.has(id)) {
                 deferredImages.add(id);
-                updates.imageStep(id, true);
+                updates.imageStep(id, "reading");
                 const requestId = client.readImage({
                   threadId,
                   turnId: turn.id,
@@ -1813,6 +1840,7 @@ export async function generateWithCodex(
             }
           }
           if (method !== "item/completed" || text === undefined) continue;
+          if (text.trim()) updates?.firstMessage();
           const previous = sent.get(id) ?? "";
           if (!text.startsWith(previous)) throw new Problem(failed);
           sent.set(id, text);
