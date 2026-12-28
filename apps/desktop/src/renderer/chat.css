@@ -1060,21 +1060,6 @@ main.chat-page {
   width: 22px;
   vertical-align: middle;
 }
-.chat-table {
-  overflow: auto;
-  margin-block: 14px;
-}
-.chat-table table {
-  border-collapse: collapse;
-  font-size: calc(var(--reply-size, 15px) - 1px);
-}
-.chat-table :is(th, td) {
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-}
-.chat-table th {
-  background: var(--fill);
-}
 .chat-generating,
 .chat-activity summary {
   display:flex;

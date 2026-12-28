@@ -1,6 +1,6 @@
-import { useBlockState } from "./reply-state";
-import { memo, useRef, type ReactNode } from "react";
-import { ClipboardList, Download, Maximize2 } from "lucide-react";
+import { Source, useBlockState } from "./reply-state";
+import { memo, useContext, useId, useRef, type ReactNode } from "react";
+import { ChevronDown, ClipboardList, Download, Maximize2 } from "lucide-react";
 import { Icon, Sheet } from "./components";
 import { Action, CopyButton } from "./reply-tools";
 import { spreadsheet } from "./reply-format.mjs";
@@ -12,7 +12,7 @@ function cells(table: HTMLTableElement) {
   );
 }
 
-/** 表头决定列宽，后续单元格不会挤压已经读过的列。窄面板允许横向滚动。 */
+/** 生成期间按表头稳定列宽，表格写完后交给浏览器根据整列内容排版。 */
 export function ReplyTable({
   source,
   children,
@@ -23,51 +23,55 @@ export function ReplyTable({
   position?: number;
 }) {
   const ref = useRef<HTMLTableElement>(null);
+  const options = useId();
+  const { streaming } = useContext(Source);
   const [large, expand] = useBlockState<boolean>(position, "table", false);
-  const headers = source
-    .split("\n", 1)[0]
-    .trim()
-    .replace(/^\||\|$/g, "")
-    .split(/(?<!\\)\|/);
-  const widths = headers.map((h) =>
-    Math.min(24, Math.max(6, h.trim().length + 4)),
-  );
+  const widths = streaming
+    ? source
+        .split("\n", 1)[0]
+        .trim()
+        .replace(/^\||\|$/g, "")
+        .split(/(?<!\\)\|/)
+        .map((h) => Math.min(24, Math.max(6, h.trim().length + 4)))
+    : [];
   const total = widths.reduce((a, b) => a + b, 0);
-  const table = (
-    <table ref={ref} style={{ minWidth: Math.min(12000, widths.length * 108) }}>
-      <colgroup>
-        {widths.map((w, i) => (
-          <col key={i} style={{ width: (100 * w) / total + "%" }} />
-        ))}
-      </colgroup>
-      {children}
-    </table>
-  );
   return (
     <div className="reply-grid">
-      <div className="reply-bar">
-        <span>表格</span>
+      <div className="reply-table-tools" role="group" aria-label="表格操作">
         <CopyButton label="复制 Markdown 表格" text={source} />
-        <Action
-          icon={ClipboardList}
-          label="复制到 Excel"
-          run={() =>
-            navigator.clipboard.writeText(
-              spreadsheet(cells(ref.current!), "\t"),
-            )
-          }
+        <Icon
+          i={ChevronDown}
+          cls="reply-table-more"
+          size={12}
+          label="更多表格操作"
+          popoverTarget={options}
         />
-        <Action
-          icon={Download}
-          label="导出 CSV"
-          run={() =>
-            window.hub.call({
-              op: "replySave",
-              format: "csv",
-              content: "\ufeff" + spreadsheet(cells(ref.current!), ","),
-            })
-          }
-        />
+        <div
+          id={options}
+          popover="auto"
+          className="chat-menu reply-table-options"
+        >
+          <Action
+            icon={ClipboardList}
+            label="复制到 Excel"
+            run={() =>
+              navigator.clipboard.writeText(
+                spreadsheet(cells(ref.current!), "\t"),
+              )
+            }
+          />
+          <Action
+            icon={Download}
+            label="导出 CSV"
+            run={() =>
+              window.hub.call({
+                op: "replySave",
+                format: "csv",
+                content: "\ufeff" + spreadsheet(cells(ref.current!), ","),
+              })
+            }
+          />
+        </div>
         <Icon
           i={Maximize2}
           size={15}
@@ -75,10 +79,42 @@ export function ReplyTable({
           onClick={() => expand(true)}
         />
       </div>
-      <div className="chat-table">{table}</div>
+      <div
+        className="chat-table"
+        role="region"
+        aria-label="回复表格"
+        tabIndex={0}
+      >
+        <table
+          ref={ref}
+          style={
+            streaming
+              ? {
+                  tableLayout: "fixed",
+                  width: "100%",
+                  minWidth: Math.min(12000, widths.length * 108),
+                }
+              : undefined
+          }
+        >
+          {streaming && (
+            <colgroup>
+              {widths.map((w, i) => (
+                <col key={i} style={{ width: (100 * w) / total + "%" }} />
+              ))}
+            </colgroup>
+          )}
+          {children}
+        </table>
+      </div>
       {large && (
         <Sheet center wide title="查看表格" close={() => expand(false)}>
-          <div className="chat-table reply-large-table">
+          <div
+            className="chat-table reply-large-table"
+            role="region"
+            aria-label="放大的表格"
+            tabIndex={0}
+          >
             <table>{children}</table>
           </div>
         </Sheet>

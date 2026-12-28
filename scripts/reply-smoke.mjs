@@ -92,6 +92,15 @@ try {
   const cell = answer.locator("td").first();
   await cell.waitFor();
   const width = await cell.evaluate((el) => el.clientWidth);
+  const tools = answer.getByRole("group", { name: "表格操作" });
+  await answer.locator("h2").hover();
+  if (await page.evaluate(() => matchMedia("(hover: hover)").matches))
+    assert.equal(
+      await tools.evaluate((el) => getComputedStyle(el).opacity),
+      "0",
+    );
+  await cell.hover();
+  assert.equal(await tools.evaluate((el) => getComputedStyle(el).opacity), "1");
   await button("放大表格").click();
   emit("|正在检查渲染、增量输出、复杂表格和长文本布局|\n|导出|=1+1|");
   await page.locator("dialog").getByText("=1+1").waitFor();
@@ -126,9 +135,30 @@ try {
     path: "test-results/reply-light.png",
     scale: "css",
   });
+  const table = answer.locator(".chat-table table");
+  assert.equal(
+    await table.evaluate((el) => getComputedStyle(el).tableLayout),
+    "auto",
+  );
+  await cell.hover();
   await button("放大表格").click();
   await page.locator("dialog td").first().waitFor();
   await page.keyboard.press("Escape");
+  // 只检验传给系统的内容，避免覆盖用户剪贴板。
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async (text) => {
+      window.tableCopy = text;
+    };
+  });
+  await cell.hover();
+  await button("复制 Markdown 表格").click();
+  assert.match(
+    await page.evaluate(() => window.tableCopy),
+    /^\|阶段\|状态\|[\s\S]*\|导出\|=1\+1\|$/,
+  );
+  await button("更多表格操作").press("Enter");
+  await button("复制到 Excel").click();
+  assert.match(await page.evaluate(() => window.tableCopy), /导出\t'=1\+1/);
   await button("导出 CSV").click();
   await page.waitForFunction(
     () => document.querySelector('[aria-label="导出 CSV"]')?.disabled === false,
@@ -137,6 +167,8 @@ try {
     readFileSync(join(desktop.profile, "Orbit-表格.csv"), "utf8"),
     /"'=1\+1"/,
   );
+  await page.keyboard.press("Escape");
+  await button("导出 CSV").waitFor({ state: "hidden" });
   await button("自动换行").first().click();
   await answer.locator(".reply-wrap").waitFor();
   await button("折叠代码").first().click();
@@ -197,7 +229,7 @@ try {
   assert(await answer.evaluate((el) => el.scrollWidth <= el.clientWidth));
   assert.deepEqual(errors, []);
   console.log(
-    "通过 · 流式补全、定宽表格、代码、提示、公式、JSON、Diff、图表、链接与另存为",
+    "通过 · 流式补全、表格列宽与复制、代码、提示、公式、JSON、Diff、图表、链接与另存为",
   );
 } finally {
   stream?.end();
