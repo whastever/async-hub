@@ -249,6 +249,26 @@ try {
   const option = (name) =>
     popup.getByRole("menuitemradio", { name, exact: true });
   const useTree = page.getByRole("checkbox", { name: "使用独立工作树" });
+  /** 按钮只展示图标，提示和读屏名称保留档位，两处盾牌独立着色。 */
+  async function checkShield(name, color) {
+    const shield = btn(name).locator(
+      'svg[aria-hidden="true"]:has(linearGradient)',
+    );
+    await shield.waitFor();
+    assert.equal((await btn(name).innerText()).trim(), "");
+    assert((await btn(name).getAttribute("title")).includes(name));
+    const actual = await shield.evaluate((svg) => {
+      const gradient = svg.querySelector("linearGradient");
+      const path = svg.querySelector("path");
+      if (
+        document.getElementById(gradient.id) !== gradient ||
+        path.getAttribute("fill") !== `url(#${gradient.id})`
+      )
+        throw Error("审批按钮引用了错误的渐变");
+      return gradient.querySelector("stop").getAttribute("stop-color");
+    });
+    assert.equal(actual, color, name);
+  }
   /** 两个菜单均在触发按钮上方显示，不遮挡按钮或创建居中对话框。 */
   async function checkMenu(label) {
     await popup.waitFor();
@@ -270,6 +290,10 @@ try {
       { id, turnId, nonces, local, localId, snapshot, projectId, folder },
     ) => {
       let grant;
+      // 仅在授权成功后推进版本，取消不改变原票据。
+      let grantIndex = 0;
+      // 第一次取消、第二次允许，用同一工作树验证两种回执后的图标。
+      let cancelFull = true;
       const handler = ipcMain._invokeHandlers.get("hub:call");
       let checkingDirect = true;
       const requests = nonces.slice(0, 3).map((nonce) => ({
@@ -309,8 +333,10 @@ try {
             (grant && (cmd.worktree !== grant.worktree || cmd.setup))
           )
             throw Error("审批切换改变了授权范围或重复执行初始化命令");
-          // 模拟在系统确认时取消完全访问。
-          if (cmd.approval === "full") return { data: null };
+          if (cmd.approval === "full" && cancelFull) {
+            cancelFull = false;
+            return { data: null };
+          }
           grant = {
             ...snapshot,
             id: localId,
@@ -318,7 +344,7 @@ try {
             path: folder,
             account: "临时账号",
             providerId: local.providerId,
-            version: nonces[grant ? 1 : 0],
+            version: nonces[grantIndex++],
             segment: turnId,
             direct: cmd.approval,
             worktree: cmd.worktree,
@@ -437,6 +463,7 @@ try {
   await page.mouse.move(bounds.x + bounds.width - 10, centerY);
   await heading.getByText("完全访问权限", { exact: true }).waitFor();
   assert(await option("帮我审批").isChecked());
+  await checkShield("帮我审批", "#FFDF7A");
   await page.mouse.move(bounds.x + bounds.width + 50, centerY);
   await page.mouse.up();
   await heading.getByText("帮我审批", { exact: true }).waitFor();
@@ -454,11 +481,14 @@ try {
   // 点击轨道最右端也必须先进入目录核对，Esc 后保留原草稿。
   await rail.click({ position: { x: bounds.width - 10, y: bounds.height / 2 } });
   await btn("审批方式 · 完全访问权限").waitFor();
+  await checkShield("审批方式 · 完全访问权限", "#FE9B99");
+  await checkShield("请求批准", "#88E3B2");
   await page.keyboard.press("Escape");
   await btn("请求批准").waitFor();
   await btn("直接开发").click();
   await option("直接开发").click();
   await btn("审批方式 · 请求批准").waitFor();
+  await checkShield("审批方式 · 请求批准", "#88E3B2");
   await useTree.check();
   await page.getByText(wt.path, { exact: true }).click();
   await page.getByLabel("初始化命令").fill("echo setup");
@@ -476,6 +506,7 @@ try {
   await option("完全访问权限").click();
   await btn("请求批准").click();
   assert(await option("请求批准").isChecked());
+  await checkShield("请求批准", "#88E3B2");
   // 从已授权工作树拖到自动审批，松手后沿用原目录，且不重放初始化命令。
   const activeRail = await rail.boundingBox();
   const y = activeRail.y + activeRail.height / 2;
@@ -486,6 +517,7 @@ try {
   assert(await option("请求批准").isChecked());
   await page.mouse.up();
   await btn("帮我审批").waitFor();
+  await checkShield("帮我审批", "#FFDF7A");
   await btn("直接开发").waitFor();
   for (const width of [920, 1220]) {
     await app.evaluate(
@@ -514,8 +546,11 @@ try {
       }),
     );
   }
+  await btn("帮我审批").click();
+  await option("完全访问权限").click();
+  await checkShield("完全访问权限", "#FE9B99");
   console.log(
-    "独立审批入口、首次选择、Worktree 换档、取消授权与工具栏布局通过（授权替身）",
+    "独立审批入口、三档盾牌、首次选择、Worktree 换档、取消授权与工具栏布局通过（授权替身）",
   );
   await page.getByText("旧版普通会话", { exact: true }).first().click();
   fs.writeFileSync(path.join(wt.path, "sample.txt"), "edit");
@@ -590,6 +625,7 @@ try {
   await btn("审批方式 · 完全访问权限").waitFor();
   await useTree.check();
   await btn("审批方式 · 帮我审批").waitFor();
+  await checkShield("审批方式 · 帮我审批", "#FFDF7A");
   await page.keyboard.press("Escape");
   await btn("普通对话").click();
   await option("项目只读").click();

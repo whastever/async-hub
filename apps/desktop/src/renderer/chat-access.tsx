@@ -1,11 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  FolderLock,
-  ShieldCheck,
-} from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, FolderLock } from "lucide-react";
 import {
   approvalLabels,
   type DirectApproval,
@@ -25,6 +19,7 @@ import { DevelopmentDiff } from "./development-diff";
 import { MentionPreview } from "./chat-mentions";
 import type { ChatDraft } from "./chat-composer";
 import { ApprovalPicker } from "./chat-approval-picker";
+import { ApprovalIcon } from "./chat-approval-icon";
 
 const modeHints: Record<AccessMode, string> = {
   direct: "直接修改源文件夹或独立工作树中的文件",
@@ -130,6 +125,8 @@ export function AccessMenu({
         ? "user"
         : "auto_review");
   const target = { id, projectId, version: access?.version };
+  const approvalTitle = `审批方式 · ${approvalLabels[initialApproval]}`;
+  const draftTitle = `审批方式 · ${approvalLabels[approval]}`;
   const currentMode = access
     ? accessMode(access)
     : defaultDirect
@@ -302,14 +299,16 @@ export function AccessMenu({
           choice?.protocol === "codex")) && (
         <button
           className="chat-plan chat-approval-button"
-          title={access?.path ?? "Codex 审批方式"}
+          aria-label={approvalLabels[initialApproval]}
+          title={
+            access?.path ? `${approvalTitle}\n${access.path}` : approvalTitle
+          }
           aria-haspopup="menu"
           popoverTarget={popupId}
           disabled={disabled || !choice}
           onClick={(e) => start(e.currentTarget, "approval")}
         >
-          <ShieldCheck size={15} />
-          {approvalLabels[initialApproval]}
+          <ApprovalIcon approval={initialApproval} />
           <ChevronDown size={13} />
         </button>
       )}
@@ -498,11 +497,13 @@ export function AccessMenu({
                   )}
                   <button
                     className="btn chat-approval-trigger"
+                    aria-label={draftTitle}
+                    title={draftTitle}
+                    aria-haspopup="menu"
                     disabled={managing}
                     onClick={() => setPanel("draft")}
                   >
-                    <ShieldCheck size={15} />
-                    审批方式 · {approvalLabels[approval]}
+                    <ApprovalIcon approval={approval} />
                     <ChevronDown size={13} />
                   </button>
                   {approval === "full" && (
