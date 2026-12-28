@@ -24,12 +24,8 @@ import { WorktreePicker } from "./chat-worktree";
 import { DevelopmentDiff } from "./development-diff";
 import { MentionPreview } from "./chat-mentions";
 import type { ChatDraft } from "./chat-composer";
+import { ApprovalPicker } from "./chat-approval-picker";
 
-const approvalHints: Record<DirectApproval, string> = {
-  user: "需要额外权限时，由你核对并批准",
-  auto_review: "Codex 评审额外权限，可能允许沙箱外操作",
-  full: "可读写电脑上的所有文件并联网，无需逐次批准",
-};
 const modeHints: Record<AccessMode, string> = {
   direct: "直接修改源文件夹或独立工作树中的文件",
   read: "只读分析项目快照，不修改原文件",
@@ -45,14 +41,12 @@ function MenuOption({
   hint,
   selected,
   disabled,
-  warning,
   choose,
 }: {
   label: string;
   hint: string;
   selected: boolean;
   disabled?: boolean;
-  warning?: boolean;
   choose: () => void;
 }) {
   const description = useId();
@@ -63,7 +57,6 @@ function MenuOption({
       aria-label={label}
       aria-describedby={description}
       disabled={disabled}
-      className={warning ? "chat-full-warning" : undefined}
       onClick={choose}
     >
       <span>
@@ -332,26 +325,30 @@ export function AccessMenu({
           if (e.newState === "closed") setPanel(undefined);
         }}
         onKeyDown={(e) => {
+          const horizontal = panel === "approval" || panel === "draft";
           if (
             panel === "details" ||
-            !["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)
+            (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key) &&
+              !(horizontal && ["ArrowLeft", "ArrowRight"].includes(e.key)))
           )
             return;
           const items = Array.from(
             e.currentTarget.querySelectorAll<HTMLButtonElement>(
-              "[role=menu] button:enabled",
+              horizontal
+                ? "[role=menuitemradio]:enabled"
+                : "[role=menu] button:enabled",
             ),
           );
           if (!items.length) return;
           e.preventDefault();
           const current = items.indexOf(e.target as HTMLButtonElement);
+          const forward = e.key === "ArrowDown" || e.key === "ArrowRight";
           const index =
             e.key === "Home"
               ? 0
               : e.key === "End"
                 ? items.length - 1
-                : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
-                  items.length;
+                : (current + (forward ? 1 : -1) + items.length) % items.length;
           items[index].focus();
         }}
       >
@@ -383,35 +380,13 @@ export function AccessMenu({
           </div>
         )}
         {(panel === "approval" || panel === "draft") && (
-          <div role="menu" aria-label="审批方式" className="chat-access-list">
-            <div className="chat-menu-heading">
-              {panel === "draft" && (
-                <button
-                  aria-label="返回开发设置"
-                  onClick={() => setPanel("details")}
-                >
-                  <ChevronLeft size={15} />
-                </button>
-              )}
-              如何批准 Codex 操作？
-            </div>
-            {(["user", "auto_review", "full"] as const).map((item) => (
-              <MenuOption
-                key={item}
-                label={approvalLabels[item]}
-                hint={approvalHints[item]}
-                selected={
-                  item === (panel === "draft" ? approval : initialApproval)
-                }
-                disabled={disabled || (panel === "approval" && !!approvalBlock)}
-                warning={item === "full"}
-                choose={() => chooseApproval(item)}
-              />
-            ))}
-            {panel === "approval" && approvalBlock && (
-              <p role="alert">{approvalBlock}</p>
-            )}
-          </div>
+          <ApprovalPicker
+            value={panel === "draft" ? approval : initialApproval}
+            disabled={disabled}
+            blocked={panel === "approval" ? approvalBlock : ""}
+            back={panel === "draft" ? () => setPanel("details") : undefined}
+            choose={chooseApproval}
+          />
         )}
         {configuring && (
           <div hidden={panel !== "details"}>
@@ -531,7 +506,9 @@ export function AccessMenu({
                     <ChevronDown size={13} />
                   </button>
                   {approval === "full" && (
-                    <p className="chat-full-warning">{approvalHints.full}</p>
+                    <p className="chat-full-warning">
+                      可读写电脑上的所有文件并联网，无需逐次批准
+                    </p>
                   )}
                   {choice?.mode === "plan" && (
                     <p role="alert">请先退出计划模式。</p>

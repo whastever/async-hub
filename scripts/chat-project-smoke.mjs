@@ -418,6 +418,32 @@ try {
   await popup.waitFor({ state: "hidden" });
   await btn("帮我审批").click();
   await approvals.locator('[aria-checked="true"]:focus').waitFor();
+  // 滑过完全访问只预览，移出面板释放不改变审批或进入授权设置。
+  const rail = popup.locator(".chat-approval-rail");
+  const heading = popup.locator(".chat-approval-heading");
+  /** 标题说明保持单行，避免拖动跨档时浮层变高。 */
+  async function checkHint() {
+    assert(
+      await heading.locator("span").evaluate(
+        (el) => el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight)),
+      ),
+    );
+  }
+  const bounds = await rail.boundingBox();
+  const middle = bounds.x + bounds.width / 2;
+  const centerY = bounds.y + bounds.height / 2;
+  await page.mouse.move(middle, centerY);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width - 10, centerY);
+  await heading.getByText("完全访问权限", { exact: true }).waitFor();
+  assert(await option("帮我审批").isChecked());
+  await page.mouse.move(bounds.x + bounds.width + 50, centerY);
+  await page.mouse.up();
+  await heading.getByText("帮我审批", { exact: true }).waitFor();
+  await page.keyboard.press("ArrowLeft");
+  await heading.getByText("请求批准", { exact: true }).waitFor();
+  assert(await option("帮我审批").isChecked());
+  await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowUp");
   assert(
     await option("请求批准").evaluate((el) => el === document.activeElement),
@@ -425,7 +451,8 @@ try {
   await page.keyboard.press("Enter");
   await popup.waitFor({ state: "hidden" });
   await btn("请求批准").click();
-  await option("完全访问权限").click();
+  // 点击轨道最右端也必须先进入目录核对，Esc 后保留原草稿。
+  await rail.click({ position: { x: bounds.width - 10, y: bounds.height / 2 } });
   await btn("审批方式 · 完全访问权限").waitFor();
   await page.keyboard.press("Escape");
   await btn("请求批准").waitFor();
@@ -449,7 +476,15 @@ try {
   await option("完全访问权限").click();
   await btn("请求批准").click();
   assert(await option("请求批准").isChecked());
-  await option("帮我审批").click();
+  // 从已授权工作树拖到自动审批，松手后沿用原目录，且不重放初始化命令。
+  const activeRail = await rail.boundingBox();
+  const y = activeRail.y + activeRail.height / 2;
+  await page.mouse.move(activeRail.x + activeRail.height / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(activeRail.x + activeRail.width / 2, y);
+  await heading.getByText("帮我审批", { exact: true }).waitFor();
+  assert(await option("请求批准").isChecked());
+  await page.mouse.up();
   await btn("帮我审批").waitFor();
   await btn("直接开发").waitFor();
   for (const width of [920, 1220]) {
@@ -461,6 +496,7 @@ try {
     await page.waitForTimeout(120);
     await btn("帮我审批").click();
     await checkMenu("帮我审批");
+    await checkHint();
     // 输入框中部可能被上方菜单覆盖，点击菜单左侧的可见输入区域。
     await page.getByLabel("输入消息", { exact: true }).click({
       position: { x: 8, y: 10 },
@@ -549,6 +585,7 @@ try {
     );
   }
   await btn("审批方式 · 完全访问权限").click();
+  await checkHint();
   await btn("返回开发设置").click();
   await btn("审批方式 · 完全访问权限").waitFor();
   await useTree.check();
