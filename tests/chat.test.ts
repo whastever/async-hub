@@ -191,6 +191,8 @@ function mockCodex(t: TestContext) {
     rejectStart: false,
     keepMcp: false,
     noMcp: false,
+    // 只给 first 模型声明速度能力，以便模拟切换模型和目录变动。
+    serviceTiers: undefined as { id: string }[] | undefined,
     // 配置发现与授权确认使用不同 CLI 进程，可分别模拟服务顺序和成员变化。
     extraServers: [] as string[],
     reviewReply: false,
@@ -226,6 +228,7 @@ function mockCodex(t: TestContext) {
     mode: "plan",
     // 模拟本机 config.toml 的可选值，测试不读取真实用户配置。
     configuredEffort: undefined as string | undefined,
+    configuredSpeed: undefined as string | undefined,
     // 混入新标识和重复项，确保不同模型的档位不依赖客户端已有的翻译表。
     efforts: ["high", "persistent", "max", "ultra", "future-1", "high"],
   };
@@ -556,6 +559,7 @@ function mockCodex(t: TestContext) {
               config: {
                 project_doc_max_bytes:32768,
                 model_reasoning_effort: state.configuredEffort,
+                service_tier: state.configuredSpeed,
                 mcp_servers: {
                   ...Object.fromEntries(state.extraServers.map((name) => [
                     name,
@@ -620,6 +624,7 @@ function mockCodex(t: TestContext) {
                       model: "first",
                       isDefault: true,
                       hidden: false,
+                      serviceTiers: state.serviceTiers,
                       defaultReasoningEffort: "high",
                       supportedReasoningEfforts: state.efforts.map(
                         (reasoningEffort) => ({
@@ -1492,6 +1497,43 @@ test("对话本地 Codex 常驻聊天切换时退订，并发停止互不影响�
   state.interruptTurn = true;
   assert.equal((await end(await call(send))).status, "失败");
   assert.equal(messages.filter((m) => m.method === "turn/start").length, 5);
+});
+
+test("对话本地 Codex 速度沿用原配置，逐轮切换快速和标准，过期选项不提交", async (t) => {
+  const { call, end, state, messages, choice, providerId } = await accountBindingFixture(t);
+  state.noMcp = true;
+  state.serviceTiers = [{ id: "priority" }];
+  const models = await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(models.find(m => m.model === "first")?.fastTier, "priority");
+  assert.equal(models.find(m => m.model === "first")?.defaultSpeed, "standard");
+  state.configuredSpeed = "priority";
+  const fast = await call({ op: "chatCodexEfforts", id: providerId });
+  assert.equal(fast.find(m => m.model === "first")?.defaultSpeed, "fast");
+  assert.ok(fast.every(m => m.fastTier || !m.defaultSpeed));
+  const send = { op: "chatSend" as const, input };
+  let id: string | undefined;
+  for (const [speed, tier] of [
+    [undefined, undefined], ["fast", "priority"], ["standard", "default"], [undefined, undefined], ["fast", "fast"],
+  ] as const) {
+    if (tier === "fast") state.serviceTiers = [{ id: "fast" }];
+    id = await call({ ...send, id, choice: { ...choice, speed } });
+    const turn = await end(id);
+    assert.equal(turn.status, "已完成", turn.error);
+    assert.equal(turn.choice.speed, speed);
+    const params = messages.findLast(m => m.method === "turn/start")!.params;
+    assert.equal(params.serviceTierForTurn, tier);
+    assert.equal(params.effort, undefined);
+  }
+  assert(!messages.some(m => m.params && "serviceTier" in m.params));
+  messages.length = 0;
+  state.serviceTiers = [{ id: "ultrafast" }];
+  const rejected = await call({ ...send, choice: { ...choice, speed: "fast" } });
+  assert.match((await end(rejected)).error!, /速度/);
+  assert(!messages.some(m => m.method === "turn/start" || m.method === "thread/start"));
+  assert(!request.safeParse({ ...send, choice: { ...choice, speed: "ultrafast" } }).success);
+  assert(!request.safeParse({ ...send, choice: {
+    ...choice, host: base.host, protocol: "responses", codexAuthId: undefined, speed: "fast",
+  } }).success);
 });
 
 test("对话本地 Codex 原样发送新增档位，拒绝串用、过期档位和非本地请求越界", async (t) => {
@@ -2811,8 +2853,9 @@ test("对话补充建议不阻塞下一轮，迟到的结果不可覆盖新回�
 
 test("对话补充建议在本地 Codex 使用隔离线程且不注入历史或附件", async (t) => {
   const { provider, call, end, db } = fixture(t);
-  const { messages } = mockCodex(t);
-  const choice = await provider(local);
+  const { messages, state } = mockCodex(t);
+  state.serviceTiers = [{ id: "priority" }];
+  const choice = { ...await provider({ ...local, models: ["first"] }), speed: "fast" as const };
   const id = await call({ op: "chatSend", choice, suggest: true, input: {
     text: "请检查", files: [{ type: "text", name: "demo.txt", data: "附件内容" }],
   } });
@@ -2826,6 +2869,8 @@ test("对话补充建议在本地 Codex 使用隔离线程且不注入历史或�
   assert.equal(thread.isolatedDynamicTools, true);
   assert.deepEqual(thread.dynamicTools, []);
   assert.equal(turns[1].params.summary, undefined);
+  assert.equal(turns[0].params.serviceTierForTurn, "priority");
+  assert.equal(turns[1].params.serviceTierForTurn, undefined);
   assert.doesNotMatch(JSON.stringify(turns[1].params), /附件内容|demo.txt/);
   assert.equal(messages.some((m) => m.method === "thread/inject_items"), false);
 });
@@ -3631,6 +3676,10 @@ test("对话本地 Codex 引导只追加到匹配轮次，回执异常暂停，�
   for (let i = 0; i < 80 && !(await read()).queue?.items[0].steerable; i++) await tick();
   const item = (await read()).queue!.items[0];
   assert(item.steerable);
+  await call({ ...send, id, queueAfter, choice: { ...choice, speed: "fast" }, input: { text: "换速", files: [] } });
+  const otherSpeed = (await read()).queue!.items[1];
+  assert(!otherSpeed.steerable);
+  await call({ op: "chatQueue", id, item: otherSpeed.id, action: "remove" });
   const steer = { op: "chatQueue" as const, id, turnId: queueAfter, item: item.id, action: "steer" as const };
   await assert.rejects(call({ ...steer, turnId: randomUUID() }));
   state.rejectSteer = true;

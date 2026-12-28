@@ -564,7 +564,7 @@ export class Chat {
     const { input, choice } = item.send;
     return !!job?.updates?.steer && !job.native?.views().length && !job.verify && !item.project?.verify && choice.mode === "chat" && job.project?.view.version === item.project?.version &&
       sameDestination(job.turn.choice, choice) && job.turn.choice.model === choice.model &&
-      job.turn.choice.effort === choice.effort && !input.files.length &&
+      job.turn.choice.effort === choice.effort && job.turn.choice.speed === choice.speed && !input.files.length &&
       !input.skills?.length && !input.codexMode && !input.tool &&
       job.turn.input.text.length + input.text.length + 2 <= 100000;
   }

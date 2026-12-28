@@ -112,6 +112,8 @@ const page = z.object({
         .array(z.object({ reasoningEffort: effortId }))
         .default([]),
       defaultReasoningEffort: effortId.nullish(),
+      // 速度与推理强度独立。旧版或未知目录结构继续沿用原生默认值。
+      serviceTiers: z.array(z.object({ id: z.string() })).catch([]),
     }),
   ),
   nextCursor: z.string().nullish(),
@@ -845,9 +847,11 @@ async function readCatalog(client: Client) {
         ...new Set(m.supportedReasoningEfforts.map((e) => e.reasoningEffort)),
       ];
       const recommended = m.defaultReasoningEffort;
+      const fastTier = m.serviceTiers.find(t => t.id === "fast" || t.id === "priority")?.id;
       models.set(m.model, {
         model: m.model,
         efforts,
+        ...(fastTier === "priority" || fastTier === "fast" ? { fastTier } : {}),
         defaultEffort:
           recommended && efforts.includes(recommended)
             ? recommended
@@ -972,14 +976,17 @@ async function nativeOptions(
   };
 }
 
-/** 让 CLI 解析本机配置，只取推理强度，其他配置不进入对话目录或持久化。 */
-async function configuredEffort(client: Client) {
+/** 让 CLI 解析本机配置，只取推理强度和速度，其他配置不进入对话目录或持久化。 */
+async function configuredDefaults(client: Client) {
   const result = await client.call("config/read", { includeLayers: false });
   return z
     .object({
-      config: z.object({ model_reasoning_effort: effortId.nullish() }),
+      config: z.object({
+        model_reasoning_effort: effortId.nullish(),
+        service_tier: z.string().nullish().catch(undefined),
+      }),
     })
-    .safeParse(result).data?.config.model_reasoning_effort;
+    .safeParse(result).data?.config;
 }
 
 /** 对话默认值逐模型回退，供应商偏好和本机配置都不能引入目录以外的档位。 */
@@ -995,15 +1002,19 @@ export function codexEfforts(
       const entries = [...models.values()];
       const configured = entries.some(
         (m) =>
-          m.efforts.length && (!preferred || !m.efforts.includes(preferred)),
+          m.fastTier || (m.efforts.length && (!preferred || !m.efforts.includes(preferred))),
       )
-        ? await configuredEffort(client)
+        ? await configuredDefaults(client)
         : undefined;
+      const effort = configured?.model_reasoning_effort;
+      const tier = configured?.service_tier;
       for (const m of entries) {
+        if (m.fastTier)
+          m.defaultSpeed = tier === "priority" || tier === "fast" ? "fast" : "standard";
         if (preferred && m.efforts.includes(preferred))
           m.defaultEffort = preferred;
-        else if (configured && m.efforts.includes(configured))
-          m.defaultEffort = configured;
+        else if (effort && m.efforts.includes(effort))
+          m.defaultEffort = effort;
       }
       return entries;
     },
@@ -1229,12 +1240,21 @@ export async function generateWithCodex(
       )
         throw new Problem("登录已变化或夹带未批准材料");
       // 账号或 CLI 可能已更换，不能把旧选择、伪造档位或其他模型的档位交给本轮。
-      if (choice.effort !== "auto") {
+      // 只覆盖这一次 turn/start，避免将加速额度偏好带入后续线程、追问建议或后台任务。
+      let serviceTierForTurn: string | undefined;
+      const speed = updates && !review ? choice.speed : undefined;
+      if (choice.effort !== "auto" || speed) {
         const { models } = await readCatalog(client);
-        if (!models.get(choice.model)?.efforts.includes(choice.effort))
+        const selected = models.get(choice.model);
+        if (choice.effort !== "auto" && !selected?.efforts.includes(choice.effort))
           throw new Problem(
             "本机 Codex 不支持该模型的所选推理强度，请重新进入对话并选择",
           );
+        if (speed) {
+          if (!selected?.fastTier)
+            throw new Problem("当前模型不再支持切换速度，请恢复默认速率或重新选择模型");
+          serviceTierForTurn = speed === "fast" ? selected.fastTier : "default";
+        }
       }
       const native = await nativeOptions(client, input, choice);
       let tool: CodexTool | undefined;
@@ -1406,6 +1426,7 @@ export async function generateWithCodex(
                 ? { environments: [], model: choice.model }
                 : {}),
             collaborationMode: native.collaborationMode,
+            serviceTierForTurn,
             effort: choice.effort === "auto" ? undefined : choice.effort,
             // 普通对话跟随 Codex 的摘要设置，公开说明由 agentMessage.phase 标识。
             summary: updates && !automatic ? "detailed" : undefined,

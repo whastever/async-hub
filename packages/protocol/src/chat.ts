@@ -224,6 +224,10 @@ export type CodexModel = {
   model: string;
   efforts: string[];
   defaultEffort?: string;
+  // 只暴露当前目录明确支持的 Fast 标识，旧客户端没有此项。
+  fastTier?: "priority" | "fast";
+  // 仅供面板显示登录目录的默认速率，未手动选择时不随请求发送。
+  defaultSpeed?: "standard" | "fast";
 };
 // 本机技能按目录标识绑定，窗口不能提供文件路径。
 export const codexSkillRef = z.strictObject({
@@ -301,7 +305,11 @@ export const chatChoice = z
   .refine(
     (c) => c.protocol === "codex" || Object.hasOwn(httpEfforts, c.effort),
   );
-export type ChatChoice = z.infer<typeof chatChoice>;
+// 只有桌面对话可以逐轮选速。省略时沿用原生线程配置，不改变后台任务契约。
+const desktopChatChoice = chatChoice.safeExtend({
+  speed: z.enum(["standard", "fast"]).optional(),
+}).refine(c => c.speed === undefined || c.protocol === "codex");
+export type ChatChoice = z.infer<typeof desktopChatChoice>;
 /** 同名模型可能位于不同账号或网关。接收方变化时须再次确认携带上下文。 */
 export function sameDestination(a: ChatChoice, b: ChatChoice) {
   return (
@@ -824,7 +832,7 @@ export const chatRequests = [
     id: id.optional(),
     projectId: id,
     folderId: id,
-    choice: chatChoice,
+    choice: desktopChatChoice,
     version: id.optional(),
   }),
   z.strictObject({
@@ -847,7 +855,7 @@ export const chatRequests = [
       id: id.optional(),
       projectId: id,
       version: id,
-      choice: chatChoice,
+      choice: desktopChatChoice,
       input: promptInput,
       retry: id.optional(),
       queueAfter: id.optional(),
@@ -919,7 +927,7 @@ export const chatRequests = [
     suggest: z.boolean().optional(),
     id: id.optional(),
     projectId: id.optional(),
-    choice: chatChoice,
+    choice: desktopChatChoice,
     input: promptInput,
     retry: id.optional(),
     queueAfter: id.optional(),

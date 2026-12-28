@@ -316,6 +316,7 @@ export function useSuggestions({
                 choice: {
                   ...choice,
                   model: model.model,
+                  speed: undefined,
                   effort: model.defaultEffort ?? "auto",
                 },
               }),
