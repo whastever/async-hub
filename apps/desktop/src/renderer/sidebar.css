@@ -108,8 +108,15 @@
   width: 100%;
 }
 .sidebar .nav-toggle {
-  align-self: flex-end;
-  margin: 8px 12px 0 0;
+  margin-top: 8px;
+}
+.sidebar:not(.compact) .nav-toggle {
+  width: auto;
+  margin-inline: 7px;
+  background: var(--hover);
+}
+.sidebar:not(.compact) .nav-toggle:hover {
+  background: var(--selected);
 }
 .nav-row,
 .sidebar .nav-link,
@@ -231,7 +238,6 @@
 }
 .compact .nav-toggle {
   align-self: center;
-  margin-right: 0;
 }
 .compact .nav-link {
   width: 32px;
