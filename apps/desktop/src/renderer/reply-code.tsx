@@ -98,7 +98,19 @@ const Line = memo(function Line({
         : line[0] === "-"
           ? "remove"
           : "";
-    return <span className={"reply-diff " + kind}>{line}</span>;
+    const change = kind === "add" || kind === "remove";
+    return (
+      <span className={"reply-diff " + kind}>
+        {change ? (
+          <>
+            <span className="diff-prefix">{line[0]}</span>
+            {line.slice(1)}
+          </>
+        ) : (
+          line
+        )}
+      </span>
+    );
   }
   return <>{codeTokens(line, lang)}</>;
 });
@@ -158,7 +170,7 @@ function parseJson(text: string) {
 }
 
 /** 将高亮的双主题色映射到文本节点，不使用 HTML 注入。 */
-function Paint({
+export function Paint({
   lines,
 }: {
   lines: { text: string; light?: string; dark?: string }[][];
@@ -276,7 +288,7 @@ export function CodeBlock({
         />
         <Action
           icon={Download}
-          label="下载代码"
+          label="下载代码（TXT）"
           run={() =>
             window.hub.call({ op: "replySave", format: "txt", content: text })
           }

@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-export type RenderJob = { lang: string; text: string };
+import { useContext, useEffect, useState } from "react";
+import { DesktopPrefs } from "./desktop-preferences";
+import type { CodeTheme } from "../../../../packages/protocol/src";
+export type RenderJob = { lang: string; text: string; light: CodeTheme; dark: CodeTheme };
 type Output =
   string | { text: string; light?: string; dark?: string }[][] | undefined;
 type Work = RenderJob & { done: (value: Output) => void };
@@ -33,14 +35,18 @@ function runNext() {
     worker.onmessage = (e) => finish(e.data);
     worker.onerror = () => finish(undefined, true);
     timer = window.setTimeout(() => finish(undefined, true), 7000);
-    worker.postMessage({ lang: next.lang, text: next.text });
+    worker.postMessage({ lang: next.lang, text: next.text, light: next.light, dark: next.dark });
   } catch {
     finish(undefined, true);
   }
 }
 
 /** 仅闭合的代码块进入后台。卸载或正文替换后丢弃旧结果，超大输入直接显示源码。 */
-export function useRendering(lang: string, text: string, ready: boolean) {
+export function useRendering(lang: string, text: string, ready: boolean, preview?: CodeTheme) {
+  const prefs = useContext(DesktopPrefs);
+  const paired = prefs.separateThemes && lang !== "mermaid";
+  const light = preview ?? ((paired && prefs.lightTheme?.palette.syntax) || "github");
+  const dark = preview ?? ((paired && prefs.darkTheme?.palette.syntax) || "github");
   const [result, set] = useState<RenderJob & { value: Output }>();
   const allowed =
     ready &&
@@ -51,10 +57,12 @@ export function useRendering(lang: string, text: string, ready: boolean) {
     if (!allowed) return;
     let current = true;
     const job: Work = {
+      light,
+      dark,
       lang,
       text,
       done: (value) => {
-        if (current) set({ lang, text, value });
+        if (current) set({ lang, text, light, dark, value });
       },
     };
     queue.add(job);
@@ -63,9 +71,12 @@ export function useRendering(lang: string, text: string, ready: boolean) {
       current = false;
       queue.delete(job);
     };
-  }, [lang, text, allowed]);
+  }, [lang, text, allowed, light, dark]);
   if (!allowed) return null;
-  return result?.lang === lang && result.text === text
+  return result?.lang === lang &&
+    result.text === text &&
+    result.light === light &&
+    result.dark === dark
     ? (result.value ?? null)
     : undefined;
 }

@@ -22,7 +22,7 @@ const languages = {
 let highlighter: HighlighterCore | undefined;
 
 /** 使用 JS 正则引擎和本地双主题，避免在渲染进程开放 WASM 或执行动态脚本。 */
-async function highlight(text: string, lang: string) {
+async function highlight({ text, lang, light, dark }: RenderJob) {
   if (!Object.hasOwn(languages, lang)) return;
   if (!highlighter) {
     const { createHighlighterCore } = await import("shiki/core");
@@ -39,10 +39,34 @@ async function highlight(text: string, lang: string) {
   }
   if (!highlighter.getLoadedLanguages().includes(lang))
     await highlighter.loadLanguage(languages[lang as keyof typeof languages]());
+  const themes = {
+    light:
+      light === "solarized"
+        ? "solarized-light"
+        : light === "github-contrast"
+          ? "github-light-high-contrast"
+          : "github-light",
+    dark:
+      dark === "solarized"
+        ? "solarized-dark"
+        : dark === "github-contrast"
+          ? "github-dark-high-contrast"
+          : "github-dark",
+  };
+  const extra = {
+    "solarized-light": () => import("shiki/themes/solarized-light.mjs"),
+    "solarized-dark": () => import("shiki/themes/solarized-dark.mjs"),
+    "github-light-high-contrast": () => import("shiki/themes/github-light-high-contrast.mjs"),
+    "github-dark-high-contrast": () => import("shiki/themes/github-dark-high-contrast.mjs"),
+  };
+  for (const name of Object.values(themes)) {
+    if (Object.hasOwn(extra, name) && !highlighter.getLoadedThemes().includes(name))
+      await highlighter.loadTheme(extra[name as keyof typeof extra]());
+  }
   return highlighter
     .codeToTokensWithThemes(text, {
       lang,
-      themes: { light: "github-light", dark: "github-dark" },
+      themes,
     })
     .map((row) =>
       row.map((t) => ({
@@ -94,10 +118,10 @@ async function diagram(text: string) {
 }
 
 /** 每次只执行一个任务，失败时由正文组件保留源码。 */
-self.onmessage = async ({ data: { text, lang } }: MessageEvent<RenderJob>) => {
+self.onmessage = async ({ data }: MessageEvent<RenderJob>) => {
   try {
     self.postMessage(
-      lang === "mermaid" ? await diagram(text) : await highlight(text, lang),
+      data.lang === "mermaid" ? await diagram(data.text) : await highlight(data),
     );
   } catch {
     self.postMessage(undefined);

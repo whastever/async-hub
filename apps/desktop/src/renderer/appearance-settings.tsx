@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Eye, RotateCcw, Save } from "lucide-react";
 import {
   chatTypeScale,
   defaultChatAppearance,
   type ChatAppearance,
   type LocalFont,
+  type ThemeExchange,
   type Prefs,
 } from "../../../../packages/protocol/src";
 import { SearchSelect, Seg, NativeSelect, Option } from "./components";
@@ -13,6 +14,11 @@ import { chatTypography, readChatAppearance } from "./chat-typography";
 import "./chat.css";
 import "./reply.css";
 import "./appearance-settings.css";
+import { ThemeEditor } from "./theme-editor";
+import { InterfaceSize } from "./local-preferences";
+import { InterfaceFonts, AppearanceAdvanced } from "./appearance-advanced";
+import { accents, paletteProblem, readTheme, storeTheme, supportedStyle } from "./interface-theme";
+import { useScheme } from "./interface-style";
 
 const presets = [
   ["系统默认", "system"],
@@ -26,27 +32,14 @@ const spacingOptions = ["compact", "normal", "relaxed"] as const;
 function FontPicker({
   font,
   choose,
+  fonts,
+  retry,
 }: {
+  fonts?: LocalFont[];
+  retry: () => void;
   font: ChatAppearance["font"];
   choose: (font: ChatAppearance["font"]) => void;
 }) {
-  const [fonts, setFonts] = useState<LocalFont[]>();
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let active = true;
-    window.hub.call({ op: "localFonts" }).then(
-      (items) => {
-        if (active) setFonts(items);
-      },
-      () => {
-        if (active) setFonts([]);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [attempt]);
-
   const { choices, titles, options } = useMemo(() => {
     const list = new Map<string, ChatAppearance["font"]>(presets);
     // 旧版手填的中文名称与系统族名都能回显同一个已安装字体。
@@ -93,10 +86,7 @@ function FontPicker({
             <button
               className="link"
               type="button"
-              onClick={() => {
-                setFonts(undefined);
-                setAttempt((v) => v + 1);
-              }}
+              onClick={retry}
             >
               重试
             </button>
@@ -190,22 +180,67 @@ export function AppearanceSettings({
   prefs: Prefs;
   change: (data: Partial<Prefs>) => Promise<boolean>;
 }) {
-  const [families, list] = useState<LocalFont[]>([]);
+  const active = useScheme(prefs.mode);
+  const theme = readTheme(prefs, active);
+  const modeIndex = active === "light" ? 0 : 1;
+  const accent =
+    Object.entries(accents).find(([, colors]) => colors[modeIndex] === theme.palette.accent)?.[0] ??
+    "";
+  /** 独立模式只替换当前方案，通用模式沿用旧版顶层偏好。 */
+  function patch(
+    values: Partial<
+      Pick<
+        ThemeExchange,
+        "codeStyle" | "uiFont" | "uiStyle" | "contentStyle" | "codeFont" | "chatAppearance"
+      >
+    >,
+  ) {
+    return change(prefs.separateThemes ? storeTheme({ ...theme, ...values }) : values);
+  }
+  // 所有字体控件共用一次本机字族和样式枚举，重试时同步刷新。
+  const [fonts, setFonts] = useState<LocalFont[]>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let live = true;
-    void window.hub.call({ op: "localFonts" }).then(
+    let active = true;
+    window.hub.call({ op: "localFonts", styles: true }).then(
       (items) => {
-        if (live) list(items);
+        if (active) setFonts(items);
       },
-      () => {},
+      () => {
+        if (active) setFonts([]);
+      },
     );
     return () => {
-      live = false;
+      active = false;
     };
-  }, []);
+  }, [attempt]);
+
+  const families = fonts ?? [];
   const [edits, setEdits] = useState<ChatAppearance>();
-  const saved = readChatAppearance(prefs.chatAppearance);
+  const saved = readChatAppearance(theme.chatAppearance);
+  // 排版试写始终属于进入编辑时的方案，切换时不可把旧草稿写入另一套主题。
+  useEffect(() => {
+    setEdits(undefined);
+    setStatus("idle");
+  }, [active, prefs.separateThemes]);
   const draft = edits ?? saved;
+  const layout = useRef<HTMLDivElement>(null);
+  // 上方主题分组会改变编辑区位置，调整滑块时让并排试写区完整留在滚动容器内。
+  useLayoutEffect(() => {
+    const element = layout.current,
+      panel = element?.closest(".settings-content");
+    if (
+      !element ||
+      !panel ||
+      !element.contains(document.activeElement) ||
+      !document.activeElement?.matches('input[type="range"]')
+    )
+      return;
+    const box = element.getBoundingClientRect(),
+      area = panel.getBoundingClientRect();
+    if (box.height <= area.height && (box.bottom > area.bottom || box.top < area.top))
+      element.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [edits]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">(
     "idle",
@@ -222,7 +257,11 @@ export function AppearanceSettings({
   async function save() {
     if (!dirty || saving) return;
     setStatus("saving");
-    const ok = await change({ chatAppearance: draft });
+    const family = typeof draft.font === "object" ? draft.font.local : "";
+    const ok = await patch({
+      chatAppearance: draft,
+      contentStyle: supportedStyle(family, families, theme.contentStyle),
+    });
     if (ok) setEdits(undefined);
     setStatus(ok ? "saved" : "failed");
   }
@@ -231,6 +270,7 @@ export function AppearanceSettings({
       <Option title="外观主题" hint="界面偏好更改后立即生效。">
         <Seg list={["跟随系统", "浅色", "深色"]} v={prefs.mode} set={(mode) => change({ mode })} />
       </Option>
+      <ThemeEditor {...{ prefs, change, active }} fonts={families} />
       <div className="pref-grid">
         <label>
           界面缩放
@@ -250,14 +290,46 @@ export function AppearanceSettings({
           强调色
           <NativeSelect
             aria-label="强调色"
-            value={prefs.accent ?? "blue"}
-            onChange={(e) => change({ accent: e.target.value as Prefs["accent"] })}
+            value={accent}
+            onChange={(e) => {
+              const key = e.target.value as keyof typeof accents;
+              void change(
+                prefs.separateThemes
+                  ? storeTheme({
+                      ...theme,
+                      palette: { ...theme.palette, accent: accents[key][modeIndex] },
+                    })
+                  : { accent: key },
+              );
+            }}
           >
-            <option value="blue">靛蓝</option>
-            <option value="green">松绿</option>
-            <option value="purple">紫罗兰</option>
-            <option value="amber">琥珀</option>
-            <option value="rose">玫红</option>
+            {!accent && (
+              <option value="" disabled>
+                自定义
+              </option>
+            )}
+            {(["blue", "green", "purple", "amber", "rose"] as const).map((key) => {
+              // 快速选色与主题编辑共用校验，尤其是将浅色配置导入深色模式之后。
+              const blocked =
+                prefs.separateThemes &&
+                !!paletteProblem({
+                  ...theme.palette,
+                  accent: accents[key][modeIndex],
+                });
+              const label = {
+                blue: "靛蓝",
+                green: "松绿",
+                purple: "紫罗兰",
+                amber: "琥珀",
+                rose: "玫红",
+              }[key];
+              return (
+                <option key={key} value={key} disabled={blocked}>
+                  {label}
+                  {blocked && "（对比度不足）"}
+                </option>
+              );
+            })}
           </NativeSelect>
         </label>
         <label>
@@ -276,12 +348,17 @@ export function AppearanceSettings({
           代码字体
           <NativeSelect
             aria-label="代码字体"
-            value={prefs.codeFont ?? ""}
-            onChange={(e) => change({ codeFont: e.target.value })}
+            value={theme.codeFont ?? ""}
+            onChange={(e) =>
+              patch({
+                codeFont: e.target.value,
+                codeStyle: supportedStyle(e.target.value, families),
+              })
+            }
           >
             <option value="">默认等宽字体</option>
-            {prefs.codeFont && !families.some((f) => f.family === prefs.codeFont) && (
-              <option value={prefs.codeFont}>{prefs.codeFont}</option>
+            {theme.codeFont && !families.some((f) => f.family === theme.codeFont) && (
+              <option value={theme.codeFont}>{theme.codeFont}</option>
             )}
             {families.map((f) => (
               <option key={f.family} value={f.family}>
@@ -294,11 +371,25 @@ export function AppearanceSettings({
       <button
         className="link"
         onClick={() =>
-          change({ mode: 0, zoom: "100", accent: "blue", density: "regular", codeFont: "" })
+          change({
+            mode: 0,
+            zoom: "100",
+            interfaceSize: 14,
+            accent: "blue",
+            density: "regular",
+            codeFont: "",
+            uiFont: "",
+            uiStyle: "regular",
+            contentStyle: "regular",
+            codeStyle: "regular",
+            separateThemes: false,
+          })
         }
       >
         重置界面偏好
       </button>
+      <InterfaceSize prefs={prefs} change={change} />
+      <InterfaceFonts theme={theme} fonts={families} patch={patch} />
       <div className="appearance-settings">
         <div className="appearance-intro">
           <div>
@@ -326,9 +417,17 @@ export function AppearanceSettings({
             </button>
           </div>
         </div>
-        <div className="appearance-editor">
+        <div className="appearance-editor" ref={layout}>
           <fieldset className="appearance-fields" disabled={saving} aria-label="对话排版">
-            <FontPicker font={draft.font} choose={(font) => update({ font })} />
+            <FontPicker
+              font={draft.font}
+              choose={(font) => update({ font })}
+              fonts={fonts}
+              retry={() => {
+                setFonts(undefined);
+                setAttempt((v) => v + 1);
+              }}
+            />
             <TypeSlider
               label="正文字号"
               scale="size"
@@ -382,6 +481,7 @@ export function AppearanceSettings({
           <ChatPreview value={draft} />
         </div>
       </div>
+      <AppearanceAdvanced {...{ prefs, change }} />
     </>
   );
 }

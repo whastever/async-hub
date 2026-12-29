@@ -103,9 +103,9 @@ import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
 import { MiniStatus } from "./status-settings";
 import { desktopEvents, type DesktopEvent } from "../../../../packages/protocol/src";
-import { DesktopPrefs, useInterfaceStyle, useShortcuts, keyLabel } from "./desktop-preferences";
+import { useInterfaceStyle } from "./interface-style";
+import { DesktopPrefs, useShortcuts, keyLabel } from "./desktop-preferences";
 import { About, SettingsPage, type SettingsSection } from "./settings";
-import { useChatTypography } from "./chat-typography";
 import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import "./scrollbars.css";
@@ -373,7 +373,6 @@ function Desktop({
     prefs: pref,
   } = state;
   const { mode, pause, alerts } = pref;
-  useChatTypography(pref.chatAppearance);
   useInterfaceStyle(pref);
   // 画布独立占用正文，来源页留在原位以保留未发消息与编辑现场。
   const [canvasOpen, showCanvas] = useState(false);

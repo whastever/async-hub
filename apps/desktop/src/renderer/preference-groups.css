@@ -1,0 +1,326 @@
+/* 界面字号只作用于应用控件。文稿、消息和代码使用各自的排版变量。 */
+:root[data-ui-size] :is(.settings-nav button, .option, .settings-content h3, .nav-item) {
+  font-size: var(--ui-size);
+}
+:root[data-ui-size]
+  :is(.btn, .input, .option p, .settings .note, .settings select, .chat-history .chat-link) {
+  font-size: calc(var(--ui-size) - 1px);
+}
+:root[data-ui-size] :is(.settings-heading h2, .modal h2, .drawer h2) {
+  font-size: calc(var(--ui-size) + 3px);
+}
+/* 六字入口在字号放大后仍给选中图标和滚动条留出空间。 */
+:root[data-ui-size] .settings {
+  grid-template-columns: clamp(calc(6 * var(--ui-size) + 76px), 14vw, 210px) minmax(0, 1fr);
+}
+:root[data-ui-size] .settings-nav button {
+  height: auto;
+  min-height: var(--row-height, 38px);
+  padding-block: 4px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.preference-group {
+  margin-block: 24px 16px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.preference-group > h3,
+.preference-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 0 0 11px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--soft);
+}
+.preference-group .option {
+  min-width: 0;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.preference-group .option > .flex {
+  flex: 1 1 175px;
+  overflow-wrap: anywhere;
+}
+.preference-group .option > :not(.flex) {
+  max-width: 100%;
+}
+.preference-group .option p {
+  line-height: 1.55;
+}
+.preference-group .option .btn:not(.primary) {
+  min-height: 30px;
+  height: auto;
+  padding: 5px 11px;
+  white-space: normal;
+}
+.preference-check {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 9px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.preference-check + .preference-check {
+  border-top: 1px solid var(--soft);
+}
+.preference-check input {
+  accent-color: var(--accent);
+  height: 16px;
+  width: 16px;
+  flex: none;
+}
+.preference-check small {
+  margin-left: auto;
+  color: var(--sub);
+}
+.preference-back {
+  margin-top: 12px;
+}
+
+.preference-tag {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--sub);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--fill);
+  white-space: nowrap;
+}
+.preference-hint {
+  color: var(--sub);
+  font-size: calc(var(--ui-size, 14px) - 1px);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  margin: 9px 0 2px;
+}
+.preference-review {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.preference-group .select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.preference-group .select select {
+  text-overflow: ellipsis;
+  max-width: 100%;
+  width: auto;
+  min-width: 80px;
+  min-height: 31px;
+}
+.preference-group .pref-toolbar {
+  margin-block: 10px;
+}
+.preference-group .pref-toolbar .input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.preference-group .pref-label,
+.preference-form label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 12px;
+  color: var(--text);
+}
+.preference-group .pref-label .input,
+.preference-form .input,
+.preference-form .select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.preference-group .input,
+.preference-form :is(.input, button) {
+  max-width: 100%;
+}
+.preference-form .pref-toolbar {
+  margin-block: 10px;
+}
+.preference-form {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.preference-form .pref-toolbar > .input {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.preference-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.preference-actions .input {
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.preference-group .btn:disabled {
+  white-space: normal;
+}
+.preference-group .btn.preference-danger,
+.btn.preference-danger {
+  color: light-dark(#bc2429, #ffaaaa);
+  background: color-mix(in srgb, light-dark(#d92021, #ff8282) 12%, var(--paper));
+  border-color: transparent;
+}
+.preference-group .btn.preference-danger:hover,
+.btn.preference-danger:hover {
+  background: color-mix(in srgb, light-dark(#d92021, #ff8282) 19%, var(--paper));
+}
+.preference-group textarea.input,
+.preference-form textarea.input {
+  width: 100%;
+  min-height: 86px;
+  resize: vertical;
+}
+.preference-group :is(.preference-review, .preference-hint, p) {
+  overflow-wrap: anywhere;
+}
+.preference-group > .preference-check {
+  min-width: 0;
+}
+.preference-group .option small {
+  overflow-wrap: anywhere;
+}
+@container (max-width: 450px) {
+  .preference-group .option {
+    align-items: flex-start;
+  }
+  .preference-group .option > .flex {
+    flex-basis: 160px;
+  }
+}
+
+.pref-file {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.pref-file input[type="file"] {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+}
+.pref-file:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.pref-logo-swatch {
+  display: grid;
+  place-items: center;
+  border-radius: 22%;
+  background: var(--fill);
+  padding: 6px;
+}
+.pref-logo-swatch[data-icon="深色"] {
+  background: #202338;
+  color: #e2e9ff;
+}
+.pref-logo-swatch[data-icon="浅色"] {
+  background: #f4f6ff;
+  color: #303652;
+}
+.pref-logo-choice.btn {
+  display: grid;
+  height: auto;
+  padding: 9px 15px;
+  gap: 8px;
+}
+.pref-logo-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.preference-wave {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  gap: 2px;
+  vertical-align: middle;
+}
+.preference-wave i {
+  background: var(--accent);
+  width: 3px;
+  border-radius: 3px;
+}
+@keyframes preference-bars {
+  to {
+    transform: scaleY(0.28);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .preference-wave i {
+    animation: preference-bars 0.58s ease-in-out infinite alternate;
+  }
+}
+.personalization-settings {
+  max-width: 795px;
+  margin: 0 auto 36px;
+}
+.personalization-settings .preference-group:first-of-type {
+  margin-top: 8px;
+}
+.personalization-settings .preference-group + .preference-group {
+  margin-top: 36px;
+}
+.personalization-settings h3 {
+  flex-wrap: wrap;
+}
+.personalization-settings .option {
+  min-height: 70px;
+  padding-inline: 0;
+}
+.personalization-settings .option .btn {
+  font-weight: 500;
+  border-radius: 9px;
+  box-shadow: none;
+}
+.personalization-settings .option .btn:not(.preference-danger) {
+  background: var(--fill);
+  border-color: transparent;
+}
+.preference-group details,
+.chat-permission-details {
+  padding: 10px 0;
+  color: var(--sub);
+  font-size: calc(var(--ui-size, 14px) - 1px);
+}
+.preference-group summary,
+.chat-permission-details summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.preference-group details + details {
+  border-top: 1px solid var(--soft);
+}
+.preference-group progress {
+  accent-color: var(--accent);
+  max-width: 100%;
+}
+
+/* 限制来自 MCP 的长表格和代码范围，不影响窗口的确认操作。 */
+.mcp-output {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.mcp-output :is(th, td) {
+  padding: 4px 8px;
+  text-align: left;
+}
+.mcp-output summary {
+  cursor: pointer;
+}

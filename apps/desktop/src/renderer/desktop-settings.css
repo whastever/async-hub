@@ -158,8 +158,82 @@
   min-width: 0;
   font-size: 12px;
 }
+.license-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font: 13px/1.65 var(--mono);
+}
+.celebration {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 300;
+}
+.celebration i {
+  position: absolute;
+  top: -12px;
+  width: 7px;
+  height: 11px;
+  border-radius: 2px;
+  animation: orbit-confetti 1.3s ease-in forwards;
+}
+.celebration i:nth-child(odd) {
+  animation-direction: normal;
+  --sway: -86px;
+}
+@keyframes orbit-confetti {
+  from {
+    transform: translate(0, 0) rotate(0);
+  }
+  to {
+    transform: translate(var(--sway, 92px), 105vh) rotate(540deg);
+  }
+}
+.action-sample {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  color: var(--text);
+  background: var(--fill);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.pref-disclosure {
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.pref-disclosure summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 550;
+}
+.pref-disclosure p {
+  margin-top: 6px;
+}
+.mini-companion,
+.pet-preview {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.mini-companion {
+  -webkit-app-region: drag;
+}
+.settings-row .option input.pet-size {
+  width: min(280px, 50%);
+  accent-color: var(--accent);
+}
+.pet-preview {
+  height: 114px;
+  border-radius: 12px;
+  background: var(--fill);
+}
 .mini-surface {
   height: 100vh;
+  overflow: auto;
   padding: 12px 14px;
   color: var(--ink);
   background: var(--paper);

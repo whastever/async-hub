@@ -274,13 +274,16 @@ function Toggle({
   on,
   change,
   label,
+  disabled,
 }: {
   on: boolean;
   change: (on: boolean) => void;
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <Switch.Root
+      disabled={disabled}
       className={switchStyles({ on })}
       checked={on}
       aria-label={label}

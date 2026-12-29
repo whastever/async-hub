@@ -1,0 +1,145 @@
+
+/* 高对比度和系统减少透明效果时继续使用原来的不透明背景。 */
+:root[data-font-smoothing="auto"] body { -webkit-font-smoothing: auto; }
+@media (prefers-reduced-transparency: no-preference) {
+  :root[data-glass="true"] body { background: transparent; }
+  :root[data-glass="true"] .app > main { background: var(--bg); }
+  :root[data-glass="true"] .app > .sidebar { background: color-mix(in srgb, var(--surface) 74%, transparent); }
+}
+/* 只改变各自的排版层级，标题、粗体标注和图标保留自身语义。 */
+:root[data-density] body,
+:root[data-density] :is(.btn, .settings-nav button, .select select, .input) {
+  font-style: var(--ui-style, normal);
+  font-weight: var(--ui-weight, 400);
+}
+:root :is(.chat-turn, .dm-log) :is(.chat-answer, .chat-bubble),
+:root .chat-composer textarea,
+:root .dm-paper,
+:root .dm-writer textarea {
+  font-style: var(--content-style, normal);
+  font-weight: var(--content-weight, 400);
+}
+:root .chat-answer .chat-code pre code,
+:root .chat-answer .chat-code .chat-token-keyword,
+:root .chat-project-diff-code,
+:root .scheme-preview code,
+:root .chat-composer textarea[data-plain] {
+  font-family: var(--mono);
+  font-style: var(--code-style, normal);
+  font-weight: var(--code-weight, 400);
+}
+:root .dm-document,
+:root .dm-writer,
+:root .dm-writer textarea,
+:root .page-trial {
+  font-size: var(--page-size, 14px);
+  font-family: var(--chat-font, var(--font));
+}
+:root .dm-document :is(.dm-doc-decision, .dm-doc-note, .dm-revision-diff) {
+  font-size: calc(var(--page-size, 14px) - 1px);
+}
+:root .dm-document .dm-paper h3 {
+  font-size: calc(var(--page-size, 14px) + 2px);
+}
+:root[data-full-width="true"] .dm-document .dm-paper {
+  max-width: none;
+}
+:root[data-full-width="true"] dialog:has(.dm-writer) {
+  width: 94vw;
+}
+:root[data-cursors="default"]
+  :is(
+    button,
+    summary,
+    select,
+    a[href],
+    [role="button"],
+    [role="option"],
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"]
+  ) {
+  cursor: default !important;
+}
+:root[data-cursors="pointer"]
+  :is(
+    button,
+    summary,
+    select,
+    a[href],
+    [role="button"],
+    [role="option"],
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"]
+  ):not(:disabled, [aria-disabled="true"]) {
+  cursor: pointer;
+}
+:root[data-cursors] :is(:disabled, [aria-disabled="true"]) {
+  cursor: default !important;
+}
+:root[data-contrast="high"] :is(.btn, input, select, textarea, dialog, .panel) {
+  border-color: var(--line);
+}
+:root[data-contrast="high"] :focus-visible {
+  outline: 3px solid var(--ink) !important;
+  outline-offset: 2px;
+}
+:root[data-contrast="high"] :is(.link, a) {
+  text-decoration: underline;
+}
+:root[data-density][data-custom-palette="true"] .btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+:root[data-density][data-custom-palette="true"] .btn.primary:hover {
+  filter: brightness(0.96);
+}
+:root[data-custom-palette="true"] .chat-send:not(:disabled):hover {
+  color: var(--on-accent);
+}
+:root[data-density][data-custom-palette="true"] .toggle.on {
+  background: var(--accent);
+}
+:root[data-density][data-custom-palette="true"] .toggle.on i {
+  background: var(--on-accent);
+}
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  scroll-behavior: auto !important;
+  transition-duration: 0s !important;
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+}
+/* 减少动效后保留进度文字和可见的静态标识。 */
+:root[data-motion="reduce"] :is(.orbit-loading, [role="progressbar"]) {
+  opacity: 1;
+}
+:root[data-diff="sign"] .chat-project-diff-code [data-sign],
+:root[data-diff="sign"] .reply-diff:is(.add, .remove) {
+  background: transparent;
+}
+:root[data-diff="color"][data-contrast="normal"]
+  .chat-project-diff-code
+  :is([data-sign="+"], [data-sign="−"])
+  b,
+:root[data-diff="color"][data-contrast="normal"] .reply-diff .diff-prefix {
+  color: transparent;
+}
+:root[data-diff="color"] .chat-project-diff-code [data-sign="+"] {
+  border-left: 3px solid var(--good);
+}
+:root[data-diff="color"] .chat-project-diff-code [data-sign="−"] {
+  border-left: 3px solid var(--orange);
+}
+@media (forced-colors: active) {
+  :root[data-diff] .chat-project-diff-code [data-sign] b,
+  :root[data-diff] .reply-diff .diff-prefix {
+    color: CanvasText !important;
+  }
+}

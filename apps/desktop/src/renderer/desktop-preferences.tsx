@@ -1,4 +1,6 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
+import { commandCategories, CommandDrafts } from "./command-drafts";
+import { keyLabel } from "./key-label";
 import { Keyboard, RotateCcw } from "lucide-react";
 import {
   accelerator,
@@ -28,14 +30,7 @@ const labels: Record<Shortcut, [string, string]> = {
   mini: ["显示或隐藏迷你窗", "窗口"],
 };
 
-/** 统一显示物理平台的修饰键，不把 macOS 符号写入偏好。 */
-export function keyLabel(combo: string) {
-  return combo
-    .replace("Mod", mac ? "⌘" : "Ctrl")
-    .split("+")
-    .join(" ");
-}
-
+export { keyLabel } from "./key-label";
 /** 输入法组字、被控件消费的按键和长按重复不触发命令。 */
 export function pressed(e: KeyboardEvent) {
   if (
@@ -53,8 +48,11 @@ export function pressed(e: KeyboardEvent) {
   return key.length === 1 ? "Mod+" + (e.shiftKey ? "Shift+" : "") + key : "";
 }
 
-/** 页面级快捷键共用弹窗保护，改键在下一次按键立即生效。 */
-export function useShortcuts(commands: Partial<Record<Shortcut, () => void>>) {
+/** 页面级快捷键共用弹窗保护，同键的多个编辑区先判断归属再消费按键。 */
+export function useShortcuts(
+  commands: Partial<Record<Shortcut, () => void>>,
+  ownsFocus?: (target: EventTarget | null) => boolean,
+) {
   const keys = useContext(DesktopPrefs).bindings ?? shortcutDefaults;
   useEffect(() => {
     /** 只拦截当前作用域内存在的命令。 */
@@ -62,26 +60,22 @@ export function useShortcuts(commands: Partial<Record<Shortcut, () => void>>) {
       const key = pressed(e);
       if (!key || document.querySelector("dialog[open]")) return;
       const id = shortcutIds.find((id) => keys[id] === key);
-      if (!id || !commands[id]) return;
+      if (!id || !commands[id] || (ownsFocus && !ownsFocus(e.target))) return;
       e.preventDefault();
       commands[id]();
     }
     document.addEventListener("keydown", handle);
     return () => document.removeEventListener("keydown", handle);
-  }, [keys, commands]);
+  }, [keys, commands, ownsFocus]);
   return keys;
 }
 
-/** 主题颜色使用经过明暗配对的色板。字体名经过协议校验，只选择本机已有字体。 */
-export function useInterfaceStyle({ accent, density, codeFont }: Prefs) {
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    root.dataset.accent = accent ?? "blue";
-    root.dataset.density = density ?? "regular";
-    if (codeFont) root.style.setProperty("--mono", '"' + codeFont + '", monospace');
-    else root.style.removeProperty("--mono");
-  }, [accent, density, codeFont]);
-}
+// 系统级唤起只使用原生菜单，不纳入窗口组重置。
+const shortcutGroups: Record<string, Shortcut[]> = {
+  窗口: ["search", "settings", "mini"],
+  对话: ["newChat", "findChat"],
+  其他: ["snapshot", "dictation"],
+};
 
 /** 录入候选组合后显式保存，冲突不覆盖其他绑定。 */
 export function KeyboardSettings({ prefs, change }: PreferenceProps) {
@@ -90,6 +84,9 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
   const [editing, select] = useState<Shortcut>();
   const [candidate, capture] = useState("");
   const [recording, record] = useState(false);
+  const [category, filter] = useState("全部");
+  const [hidden, collapse] = useState<Record<string, boolean>>({});
+  const [reset, confirm] = useState("");
   const [busy, wait] = useState(false);
   const [global, update] = useState<{ key: string; error?: string }>();
   const [error, fail] = useState("");
@@ -107,13 +104,28 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
       live = false;
     };
   }, []);
-  const duplicate = shortcutIds.find((id) => id !== editing && keys[id] === candidate);
-  const problem = duplicate ? "与「" + labels[duplicate][0] + "」冲突" : shortcutIssue(candidate);
+  const duplicate = candidate && shortcutIds.find((id) => id !== editing && keys[id] === candidate);
+  const problem = duplicate
+    ? "与「" + labels[duplicate][0] + "」冲突"
+    : candidate && shortcutIssue(candidate);
+  const changes = (reset === "全部" ? shortcutIds : (shortcutGroups[reset] ?? [])).filter(
+    (id) => keys[id] !== shortcutDefaults[id],
+  );
+  const restored = { ...keys };
+  for (const id of changes) restored[id] = shortcutDefaults[id];
+  const conflict = changes.find((id) =>
+    shortcutIds.some((other) => id !== other && restored[other] === restored[id]),
+  );
   /** 改键与恢复共用提交，失败时保留对话框。 */
   async function save(id?: Shortcut) {
     wait(true);
-    if (await change({ bindings: id ? { ...keys, [id]: candidate } : shortcutDefaults }))
+    // 重新分配与解绑一次提交完整映射，写入失败时原命令仍可用。
+    const bindings = id ? { ...keys, [id]: candidate } : restored;
+    if (id && duplicate) bindings[duplicate] = "";
+    if (await change({ bindings })) {
       select(undefined);
+      confirm("");
+    }
     wait(false);
   }
   /** 系统快捷键由主进程原子换绑，失败继续显示原组合。 */
@@ -130,13 +142,15 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
     }
   }
   const term = query.replace(/[ +]/g, "").toLowerCase();
-  const matches = shortcutIds.filter((id) =>
-    [
-      labels[id].join(""),
-      keyLabel(keys[id]),
-      keys[id].replace("Mod", "Ctrl"),
-      keys[id].replace("Mod", "Cmd"),
-    ].some((v) => v.replace(/[ +]/g, "").toLowerCase().includes(term)),
+  const matches = shortcutIds.filter(
+    (id) =>
+      (category === "全部" || shortcutGroups[category]?.includes(id)) &&
+      [
+        labels[id].join(""),
+        keyLabel(keys[id]),
+        keys[id].replace("Mod", "Ctrl"),
+        keys[id].replace("Mod", "Cmd"),
+      ].some((v) => v.replace(/[ +]/g, "").toLowerCase().includes(term)),
   );
   return (
     <>
@@ -153,31 +167,107 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
           value={query}
           onChange={(e) => search(e.target.value)}
         />
+        <NativeSelect
+          aria-label="快捷键分类"
+          value={category}
+          onChange={(e) => filter(e.target.value)}
+        >
+          {["全部", ...Object.keys(shortcutGroups), ...commandCategories].map((name) => (
+            <option key={name}>{name}</option>
+          ))}
+        </NativeSelect>
         <button className="btn" onClick={() => record(true)}>
           <Keyboard size={15} />
           按键查找
         </button>
-        <button className="btn" disabled={busy} onClick={() => void save()}>
+        <button
+          className="btn"
+          disabled={busy || !shortcutIds.some((id) => keys[id] !== shortcutDefaults[id])}
+          onClick={() => confirm("全部")}
+        >
           <RotateCcw size={14} />
           恢复所有默认键
         </button>
       </div>
-      {matches.map((id) => (
-        <Option key={id} title={labels[id][0]} hint={labels[id][1]}>
-          <button
-            className="btn binding"
-            disabled={busy}
-            aria-label={"修改" + labels[id][0] + "快捷键"}
-            onClick={() => {
-              capture(keys[id]);
-              select(id);
-            }}
-          >
-            <kbd>{keyLabel(keys[id])}</kbd>
-          </button>
-        </Option>
-      ))}
-      {!matches.length && <p className="note">没有匹配的窗口命令。</p>}
+      {Object.entries(shortcutGroups).map(([name, all]) => {
+        const visible = all.filter((id) => matches.includes(id));
+        if (!visible.length) return null;
+        const changed = all.filter((id) => keys[id] !== shortcutDefaults[id]).length;
+        return (
+          <section key={name} aria-label={name + "快捷键"} className="pref-section">
+            <div className="pref-toolbar">
+              <button
+                className="link"
+                aria-expanded={!hidden[name]}
+                aria-label={name + "快捷键组"}
+                onClick={() => collapse({ ...hidden, [name]: !hidden[name] })}
+              >
+                {hidden[name] ? "展开" : "收起"} {name}
+              </button>
+              <small>{changed ? "已自定义 " + changed + " 项" : "默认预设"}</small>
+              <span className="flex" />
+              <button
+                className="btn"
+                aria-label={"恢复" + name + "组预设"}
+                disabled={busy || !changed}
+                onClick={() => confirm(name)}
+              >
+                恢复整组预设
+              </button>
+            </div>
+            {!hidden[name] &&
+              visible.map((id) => (
+                <Option key={id} title={labels[id][0]} hint={labels[id][1]}>
+                  {keys[id] !== shortcutDefaults[id] && <small>已自定义</small>}
+                  <button
+                    className="btn binding"
+                    disabled={busy}
+                    aria-label={"修改" + labels[id][0] + "快捷键"}
+                    onClick={() => {
+                      capture(keys[id]);
+                      select(id);
+                    }}
+                  >
+                    <kbd>{keyLabel(keys[id])}</kbd>
+                  </button>
+                </Option>
+              ))}
+          </section>
+        );
+      })}
+      {reset && (
+        <Sheet
+          center
+          title={"恢复" + reset + "快捷键预设"}
+          close={() => !busy && confirm("")}
+          foot={(close) => (
+            <>
+              <button className="btn" onClick={close}>
+                取消
+              </button>
+              <button
+                className="btn primary"
+                disabled={busy || !!conflict || !changes.length}
+                onClick={() => void save()}
+              >
+                确认恢复
+              </button>
+            </>
+          )}
+        >
+          {changes.map((id) => (
+            <Option key={id} title={labels[id][0]}>
+              <kbd>{keyLabel(keys[id])}</kbd> → <kbd>{keyLabel(shortcutDefaults[id])}</kbd>
+            </Option>
+          ))}
+          {conflict && (
+            <p role="alert">
+              默认组合 {keyLabel(restored[conflict])} 已在其他组使用，请先修改冲突键。
+            </p>
+          )}
+        </Sheet>
+      )}
+      <CommandDrafts query={term} category={category} matched={matches.length > 0} />
       <Option title="系统快捷键" hint="在其他应用中唤起全局搜索。单独注册，不受上方重置影响。">
         <NativeSelect
           aria-label="系统快捷键"
@@ -209,6 +299,11 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
           }}
           foot={(close) => (
             <>
+              {editing && !!candidate && (
+                <button className="link" disabled={busy} onClick={() => capture("")}>
+                  取消绑定
+                </button>
+              )}
               {editing && (
                 <button
                   className="link"
@@ -225,10 +320,10 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
               {editing && (
                 <button
                   className="btn primary"
-                  disabled={busy || !!problem}
+                  disabled={busy || (!!problem && !duplicate) || keys[editing] === candidate}
                   onClick={() => void save(editing)}
                 >
-                  保存
+                  {duplicate ? "确认重新分配" : "保存"}
                 </button>
               )}
             </>
@@ -247,6 +342,8 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
               e.preventDefault();
               if (!key) return;
               if (recording) {
+                filter("全部");
+                collapse({});
                 search(keyLabel(key));
                 record(false);
               } else capture(key);
@@ -255,6 +352,12 @@ export function KeyboardSettings({ prefs, change }: PreferenceProps) {
           {editing && problem && (
             <p className="danger" role="alert">
               {problem}
+              {duplicate &&
+                "。确认后「" +
+                  labels[duplicate][0] +
+                  "」将变为未绑定，组合键转给「" +
+                  labels[editing][0] +
+                  "」。"}
             </p>
           )}
         </Sheet>
