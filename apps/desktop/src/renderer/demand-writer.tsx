@@ -14,6 +14,7 @@ import {
   parseOutline,
   type OutlineItem,
 } from "../../../../packages/protocol/src/demand-outline";
+import { inheritedScopes, missingClauses } from "../../../../packages/protocol/src/demand-manuscript";
 import { Sheet } from "./components";
 import { editNode } from "./demand-map";
 
@@ -44,10 +45,20 @@ const example = `# 消息中心
 function OutlinePreview({
   rows,
   node,
+  inherited,
 }: {
   rows: OutlineItem[];
   node?: DemandNode;
+  inherited?: string;
 }) {
+  // 预览按提交后的父子关系核对范围，子项可以沿用上级的约束。
+  const scopes:string[] = [];
+  const gaps=rows.map((row,index)=>{
+    const fields=index ? row : {...node,...row};
+    const parent=index ? scopes[row.parent] : inherited;
+    scopes.push(fields.scope?.trim() || parent || "");
+    return missingClauses(fields,parent);
+  });
   return (
     <div className="dm-outline-preview" aria-label="识别结果">
       <strong>
@@ -74,6 +85,7 @@ function OutlinePreview({
                 </p>
               ),
           )}
+          {gaps[index].map(label=><em key={String(label)}>待补{label}　</em>)}
           {row.questions.map((q, i) => (
             <p key={i}>
               <CircleHelp size={13} /> {q}
@@ -303,7 +315,7 @@ export function DemandWriter({
                     {issue}
                   </p>
                 ) : rows.length ? (
-                  <OutlinePreview rows={rows} node={current} />
+                  <OutlinePreview rows={rows} node={current} inherited={current && v ? inheritedScopes(v.nodes).get(current.id) : undefined} />
                 ) : (
                   <div className="dm-outline-empty">
                     <Network size={27} />

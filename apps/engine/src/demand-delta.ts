@@ -23,6 +23,8 @@ export function demandDelta(view:DemandView,prior:Record<string,string>,previous
   // 撤销第一条批注或改图后，旧快照没有对应字段，须显式清空客户端的旧数组。
   if (prior.annotations !== known.annotations && !view.annotations) changes.annotations = [];
   if (prior.changes !== known.changes && !view.changes) changes.changes = [];
+  if (prior.requirements !== known.requirements && !view.requirements) changes.requirements = [];
+  if (prior.scopeChanges !== known.scopeChanges && !view.scopeChanges) changes.scopeChanges = [];
   if(prior.work && prior.work!==known.work && !view.work)delta.clearWork=true;
   if(changes.messages?.length){
     const prefix=fingerprint(view.messages.slice(0,-1));

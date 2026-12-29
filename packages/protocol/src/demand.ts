@@ -190,10 +190,25 @@ const action = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("改计划"),
-    changes: z.array(demandStep).min(1).max(60),
+    changes: z.array(demandStep).max(60),
+    // 本人选中的条款、疑问、回应及依据共用一张预览票据。模型不能直接签发决定。
+    review: z.strictObject({
+      // 本人改写与模型原步骤分开校验，只准覆盖文案。
+      edits: z.array(z.strictObject({
+        index: rev, name: title.optional(), goal: optional.optional(), scope: optional.optional(),
+        delivery: optional.optional(), check: optional.optional(),
+      })).max(60).optional(),
+      syncTitles: z.array(z.strictObject({ node: id, requirement: key })).max(60).optional(),
+      questions: z.array(z.strictObject({ index: rev, node: id })).max(12),
+      replies: z.array(z.strictObject({ question: id, text })).max(60),
+      decision: z.strictObject({ reason: text, previous: id.optional() }).optional(),
+      requirements: z.array(z.strictObject({ node: id, title })).max(60),
+    }).optional(),
     feedback:z.array(z.enum(["采纳","拒绝","待处理"])).max(60).optional(),
     source: z.strictObject(anchor).optional(),
-  }),
+  }).refine(a => a.review ? !!a.source && !a.feedback && !!(a.changes.length ||
+    a.review.questions.length || a.review.replies.length || a.review.decision ||
+    a.review.requirements.length) : a.changes.length > 0, "请选择至少一项建议"),
   z.strictObject({
     kind: z.literal("调整要求"),
     requirement: key.optional(),
@@ -257,9 +272,11 @@ const action = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("恢复主线"), ...anchor, path: rev }),
   z.strictObject({ kind: z.literal("解除关联"), ...anchor }),
   z.strictObject({ kind: z.literal("撤销") }),
+  z.strictObject({ kind: z.literal("重做") }),
   z.strictObject({
     kind: z.literal("咨询"),
-    purpose: z.enum(["讨论", "拆解建议", "画布", "梳理文稿"]).optional(),
+    targets: z.array(id).min(1).max(60).optional(),
+    purpose: z.enum(["讨论", "拆解建议", "画布", "梳理文稿", "核对需求"]).optional(),
     room: id,
     question: text,
     choice: chatChoice,
@@ -395,10 +412,15 @@ export type DemandTurn = {
   archived?: boolean;
   model?: string;
   outline?: boolean;
+  audit?: boolean;
+  targets?: string[];
+  // 只保存本轮实际装入的正式条款位置，回看时定位发送前的修订。
+  references?: {node: string; revision: number; name: string}[];
   // 只保留引擎核实后的本轮结果。待确认的修改仍需重新预览和签发票据。
   canvas?:
     | { kind: "已调整" }
-    | { kind: "待确认"; changes: DemandStep[] }
+    | { kind: "待确认"; changes: DemandStep[]; suggestion?: boolean;
+        reason?: string; questions?: { node: string; text: string }[] }
     | { kind: "任务"; node: string };
   usage?: { input: number; output: number; costMicros: number | null } | null;
 };
@@ -448,6 +470,8 @@ const demandRoom = z.strictObject({
 });
 export type DemandRoom = z.infer<typeof demandRoom>;
 export const demandBoard = z.strictObject({
+  // 仅记录本画布可往返的修订编号，不重复存放历史正文。
+  history: z.strictObject({ past: z.array(rev.positive()).max(100), future: z.array(rev.positive()).max(100) }).optional(),
   work: demandWork.optional(),
   id,
   original: text,
