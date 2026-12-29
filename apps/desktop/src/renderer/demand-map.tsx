@@ -1,14 +1,16 @@
 import { Loading } from "./loading";
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import {
   CheckCircle2,
   Circle,
   Clock3,
   CircleHelp,
+  CornerDownLeft,
   Layers3,
   LockKeyhole,
   MessagesSquare,
   Minus,
+  PencilLine,
   Plus,
   GitFork,
   PauseCircle,
@@ -294,6 +296,17 @@ export function DemandMap({
   /** 所有改变正文的输入都绑定开始输入时的修订。 */
   function begin(n: DemandNode, field: Field = "name", parent?: string) {
     if (disabled || diff || editor || n.binding) return;
+    const p = points.get(n.id);
+    // 通过快捷键编辑视野外的节点时带回原节点，双击可见内容则保留画布位置。
+    if (
+      p &&
+      ((p.x + p.width) * scale < port.x ||
+        p.x * scale > port.x + area.width ||
+        (p.y + p.height / 2) * scale < port.y ||
+        (p.y - p.height / 2) * scale > port.y + area.height)
+    ) {
+      center(n.id);
+    }
     menu(false);
     warn("");
     pick([n.id]);
@@ -314,8 +327,7 @@ export function DemandMap({
       v.nodes.some((x) => x.parent === (parent ?? n.parent) && x.name === value && (!!parent || x.id !== id))
     )
       return warn("同一上级下已有这个名称");
-    warn("");
-    label(undefined);
+    closeEditor();
     if (parent) {
       const id = crypto.randomUUID();
       centerTarget.current = id;
@@ -363,6 +375,97 @@ export function DemandMap({
       if (focus !== id || v.position.room !== id) select(id);
     }
   }
+  /** 标题、摘要和详细字段共用选择规则。双击的第二次点击不再重复切换讨论。 */
+  function fieldEvents(n: DemandNode, field: Field, inspect?: () => void) {
+    const editable = !inspect && !disabled && !diff && !n.binding && !editor;
+    // 名称沿用整张卡片的完整提示，避免长标题被截断后无法查阅。
+    const title = editable && field !== "name" ? "双击编辑" + fields[field] : undefined;
+    return {
+      title: inspect ? (field === "check" ? "查看问题" : "查看决定和依据") : title,
+      onClick: (e: MouseEvent<HTMLButtonElement>) => {
+        if (e.detail >= 2) return;
+        const multiple = e.shiftKey || e.ctrlKey || e.metaKey || boxing;
+        if (inspect && !multiple && !disabled && !diff && !editor) inspect();
+        else choose(n.id, multiple);
+      },
+      onDoubleClick: (e: MouseEvent<HTMLButtonElement>) => {
+        if (editable && !e.shiftKey && !e.ctrlKey && !e.metaKey && !boxing) begin(n, field);
+      },
+      onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
+        // 标题沿用 Enter 新建同级和 F2 改名。正文按钮保留键盘激活入口。
+        if (field === "name" || !editable || boxing || e.shiftKey || e.ctrlKey || e.metaKey) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          begin(n, field);
+        }
+      },
+    };
+  }
+  /** 关闭编辑后把键盘焦点还给画布，连续新增和方向键操作可直接接续。 */
+  function closeEditor() {
+    label(undefined);
+    warn("");
+    map.current?.focus({ preventScroll: true });
+  }
+  /** 编辑层按屏幕像素贴近原节点，独立于树的缩放和卡片按钮样式，并为窄窗留出边距。 */
+  function renderEditor(editing: Editor) {
+    const { id, field, parent, text } = editing;
+    const p = points.get(id);
+    const x = p ? view.x + (p.x + p.width / 2) * scale : area.width / 2;
+    const y = p ? view.y + p.y * scale : area.height / 2;
+    const width = Math.min(332, area.width - 24);
+    const height = Math.min(field === "name" ? 164 : 236, area.height - 24);
+    const title = parent ? (parent === id ? "新增子项" : "新增同级") : "编辑" + fields[field];
+    const limit = field === "name" ? 180 : 4000;
+    const context = byId.get(id)?.name;
+    return (
+      <div
+        className="dm-in-place"
+        role="group"
+        aria-label={title}
+        style={{
+          width,
+          height,
+          left: Math.max(12, Math.min(x - width / 2, area.width - width - 12)),
+          top: Math.max(12, Math.min(y - height / 2, area.height - height - 12)),
+        }}
+      >
+        <div className="dm-edit-heading">
+          {parent ? <Plus size={15} /> : <PencilLine size={15} />}
+          <b>{title}</b>
+          <span title={context}>{context}</span>
+        </div>
+        <textarea
+          autoFocus
+          aria-label={parent ? "新节点名称" : "节点" + fields[field]}
+          placeholder={parent ? "输入新节点名称" : "填写" + fields[field]}
+          maxLength={limit}
+          value={text}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => label({ ...editing, text: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              closeEditor();
+            } else if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+        <div className="dm-edit-actions">
+          <small>{text.length} / {limit}</small>
+          <button type="button" className="btn" title="取消 (Esc)" onClick={closeEditor}>
+            取消
+          </button>
+          <button type="button" className="btn primary" title="保存 (Enter)" disabled={disabled} onClick={save}>
+            保存 <CornerDownLeft size={13} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
   /** 无修订的局部折叠只更新位置，聚焦时仍保留面包屑以便返回。 */
   function foldNodes(ids: string[], collapsed: boolean, deep = false) {
     const targets = deep ? descendants(v.nodes, ids) : new Set(ids);
@@ -403,7 +506,7 @@ export function DemandMap({
       key = e.key.toLowerCase();
     if (key === "escape") {
       if (diff) diff.compare(undefined);
-      else if (editor) label(undefined);
+      else if (editor) closeEditor();
       else if (more) menu(false);
       else if (note) annotate("");
       else if (selected.length) pick([]);
@@ -514,7 +617,7 @@ export function DemandMap({
     : visible.filter((n) => {
         const p = points.get(n.id)!;
         return (
-          [focus, drag, editor?.id, compareId].includes(n.id) ||
+          [focus, drag, compareId].includes(n.id) ||
           ((p.x + p.width) * scale > port.x - 240 &&
             p.x * scale < port.x + area.width + 240 &&
             p.y * scale > port.y - 360 &&
@@ -767,6 +870,7 @@ export function DemandMap({
           )}
           {!overview &&
             rendered.map((n) => {
+              if (editor?.id === n.id) return null;
               const p = points.get(n.id)!,
                 s = states.get(n.id),
                 id = n.id;
@@ -821,7 +925,6 @@ export function DemandMap({
                 n.goal && n.goal !== n.name ? "goal" : n.delivery ? "delivery" : n.scope ? "scope" : "goal";
               const diffItem = draft?.changes.get(id);
               const active = diff ? compareId === id : chosen.has(id);
-              const editing = editor?.id === id ? editor : undefined;
               return (
                 <div
                   key={id}
@@ -857,8 +960,7 @@ export function DemandMap({
                     type="button"
                     aria-label={n.name}
                     aria-pressed={active}
-                    onClick={(e) => choose(id, e.shiftKey || e.ctrlKey || e.metaKey || boxing)}
-                    onDoubleClick={() => begin(n)}
+                    {...fieldEvents(n, "name")}
                     draggable={!!n.parent && !disabled && !diff && !editor}
                     onDragStart={(e) => {
                       dragging(id);
@@ -890,28 +992,21 @@ export function DemandMap({
                   </button>
                   {p.density === "标准" && (
                     <div className="dm-tile-conclusion">
-                      <button
-                        title={result ? "查看决定和依据" : "编辑" + fields[summaryKey]}
-                        onClick={(e) => {
-                          if (diff || disabled || e.ctrlKey || e.metaKey || e.shiftKey || boxing)
-                            choose(id, e.ctrlKey || e.metaKey || e.shiftKey || boxing);
-                          else if (result) expandOne(id);
-                          else begin(n, summaryKey);
-                        }}
-                      >
+                      <button {...fieldEvents(n, summaryKey, result ? () => expandOne(id) : undefined)}>
                         {conclusion}
                       </button>
                       <button
                         data-open={!!question}
-                        title={question ? "查看问题" : "编辑验收"}
-                        onClick={(e) => {
-                          if (diff || disabled || e.ctrlKey || e.metaKey || e.shiftKey || boxing)
-                            choose(id, e.ctrlKey || e.metaKey || e.shiftKey || boxing);
-                          else if (question) {
-                            pick([id]);
-                            annotate(id);
-                          } else begin(n, "check");
-                        }}
+                        {...fieldEvents(
+                          n,
+                          "check",
+                          question
+                            ? () => {
+                                pick([id]);
+                                annotate(id);
+                              }
+                            : undefined,
+                        )}
                       >
                         {info}
                       </button>
@@ -923,10 +1018,10 @@ export function DemandMap({
                         <button
                           key={key}
                           aria-label={fields[key] + " · " + n.name}
-                          onClick={() => (diff ? choose(id) : begin(n, key))}
+                          {...fieldEvents(n, key)}
                         >
                           <b>{fields[key]}</b>
-                          {n[key] || "点击补充"}
+                          {n[key] || (disabled || diff || n.binding ? "待补充" : "双击补充")}
                         </button>
                       ))}
                       {doc?.decisions
@@ -992,65 +1087,11 @@ export function DemandMap({
                       )}
                     </>
                   )}
-                  {editing && (
-                    <div className="dm-in-place">
-                      <b>
-                        {editing.parent
-                          ? editing.parent === id
-                            ? "新增子项"
-                            : "新增同级"
-                          : fields[editing.field]}
-                      </b>
-                      <textarea
-                        autoFocus
-                        aria-label={editing.parent ? "新节点名称" : "节点" + fields[editing.field]}
-                        rows={editing.field === "name" ? 1 : 5}
-                        maxLength={editing.field === "name" ? 180 : 4000}
-                        value={editing.text}
-                        onFocus={(e) => {
-                          e.currentTarget.select();
-                          const frame = map.current!.getBoundingClientRect(),
-                            form = e.currentTarget.parentElement!.getBoundingClientRect();
-                          if (form.left < frame.left || form.right > frame.right ||
-                              form.top < frame.top + 49 || form.bottom > frame.bottom) {
-                            centerAt({ x: p.x + p.width / 2, y: p.y - p.height / 2 + form.height / (2 * scale) });
-                          }
-                        }}
-                        onChange={(e) => label({ ...editing, text: e.target.value })}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
-                          if (e.key === "Escape") {
-                            e.preventDefault();
-                            label(undefined);
-                            warn("");
-                            map.current?.focus({ preventScroll: true });
-                          }
-                          if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            save();
-                            map.current?.focus({ preventScroll: true });
-                          }
-                        }}
-                      />
-                      <div>
-                        <button
-                          onClick={() => {
-                            label(undefined);
-                            warn("");
-                          }}
-                        >
-                          取消
-                        </button>
-                        <button disabled={disabled} onClick={save}>
-                          保存 ↵
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}
         </div>
+        {editor && renderEditor(editor)}
       </div>
       {large && !diff && !editor && !waiting && !fit && !overview && (
         <aside className="dm-mini" data-open={mini}>

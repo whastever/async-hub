@@ -93,7 +93,7 @@
   color: var(--text);
 }
 .dm-studio
-  :is(.dm-selection-bar, .dm-control-row, .dm-counts, .dm-node-menu, .dm-compare, .dm-in-place)
+  :is(.dm-selection-bar, .dm-control-row, .dm-counts, .dm-node-menu, .dm-compare)
   button:not(.btn),
 .dm-studio select {
   display: inline-flex;
@@ -114,8 +114,7 @@
 .dm-studio
   :is(.dm-control-row, .dm-node-menu, .dm-selection-bar, .dm-counts, .dm-compare)
   button:not(:disabled):is(:hover, [aria-pressed="true"]),
-.dm-studio .dm-selection-bar button:first-of-type,
-.dm-studio .dm-in-place button:last-child {
+.dm-studio .dm-selection-bar button:first-of-type {
   background: var(--tint);
   color: var(--accent);
 }
@@ -232,26 +231,6 @@
   background: color-mix(in srgb, currentColor 9%, transparent);
   border-radius: 6px;
 }
-.dm-tile:has(.dm-in-place) {
-  z-index: 4;
-}
-.dm-studio .dm-in-place {
-  display: grid;
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  gap: 5px;
-  border: 1px solid var(--accent);
-  background: var(--paper);
-  border-radius: 10px;
-  padding: 9px;
-  color: var(--text);
-  box-shadow: var(--shadow);
-}
-.dm-studio .dm-in-place > div {
-  justify-self: end;
-}
 .dm-studio textarea {
   width: 100%;
   font: inherit;
@@ -263,6 +242,65 @@
   color: var(--text);
   background: var(--paper);
   border: 1px solid var(--line);
+}
+.dm-studio .dm-in-place {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: 0 10px 32px #15214b21, 0 2px 6px #15214b0d;
+  color: var(--text);
+  cursor: default;
+}
+.dm-edit-heading,
+.dm-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dm-edit-heading svg {
+  color: var(--accent);
+}
+.dm-edit-heading b {
+  flex: none;
+  font-size: 14px;
+  color: var(--ink);
+}
+.dm-edit-heading span {
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sub);
+}
+.dm-studio .dm-in-place textarea {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  resize: none;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+.dm-edit-actions small {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.dm-edit-actions .btn {
+  flex: none;
+  padding-inline: 12px;
+  gap: 5px;
 }
 .dm-node-detail {
   position: absolute;

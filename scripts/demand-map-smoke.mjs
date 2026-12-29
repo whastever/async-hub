@@ -113,7 +113,25 @@ try {
     await revision(r);
     await tile(text).waitFor();
   }
-  await tile("承诺助手").dblclick();
+  const form = area.locator(".dm-in-place");
+  /** 单击正文只选中对应节点。真正双击后才可修改指定字段。 */
+  async function editField(target, name, node) {
+    await target.click();
+    assert.equal(await form.count(), 0);
+    assert.equal(await tile(node).getAttribute("aria-pressed"), "true");
+    await target.dblclick();
+    await form.getByRole("textbox", { name: "节点" + name, exact: true }).waitFor();
+    const bounds = await map.boundingBox(),
+      box = await form.boundingBox(),
+      cancel = await form.getByRole("button", { name: "取消" }).boundingBox(),
+      save = await form.getByRole("button", { name: "保存" }).boundingBox();
+    near(cancel.y, save.y);
+    assert(cancel.x + cancel.width < save.x);
+    assert(box.x >= bounds.x && box.y >= bounds.y);
+    assert(box.x + box.width <= bounds.x + bounds.width && box.y + box.height <= bounds.y + bounds.height);
+    assert(await form.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+  }
+  await editField(tile("承诺助手"), "名称", "承诺助手");
   await field("节点名称").fill("待取消");
   await field("节点名称").press("Escape");
   assert.equal((await read()).revision, 1);
@@ -126,9 +144,18 @@ try {
   await add("Enter", "录入", 5);
   await tile("查看详情 · 提醒").click();
   assert.equal(await area.locator(".dm-details").count(), 1);
-  await tile("验收 · 提醒").click();
+  for (const key of ["目标", "范围", "交付"]) {
+    await editField(tile(key + " · 提醒"), key, "提醒");
+    if (key === "交付") {
+      await field("节点交付").fill("可启动的基础服务、公共模块及健康检查接口。");
+      await screen("交付编辑");
+    }
+    await click("取消", form);
+  }
+  assert.equal((await read()).revision, 5);
+  await editField(tile("验收 · 提醒"), "验收", "提醒");
   await field("节点验收").fill("十点仅发一次");
-  await field("节点验收").press("Enter");
+  await click("保存", form);
   await revision(6);
   assert.equal((await read()).nodes[1].check, "十点仅发一次");
   await map.press("Control+z");
@@ -143,11 +170,22 @@ try {
   assert.equal((await read()).nodes[1].check, "十点仅发一次");
   await field("信息密度").selectOption({ label: "标准" });
   assert.equal(await area.locator(".dm-tile-conclusion").count(), 4);
-  await area.locator(".dm-tile-conclusion").getByText("验收 · 十点仅发一次").click();
+  const summary = map
+    .locator(".dm-tile")
+    .filter({ has: page.getByRole("button", { name: "提醒", exact: true }) })
+    .locator(".dm-tile-conclusion");
+  await editField(summary.locator("button").first(), "目标", "提醒");
+  await field("节点目标").press("Escape");
+  await editField(summary.getByText("验收 · 十点仅发一次"), "验收", "提醒");
   assert.equal(await field("节点验收").inputValue(), "十点仅发一次");
   await field("节点验收").press("Escape");
   await field("信息密度").selectOption({ label: "详细" });
   assert.equal(await area.locator(".dm-details").count(), 4);
+  await tile("范围 · 提醒").click();
+  await tile("交付 · 补发").click({ modifiers: ["Shift"] });
+  await area.getByText("已选 2 项", { exact: true }).waitFor();
+  assert.equal(await form.count(), 0);
+  await click("清除选择");
   await field("信息密度").selectOption({ label: "精简" });
   await tile("提醒").click();
   await tile("补发").click({ modifiers: ["Shift"] });
@@ -201,6 +239,15 @@ try {
   if (!(await map.isVisible())) await click("返回画布");
   await click("适应画布");
   await screen("窄窗");
+  await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+  await click("缩小");
+  await click("缩小");
+  await editField(tile("录入"), "名称", "录入");
+  near((await form.boundingBox()).width, 332);
+  await screen("窄窗编辑");
+  await click("取消", form);
+  await map.press("Control+0");
+  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
   await resize(1536, 960);
   await page.waitForTimeout(500);
   await click("定位当前节点");
