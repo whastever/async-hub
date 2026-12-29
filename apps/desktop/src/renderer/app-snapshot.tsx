@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { orbitText } from "./snapshot-text";
+import { playTone } from "./sound-settings";
 import { Undo2 } from "lucide-react";
 import {
   attachmentIssue,
@@ -20,6 +22,10 @@ type Mask = { from: Point; to: Point };
 type Destination = { key: string; label: string; local?: boolean };
 type Frame = {
   image: HTMLImageElement;
+  requested?: string;
+  partner?: boolean;
+  preferPartner?: boolean;
+  contents?: ReturnType<typeof orbitText>;
   count: number;
   current?: Destination;
   newChat: Destination;
@@ -50,6 +56,13 @@ export function SnapshotSettings({ prefs, change }: PreferenceProps) {
           <option value="current">当前对话</option>
           <option value="new">独立新对话</option>
         </NativeSelect>
+      </Option>
+      <Option title="截取提示音" hint="仅在快照成功加入草稿后播放。">
+        <Toggle
+          label="截取提示音"
+          on={!!prefs.snapshotSound}
+          change={(snapshotSound) => change({ snapshotSound })}
+        />
       </Option>
       <Option title="截取快捷键" hint="可以在「键盘快捷键」修改，仅在 Orbit 窗口内有效。">
         <kbd>{keyLabel(prefs.bindings?.snapshot ?? shortcutDefaults.snapshot)}</kbd>
@@ -140,7 +153,7 @@ export function useAppSnapshot(
     };
   }, [stamp, prefs.snapshotEnabled]);
   /** 等待页面绘制遮盖后才调用原生截图，IPC 不接收页面指定的其他窗口或路径。 */
-  async function capture() {
+  async function capture(requested?: string) {
     if (!prefs.snapshotEnabled || busy.current || frame || document.querySelector("dialog[open]"))
       return;
     busy.current = true;
@@ -148,7 +161,10 @@ export function useAppSnapshot(
     try {
       const cover = protect();
       const image = new Image();
+      const options = prefs.appliedPreferences;
+      let contents: Frame["contents"];
       try {
+        if (options?.includeText) contents = orbitText(!!options.offscreenText);
         await new Promise<void>((resolve) =>
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         );
@@ -160,8 +176,20 @@ export function useAppSnapshot(
       const [, list] = await Promise.all([image.decode(), call({ op: "chatList" })]);
       if (token !== generation.current || document.querySelector("dialog[open]")) return;
       const current = destination(session, list);
+      const partner = !!prefs.miniPet && prefs.miniPet !== "none";
+      const preferPartner =
+        partner &&
+        (requested === "发送到智能伙伴" ||
+          ((!requested || requested === "系统级捕获快捷键") &&
+            !!options?.miniFirst &&
+            (await call({ op: "miniWindow", action: "status" }))));
+      if (token !== generation.current) return;
       show({
         image,
+        partner,
+        preferPartner,
+        requested,
+        contents,
         count: cover.count,
         current,
         newChat: { key: "new:", label: "独立新对话" },
@@ -178,7 +206,13 @@ export function useAppSnapshot(
       <Preview
         frame={frame}
         close={() => show(undefined)}
-        preferNew={prefs.snapshotTarget === "new"}
+        sound={!!prefs.snapshotSound}
+        preferNew={
+          frame.requested === "发送到新聊天" ||
+          (frame.requested !== "发送到当前聊天" &&
+            prefs.appliedPreferences?.snapshotMode !== "自动" &&
+            prefs.snapshotTarget === "new")
+        }
         session={session}
         openDraft={openDraft}
       />
@@ -231,17 +265,24 @@ function Preview({
   frame,
   session,
   preferNew,
+  sound,
   close,
   openDraft,
 }: {
   frame: Frame;
   session: ChatSession;
   preferNew: boolean;
+  sound: boolean;
   close: () => void;
   openDraft: (independent: boolean) => void;
 }) {
   const { image, current, newChat } = frame;
-  const [target, pick] = useState(!preferNew && current ? current : newChat);
+  const pet = { ...newChat, key: "partner", label: "伙伴 · 独立新对话" };
+  const [target, pick] = useState(
+    frame.preferPartner ? pet : !preferNew && current ? current : newChat,
+  );
+  const [content, setContent] = useState(frame.contents);
+  const [chosen, choose] = useState({ visible: false, offscreen: false });
   const ref = useRef<HTMLCanvasElement>(null),
     live = useRef(false);
   const [masks, cover] = useState<Mask[]>([]),
@@ -278,7 +319,9 @@ function Preview({
       )
         throw Error("会话归属已变化，请重新截取");
       if (!live.current) return;
-      const draft = session.drafts.get(target.key) ?? { text: "", files: [] };
+      const partner = target.key === "partner";
+      const key = partner ? newChat.key : target.key;
+      const draft = session.drafts.get(key) ?? { text: "", files: [] };
       const files = [...draft.files, file];
       const issue = attachmentIssue(
         files,
@@ -286,10 +329,25 @@ function Preview({
       );
       if (issue) throw Error(issue);
       const reveal = session.revealDraft;
-      if (reveal && !reveal(target.key)) throw Error("草稿正在使用，请稍后重试");
-      session.drafts.set(target.key, { ...draft, files });
+      const text = [
+        draft.text,
+        chosen.visible && content?.visible,
+        chosen.offscreen && content?.offscreen,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      if (text.length > 100000) throw Error("超过草稿字数限制，请减少附加文本。");
+      if (reveal && !reveal(key)) throw Error("草稿正在使用，请稍后重试");
+      session.drafts.set(key, { ...draft, files, text });
+      if (partner) {
+        const offered = await call({ op: "miniWindow", action: "snapshotReady" }).catch(
+          () => false,
+        );
+        if (!offered && !reveal) openDraft(true);
+      }
+      if (sound) playTone("click");
       close();
-      if (!reveal) openDraft(target === newChat);
+      if (!reveal && !partner) openDraft(target === newChat);
     } catch (e) {
       if (live.current) fail((e as Error).message);
     } finally {
@@ -318,10 +376,19 @@ function Preview({
           aria-label="快照加入目标"
           value={target.key}
           disabled={busy}
-          onChange={(e) => pick(current && e.target.value === current.key ? current : newChat)}
+          onChange={(e) =>
+            pick(
+              current && e.target.value === current.key
+                ? current
+                : e.target.value === pet.key
+                  ? pet
+                  : newChat,
+            )
+          }
         >
           {current && <option value={current.key}>当前 · {current.label}</option>}
           <option value={newChat.key}>独立新对话</option>
+          {frame.partner && <option value={pet.key}>{pet.label}</option>}
         </NativeSelect>
         <button
           className="btn"
@@ -362,8 +429,43 @@ function Preview({
           onPointerCancel={() => move(undefined)}
         />
       </div>
+      {target.key === pet.key && (
+        <p>加入独立新对话的草稿。迷你窗只显示查看入口，无法访问图片和文字。</p>
+      )}
+      {content && (
+        <section>
+          <p>文字默认不附加。屏外文字包含当前看不到的内容，遮盖图片不会删除文字，请逐项核对。</p>
+          {(["visible", "offscreen"] as const).map(
+            (k) =>
+              content[k] && (
+                <div key={k}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={chosen[k]}
+                      disabled={busy}
+                      onChange={() => choose({ ...chosen, [k]: !chosen[k] })}
+                    />
+                    附加{k === "visible" ? "可见" : "屏外"}文本
+                  </label>
+                  <button
+                    className="link"
+                    disabled={busy}
+                    onClick={() => setContent({ ...content, [k]: "" })}
+                  >
+                    剔除{k === "visible" ? "可见" : "屏外"}文本
+                  </button>
+                  <pre className="license-body">{content[k]}</pre>
+                </div>
+              ),
+          )}
+        </section>
+      )}
       <small>
-        {session.drafts.has(target.key) ? "保留目标草稿已有内容。" : ""}只添加图片，不会自动发送。
+        {session.drafts.has(target.key === "partner" ? newChat.key : target.key)
+          ? "保留目标草稿已有内容。"
+          : ""}
+        仅添加图片及勾选的文字，不会自动发送。
       </small>
       {error && (
         <p role="alert" className="danger">

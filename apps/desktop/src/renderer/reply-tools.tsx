@@ -1,3 +1,4 @@
+import { externalModifier } from "./desktop-commands";
 import { DesktopPrefs } from "./desktop-preferences";
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import {
@@ -136,8 +137,11 @@ export function ReplyLink({
   href?: string;
   children?: ReactNode;
 }) {
+  const [preview,view]=useState<string>();
   const [repos, select] = useState<Repository[]>();
-  const copy = useContext(DesktopPrefs).browserMode === "copy";
+  const {browserMode, appliedPreferences} = useContext(DesktopPrefs);
+  const copy = browserMode === "copy";
+  const [failure,report]=useState("");
   if (!href) return <>{children}</>;
   const web = /^https?:\/\//i.test(href);
   const local =
@@ -146,7 +150,12 @@ export function ReplyLink({
     .replace(/#L\d+(?:-L?\d+)?$/i, "")
     .replace(/:\d+(?::\d+)?$/, "");
   return (
-    <span className="chat-url" title={href}>
+    <span className="chat-url" title={href} onClickCapture={e=>{
+      if(!web||e.button!==0||!externalModifier(e,appliedPreferences?.externalClick))return;
+      e.preventDefault();e.stopPropagation();report("");
+      void window.hub.call({op:"replyBrowse",url:href,external:true}).catch(()=>report("无法打开链接，请核对网址和权限。"));
+    }}>
+      {failure&&<span role="alert">{failure}</span>}
       {children}
       {web && (
         <Action
@@ -166,6 +175,7 @@ export function ReplyLink({
         />
       )}
       <CopyButton text={href} label="复制链接" />
+      {preview!==undefined&&<Sheet center title="文本预览" close={()=>view(undefined)}><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{preview}</pre></Sheet>}
       {repos && (
         <Sheet center title="在仓库中定位文件" close={() => select(undefined)}>
           <p className="reply-path">{file}</p>
@@ -184,6 +194,12 @@ export function ReplyLink({
                   select(undefined);
                 }}
               />
+              <Action icon={ExternalLink} label={"用"+(appliedPreferences?.openFile??"系统默认应用")+"打开 "+repo.name+" 的文件"}
+                run={async()=>{
+                  const opened=await window.hub.call({op:"replyOpen",repo:repo.id,file:decodeURIComponent(file)});
+                  select(undefined);
+                  view(opened.text);
+                }}/>
               {repo.path}
             </div>
           ))}
