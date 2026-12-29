@@ -81,6 +81,22 @@ export class ProjectAccess {
         (g) =>
           contains(path, g.plan.root.path) || contains(g.plan.root.path, path),
       ),
+      async(source,tree,choice,script)=>{
+        const provider=this.check(choice);
+        if(provider.protocol!=="codex"||provider.allowProjects===false)throw new Problem("当前模型不可访问项目");
+        const signal=AbortSignal.timeout(120000);
+        const account=await this.accounts.useModel(provider,choice.model,()=>readIdentity(signal));
+        const base=dirname(dirname(this.db.codexRoot()));
+        readPlan(source,account,base);
+        const plan=readPlan(tree,account,base);
+        const isolated=directWorkspace(plan,"environment","user");
+        try{
+          isolated.direct!.source=source.path;
+          this.recovery.check(tree);
+          await isolated.verify();
+          await this.accounts.useModel(provider,choice.model,()=>verifyProject(isolated,signal,script));
+        }finally{isolated.close();}
+      },
     );
   }
   /** 只向当前桌面窗口提供展示信息，原生线程身份和快照路径留在引擎。 */
@@ -488,7 +504,9 @@ export class ProjectAccess {
     const target = { ...m, choice: grant.choice };
     this.require(target);
     await grant.snapshot.verify();
-    const result = await gitSummary(grant.plan.root);
+    if(m.review&&!this.db.settings().appliedPreferences?.gitReview)throw new Problem("基于 Git 的审查未启用");
+    const result = await gitSummary(grant.plan.root,m.review);
+    if(m.review&&!this.db.settings().appliedPreferences?.gitReview)throw new Problem("基于 Git 的审查已停用");
     await grant.snapshot.verify();
     if (this.require(target) !== grant) throw new Problem(expired);
     return result;

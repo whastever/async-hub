@@ -1099,6 +1099,13 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if(m.op==="treePolicy")return this.chat.projectAccess.worktrees.policy(m.action,selectedPath);
+    if(m.op==="treeExcess")return this.chat.projectAccess.worktrees.excess(m.created);
+    if(m.op==="treeChat"){
+      const id=await this.chat.projectAccess.worktrees.newChat(m);
+      this.host.chatChanged?.("chat",id);
+      return id;
+    }
     if(m.op==="hostSettings")return inspectHost(this.db,this.codexAccounts,m);
     if(m.op==="hostProfile"){
       const a=m.action;

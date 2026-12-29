@@ -38,7 +38,7 @@ export function markFile(data: Buffer, identity: string): FileMark {
 }
 
 /** 仅返回可完整往返的普通文本。疑似凭据整份隐藏，避免泄露邻近行。 */
-function preview(data: Buffer): DevelopmentFile {
+export function preview(data: Buffer): DevelopmentFile {
   const size = data.length;
   if (size > previewLimit)
     return { size, reason: "超过 128 KiB，仅显示文件信息" };
@@ -56,7 +56,7 @@ function preview(data: Buffer): DevelopmentFile {
 }
 
 /** 逐级核对根内真实路径。缺失和拒绝访问必须分开，禁止跟随父目录链接读取原件。 */
-async function inspect(
+export async function inspect(
   root: string,
   name: string,
   remaining: number,
