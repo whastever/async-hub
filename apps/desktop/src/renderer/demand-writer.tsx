@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
+import { DesktopPrefs } from "./desktop-preferences";
+import { formatDocumentInput } from "./smart-punctuation";
 import { ChevronRight, CircleHelp, FileText, Network } from "lucide-react";
 import type {
   DemandAction,
@@ -106,7 +108,9 @@ export function DemandWriter({
   close: () => void;
 }) {
   const { node, mode, source, reply } = writing;
+  const { smartPunctuation } = useContext(DesktopPrefs);
   const [body, setBody] = useState(writing.text ?? "");
+  const [replacing,toggle]=useState(false),[find,search]=useState(""),[replacement,fill]=useState("");
   const [question, ask] = useState(!!writing.question);
   const [reason, explain] = useState("");
   const [edited, edit] = useState(node);
@@ -216,7 +220,10 @@ export function DemandWriter({
         )
       }
     >
-      <div className="dm-writer">
+      <div
+        className="dm-writer"
+        onInputCapture={smartPunctuation ? formatDocumentInput : undefined}
+      >
         <div className="dm-write-target">
           <FileText size={15} />
           {node?.name ?? "建立独立需求"}
@@ -246,6 +253,12 @@ export function DemandWriter({
               <div className="dm-outline-grid">
                 <div>
                   <label htmlFor="dm-outline">粘贴文案或写下大纲</label>
+                  <button className="link" data-replace onClick={()=>toggle(!replacing)}>查找并替换</button>
+                  {replacing&&<div className="pref-toolbar">
+                    <input autoFocus className="input" aria-label="查找文案" value={find} onChange={e=>search(e.target.value)} />
+                    <input className="input" aria-label="替换文案" value={replacement} onChange={e=>fill(e.target.value)} />
+                    <button className="btn" disabled={!find||!body.includes(find)} onClick={()=>{dirty(true);setBody(body.replace(find,()=>replacement))}}>替换下一处</button>
+                  </div>}
                   <textarea
                     id="dm-outline"
                     autoFocus

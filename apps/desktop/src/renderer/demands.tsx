@@ -1355,7 +1355,7 @@ function Studio({
                   {!discussions.length ? "暂无可用模型 · 仅在本机建立画布" : !initialTarget ? "选择模型后即可发送" : "Enter 发送并建立画布 · Shift Enter 换行"}
                 </small>}
                 <nav className="dm-shortcuts">
-                <button className="dm-quiet" disabled={!allowWriting} onClick={()=>writer({mode:"文案",text:goal})}><Network size={16}/>文案建图</button>
+                <button data-document-new className="dm-quiet" disabled={!allowWriting} onClick={()=>writer({mode:"文案",text:goal})}><Network size={16}/>文案建图</button>
                 <button className="dm-quiet" aria-expanded={!!threads} onClick={()=>void run(pickThread)}><MessagesSquare size={16}/>从对话整理</button>
                 <button className="dm-quiet" aria-label="预览消息中心示例" disabled={!enabled} onClick={()=>preview({kind:"新建",sample:"消息中心",goal:"消息中心示例",scope:"仅本机合成数据"})}><Play size={15}/>体验示例</button>
                 </nav>
