@@ -1,8 +1,13 @@
+import { NativeMcp, type LoginConsent } from "./native-mcp";
+import {LocalMcp} from "./local-mcp";
 import {standalone} from "./standalone-chat";
+import { orbitMarket } from "./orbit-market";
+import { nativeProvider } from "./native-provider";
 import { inspectHost } from "./host-settings";
 import { GitPreparationService } from "./git-preparation";
 import { CodeNavigation } from "./code-navigation";
 import {DataImport} from "./data-import";
+import {runtimes} from "./workspace-runtime";
 import {withSettingsClient as verifySettingsLogin} from "./codex";
 import { hostProfile, profileTarget } from "./host-profile";
 import { delivery } from "./desktop-events";
@@ -131,6 +136,7 @@ export interface Host {
   refresh: () => void;
   notify: (id: string, text: string, backgroundOnly?: boolean) => void;
   hook?: (event: DesktopEvent) => void;
+  mcpConsent?: LoginConsent;
   open: (url: string) => void;
 }
 type Work = {
@@ -226,6 +232,8 @@ export class Engine {
   private builds: Builds;
   private chat: Chat;
   private codexAccounts: CodexAccounts;
+  private localMcp:LocalMcp;
+  private nativeMcp = new NativeMcp();
   private portable: PortableService;
   private flows: Flows;
   private patches: Patches;
@@ -297,6 +305,7 @@ export class Engine {
     this.knowledge = new Knowledge(db, now);
     this.navigation = new CodeNavigation(db);
     this.imports=new DataImport(db,this.knowledge,now,d=>this.preferences(d),id=>host.chatChanged?.("chat",id));
+    this.localMcp=new LocalMcp(db,host);
     this.codexAccounts = new CodexAccounts(db, now);
     this.chat = new Chat(db, eventHost, now, this.knowledge, this.codexAccounts);
     this.discussions=new Discussions(db,this.chat,now);
@@ -1104,6 +1113,8 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if (m.op==="orbitMarket") return orbitMarket(this.db,m.action,selectedPath==="confirmed-market");
+    if (m.op==="nativeProvider") return nativeProvider(this.codexAccounts,m,selectedPath,()=>this.chat.pulse().running);
     if(m.op==="dataImport")return this.imports.handle(m.action,selectedPath);
     if(m.op==="treePolicy")return this.chat.projectAccess.worktrees.policy(m.action,selectedPath);
     if(m.op==="treeExcess")return this.chat.projectAccess.worktrees.excess(m.created);
@@ -1112,6 +1123,10 @@ export class Engine {
       this.host.chatChanged?.("chat",id);
       return id;
     }
+    if(m.op==="workspaceRuntime")return runtimes(this.db,this.codexAccounts,m,selectedPath);
+    if(m.op==="nativeMcp")return this.nativeMcp.handle(this.codexAccounts,m,
+      () => this.db.settings().appliedPreferences?.plugins !== false,this.host.mcpConsent);
+    if(m.op==="localMcp")return this.localMcp.handle(m,selectedPath);
     if(m.op==="standaloneChat")return standalone(this.db,m.action,selectedPath);
     if(m.op==="hostSettings")return inspectHost(this.db,this.codexAccounts,m);
     if(m.op==="hostProfile"){
@@ -1392,6 +1407,8 @@ export class Engine {
           buildsId: builds[0]?.id,
           mode: prefs.mode,
           pinned: prefs.miniPinned !== false,
+          ...(prefs.miniPet && prefs.miniPet !== "none" &&
+            {pet: {id:prefs.miniPet, size:prefs.petSize ?? 60}}),
         };
       }
       case "trayState":

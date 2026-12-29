@@ -18,6 +18,8 @@ const pending = new Map<
   string,
   { resolve: (s: string) => void; reject: (e: Error) => void }
 >();
+// 登录地址仅发往主进程的原生确认框，禁止通过渲染进程代为提交。
+const loginChecks = new Map<string, (ok:boolean)=>void>();
 let engine: Engine;
 // 只在已完成停止握手后接收主进程的退出确认。
 let stopping = false,
@@ -62,6 +64,8 @@ port.on("message", async ({ data: m }) => {
             secret(action, { s: "model", host }, value),
           dismissNative: (nonce) => port.postMessage({ kind: "dismissNative", nonce }),
           chatChanged: (kind, id) => port.postMessage({ kind, id }),
+          answerNotice: (id, active, backgroundOnly) =>
+            port.postMessage({ kind: "answerNotice", id, active, backgroundOnly }),
           telegramVault: (action, id, value) =>
             secret(
               action,
@@ -72,6 +76,12 @@ port.on("message", async ({ data: m }) => {
           notify: (id, text, backgroundOnly) =>
             port.postMessage({ kind: "notify", id, text, backgroundOnly }),
           hook: (event) => port.postMessage({ kind: "hook", event }),
+          mcpConsent: (detail,url) => new Promise<boolean>((resolve) => {
+            const id=randomUUID();
+            const timer=setTimeout(()=>{loginChecks.delete(id);resolve(false)},60000);
+            loginChecks.set(id,ok=>{clearTimeout(timer);resolve(ok)});
+            port.postMessage({kind:"mcpConsent",id,detail,url});
+          }),
           open: (url) => port.postMessage({ kind: "open", url }),
         },
         Date.now,
@@ -80,6 +90,11 @@ port.on("message", async ({ data: m }) => {
       );
       engine.start();
       port.postMessage({ kind: "ready" });
+      return;
+    }
+    if (m.kind === "mcpConsent") {
+      loginChecks.get(m.id)?.(m.ok===true);
+      loginChecks.delete(m.id);
       return;
     }
     if (m.kind === "vault") {
@@ -94,6 +109,8 @@ port.on("message", async ({ data: m }) => {
       for (const job of pending.values())
         job.reject(new Problem("引擎正在退出"));
       pending.clear();
+      for(const answer of loginChecks.values())answer(false);
+      loginChecks.clear();
       if (engine) await engine.shutdown(3000);
       stopped = true;
       port.postMessage({ kind: "stopped" });
