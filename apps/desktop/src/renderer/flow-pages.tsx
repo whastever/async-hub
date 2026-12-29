@@ -43,15 +43,19 @@ import "./flow.css";
 const { call } = window.hub;
 import { useFlows } from "./flow-index";
 /** 模型选择只是角色能力配置，角色不保存服务密钥或执行授权。 */
-function AgentSheet({
+export function AgentSheet({
   book,
   prefilled,
   initial,
   close,
+  imported,
+  saved,
 }: {
   initial: AgentConfig;
   book: FlowSkill[];
   prefilled?: boolean;
+  imported?: string;
+  saved?: () => void;
   close: () => void;
 }) {
   const [agent, set] = useState(initial),
@@ -102,6 +106,7 @@ function AgentSheet({
         return;
       }
       await call({ op: "flowAgent", agent });
+      saved?.();
       close();
     } catch (e) {
       fail(reason(e));
@@ -116,7 +121,7 @@ function AgentSheet({
       dirty={!!prefilled || initial !== agent}
       foot={
         <>
-          {initial.name && (
+          {initial.name && !imported && (
             <button className="link" onClick={() => submit("remove")}>
               {source ? "恢复内置配置" : "移除自定义角色"}
             </button>
@@ -129,6 +134,9 @@ function AgentSheet({
       }
     >
       <div className="desk-form dev-form flow-fields">
+        {imported && (
+          <p>来自 {imported} 的独立草稿。未绑定模型、工具和技能，保存后新建 Orbit 角色。</p>
+        )}
         <p>修改仅用于后续保存的计划版本。历史运行仍使用原角色。</p>
         <label>
           名称

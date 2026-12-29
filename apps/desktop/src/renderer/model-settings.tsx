@@ -387,6 +387,7 @@ export function useModelSettings(guard: ExitGuard) {
   const providers = data ?? [];
   const preferred = defaultModel(providers);
   return {
+    providers,
     hint: providers.length
       ? "已配置 " + providers.length + " 家，密钥由系统保护"
       : "支持 API Key、免认证服务或本地 Codex 登录",

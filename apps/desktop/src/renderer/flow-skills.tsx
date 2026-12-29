@@ -241,7 +241,7 @@ export function SavedGuides({
   );
 }
 /** 空白技能先以本地人工检查为适用方式，扩展到模型需要主动选择。 */
-function emptySkill(): SkillSpec {
+export function emptySkill(): SkillSpec {
   return {
     id: crypto.randomUUID(),
     version: 0,
@@ -262,11 +262,13 @@ async function fromFile(file: File) {
   return { ...emptySkill(), ...parsed };
 }
 /** 版本追加前显示结构与适用范围，不覆盖已被引用的旧版本。 */
-function SkillEditor({
+export function SkillEditor({
   initial,
   book,
   close,
+  saved,
 }: {
+  saved?: (id:string)=>void;
   initial: SkillSpec;
   book: FlowSkill[];
   close: () => void;
@@ -294,6 +296,7 @@ function SkillEditor({
     lock(true);
     try {
       await call({ op: "flowSkillSave", data: parsed.data });
+      saved?.(parsed.data.id);
       close();
     } catch (e) {
       fail(reason(e));

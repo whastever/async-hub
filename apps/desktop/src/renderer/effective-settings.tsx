@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { ConfigurationPreferences } from "./configuration-preferences";
 import { RefreshCw } from "lucide-react";
 import {
   approvalLabels,
@@ -304,6 +305,21 @@ export function EffectiveSettings({
               管理权限
             </button>
           </Option>
+          <ConfigurationPreferences
+            key={selected + "-" + (choice?.codexAuthId ?? "local")}
+            accounts={state.codexAccounts}
+            id={choice?.codexAuthId}
+            project={project?.name}
+            base={defaultModel(eligible)?.model}
+            model={choice?.model}
+            draft={useDraft}
+            files={
+              grant ? accessLabels[accessMode(grant)] : thread?.archived ? "归档只读" : "无项目授权"
+            }
+            approval={grant?.direct ? approvalLabels[grant.direct] : undefined}
+            current={!!thread}
+            provider={!!provider && local}
+          />
         </>
       )}
     </>

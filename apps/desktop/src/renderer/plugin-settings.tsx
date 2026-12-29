@@ -1,3 +1,4 @@
+import { DirectoryInstall, ExtensionDrafts } from "./extension-drafts";
 import { ToolOverview } from "./effective-settings";
 import { PageLoading } from "./loading";
 import { SearchInput } from "./search-input";
@@ -40,6 +41,28 @@ export function PluginSettings({
   const [query, search] = useState("");
   const [view, show] = useState<"manage" | "browse" | "add">("manage");
   const [permissions, overview] = useState(false);
+  const [docsError, setDocsError] = useState("");
+  /** 保持搜索与选中项不变，复用网页确认、复制及可信来源策略。 */
+  async function openDocs() {
+    setDocsError("");
+    try {
+      const opened = await window.hub.call({
+        op: "replyBrowse",
+        url: "https://learn.chatgpt.com/docs/extend/mcp?surface=cli",
+      });
+      if (opened && prefs.browserMode === "copy") setDocsError("MCP 文档地址已复制");
+    } catch (error) {
+      setDocsError((error as Error).message);
+    }
+  }
+  const docs = (
+    <>
+      <button className="link" onClick={openDocs}>
+        {prefs.browserMode === "copy" ? "复制 MCP 文档地址" : "打开 MCP 文档"}
+      </button>
+      {docsError && <span role="status">{docsError}</span>}
+    </>
+  );
   const [detail, inspect] = useState<CodexEntry>();
   const policy = prefs.codexItems ?? {};
   useEffect(() => {
@@ -75,6 +98,7 @@ export function PluginSettings({
   );
   /** 更换分类或目录时从头展示匹配结果。 */
   function switchView(next: typeof view, tab: Kind) {
+    setDocsError("");
     select(tab);
     overview(false);
     show(next);
@@ -148,6 +172,7 @@ export function PluginSettings({
         <button className="btn" aria-pressed={permissions} onClick={() => overview((v) => !v)}>
           {permissions ? "返回插件列表" : "权限总览"}
         </button>
+        {kind === "MCP" && !permissions && !detail && docs}
       </div>
       {permissions ? (
         <ToolOverview prefs={prefs} entries={entries} inspect={inspect} />
@@ -219,6 +244,9 @@ export function PluginSettings({
                     <small>{entry.description}</small>
                   </span>
                 </button>
+                {view === "browse" && entry.kind === "插件" && (
+                  <DirectoryInstall entry={entry} entries={entries} />
+                )}
                 {!entry.available ? (
                   <small>本机不可用</small>
                 ) : blocked(entry) ? (
@@ -244,6 +272,7 @@ export function PluginSettings({
           )}
         </>
       )}
+      {!permissions && <ExtensionDrafts kind={kind} entries={entries} browse={view === "browse"} />}
       {detail && (
         <Sheet
           title={detail.name}
@@ -273,6 +302,7 @@ export function PluginSettings({
               {detail.kind} · {detail.source}
             </small>
             <p>{detail.description}</p>
+            {detail.kind === "MCP" && docs}
             {(detail.kind === "应用" || detail.kind === "MCP") &&
               (codexEnabled(detail, policy) ? (
                 <>
