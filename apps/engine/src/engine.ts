@@ -1,50 +1,50 @@
-import { NativeMcp, type LoginConsent } from "./native-mcp";
-import {LocalMcp} from "./local-mcp";
-import {standalone} from "./standalone-chat";
-import { orbitMarket } from "./orbit-market";
-import { nativeProvider } from "./native-provider";
-import { inspectHost } from "./host-settings";
-import { GitPreparationService } from "./git-preparation";
-import { CodeNavigation } from "./code-navigation";
-import {DataImport} from "./data-import";
-import {runtimes} from "./workspace-runtime";
-import {withSettingsClient as verifySettingsLogin} from "./codex";
-import { hostProfile, profileTarget } from "./host-profile";
-import { delivery } from "./desktop-events";
-import { localTemplates } from "./local-templates";
-import { deviceStorage } from "./device-storage";
-import { AgentScheduler } from "./agent-scheduler";
-import { CodexAccounts } from "./codex-accounts";
-import { PortableService } from "./portable-service";
-import { Flows } from "./flows";
-import { Rules } from "./rules";
-import { handleBrief } from "./brief";
+import { NativeMcp, type LoginConsent } from "./extensions/native-mcp";
+import {LocalMcp} from "./extensions/local-mcp";
+import {standalone} from "./chat/standalone-chat";
+import { orbitMarket } from "./extensions/orbit-market";
+import { nativeProvider } from "./codex/native-provider";
+import { inspectHost } from "./settings/host-settings";
+import { GitPreparationService } from "./development/git-preparation";
+import { CodeNavigation } from "./development/code-navigation";
+import {DataImport} from "./data/data-import";
+import {runtimes} from "./settings/workspace-runtime";
+import {withSettingsClient as verifySettingsLogin} from "./codex/codex";
+import { hostProfile, profileTarget } from "./settings/host-profile";
+import { delivery } from "./settings/desktop-events";
+import { localTemplates } from "./settings/local-templates";
+import { deviceStorage } from "./data/device-storage";
+import { AgentScheduler } from "./agent/agent-scheduler";
+import { CodexAccounts } from "./codex/codex-accounts";
+import { PortableService } from "./data/portable-service";
+import { Flows } from "./flow/flows";
+import { Rules } from "./automation/rules";
+import { handleBrief } from "./brief/brief";
 import {
   actionHome,
   dailyActions,
   desktopEvents,
   type DesktopEvent,
   type HookEntry,
-} from "../../../packages/protocol/src";
-import { Patches } from "./patches";
-import { publisher } from "./patch-files";
-import { PlatformGate } from "./isolation";
-import {Discussions} from "./discussion";
-import {discussionSource} from "./discussion-source";
-import { Demands } from "./demands";
-import { Knowledge } from "./knowledge";
-import { Capabilities } from "./capabilities";
-import { Reviews } from "./reviews";
-import { extraTodos, WorkspaceService } from "./workspace";
-import type { JobView } from "../../../packages/protocol/src";
+} from "@orbit/protocol";
+import { Patches } from "./patches/patches";
+import { publisher } from "./patches/patch-files";
+import { PlatformGate } from "./isolation/isolation";
+import {Discussions} from "./discussion/discussion";
+import {discussionSource} from "./discussion/discussion-source";
+import { Demands } from "./demand/demands";
+import { Knowledge } from "./skills/knowledge";
+import { Capabilities } from "./skills/capabilities";
+import { Reviews } from "./review/reviews";
+import { extraTodos, WorkspaceService } from "./workspace/workspace";
+import type { JobView } from "@orbit/protocol";
 import {
   requested,
   recoverNotices,
   noticeReceipt,
   trace,
   type Route,
-} from "./notice-trail";
-import { prepareNotices, flushNotices } from "./notices";
+} from "./automation/notice-trail";
+import { prepareNotices, flushNotices } from "./automation/notices";
 import {
   invalidateReminder,
   saveFollow,
@@ -52,14 +52,14 @@ import {
   reviewReminder,
   reminderReceipt,
   recoverReminders,
-} from "./reminders";
+} from "./automation/reminders";
 import { randomUUID } from "node:crypto";
-import { Dws } from "./dws";
-import { Inbox } from "./inbox";
-import { Telegram } from "./telegram";
-import type { BotFetch } from "./telegram-api";
-import { Builds } from "./builds";
-import { Chat } from "./chat";
+import { Dws } from "./connections/dws";
+import { Inbox } from "./automation/inbox";
+import { Telegram } from "./connections/telegram";
+import type { BotFetch } from "./connections/telegram-api";
+import { Builds } from "./builds/builds";
+import { Chat } from "./chat/chat";
 import { Store, type Secured } from "./store";
 import {
   collect,
@@ -67,7 +67,7 @@ import {
   original,
   type Context,
   type Executor,
-} from "./reader";
+} from "./connections/reader";
 import {
   allowed,
   backup,
@@ -96,7 +96,7 @@ import {
   type Request,
   type Run,
   type Task,
-} from "../../../packages/protocol/src";
+} from "@orbit/protocol";
 
 export interface Host {
   // 仅由主进程指定应用内置的写入模块，页面不得提供路径。

@@ -1,82 +1,82 @@
-import {serverCommand,nativeMcpCommand,type NativeMcpResult,type ServerResult} from "./server-settings";
-import {workspaceRuntime,type RuntimeResult,hostSettingsRequest,type HostOverview} from "./host-settings";
-export * from "./host-settings";
-import {hostProfileRequest,type HostProfile} from "./host-effects";
-export * from "./host-effects";
-import {orbitMarketRequest,type MarketView} from "./orbit-market";
-export * from "./orbit-market";
-import {nativeProviderRequest, type NativeProviderView} from "./native-provider";
-export * from "./native-provider";
-import {browserEffectsRequest, type BrowserEffectsReplies} from "./browser-effects";
-export * from "./browser-effects";
-import { updateRequests, type UpdateReplies } from "./updates";
-import { desktopPreferences, desktopRequests, type DesktopReplies } from "./desktop-settings";
-export * from "./desktop-settings";
-import { chatAppearance, type LocalFont } from "./chat-appearance";
-export * from "./chat-appearance";
-export * from "./updates";
-import { diagnosticRequests, type DiagnosticReplies } from "./diagnostic";
-export * from "./diagnostic";
-import { maintenanceRequests, type MaintenanceReplies } from "./maintenance";
-export * from "./maintenance";
-import { assetRequests, type AssetReplies } from "./assets";
-export * from "./assets";
-import { migrationRequests, type MigrationReplies } from "./migration";
-export * from "./migration";
-import { templatesRequests, type TemplatesReplies } from "./templates";
-export * from "./templates";
-export * from "./planning";
-export * from "./proposals";
-export * from "./mr-scope";
-export * from "./flow-status";
-export * from "./trace";
-export * from "./actions";
-export * from "./agent";
-export * from "./review";
-export * from "./review-effects";
-export * from "./git-preparation";
-import {gitPreparation,type GitPreparationView} from "./git-preparation";
-import { reviewEffects, type ReviewEffectReplies } from "./review-effects";
-export * from "./discussion";
-import { discussionRequests,type DiscussionReplies } from "./discussion";
-export * from "./demand";
-import { demandRequests, type DemandReplies } from "./demand";
-export * from "./development";
-import { developmentRequests, type DevelopmentReplies } from "./development";
-export * from "./knowledge";
-import { knowledgeRequests, type KnowledgeReplies } from "./knowledge";
-export * from "./capabilities";
-import { capabilityRequests, type CapabilityReplies } from "./capabilities";
-import { reviewRequests, type ReviewReplies } from "./review";
-import { flowRequests, type FlowReplies } from "./flow";
-export * from "./flow";
-export * from "./skill-types";
-export * from "./skills";
-export * from "./canvas";
-import { automationRequests, type AutomationReplies } from "./automation";
-export * from "./automation";
-import { briefRequests, type BriefReplies } from "./brief";
-export * from "./brief";
-import { workspaceRequests, type WorkspaceReplies } from "./workspace";
-export * from "./workspace";
+import {serverCommand,nativeMcpCommand,type NativeMcpResult,type ServerResult} from "./extensions/server-settings";
+import {workspaceRuntime,type RuntimeResult,hostSettingsRequest,type HostOverview} from "./settings/host-settings";
+export * from "./settings/host-settings";
+import {hostProfileRequest,type HostProfile} from "./settings/host-effects";
+export * from "./settings/host-effects";
+import {orbitMarketRequest,type MarketView} from "./extensions/orbit-market";
+export * from "./extensions/orbit-market";
+import {nativeProviderRequest, type NativeProviderView} from "./codex/native-provider";
+export * from "./codex/native-provider";
+import {browserEffectsRequest, type BrowserEffectsReplies} from "./settings/browser-effects";
+export * from "./settings/browser-effects";
+import { updateRequests, type UpdateReplies } from "./settings/updates";
+import { desktopPreferences, desktopRequests, type DesktopReplies } from "./settings/desktop-settings";
+export * from "./settings/desktop-settings";
+import { chatAppearance, type LocalFont } from "./chat/chat-appearance";
+export * from "./chat/chat-appearance";
+export * from "./settings/updates";
+import { diagnosticRequests, type DiagnosticReplies } from "./data/diagnostic";
+export * from "./data/diagnostic";
+import { maintenanceRequests, type MaintenanceReplies } from "./data/maintenance";
+export * from "./data/maintenance";
+import { assetRequests, type AssetReplies } from "./data/assets";
+export * from "./data/assets";
+import { migrationRequests, type MigrationReplies } from "./data/migration";
+export * from "./data/migration";
+import { templatesRequests, type TemplatesReplies } from "./flow/templates";
+export * from "./flow/templates";
+export * from "./flow/planning";
+export * from "./flow/proposals";
+export * from "./review/mr-scope";
+export * from "./flow/flow-status";
+export * from "./flow/trace";
+export * from "./workspace/actions";
+export * from "./agent/agent";
+export * from "./review/review";
+export * from "./review/review-effects";
+export * from "./development/git-preparation";
+import {gitPreparation,type GitPreparationView} from "./development/git-preparation";
+import { reviewEffects, type ReviewEffectReplies } from "./review/review-effects";
+export * from "./discussion/discussion";
+import { discussionRequests,type DiscussionReplies } from "./discussion/discussion";
+export * from "./demand/demand";
+import { demandRequests, type DemandReplies } from "./demand/demand";
+export * from "./development/development";
+import { developmentRequests, type DevelopmentReplies } from "./development/development";
+export * from "./skills/knowledge";
+import { knowledgeRequests, type KnowledgeReplies } from "./skills/knowledge";
+export * from "./skills/capabilities";
+import { capabilityRequests, type CapabilityReplies } from "./skills/capabilities";
+import { reviewRequests, type ReviewReplies } from "./review/review";
+import { flowRequests, type FlowReplies } from "./flow/flow";
+export * from "./flow/flow";
+export * from "./skills/skill-types";
+export * from "./skills/skills";
+export * from "./flow/canvas";
+import { automationRequests, type AutomationReplies } from "./automation/automation";
+export * from "./automation/automation";
+import { briefRequests, type BriefReplies } from "./brief/brief";
+export * from "./brief/brief";
+import { workspaceRequests, type WorkspaceReplies } from "./workspace/workspace";
+export * from "./workspace/workspace";
 import {
   deskRequests,
   type DeskReplies,
   type DeskSummary,
   type Follow,
   type Policy,
-} from "./desk";
-export * from "./desk";
+} from "./workspace/desk";
+export * from "./workspace/desk";
 import { z } from "zod";
-import { endpoint } from "./address";
-import { codexAccountRequests, type CodexAccountReplies } from "./codex-accounts";
-export * from "./codex-accounts";
+import { endpoint } from "./connections/address";
+import { codexAccountRequests, type CodexAccountReplies } from "./codex/codex-accounts";
+export * from "./codex/codex-accounts";
 import {
   chatChoice,
   chatRequests,
   type ChatChoice,
   type ChatReplies,
-} from "./chat";
+} from "./chat/chat";
 import { Cron } from "croner";
 import {
   buildRequests,
@@ -85,11 +85,11 @@ import {
   type BuildTarget,
   type BuildRun,
   type BuildReplies,
-} from "./build";
-export * from "./build";
-export * from "./address";
-export * from "./chat";
-export * from "./chat-followup";
+} from "./builds/build";
+export * from "./builds/build";
+export * from "./connections/address";
+export * from "./chat/chat";
+export * from "./chat/chat-followup";
 
 // 引擎用专用退出码通知主进程停止重试，避免把数据库版本不兼容误报为进程崩溃。
 export const newerDatabaseExit = 78;
@@ -531,19 +531,19 @@ export type RecentAction = {
   outcome: "完成" | "已提交" | "失败";
 };
 export type Snapshot = {
-  codexAccounts?: import("./codex-accounts").CodexAccount[];
+  codexAccounts?: import("./codex/codex-accounts").CodexAccount[];
   buildPresets: BuildPreset[];
   buildMappings?: EnvironmentMapping[];
   buildFavorites: BuildTarget[];
   builds: BuildRun[];
   // 供需求和跟进详情定位，构建历史和参数保留窗口仍按原规则计算。
   followedBuilds?: BuildRun[];
-  daily?: import("./actions").ActionHome;
+  daily?: import("./workspace/actions").ActionHome;
   flowHome?: {
     total: number;
     waiting: number;
     nodes: number;
-    rows: import("./flow").RunSummary[];
+    rows: import("./flow/flow").RunSummary[];
   };
   recent?: RecentAction[];
   telegramBots: TelegramState[];

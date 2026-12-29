@@ -1,19 +1,19 @@
-import { ChatSessions, sessionSchema, sessionTriggers } from "./chat-sessions";
-import { conversationInventory } from "./conversation-inventory";
-import type { NativeBinding } from "./chat-updates";
-import type { StoredCodexAccount } from "./codex-accounts";
+import { ChatSessions, sessionSchema, sessionTriggers } from "./chat/chat-sessions";
+import { conversationInventory } from "./chat/conversation-inventory";
+import type { NativeBinding } from "./chat/chat-updates";
+import type { StoredCodexAccount } from "./codex/codex-accounts";
 import { dirname, join } from "node:path";
-import {DiscussionStore,discussionSchema,discussionTables,discussionTriggers} from "./discussion-store";
+import {DiscussionStore,discussionSchema,discussionTables,discussionTriggers} from "./discussion/discussion-store";
 import {
   DemandSources,
   demandSourceTables,
   sourceTriggers,
-} from "./demand-sources";
-import { Retention } from "./retention";
-import { AgentHistory, agentSchema, agentTables } from "./agent-history";
-import { AssetCatalog } from "./assets";
+} from "./demand/demand-sources";
+import { Retention } from "./data/retention";
+import { AgentHistory, agentSchema, agentTables } from "./agent/agent-history";
+import { AssetCatalog } from "./data/assets";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { SummaryIndex, summaryIndexes } from "./flow-index";
+import { SummaryIndex, summaryIndexes } from "./flow/flow-index";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { sql, type SQL } from "drizzle-orm";
@@ -52,7 +52,7 @@ import {
   type ChatThreadMeta,
   type ChatThread,
   type ChatTurn,
-} from "../../../packages/protocol/src";
+} from "@orbit/protocol";
 
 // 仅引擎持有目录身份，旧版项目没有 folders 字段，按空列表读取。
 export type ProjectRoot = { id: string; path: string; identity: string };
@@ -1010,7 +1010,7 @@ export class Store {
   /** 归档列表按标题检索和分页，只在点选详情时单独读取正文。 */
   archivePage(
     filter: Extract<
-      import("../../../packages/protocol/src").MigrationRequest,
+      import("@orbit/protocol").MigrationRequest,
       { op: "portableHistory" }
     >,
   ) {
@@ -1039,7 +1039,7 @@ export class Store {
       "SELECT data FROM orbit_records WHERE kind='archive' AND json_extract(data,'$.category') IN (SELECT value FROM json_each(?))",
     );
     for (const row of q.iterate(JSON.stringify(categories)))
-      yield JSON.parse(String(row.data)) as import("./restore").StoredArchive;
+      yield JSON.parse(String(row.data)) as import("./data/restore").StoredArchive;
   }
   /** 比较归档只取标识，不为冲突预览载入历史正文或附件。 */
   archiveIds() {
@@ -1056,7 +1056,7 @@ export class Store {
       runs: Run;
       changes: Change;
       ci_runs: BuildRun;
-      flow: import("../../../packages/protocol/src").FlowRun;
+      flow: import("@orbit/protocol").FlowRun;
       turns: ChatTurn & { thread: string };
     };
     const queries = {
@@ -1124,20 +1124,20 @@ export class Store {
         (x) =>
           JSON.parse(
             String(x.data),
-          ) as import("../../../packages/protocol/src").NoticeTrace,
+          ) as import("@orbit/protocol").NoticeTrace,
       );
   }
   /** 自动匹配只在 SQLite 投影名称、工具和依赖等元数据，正文留到选中版本再读。 */
   skillHeaders() {
     return this.rows<
-      Omit<import("../../../packages/protocol/src").FlowSkill, "instructions">
+      Omit<import("@orbit/protocol").FlowSkill, "instructions">
     >(
       sql`SELECT json_remove(data,'$.instructions') AS data FROM orbit_records WHERE kind='skill' ORDER BY rowid DESC`,
     );
   }
   /** 只向引擎返回目标作用域内的记忆，避免把其他项目正文带入检索。 */
   memories(scope: string) {
-    return this.rows<import("../../../packages/protocol/src").MemoryItem>(
+    return this.rows<import("@orbit/protocol").MemoryItem>(
       sql`SELECT data FROM orbit_records WHERE kind='kbMemory' AND json_extract(data,'$.scope')=${scope} ORDER BY rowid DESC`,
     );
   }

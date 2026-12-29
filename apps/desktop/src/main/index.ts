@@ -1,22 +1,22 @@
 import {desktopLabels,displayLocale} from "../desktop-language";
-import { applyWindowEffects } from "./desktop-appearance";
-import { DesktopCommands } from "./desktop-commands";
-import { Frontmost } from "./frontmost";
-import { saveRecording } from "./desktop-media";
-import { Dictation, speechBridge } from "./dictation";
-import { MiniWindow } from "./mini-window";
-import { NativeDialogs } from "./native-dialog";
-import { marketURL } from "../../../../packages/protocol/src/orbit-market";
-import { OrbitBrowser } from "./browser-host";
-import { runTerminal,terminalSpec,openDocument,spaceAction } from "./local-actions";
-import { replyFile } from "./reply-actions";
-import { Releases, verifyRelease } from "./updates";
-import { DiagnosticPreview } from "./diagnostic";
-import { listLocalFonts } from "./local-fonts";
-import { localVoices, voiceExample } from "./local-voices";
+import { applyWindowEffects } from "./app/desktop-appearance";
+import { DesktopCommands } from "./app/desktop-commands";
+import { Frontmost } from "./system/frontmost";
+import { saveRecording } from "./system/desktop-media";
+import { Dictation, speechBridge } from "./voice/dictation";
+import { MiniWindow } from "./app/mini-window";
+import { NativeDialogs } from "./system/native-dialog";
+import { marketURL } from "@orbit/protocol/extensions/orbit-market";
+import { OrbitBrowser } from "./browser/browser-host";
+import { runTerminal,terminalSpec,openDocument,spaceAction } from "./system/local-actions";
+import { replyFile } from "./app/reply-actions";
+import { Releases, verifyRelease } from "./app/updates";
+import { DiagnosticPreview } from "./app/diagnostic";
+import { listLocalFonts } from "./system/local-fonts";
+import { localVoices, voiceExample } from "./voice/local-voices";
 import { release } from "node:os";
-import { LocalServices, scripts } from "./services";
-import { accelerator, redact } from "../../../../packages/protocol/src";
+import { LocalServices, scripts } from "./system/services";
+import { accelerator, redact } from "@orbit/protocol";
 import {
   app,
   globalShortcut,
@@ -37,7 +37,7 @@ import {
   type UtilityProcess,
 } from "electron";
 import { spawn as launchLocal } from "node:child_process";
-import { describeAction } from "./recent";
+import { describeAction } from "./app/recent";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -59,7 +59,7 @@ import {
   type Snapshot,
   type RecentAction,
   type Result,
-} from "../../../../packages/protocol/src";
+} from "@orbit/protocol";
 
 const mac = process.platform === "darwin";
 // Electron 在 ready 前按应用名初始化凭据服务。开发版与安装包沿用同一身份，避免找不到旧凭据。

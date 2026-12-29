@@ -363,6 +363,6 @@
 
 复查时只选相关路径。
 
-- 协议和应用改动可用 `rtk pnpm typecheck`。涉及迁移或撤权时，可用 `rtk proxy node --import tsx --test --test-name-pattern='T6.21 ' tests/demand-sources.test.ts` 核对[原来源用例](../../tests/demand-sources.test.ts)，另补新草稿及派生场景。旧用例不能代替新场景。
+- 协议和应用改动可用 `rtk pnpm typecheck`。涉及迁移或撤权时，可用 `rtk proxy node --import tsx --test --test-name-pattern='T6.21 ' tests/demand-sources.test.ts` 核对[原来源用例](../../tests/demand/demand-sources.test.ts)，另补新草稿及派生场景。旧用例不能代替新场景。
 - 桌面路径使用 [desktopTest()](../../scripts/desktop-test.mjs) 的隐藏隔离实例，结束清理临时目录。已有开发版在运行时使用临时副本。分别登记模拟接收端、真实模型、外部服务、macOS 与 Windows 的实际覆盖。
 - 未获准的宿主命令和真实项目写入不执行。无法接入的组合保留未验状态并说明缺少的条件。不得用替身结果推定真实环境已通过。

@@ -4,7 +4,7 @@
 
 ## 1. 用户第一次看到什么
 
-从现有[普通对话](../../apps/desktop/src/renderer/chat.tsx)的「整理为需求」进入。保留输入框和原聊天上下文。下面的消息中心样例也用于 [A110](acceptance.md#first) 和 [A93、A94](acceptance.md#journey)，开发时不能用预置画布跳过前半段。
+从现有[普通对话](../../apps/desktop/src/renderer/chat/chat.tsx)的「整理为需求」进入。保留输入框和原聊天上下文。下面的消息中心样例也用于 [A110](acceptance.md#first) 和 [A93、A94](acceptance.md#journey)，开发时不能用预置画布跳过前半段。
 
 | 用户与 AI 正在讨论 | 界面反馈 | 留下的记录 |
 | --- | --- | --- |

@@ -16,7 +16,7 @@ if (process.platform === "darwin") {
       "-bundle",
       "-undefined",
       "dynamic_lookup",
-      "apps/engine/src/patch-mac.cc",
+      "apps/engine/src/patches/patch-mac.cc",
       "-o",
       "resources/patch.node",
     ],

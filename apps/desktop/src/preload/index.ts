@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { Bridge } from "../../../../packages/protocol/src";
+import type { Bridge } from "@orbit/protocol";
 const hub: Bridge = {
   /** 仅暴露业务请求入口，禁止将 Electron 事件对象带进页面。 */
   async call(cmd) {

@@ -1,21 +1,21 @@
-import {TerminalPanel} from "./terminal-panel";
-import {useDesktopCommands} from "./desktop-commands";
-import { useBrowserDraft } from "./browser-draft";
-import { useAppSnapshot } from "./app-snapshot";
-import { Loading, PageLoading } from "./loading";
-import { highlightMatch } from "./search-match";
-import { DemandCenter, openDemands } from "./demands";
-import { TraceButton } from "./notice-trail";
-import { DailyPanel } from "./daily";
-import { FlowPage } from "./flow-pages";
-import { AutomationPage } from "./automation";
-import { ReviewCenter, openReviews } from "./reviews";
-import { BriefContext, type Editor } from "./brief-context";
-import { AssistantPage, Editing } from "./briefs";
-import { NativeSelect } from "./components";
-import { SearchInput } from "./search-input";
-import { WorkspacePage, ReposPage, TodosPage } from "./workspace";
-import { MrInspect } from "./inspectors";
+import {TerminalPanel} from "./app/terminal-panel";
+import {useDesktopCommands} from "./app/desktop-commands";
+import { useBrowserDraft } from "./settings/browser/browser-draft";
+import { useAppSnapshot } from "./settings/data/app-snapshot";
+import { Loading, PageLoading } from "./shared/loading";
+import { highlightMatch } from "./shared/search-match";
+import { DemandCenter, openDemands } from "./demand/demands";
+import { TraceButton } from "./automation/notice-trail";
+import { DailyPanel } from "./workspace/daily";
+import { FlowPage } from "./flow/flow-pages";
+import { AutomationPage } from "./automation/automation";
+import { ReviewCenter, openReviews } from "./review/reviews";
+import { BriefContext, type Editor } from "./brief/brief-context";
+import { AssistantPage, Editing } from "./brief/briefs";
+import { NativeSelect } from "./shared/components";
+import { SearchInput } from "./shared/search-input";
+import { WorkspacePage, ReposPage, TodosPage } from "./workspace/workspace";
+import { MrInspect } from "./workspace/inspectors";
 import {
   categories,
   searchLimit,
@@ -23,9 +23,9 @@ import {
   useMoreSearch,
   type DevProps,
   type SearchHit,
-} from "./work-data";
+} from "./workspace/work-data";
 import React, { useEffect, useRef, useState } from "react";
-import { useHistory, useInspect } from "./history";
+import { useHistory, useInspect } from "./app/history";
 import {
   workView,
   viewNames,
@@ -34,8 +34,8 @@ import {
   Health,
   FocusStrip,
   DeskAlerts,
-} from "./desk";
-import { usePagination } from "./pagination";
+} from "./workspace/desk";
+import { usePagination } from "./shared/pagination";
 import { createRoot } from "react-dom/client";
 import {
   Camera,
@@ -82,7 +82,7 @@ import {
   Option,
   Wizard,
   period,
-} from "./components";
+} from "./shared/components";
 import {
   label as defaultLabel,
   providers,
@@ -99,24 +99,24 @@ import {
   type Change,
   type Prefs,
   type Replies,
-} from "../../../../packages/protocol/src";
-import { AuthEditor, Connect, reason } from "./auth";
-import { Recent, RecentRail } from "./recent";
-import { serviceFor, type ActivityRow } from "./activity";
-import { Messages } from "./messages";
-import { MiniStatus } from "./status-settings";
-import { desktopEvents, type DesktopEvent } from "../../../../packages/protocol/src";
-import { notificationTone } from "./sound-settings";
-import { useInterfaceStyle } from "./interface-style";
-import { DesktopPrefs, useShortcuts, keyLabel } from "./desktop-preferences";
-import { About, SettingsPage, type SettingsSection } from "./settings";
-import { BuildTasks, BuildHistory } from "./builds";
-import "./ui.css";
-import "./scrollbars.css";
-import { Sidebar, pages } from "./sidebar";
-import {useStartup,HomeSuggestion} from "./startup";
+} from "@orbit/protocol";
+import { AuthEditor, Connect, reason } from "./connections/auth";
+import { Recent, RecentRail } from "./app/recent";
+import { serviceFor, type ActivityRow } from "./app/activity";
+import { Messages } from "./app/messages";
+import { MiniStatus } from "./settings/status-settings";
+import { desktopEvents, type DesktopEvent } from "@orbit/protocol";
+import { notificationTone } from "./settings/voice/sound-settings";
+import { useInterfaceStyle } from "./settings/appearance/interface-style";
+import { DesktopPrefs, useShortcuts, keyLabel } from "./settings/desktop-preferences";
+import { About, SettingsPage, type SettingsSection } from "./settings/settings";
+import { BuildTasks, BuildHistory } from "./builds/builds";
+import "./shared/ui.css";
+import "./shared/scrollbars.css";
+import { Sidebar, pages } from "./app/sidebar";
+import {useStartup,HomeSuggestion} from "./app/startup";
 import {displayLocale} from "../desktop-language";
-import type { ChatSession } from "./chat";
+import type { ChatSession } from "./chat/chat";
 
 const { call } = window.hub;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -406,12 +406,12 @@ function Desktop({
   const chat = useRef<ChatSession>({ drafts: new Map() });
   // 首次进入才读取对话分包。就绪后直接挂载，避免本地文件已读完仍停在 Suspense 占位页。
   const [ChatPage, setChatPage] = useState<
-    typeof import("./chat").default | "failed"
+    typeof import("./chat/chat").default | "failed"
   >();
   useEffect(() => {
     if (page !== 3 || ChatPage) return;
     let active = true;
-    void import("./chat").then(
+    void import("./chat/chat").then(
       ({ default: Page }) => {
         if (active) setChatPage(() => Page);
       },

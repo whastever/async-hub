@@ -1,6 +1,6 @@
 # Orbit 1.0.0 测试包与平台核验
 
-[版本需求](README.md) · [验收记录](verification.md) · [构建配置](../../../electron-builder.yml) · [验证入口](../../../scripts/next-smoke.mjs)
+[版本需求](README.md) · [验收记录](verification.md) · [构建配置](../../../electron-builder.yml) · [验证入口](../../../scripts/smoke/versions/next-smoke.mjs)
 
 2026-12-21 在 macOS 27.2.1（26B131，arm64）完成验证。用 `43fa4eb` 初验后，改用包含布局与草稿修复的 `ca337ca` 再次隔离构建并复验。Node 22.23.2、pnpm 12.16.1、Electron 45.7.0。输出只在临时目录，未覆盖开发实例、用户目录或安装目录。下表为这次测试样本的指纹。重新打包后需重新核对，不能用这里的指纹替代发布方校验信息。
 

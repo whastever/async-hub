@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
-import fixtures from "../tests/portable-fixture.ts";
+import fixtures from "../tests/data/portable-fixture.ts";
 import storage from "../apps/engine/src/store.ts";
 import current from "../apps/engine/src/engine.ts";
 import { randomUUID } from "node:crypto";

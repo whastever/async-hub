@@ -17,7 +17,7 @@
 <a id="stage6a"></a>
 ## 6A · 从普通对话恢复工作主线
 
-先从 T6.1 开始。涉及[对话时间线](../../apps/desktop/src/renderer/chat-content.tsx)、[对话页](../../apps/desktop/src/renderer/chat.tsx)、[需求工作区](../../apps/desktop/src/renderer/workspace.tsx)、[画布](../../apps/desktop/src/renderer/flow-canvas.tsx)与[会话引擎](../../apps/engine/src/chat.ts)。基础任务用合成数据验证协议，后续任务分别验收真实入口。关联同一场景时只承担本行指定部分。
+先从 T6.1 开始。涉及[对话时间线](../../apps/desktop/src/renderer/chat/chat-content.tsx)、[对话页](../../apps/desktop/src/renderer/chat/chat.tsx)、[需求工作区](../../apps/desktop/src/renderer/workspace/workspace.tsx)、[画布](../../apps/desktop/src/renderer/flow/flow-canvas.tsx)与[会话引擎](../../apps/engine/src/chat/chat.ts)。基础任务用合成数据验证协议，后续任务分别验收真实入口。关联同一场景时只承担本行指定部分。
 
 ### 6A-0 · 关系、状态和来源保护
 
@@ -54,7 +54,7 @@
 <a id="stage6b"></a>
 ## 6B · 动态拆解与正式任务逐步验收
 
-复用[任务建议](../../packages/protocol/src/proposals.ts)、[工作流引擎](../../apps/engine/src/flows.ts)、[复用判断](../../apps/engine/src/reuse.ts)及[签收复查](../../apps/engine/src/sign-check.ts)。通用父子验收从原 T7.3 前移，单人手动工作也能完成。
+复用[任务建议](../../packages/protocol/src/flow/proposals.ts)、[工作流引擎](../../apps/engine/src/flow/flows.ts)、[复用判断](../../apps/engine/src/flow/reuse.ts)及[签收复查](../../apps/engine/src/flow/sign-check.ts)。通用父子验收从原 T7.3 前移，单人手动工作也能完成。
 
 ### 6B-1 · 要求覆盖与结构编辑
 
@@ -81,7 +81,7 @@
 <a id="stage6c"></a>
 ## 6C · 工作流复用与兼容联验
 
-使用[子流程模板](../../apps/engine/src/templates.ts)与[运行详情](../../apps/desktop/src/renderer/flow-run.tsx)。T6.5 可在前置具备后独立准备，整体验收接续 6B。
+使用[子流程模板](../../apps/engine/src/flow/templates.ts)与[运行详情](../../apps/desktop/src/renderer/flow/flow-run.tsx)。T6.5 可在前置具备后独立准备，整体验收接续 6B。
 
 | 编号 | 直接依赖 | 实施内容 | 通过条件 | 验收场景 | 状态 |
 | --- | --- | --- | --- | --- | --- |

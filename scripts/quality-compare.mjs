@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { demandIntent,demandOrdinal } from "../packages/protocol/src/demand.ts";
-import { sampleProof } from "../apps/engine/src/review-turn.ts";
-import { fingerprint } from "../apps/engine/src/agent-access.ts";
+import { demandIntent,demandOrdinal } from "../packages/protocol/src/demand/demand.ts";
+import { sampleProof } from "../apps/engine/src/review/review-turn.ts";
+import { fingerprint } from "../apps/engine/src/agent/agent-access.ts";
 
 // 只记录结构化定位选项、判定及计量。原始答案与真实账号不进入回放文件。
 const names = ["分页缺陷", "正常", "折叠", "跨文件"];

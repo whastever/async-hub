@@ -45,16 +45,16 @@
 
 1. 先复跑原编排与组合的 28 项定向用例。保留已有的本地引擎、只读连接器和授权确认方式。复用 SQLite 记录表，新增技能版本、停用状态和近期执行索引，不迁移用户资料。
 2. [技能依赖与智能体匹配](agents-skills.md#实施记录与限制)完成后，节点可以选择执行者和本次所需的技能版本。
-3. 实现[任务拆解与依赖操作](../../../packages/protocol/src/canvas.ts)、[画布](../../../apps/desktop/src/renderer/flow-canvas.tsx)和[节点配置](../../../apps/desktop/src/renderer/flow-board.tsx)。支持移动、连线、断线、条件、字段交接、拆分、合并、撤销、重做、平移、缩放、全屏和自动布局。三类固定节点分别确认范围、组合验收和生成报告。坐标不进入执行判断，断线同步清理对应的条件和字段。
-4. 在[执行引擎](../../../apps/engine/src/flows.ts)和[运行页](../../../apps/desktop/src/renderer/flow-run.tsx)接入同一张图。只传显式映射的字段。上游变化会清除相关下游的当前结果和旧签收，保留旧尝试与独立分支。重查已采用的等价证据会重新开放之前跳过的备选。预览和引擎共用[重跑影响计算](../../../packages/protocol/src/planning.ts)。
-5. 在[子流程版本管理](../../../packages/protocol/src/composition.ts)与[提取及回放](../../../apps/engine/src/templates.ts)保留技能引用、条件和组内交接。提取时检查来源完整性，移除项目资料、身份、授权和实际产物。相同模板多次插入后实例独立，可单独解除某组绑定。
+3. 实现[任务拆解与依赖操作](../../../packages/protocol/src/flow/canvas.ts)、[画布](../../../apps/desktop/src/renderer/flow/flow-canvas.tsx)和[节点配置](../../../apps/desktop/src/renderer/flow/flow-board.tsx)。支持移动、连线、断线、条件、字段交接、拆分、合并、撤销、重做、平移、缩放、全屏和自动布局。三类固定节点分别确认范围、组合验收和生成报告。坐标不进入执行判断，断线同步清理对应的条件和字段。
+4. 在[执行引擎](../../../apps/engine/src/flow/flows.ts)和[运行页](../../../apps/desktop/src/renderer/flow/flow-run.tsx)接入同一张图。只传显式映射的字段。上游变化会清除相关下游的当前结果和旧签收，保留旧尝试与独立分支。重查已采用的等价证据会重新开放之前跳过的备选。预览和引擎共用[重跑影响计算](../../../packages/protocol/src/flow/planning.ts)。
+5. 在[子流程版本管理](../../../packages/protocol/src/flow/composition.ts)与[提取及回放](../../../apps/engine/src/flow/templates.ts)保留技能引用、条件和组内交接。提取时检查来源完整性，移除项目资料、身份、授权和实际产物。相同模板多次插入后实例独立，可单独解除某组绑定。
 
 ## 自检与复测
 
-- 用[示例画布](../../../packages/protocol/src/canvas.ts)验证打开、检查再关闭后，计划和运行数均保持为零。另在内存库运行「核对评审」不通过、「核对构建」通过的反例。两条分支的四个字段都交给了「汇总风险」，即使汇总节点本身通过，整体验收仍为不通过。
+- 用[示例画布](../../../packages/protocol/src/flow/canvas.ts)验证打开、检查再关闭后，计划和运行数均保持为零。另在内存库运行「核对评审」不通过、「核对构建」通过的反例。两条分支的四个字段都交给了「汇总风险」，即使汇总节点本身通过，整体验收仍为不通过。
 - 修正缩放初始化时的点选偏移、窄窗口工具栏换行和属性区控件挤压。全宽文本框样式曾使勾选框占满一行，调整后实测依赖、批量拆解、连接详情、授权和发送确认的选择控件尺寸。隐藏窗口核对真实拖放、曲线命中、循环拦截、草稿回读、键盘缩放、进入和退出全屏，以及[最小宽度的深色画布](../small.png)。
 - 区分已完成、按条件跳过、等价备选和用户取消。五节点计划只完成开始节点时取消，进度保持 20%。试跑只算所选分支及前置任务。进度达到 100% 时仍须单独查看验收结论。
-- `node --import tsx --test tests/canvas.test.ts tests/flow.test.ts tests/composition.test.ts` 通过 43 项，包含 28 项原有编排与组合用例以及[新增的 15 项](../../../tests/canvas.test.ts)。与[分版统计](../verification.md#分版本验证)有重叠，不能直接相加。
-- `node_modules/.bin/tsc --noEmit` 和临时副本 `node_modules/.bin/electron-vite build` 通过。原有两条 Radix 指令警告仍在。因模型外发确认页共用，隐藏桌面分别执行 `node --import tsx scripts/iteration-smoke.mjs 0.4`、`node --import tsx scripts/iteration-smoke.mjs 0.6`、`node --import tsx scripts/iteration-smoke.mjs 0.7` 和 [`node --import tsx scripts/canvas-smoke.mjs --capture`](../../../scripts/canvas-smoke.mjs)，均通过。截图来自隔离配置和合成数据。
+- `node --import tsx --test tests/canvas.test.ts tests/flow.test.ts tests/composition.test.ts` 通过 43 项，包含 28 项原有编排与组合用例以及[新增的 15 项](../../../tests/flow/canvas.test.ts)。与[分版统计](../verification.md#分版本验证)有重叠，不能直接相加。
+- `node_modules/.bin/tsc --noEmit` 和临时副本 `node_modules/.bin/electron-vite build` 通过。原有两条 Radix 指令警告仍在。因模型外发确认页共用，隐藏桌面分别执行 `node --import tsx scripts/iteration-smoke.mjs 0.4`、`node --import tsx scripts/iteration-smoke.mjs 0.6`、`node --import tsx scripts/iteration-smoke.mjs 0.7` 和 [`node --import tsx scripts/canvas-smoke.mjs --capture`](../../../scripts/smoke/flow/canvas-smoke.mjs)，均通过。截图来自隔离配置和合成数据。
 
 技能导入和模型外发的边界见[技能管理](agents-skills.md#实施记录与限制)。

@@ -10,7 +10,7 @@
 
 ### 连续演练
 
-[隐藏桌面脚本](../../scripts/discussion-smoke.mjs)在两个隔离目录中各跑一遍。每遍从聊天到两版签收一直使用本遍的同一库和同一需求。界面完成聊天、提炼、改动确认、范围与原话核对、局部拆解，后续通过同一窗口的业务接口逐次预览和确认。统计、证明、操作建议、定位和删除回到界面复核。重启、定位与打开旧版均不重发。没有逐按钮覆盖所有后续操作。
+[隐藏桌面脚本](../../scripts/smoke/flow/discussion-smoke.mjs)在两个隔离目录中各跑一遍。每遍从聊天到两版签收一直使用本遍的同一库和同一需求。界面完成聊天、提炼、改动确认、范围与原话核对、局部拆解，后续通过同一窗口的业务接口逐次预览和确认。统计、证明、操作建议、定位和删除回到界面复核。重启、定位与打开旧版均不重发。没有逐按钮覆盖所有后续操作。
 
 | 比对点 | A93 正常路径 | A94 跑偏后恢复 |
 | --- | --- | --- |
@@ -44,13 +44,13 @@ rtk proxy node --import tsx scripts/discussion-smoke.mjs
 
 同一工作区，仍只使用临时库、受控模型和隐藏窗口。首轮记录见下节。下表为各场景最新结论。单项通过只表明已在列明的本机条件下复现，真实模型账号、外部 CI、生产数据和 Windows 未测。
 
-- 40 项定向测试通过，含 [3 项工作流回归](../../tests/flow.test.ts)。原命令为 `rtk proxy node --import tsx --test --test-name-pattern='联验 |9A-0|9B-0|6B A13 A61|6B A59 A61 A65 A72|6B A14 A37 A63|6B A21 A47 A60|6B A63 A64 A77|T6.12 加严|T6.5 A36|0.6 三服务并行|0.6 在途撤权|0.9 B5 按真实账号' tests/demand-workspace.test.ts tests/discussion.test.ts tests/flow.test.ts`。使用 Node.js 22.23.2。各项断言可按「联验 A」及编号查找。
+- 40 项定向测试通过，含 [3 项工作流回归](../../tests/flow/flow.test.ts)。原命令为 `rtk proxy node --import tsx --test --test-name-pattern='联验 |9A-0|9B-0|6B A13 A61|6B A59 A61 A65 A72|6B A14 A37 A63|6B A21 A47 A60|6B A63 A64 A77|T6.12 加严|T6.5 A36|0.6 三服务并行|0.6 在途撤权|0.9 B5 按真实账号' tests/demand-workspace.test.ts tests/discussion.test.ts tests/flow.test.ts`。使用 Node.js 22.23.2。各项断言可按「联验 A」及编号查找。
 - 在临时副本执行 `rtk proxy node node_modules/electron-vite/bin/electron-vite.js build` 和 `rtk proxy node --import tsx scripts/discussion-smoke.mjs`。两次重新从聊天起步，每条路径各发一次初版整理和一次模型调整，均在确认前保持零正式需求。以独立票据模拟旧窗口重投。曾复现「讨论可接受延迟，先做方案比较，再做接口实现」未生成建议，修复分句识别后重跑两条路径成功。后半段仍通过同窗口业务接口，不能推断完整 A93、A94 已通过。
 - 保护副本来自临时库模拟旧表结构，未读取用户旧版本数据。构建验证用模拟 GET 返回。重新验证将新运行绑定原采纳版本，保留原成果身份。引入版本绑定后，旧版缺少匹配指纹的自动回执需重新验证。
 
 ## 连续演练（首轮）
 
-两次各建一个隔离桌面实例和独立数据库。每次只预配本机模拟接收端，四轮聊天、需求、计划、验收与交付均由业务入口创建。没有使用预置需求图。证据是[隐藏桌面脚本](../../scripts/discussion-smoke.mjs)中的断言和下表计数，临时档案在退出时清理。
+两次各建一个隔离桌面实例和独立数据库。每次只预配本机模拟接收端，四轮聊天、需求、计划、验收与交付均由业务入口创建。没有使用预置需求图。证据是[隐藏桌面脚本](../../scripts/smoke/flow/discussion-smoke.mjs)中的断言和下表计数，临时档案在退出时清理。
 
 | 检查点 | 正常推进 | 跑偏后恢复 |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ rtk proxy node --import tsx scripts/discussion-smoke.mjs
 
 ## 证据与复查
 
-- [讨论草稿](../../tests/discussion.test.ts)、[画布与交付](../../tests/demand-workspace.test.ts)、[来源](../../tests/demand-sources.test.ts)、[投递](../../tests/automation.test.ts)、[定位对照](../../tests/quality-compare.test.mjs)共 49 项通过。先完成 48 项定向检查，再单独运行新增的 `9C-03 A91` 用例。下列筛选命令包含两批用例。使用 Node.js 22.23.2 和临时数据库，网络请求仅指向本机替身。
+- [讨论草稿](../../tests/discussion/discussion.test.ts)、[画布与交付](../../tests/demand/demand-workspace.test.ts)、[来源](../../tests/demand/demand-sources.test.ts)、[投递](../../tests/automation/automation.test.ts)、[定位对照](../../tests/tools/quality-compare.test.mjs)共 49 项通过。先完成 48 项定向检查，再单独运行新增的 `9C-03 A91` 用例。下列筛选命令包含两批用例。使用 Node.js 22.23.2 和临时数据库，网络请求仅指向本机替身。
 - 同库长历史用例中完整响应 62,051 字节，窗口响应 39,545 字节。追加一轮时原增量响应 22,195 字节，新响应 9,156 字节，空闲 1,495 字节。原三种读取耗时约 1.71、1.08、0.77 毫秒。进程 maxRSS 355,744 KiB，库与 WAL 合计从 453,208 到 5,103,072 字节。属于单次运行记录，不能据此认定耗时或内存改善。
 - 类型检查通过。临时副本构建通过，有第三方模块指令警告。最新隐藏桌面脚本通过。未运行全套业务测试、真实模型、外部业务系统、Windows 或发布安装包。未写真实工作区数据。
 

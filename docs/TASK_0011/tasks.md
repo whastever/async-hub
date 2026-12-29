@@ -82,4 +82,4 @@
 
 ## 初始基线
 
-9A-01 对照[协议](../../packages/protocol/src/demand.ts)、[路由](../../apps/engine/src/engine.ts)、[存储](../../apps/engine/src/store.ts)及[现有来源测试](../../tests/demand-sources.test.ts)。用临时旧库和模拟新版记录建立升级、回滚和兼容性基线。先验草稿未确认时旧画布、原对话、调用账本和启动记录均不变化，再接入用户入口。
+9A-01 对照[协议](../../packages/protocol/src/demand/demand.ts)、[路由](../../apps/engine/src/engine.ts)、[存储](../../apps/engine/src/store.ts)及[现有来源测试](../../tests/demand/demand-sources.test.ts)。用临时旧库和模拟新版记录建立升级、回滚和兼容性基线。先验草稿未确认时旧画布、原对话、调用账本和启动记录均不变化，再接入用户入口。

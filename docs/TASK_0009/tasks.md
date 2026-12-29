@@ -15,7 +15,7 @@
 <a id="stage1"></a>
 ## 阶段 1 · 执行协议与基础设施
 
-前置条件为阶段 0 对应结论。主要入口包括 [protocol](../../packages/protocol/src/index.ts)、[worker](../../apps/engine/src/worker.ts)、[store](../../apps/engine/src/store.ts)、[restore](../../apps/engine/src/restore.ts)。
+前置条件为阶段 0 对应结论。主要入口包括 [protocol](../../packages/protocol/src/index.ts)、[worker](../../apps/engine/src/worker.ts)、[store](../../apps/engine/src/store.ts)、[restore](../../apps/engine/src/data/restore.ts)。
 
 2026-12-22 已完成 [T1.1 至 T1.4 基线](acceptance.md#agent-foundation)及 [T1.5 至 T1.8 和阶段 1 验收](acceptance.md#stage1-complete)。八项通过本阶段验收。新协议仅供引擎内部使用，未开放模型执行或命令入口。后续阶段仍须完成各自的真实接入和交互验证。
 
@@ -36,7 +36,7 @@
 <a id="stage2"></a>
 ## 阶段 2 · 单智能体运行时
 
-前置条件为阶段 1。主要入口包括 [MR 详情](../../apps/engine/src/details.ts)、[工作区](../../apps/engine/src/workspace.ts)、[对话](../../apps/engine/src/chat.ts)、[本地 Codex](../../apps/engine/src/codex.ts) 和 [网络模型](../../apps/engine/src/model-api.ts)。
+前置条件为阶段 1。主要入口包括 [MR 详情](../../apps/engine/src/connections/details.ts)、[工作区](../../apps/engine/src/workspace/workspace.ts)、[对话](../../apps/engine/src/chat/chat.ts)、[本地 Codex](../../apps/engine/src/codex/codex.ts) 和 [网络模型](../../apps/engine/src/models/model-api.ts)。
 
 | 编号 | 直接依赖 | 开发内容 | 通过标准 | 场景 | 旧编号 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -55,7 +55,7 @@
 <a id="stage3"></a>
 ## 阶段 3 · 技能与工具中心
 
-前置条件为阶段 2。主要入口包括 [技能版本与依赖](../../packages/protocol/src/skills.ts)、[升级引用](../../apps/engine/src/skill-upgrade.ts)、[插件发现](../../apps/engine/src/codex-directory.ts)、[工具调用](../../apps/engine/src/codex-tools.ts) 和 [项目目录](../../apps/engine/src/repositories.ts)。
+前置条件为阶段 2。主要入口包括 [技能版本与依赖](../../packages/protocol/src/skills/skills.ts)、[升级引用](../../apps/engine/src/skills/skill-upgrade.ts)、[插件发现](../../apps/engine/src/codex/codex-directory.ts)、[工具调用](../../apps/engine/src/codex/codex-tools.ts) 和 [项目目录](../../apps/engine/src/workspace/repositories.ts)。
 
 | 编号 | 直接依赖 | 开发内容 | 通过标准 | 场景 | 旧编号 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -71,7 +71,7 @@
 <a id="stage4"></a>
 ## 阶段 4 · 知识与记忆
 
-前置条件为阶段 2，联验需 T3.3。主要入口包括 [需求工作区协议](../../packages/protocol/src/workspace.ts)、[对话项目](../../packages/protocol/src/chat.ts)、[资产引用](../../apps/engine/src/assets.ts) 和 [历史清理](../../apps/engine/src/retention.ts)。
+前置条件为阶段 2，联验需 T3.3。主要入口包括 [需求工作区协议](../../packages/protocol/src/workspace/workspace.ts)、[对话项目](../../packages/protocol/src/chat/chat.ts)、[资产引用](../../apps/engine/src/data/assets.ts) 和 [历史清理](../../apps/engine/src/data/retention.ts)。
 
 | 编号 | 直接依赖 | 开发内容 | 通过标准 | 场景 | 旧编号 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -110,7 +110,7 @@
 <a id="stage6"></a>
 ## 阶段 6 · 工作流升级
 
-前置条件为 T3.3、T3.4。主要入口包括 [画布](../../packages/protocol/src/canvas.ts)、[校验](../../packages/protocol/src/planning.ts)、[工作流引擎](../../apps/engine/src/flows.ts)、[签收复查](../../apps/engine/src/sign-check.ts) 和 [子流程](../../apps/engine/src/templates.ts)。
+前置条件为 T3.3、T3.4。主要入口包括 [画布](../../packages/protocol/src/flow/canvas.ts)、[校验](../../packages/protocol/src/flow/planning.ts)、[工作流引擎](../../apps/engine/src/flow/flows.ts)、[签收复查](../../apps/engine/src/flow/sign-check.ts) 和 [子流程](../../apps/engine/src/flow/templates.ts)。
 
 | 编号 | 直接依赖 | 开发内容 | 通过标准 | 场景 | 旧编号 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -143,7 +143,7 @@
 <a id="stage8"></a>
 ## 阶段 8 · 自动化与评估
 
-前置条件为 T7.4，完整联验需 T7.5。主要入口包括 [事件](../../apps/engine/src/events.ts)、[规则](../../apps/engine/src/rules.ts)、[备份](../../apps/engine/src/portable-service.ts) 和 [操作手册](../operation%20manual/README.md)。
+前置条件为 T7.4，完整联验需 T7.5。主要入口包括 [事件](../../apps/engine/src/automation/events.ts)、[规则](../../apps/engine/src/automation/rules.ts)、[备份](../../apps/engine/src/data/portable-service.ts) 和 [操作手册](../operation%20manual/README.md)。
 
 | 编号 | 直接依赖 | 开发内容 | 通过标准 | 场景 | 旧编号 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |

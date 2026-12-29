@@ -11,7 +11,7 @@ import {
   Problem,
   type Authentication,
   type Credentials,
-} from "../../../packages/protocol/src";
+} from "@orbit/protocol";
 
 const port = process.parentPort;
 const pending = new Map<

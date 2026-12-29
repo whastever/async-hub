@@ -8,8 +8,11 @@ const output = {
   entryFileNames: "[name].cjs",
   chunkFileNames: "chunks/[name]-[hash].cjs",
 };
+/** 与 tsconfig 的路径保持一致，三个进程均从工作区源码打包协议。 */
+const alias = { "@orbit/protocol": resolve("packages/protocol/src") };
 export default defineConfig({
   main: {
+    resolve: { alias },
     build: {
       externalizeDeps: false,
       rollupOptions: {
@@ -22,6 +25,7 @@ export default defineConfig({
     },
   },
   preload: {
+    resolve: { alias },
     build: {
       externalizeDeps: false,
       rollupOptions: {
@@ -31,6 +35,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    resolve: { alias },
     worker: { format: "es" },
     root: "apps/desktop/src/renderer",
     plugins: [tailwind(), noticesPlugin()],

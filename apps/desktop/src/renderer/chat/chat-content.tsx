@@ -1,0 +1,637 @@
+import { Loading } from "../shared/loading";
+import { QuestionRecap, type QuestionRecovery } from "./chat-question";
+import {
+  MentionPreview,
+  mentionIcon,
+  mentionTitle,
+  questionText,
+} from "./composer/chat-mentions";
+import { accessLabels, accessMode } from "./project/chat-access-mode";
+import { BriefContext } from "../brief/brief-context";
+import { ChatIssue } from "./chat-issue";
+import { ActivityLines } from "./chat-activity-lines";
+import { TurnStats } from "./chat-stats";
+import { streamEnd } from "./chat-stream";
+import { fileSummary } from "./composer/chat-attachments";
+import { useContext } from "react";
+import { approvalLabels, parseSeed, publicChatReply, type ChatImageTiming } from "@orbit/protocol";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  ArrowDown,
+  Check,
+  ChevronRight,
+  ClipboardList,
+  GitBranch,
+  Pencil,
+  RefreshCw,
+  ImageIcon,
+} from "lucide-react";
+import { Answer } from "./reply/reply-markdown";
+import { ReadAloud } from "./reply/reply-read-aloud";
+import { CopyButton, ReplyImage } from "./reply/reply-tools";
+import {
+  label,
+  operationLabels,
+  type ChatFile,
+  type ChatTurn,
+  type ChatStats,
+} from "@orbit/protocol";
+import { Icon } from "../shared/components";
+export { Answer, CopyButton };
+
+/** 首包和切回会话时直接展示已有内容。随后只平滑追加，不重播历史。 */
+function StreamAnswer({ text, running }: { text: string; running: boolean }) {
+  const [visible, show] = useState(text);
+  // 新一批到达时，从上一帧实际送出的进度继续，避免重启动画时回退。
+  const cursor = useRef(text);
+  useLayoutEffect(() => {
+    if (!running || cursor.current === text) return;
+    const start = cursor.current.length;
+    if (
+      !text.startsWith(cursor.current) ||
+      streamEnd(text, start, 0) === text.length ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      cursor.current = text;
+      show(text);
+      return;
+    }
+    const began = performance.now();
+    let frame: number;
+    let painted = 0;
+    /** 短批次分帧呈现，限制高刷屏上 Markdown 重排次数。 */
+    function advance(now: number) {
+      if (now - painted >= 24) {
+        const end = streamEnd(text, start, now - began);
+        if (end > cursor.current.length) {
+          cursor.current = text.slice(0, end);
+          show(cursor.current);
+          painted = now;
+        }
+      }
+      if (cursor.current.length < text.length)
+        frame = requestAnimationFrame(advance);
+    }
+    frame = requestAnimationFrame(advance);
+    return () => cancelAnimationFrame(frame);
+  }, [running, text]);
+  return (
+    <Answer
+      text={running && text.startsWith(visible) ? visible : text}
+      streaming={running}
+    />
+  );
+}
+
+/** 复制和朗读共用屏幕上的公开答案，不依赖问题区是否展开。 */
+function ReplyActions({ turn }: { turn: ChatTurn }) {
+  const text = publicChatReply(turn);
+  return text ? <><CopyButton text={text} /><ReadAloud text={text} /></> : null;
+}
+
+/** 执行中和结束时均从发送开始计时，避免准备阶段切换时反复归零。 */
+function turnDuration(ms: number) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  if (seconds < 60) return seconds + " 秒";
+  return Math.floor(seconds / 60) + " 分钟" + (seconds % 60 ? " " + seconds % 60 + " 秒" : "");
+}
+
+/** 计时组件独立刷新，长回答无需每秒重新渲染 Markdown。 */
+function TurnTime({ start }: { start: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <span className="chat-elapsed" title="从发送到现在的用时">
+      {turnDuration(now - start)}
+    </span>
+  );
+}
+
+/** 只刷新占位文字。达到参考时长时显示约 90%，留出慢请求的余量。 */
+function ImageEstimate({ timing }: { timing: ChatImageTiming }) {
+  const [now, setNow] = useState(Date.now);
+  const percent = Math.min(95, Math.floor(Math.max(0, now - timing.since) * 90 / timing.estimateMs));
+  const waiting = percent < 95;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+  return <span className="chat-image-estimate" aria-live="off"
+    title={(timing.historical ? "按近期生图耗时估算" : "暂无历史样本，按默认时长估算") + "，实际进度以成图为准"}>
+    · 约 {percent}%
+  </span>;
+}
+
+/** 中间帧与估算分别来自实际图片和耗时。历史图片不重播完成提示。 */
+function TurnImages({ turn }: { turn: ChatTurn }) {
+  const ready = turn.generatedImages ?? [];
+  const [initialCount] = useState(ready.length);
+  const slots =
+    turn.imageSlots ?? (turn.imageGeneration ? [null] : ready.map((_, i) => i));
+  if (!slots.length) return null;
+  return (
+    <div className="chat-turn-images">
+      {slots.map((slot, index) =>
+        typeof slot === "number" ? (
+          <ReplyImage
+            key={index}
+            src={ready[slot]}
+            showCompletion={slot >= initialCount}
+            alt={`生成图片 ${index + 1}`}
+          />
+        ) : (
+          <div className="chat-drawing" key={index} role="status">
+            {slot ? (
+              <img src={slot} alt="生成中的预览" />
+            ) : (
+              <ImageIcon size={36} strokeWidth={1.4} />
+            )}
+            <span>
+              <Loading size={18} />
+              正在生成图片{slots.length > 1 && " " + (index + 1)}
+              {turn.imageTimings?.[index] && <ImageEstimate key={turn.imageTimings[index].since} timing={turn.imageTimings[index]} />}
+            </span>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
+
+/** 默认只呈现当前状态，结束后用总耗时展开真实的过程记录。 */
+const Activity = memo(function Activity({
+  turn,
+  recovered,
+  waiting,
+}: {
+  turn: ChatTurn;
+  waiting: boolean;
+  recovered?: ChatStats;
+}) {
+  const running = turn.status === "生成中";
+  const progress = turn.progress;
+  const writing = !!turn.reply && (!progress || progress.stage === "生成回复");
+  const lines = turn.activity ?? [];
+  // 保留公开说明和操作标题。只有推理摘要时随正文收起，用户手动切换优先。
+  const [manual, expand] = useState<boolean>();
+  const expanded = manual ?? ((running && !writing) ||
+    lines.some((_, index) => turn.operations?.[index]?.kind !== "note"));
+  if (!running && !lines.length && !progress && turn.elapsedMs === undefined && !turn.stats && !recovered)
+    return null;
+  const latest = lines.at(-1)?.trim().split("\n", 1)[0].replace(/\*\*/g, "");
+  const stage = progress?.stage;
+  const pending = Object.values(turn.operations ?? {}).findLast(
+    (op) => op.state === "running",
+  );
+  const stageLabels = {
+    连接服务: "处理中",
+    准备上下文: "处理中",
+    等待响应: "处理中",
+    推理中: "思考中",
+    联网搜索: "正在搜索网页",
+    运行命令: "正在运行命令",
+    生成图片: "正在生成图片",
+    生成回复: "正在生成回复",
+  };
+  // 有独立操作时保留真实进度。只有待答项时停止滚动计时，避免制造仍在工作的错觉。
+  const resting = waiting && !turn.imageGeneration && !pending && !writing;
+  const label = resting ? "等待你回答" : turn.imageGeneration
+    ? stageLabels.生成图片
+    : writing
+      ? stageLabels.生成回复
+      : pending && pending.kind !== "note"
+        ? pending.kind === "command" ? stageLabels.运行命令 : operationLabels[pending.kind].running
+        : stage ? stageLabels[stage] : "处理中";
+  const header = !running ? (
+    <span className="chat-total">
+      {turn.elapsedMs === undefined ? "过程摘要" :
+        turn.elapsedMs < 1000 ? "用时不到 1 秒" : "用时 " + turnDuration(turn.elapsedMs)}
+    </span>
+  ) : (
+    <>
+      {!resting && <Loading size={18} />}
+      <span className="chat-stage-label">{label}{waiting && !resting && " · 有问题待答"}</span>
+      {!resting && <TurnTime start={turn.time} />}
+    </>
+  );
+  // 只有绘图卡片时不提供空的折叠区。
+  const drawingOnly = running && turn.imageGeneration &&
+    lines.every((_, i) => turn.operations?.[i]?.kind === "draw" && turn.operations[i].state !== "failed");
+  const activity = !drawingOnly && lines.length > 0 ? (
+    <details
+      className="chat-activity"
+      data-running={running && !writing}
+      open={expanded}
+      onToggle={(e) => {
+        if (e.target !== e.currentTarget || e.currentTarget.open === expanded) return;
+        expand(e.currentTarget.open);
+      }}
+    >
+      <summary>
+        {header}
+        <ChevronRight size={14} />
+        {!expanded && running && latest && (
+          <span className="chat-latest" role="status">
+            {latest}
+          </span>
+        )}
+      </summary>
+      {expanded && <ActivityLines turn={turn} />}
+    </details>
+  ) : null;
+  if (running) return activity ?? <div className="chat-generating" role="status">{header}</div>;
+  return (
+    <div className="chat-receipt">
+      {activity ?? (turn.elapsedMs !== undefined && header)}
+      <TurnStats turn={turn} recovered={recovered} />
+    </div>
+  );
+});
+
+/** 仅展示用户亲自选取的文件，图片预览直接来自选中的内嵌数据。 */
+export function Attachments({
+  persistent = false,
+  files,
+  remove,
+}: {
+  files: ChatFile[];
+  persistent?: boolean;
+  remove?: (index: number) => ReactNode;
+}) {
+  const [view, inspect] = useState<ChatFile>();
+  const strip = useRef<HTMLDivElement>(null);
+  const lastCount = useRef(0);
+  const pinned = useRef(true);
+  // 浏览器可能在换行完成后才投递上一次自动滚动的事件，不能把旧位置当成用户上翻。
+  const autoTop = useRef<number | undefined>(undefined);
+  const editing = !!remove;
+  /** 只调整附件区，避免连带移动会话和输入框。 */
+  const follow = useCallback(() => {
+    const row = strip.current;
+    if (editing && pinned.current && row) {
+      row.scrollTop = row.scrollHeight;
+      autoTop.current = row.scrollTop;
+    }
+  }, [editing]);
+  useLayoutEffect(() => {
+    // 追加后跟随末项。用户回看时，窗口变窄或图片加载引起的换行不能抢走滚动位置。
+    if (files.length > lastCount.current) pinned.current = true;
+    lastCount.current = files.length;
+    const row = strip.current;
+    if (!editing || !row) return;
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [files.length, editing, follow]);
+  if (!files.length) return null;
+  const multiple = files.filter((f) => f.slot).length > 1;
+  return (
+    <div
+      className="chat-files"
+      ref={strip}
+      onScroll={(e) => {
+        const row = e.currentTarget;
+        if (row.scrollTop === autoTop.current) return;
+        autoTop.current = undefined;
+        pinned.current = row.scrollHeight - row.scrollTop - row.clientHeight < 2;
+      }}
+    >
+      {files.map((f, i) => {
+        const Source = mentionIcon(f);
+        const title = mentionTitle(f);
+        const hint = f.slot
+          ? (f.mention?.source.kind ?? "文件") + " · " + title + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
+          : title;
+        return (
+          <div
+            key={i}
+            data-reference={!!f.slot}
+            title={f.type === "file" ? hint + " · " + fileSummary(f) : hint}
+          >
+            <button
+              type="button"
+              className="mention-label"
+              aria-label={"预览 " + f.name}
+              onClick={() => inspect(f)}
+            >
+              {f.type === "text" || f.type === "file" ? (
+                <Source size={15} />
+              ) : (
+                <img
+                  alt={title}
+                  src={"data:" + f.type + ";base64," + f.data}
+                  onLoad={follow}
+                />
+              )}
+              {multiple && f.slot && <small>{f.slot}</small>}
+              <span>{title}</span>
+            </button>
+            {remove?.(i)}
+          </div>
+        );
+      })}
+      {view && files.includes(view) && (
+        <MentionPreview persistent={persistent} file={view} close={() => inspect(undefined)} />
+      )}
+    </div>
+  );
+}
+
+/** 直接开发仅在开头和权限变化时标注，停止或失败时仍提醒修改不会回滚。 */
+function DirectSegment({ turn, previous }: { turn: ChatTurn; previous?: ChatTurn }) {
+  const scope = turn.snapshot;
+  if (!scope?.direct) return null;
+  const changed = previous && turn.segment !== previous.segment;
+  const interrupted = turn.status === "已停止" || turn.status === "失败";
+  const parts = [];
+  if (!previous || changed || previous.snapshot?.direct !== scope.direct) {
+    parts.push(scope.name);
+    parts.push(accessLabels.direct);
+    parts.push(approvalLabels[scope.direct]);
+    if (changed) parts.push("不带上文");
+  }
+  if (interrupted) parts.push("修改不会回滚");
+  if (!parts.length) return null;
+  return (
+    <div className="chat-segment" title={scope.worktree ? "修改保留在工作树" : "直接修改原文件"}>
+      {parts.join(" · ")}
+    </div>
+  );
+}
+
+type Props = {
+  preparingId?: string;
+  waitingFor?: string;
+  recovery?: QuestionRecovery;
+  thread?: string;
+  history?: Map<string, ChatStats>;
+  turns: ChatTurn[];
+  archived: boolean;
+  fork: (t: ChatTurn, edit: boolean) => void;
+  retry: (t: ChatTurn) => void;
+  adopt: () => void;
+};
+
+/** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
+export function Timeline({
+  preparingId,
+  waitingFor,
+  recovery,
+  thread,
+  history,
+  turns,
+  archived,
+  fork,
+  retry,
+  adopt,
+}: Props) {
+  const edit = useContext(BriefContext);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false);
+  const last = turns.at(-1);
+  // 浏览器延迟派发滚动事件。记录实际写入位置，避免大段追加后把自动跟随误判为上翻。
+  const autoTop = useRef(0);
+  useLayoutEffect(() => {
+    setAway(false);
+  }, [last?.id]);
+  useLayoutEffect(() => {
+    if (away) return;
+    const el = scroll.current!;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let frame = 0;
+    let previous = 0;
+    /** 只平滑短距离增量。首屏、切换轮次和大量追赶直接定位，避免长时间滚动。 */
+    function follow(now: number) {
+      frame = 0;
+      const bottom = el.scrollHeight - el.clientHeight;
+      const gap = bottom - el.scrollTop;
+      // 上翻可能先于 scroll 事件到达，不能用待执行的动画覆盖用户操作。
+      if (el.scrollTop < autoTop.current - 1 && gap > 1) {
+        setAway(true);
+        return;
+      }
+      const elapsed = now - previous;
+      previous = now;
+      if (gap <= 1 || gap >= el.clientHeight || reduced.matches) {
+        el.scrollTop = bottom;
+      } else {
+        el.scrollTop += Math.max(1, gap * (1 - Math.exp(-elapsed / 48)));
+        frame = requestAnimationFrame(follow);
+      }
+      autoTop.current = el.scrollTop;
+    }
+    // 图片、窗口和输入框尺寸变化共用一个跟随循环，不因连续追加反复重启动画。
+    const observer = new ResizeObserver(() => {
+      // 明细收起后浏览器会先把滚动位置钳制到新底部，不能将这次回退判作主动上翻。
+      autoTop.current = Math.min(autoTop.current, el.scrollHeight - el.clientHeight);
+      if (frame) return;
+      previous = performance.now();
+      frame = requestAnimationFrame(follow);
+    });
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    el.scrollTop = el.scrollHeight;
+    autoTop.current = el.scrollTop;
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [away, last?.id]);
+  return (
+    <div className="chat-timeline">
+      <div
+        className="chat-transcript"
+        style={{ overflowAnchor: away ? "auto" : "none" }}
+        ref={scroll}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          // Retina 下 scrollTop 可有半像素，scrollHeight 却按整像素返回。
+          if (!away && Math.abs(el.scrollTop - autoTop.current) <= 1) return;
+          const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+          if (atEnd) autoTop.current = el.scrollTop;
+          setAway(!atEnd);
+        }}
+      >
+        <div className="chat-width">
+          {turns.map((t, index) => (
+            <section key={t.id} id={"chat-turn-" + t.id} className="chat-turn" aria-label="对话轮次">
+              {t.snapshot?.direct ? (
+                <DirectSegment turn={t} previous={turns[index - 1]} />
+              ) : t.segment !== turns[index - 1]?.segment && (
+                <div className="chat-segment">
+                  {t.snapshot?.development
+                    ? accessLabels[accessMode(t.snapshot)] + " · " + t.snapshot.name
+                    : t.snapshot
+                      ? accessLabels.read + " · " + t.snapshot.name + " · " +
+                        new Date(t.snapshot.captured).toLocaleString() + " 快照"
+                      : "普通对话"}
+                  {" · 本段不自动携带上文"}
+                </div>
+              )}
+              {t.snapshot?.development && (
+                <div className="chat-segment">
+                  {t.snapshot.development.kind === "verify"
+                    ? "临时验证 · 变更不保留"
+                    : t.snapshot.development.kind === "review"
+                      ? accessLabels.review
+                      : t.status === "生成中"
+                        ? "正在副本中开发"
+                        : t.status === "已完成" ? "本机开发副本 · 未回写" : "本轮未完成，执行结果请核对已保存版本"}
+                  {" · v" + t.snapshot.development.revision}
+                </div>
+              )}
+              {!!t.nativeDecisions?.length && (
+                <details className="chat-decisions">
+                  <summary>
+                    原生审批 {t.nativeDecisions.length} ·{" "}
+                    {t.nativeDecisions.at(-1)?.decision}
+                  </summary>
+                  {t.nativeDecisions.map((item, i) => (
+                    <div key={i}>
+                      {new Date(item.time).toLocaleTimeString()} · {item.kind} ·{" "}
+                      {item.decision}
+                      {item.resolved
+                        ? " · 请求已结束"
+                        : item.decision === "已失效"
+                          ? ""
+                          : t.status === "生成中"
+                            ? " · 已答复，等待回执"
+                            : " · 未确认回执"}
+                    </div>
+                  ))}
+                  <small>
+                    审批仅记录权限决定，执行结果请查看工具状态。{t.snapshot?.direct ? "评审未完成时可切换至请求批准。" : "整条命令提权、联网和扩大写入范围均不开放。"}
+                  </small>
+                </details>
+              )}
+              <div className="chat-question">
+                <div className="chat-bubble">
+                  <Attachments files={t.input.files} persistent={t.retainedReferences} />
+                  {t.input.tool && (
+                    <small>
+                      所选工具 · {t.input.tool.label} / {t.input.tool.name}
+                      <br />
+                    </small>
+                  )}
+                  {questionText(t.input)}
+                </div>
+                <div className="chat-message-tools">
+                  {t.choice.mode === "plan" && (
+                    <span>
+                      <ClipboardList size={12} />
+                      计划
+                    </span>
+                  )}
+                  <time>{label(t.time)}</time>
+                  {questionText(t.input).trim() && (
+                    <CopyButton text={questionText(t.input)} label="复制提问" />
+                  )}
+                  {!archived && t.id !== preparingId && (
+                    <Icon
+                      i={Pencil}
+                      size={14}
+                      label="编辑并创建分支"
+                      onClick={() => fork(t, true)}
+                    />
+                  )}
+                </div>
+              </div>
+              <Activity turn={t} recovered={history?.get(t.id)} waiting={t.id === waitingFor} />
+              {t.imageError && t.imageError !== t.error &&
+                !Object.values(t.operations ?? {}).some(op => op.error === t.imageError) && (
+                <ChatIssue detail={t.imageError} prefix="此前生成图片失败 · " />
+              )}
+              {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
+              {t.status === "已完成" && !!t.awaitingReply?.length && (
+                <QuestionRecap groups={t.awaitingReply} turnId={t.id} reply={t.reply}
+                  recovery={t === last ? recovery : undefined} />
+              )}
+              <TurnImages turn={t} />
+              {t.status !== "生成中" && (
+                <>
+                  {t.status !== "已完成" && (
+                    t.error ? <ChatIssue
+                      prefix={t.progress ? "最后阶段 · " + t.progress.stage + "　" : ""}
+                      detail={Object.values(t.operations ?? {}).some(op => op.error === t.error)
+                        ? "本轮未完成，请展开失败的操作查看详情" : t.error} />
+                    : <p role="status">{t.status === "失败" ? "生成失败" : "已停止生成"}</p>
+                  )}
+                  <div className="chat-message-tools">
+                    <ReplyActions turn={t} />
+                    <Icon
+                      i={GitBranch}
+                      size={14}
+                      label="从这里创建分支"
+                      onClick={() => fork(t, false)}
+                    />
+                    {last === t && !archived && (
+                      <Icon
+                        i={RefreshCw}
+                        size={14}
+                        label={
+                          t.status === "已完成" ? "在分支中重新生成" : "重试"
+                        }
+                        onClick={() => retry(t)}
+                      />
+                    )}
+                    <span title={t.providerName + " · " + t.choice.model}>
+                      {t.providerName} · {t.choice.model}
+                    </span>
+                  </div>
+                  {t.status === "已完成" && t.choice.mode === "plan" && (
+                    <button
+                      className="btn chat-adopt"
+                      onClick={() =>
+                        edit({
+                          seed: {
+                            id: crypto.randomUUID(),
+                            thread,
+                            turn: t.id,
+                            time: Date.now(),
+                            ...parseSeed(t.input.text, t.reply),
+                          },
+                        })
+                      }
+                    >
+                      转为任务草稿
+                    </button>
+                  )}
+                  {t.status === "已完成" &&
+                    t.choice.mode === "plan" &&
+                    last === t &&
+                    !archived && (
+                      <button className="btn chat-adopt" onClick={adopt}>
+                        <Check size={14} />
+                        按此计划继续
+                      </button>
+                    )}
+                </>
+              )}
+            </section>
+          ))}
+        </div>
+      </div>
+      {away && (
+        <Icon
+          i={ArrowDown}
+          cls="chat-bottom"
+          label="滚动到底部"
+          onClick={() => setAway(false)}
+        />
+      )}
+    </div>
+  );
+}

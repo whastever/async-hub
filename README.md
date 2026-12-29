@@ -409,11 +409,11 @@ pnpm dev
 | `pnpm build`        | 类型检查、构建 Electron 主进程、预加载、前端与任务引擎，生成图标和平台资源 |
 | `pnpm start`        | 启动已构建的本地应用                                                       |
 | `pnpm test:desktop` | 构建后运行 Playwright 桌面测试，使用临时用户目录及本机 HTTP 和 HTTPS 服务  |
-| `node scripts/reply-smoke.mjs` | 构建后用隐藏窗口检查流式 Markdown、代码、表格、公式、图表和另存操作，使用回环服务与系统对话框替身 |
-| `node --import tsx scripts/chat-project-smoke.mjs` | macOS 构建后在隐藏窗口复核旧会话、权限切换、工作树和审批，使用临时 Git 项目和审批替身，无需真实登录 |
-| `node scripts/chat-smoke.mjs` | 构建后单独验证对话和模型设置，使用临时用户目录、凭据替身与本机模拟供应商 |
-| `node --import tsx scripts/iteration-smoke.mjs 0.7` | 构建后在隐藏窗口单独复核指定版本，末尾可选 0.2 至 0.7，0.5 会启动并停止临时示范项目的服务 |
-| `node --import tsx scripts/canvas-smoke.mjs` | 构建后在隐藏窗口复核智能体、技能挂载、拖放、交接、签收与本机模拟模型。加 `--capture` 将合成样例截图写入 `test-results/canvas/` |
+| `node scripts/smoke/chat/reply-smoke.mjs` | 构建后用隐藏窗口检查流式 Markdown、代码、表格、公式、图表和另存操作，使用回环服务与系统对话框替身 |
+| `node --import tsx scripts/smoke/chat/chat-project-smoke.mjs` | macOS 构建后在隐藏窗口复核旧会话、权限切换、工作树和审批，使用临时 Git 项目和审批替身，无需真实登录 |
+| `node scripts/smoke/chat/chat-smoke.mjs` | 构建后单独验证对话和模型设置，使用临时用户目录、凭据替身与本机模拟供应商 |
+| `node --import tsx scripts/smoke/versions/iteration-smoke.mjs 0.7` | 构建后在隐藏窗口单独复核指定版本，末尾可选 0.2 至 0.7，0.5 会启动并停止临时示范项目的服务 |
+| `node --import tsx scripts/smoke/flow/canvas-smoke.mjs` | 构建后在隐藏窗口复核智能体、技能挂载、拖放、交接、签收与本机模拟模型。加 `--capture` 将合成样例截图写入 `test-results/canvas/` |
 | `pnpm pack:mac`     | 在 macOS 上为当前架构生成临时签名 DMG，签名阶段使用系统临时目录            |
 | `pnpm pack:win`     | 生成 Windows x64 NSIS 安装程序                                             |
 
@@ -421,20 +421,23 @@ pnpm dev
 
 ### 后台桌面测试
 
-`pnpm test:desktop` 和 `node scripts/chat-smoke.mjs` 共用[测试启动脚本](./scripts/desktop-test.mjs)。默认隐藏窗口，Playwright 仍可操作页面和截图。每轮使用独立的临时目录和凭据，重开窗口、二次启动和重启均沿用本轮隔离配置。`pnpm dev`、`pnpm start` 和正常打开安装包的行为保持不变。
+`pnpm test:desktop` 和 `node scripts/smoke/chat/chat-smoke.mjs` 共用[测试启动脚本](./scripts/desktop-test.mjs)。默认隐藏窗口，Playwright 仍可操作页面和截图。每轮使用独立的临时目录和凭据，重开窗口、二次启动和重启均沿用本轮隔离配置。`pnpm dev`、`pnpm start` 和正常打开安装包的行为保持不变。
 
-需要观察窗口时，只为该次命令设置 `HUB_TEST_WINDOW=secondary`，例如 `HUB_TEST_WINDOW=secondary node scripts/chat-smoke.mjs`。预览只显示在能完整容纳窗口的副屏，不获取焦点，鼠标点击会穿透到下方应用。单屏、镜像、可用空间不足或副屏断开时保持隐藏，测试继续执行。
+需要观察窗口时，只为该次命令设置 `HUB_TEST_WINDOW=secondary`，例如 `HUB_TEST_WINDOW=secondary node scripts/smoke/chat/chat-smoke.mjs`。预览只显示在能完整容纳窗口的副屏，不获取焦点，鼠标点击会穿透到下方应用。单屏、镜像、可用空间不足或副屏断开时保持隐藏，测试继续执行。
 
 桌面冒烟可设置 `HUB_APP` 指向已打包的可执行文件。通知点击使用替身。默认的临时凭据无法验证真实钥匙串，专项验证时可用 `HUB_TEST_VAULT=system pnpm test:desktop`，系统可能弹出授权提示。对话冒烟始终使用临时凭据。
 
 ## 工程结构
 
-| 目录                 | 职责                                                                     |
-| -------------------- | ------------------------------------------------------------------------ |
-| `apps/desktop`       | Electron 窗口、单实例、托盘、通知、登录自启、系统凭据保护及 React 工作台 |
-| `apps/engine`        | 独立任务进程、调度队列、REST 读取、差异比较、模型请求、对话和 SQLite 事务 |
-| `packages/protocol`  | 消息与字段校验、任务定义、备份格式和下次执行时间计算                     |
-| `tests` 和 `scripts` | 自动化测试、图标生成、平台适配和打包工具                                 |
+先按进程找入口，再按功能找同名目录。比如修改需求画布，可从 [demand 页面](apps/desktop/src/renderer/demand/demands.tsx) 跟到 [协议](packages/protocol/src/demand/demand.ts)、[引擎](apps/engine/src/demand/demands.ts) 和 [用例](tests/demand/demand-workspace.test.ts)。更多入口见[功能索引](docs/TASK_0027.md#功能索引)。
+
+| 目录 | 职责 |
+| --- | --- |
+| [renderer](apps/desktop/src/renderer) | `main.tsx` 组装页面，`app/` 管理导航和启动，`shared/` 放公共组件与主题。页面、样式和交互逻辑归入对应功能目录 |
+| [main](apps/desktop/src/main) 和 [preload](apps/desktop/src/preload) | 主进程按应用、浏览器、系统和语音分组。预加载桥向页面提供受限调用 |
+| [engine](apps/engine/src) | `worker.ts` 接收命令，`engine.ts` 负责调度，`store.ts` 管理 SQLite。业务逻辑按功能分目录 |
+| [protocol](packages/protocol/src) | `index.ts` 汇总各功能的命令与校验。应用通过 `@orbit/protocol` 引用共享协议 |
+| [tests](tests) 和 [scripts/smoke](scripts/smoke) | 按功能放测试与专项桌面冒烟。桌面测试共用 [desktopTest](scripts/desktop-test.mjs)，构建与打包脚本保留在 [scripts](scripts) |
 
 同一任务不会并发执行。不同任务最多同时运行三个。单次请求超时 15 秒，暂时性故障最多重试两次，默认等待 5 秒、15 秒。退避结束时会复查执行计划，错过下一次计划时放弃旧请求的重试。请求不跟随重定向，认证和权限异常直接返回。服务返回的字段和分页与预期不一致时，先核对部署版本与访问权限。
 

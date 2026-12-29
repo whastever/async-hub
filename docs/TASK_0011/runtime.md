@@ -2,18 +2,18 @@
 
 [任务总览](../TASK_0011.md) · [产品设计](design.md) · [技术设计](runtime.md) · [任务拆解](tasks.md) · [验收场景](acceptance.md)
 
-本页保留设计目标。首版实际命令以[讨论协议](../../packages/protocol/src/discussion.ts)和[画布协议](../../packages/protocol/src/demand.ts)为准，差异与限制见[验证记录](results.md)。以仓库现有 Electron、React、TypeScript、Zod、SQLite 和引擎进程为基础。开发前按当时版本核对入口。沿用[原有执行、迁移与授权约定](../TASK_0010/runtime.md)，以下规则补充讨论转草稿和实现复评的缺口。
+本页保留设计目标。首版实际命令以[讨论协议](../../packages/protocol/src/discussion/discussion.ts)和[画布协议](../../packages/protocol/src/demand/demand.ts)为准，差异与限制见[验证记录](results.md)。以仓库现有 Electron、React、TypeScript、Zod、SQLite 和引擎进程为基础。开发前按当时版本核对入口。沿用[原有执行、迁移与授权约定](../TASK_0010/runtime.md)，以下规则补充讨论转草稿和实现复评的缺口。
 
 ## 1. 现有实现和接入位置
 
 | 入口 | 可复用能力 | 本轮需要补齐 |
 | --- | --- | --- |
-| [普通聊天](../../apps/desktop/src/renderer/chat.tsx)、[需求中心](../../apps/desktop/src/renderer/demands.tsx) | 整理为需求、选轮、选片段、关联、分屏和预览 | 共用选区与意图入口，在原对话旁显示草稿。区分输入、查看、执行和建议四个位置 |
-| [共享协议](../../packages/protocol/src/demand.ts)、[操作契约](../../packages/protocol/src/demand-work.ts)、[建议解析](../../packages/protocol/src/demand-suggestions.ts) | 新建、关联、改计划、调整要求、三种视图和固定意图 | 增加独立草稿与选择范围契约。受控词表和实际语义检查共同约束模型输出 |
-| [引擎路由](../../apps/engine/src/engine.ts)、[画布服务](../../apps/engine/src/demands.ts)、[存储](../../apps/engine/src/store.ts) | 预览、确认、请求回执、修订和位置 | 将选材、结构化提炼、差异计算、确认写入分开。引擎重取事实并生成身份，不让页面串行拼装正式写入 |
-| [图检查](../../apps/engine/src/demand-graph.ts)、[计划调整](../../apps/engine/src/demand-plan.ts)、[覆盖](../../apps/engine/src/demand-coverage.ts) | 结构、环、选择子集、正式范围覆盖 | 草稿允许不完整。确认时将选中条目映射为原始要求与节点，保持未拆范围可见 |
-| [来源保护](../../apps/engine/src/demand-sources.ts)、[旧包恢复](../../apps/engine/src/restore.ts)、[归档](../../apps/engine/src/demand-archive.ts) | 来源撤权、断点清理、只读恢复 | 补草稿、派生摘录、成果字段、历史和索引引用。恢复前核对删除记录 |
-| [任务推进](../../apps/engine/src/demand-work.ts)、[验收适配](../../apps/engine/src/demand-delivery.ts)、[委派](../../apps/engine/src/demand-dispatch.ts)、[试跑](../../apps/engine/src/demand-trial.ts) | 开始代次、实际运行、协作和试跑分离 | 统一字段、实际输入及验证适用性。让统计读取相同业务判定 |
+| [普通聊天](../../apps/desktop/src/renderer/chat/chat.tsx)、[需求中心](../../apps/desktop/src/renderer/demand/demands.tsx) | 整理为需求、选轮、选片段、关联、分屏和预览 | 共用选区与意图入口，在原对话旁显示草稿。区分输入、查看、执行和建议四个位置 |
+| [共享协议](../../packages/protocol/src/demand/demand.ts)、[操作契约](../../packages/protocol/src/demand/demand-work.ts)、[建议解析](../../packages/protocol/src/demand/demand-suggestions.ts) | 新建、关联、改计划、调整要求、三种视图和固定意图 | 增加独立草稿与选择范围契约。受控词表和实际语义检查共同约束模型输出 |
+| [引擎路由](../../apps/engine/src/engine.ts)、[画布服务](../../apps/engine/src/demand/demands.ts)、[存储](../../apps/engine/src/store.ts) | 预览、确认、请求回执、修订和位置 | 将选材、结构化提炼、差异计算、确认写入分开。引擎重取事实并生成身份，不让页面串行拼装正式写入 |
+| [图检查](../../apps/engine/src/demand/demand-graph.ts)、[计划调整](../../apps/engine/src/demand/demand-plan.ts)、[覆盖](../../apps/engine/src/demand/demand-coverage.ts) | 结构、环、选择子集、正式范围覆盖 | 草稿允许不完整。确认时将选中条目映射为原始要求与节点，保持未拆范围可见 |
+| [来源保护](../../apps/engine/src/demand/demand-sources.ts)、[旧包恢复](../../apps/engine/src/data/restore.ts)、[归档](../../apps/engine/src/demand/demand-archive.ts) | 来源撤权、断点清理、只读恢复 | 补草稿、派生摘录、成果字段、历史和索引引用。恢复前核对删除记录 |
+| [任务推进](../../apps/engine/src/demand/demand-work.ts)、[验收适配](../../apps/engine/src/demand/demand-delivery.ts)、[委派](../../apps/engine/src/demand/demand-dispatch.ts)、[试跑](../../apps/engine/src/demand/demand-trial.ts) | 开始代次、实际运行、协作和试跑分离 | 统一字段、实际输入及验证适用性。让统计读取相同业务判定 |
 
 渲染层仅走 window.hub.call 和 window.hub.listen，卸载时取消订阅。所有入口同步更新共享请求、返回类型、运行时校验和引擎路由。主进程继续负责系统凭据。画布停用时禁用生成、草稿修改、确认、后台投递及新派发，历史保留只读，普通会话与独立流程继续可用。
 
@@ -114,16 +114,16 @@ sequenceDiagram
 | 发送 | 预览与实发共用构造结果。解密、排队和实际调用前重查。接收方、材料或授权漂移则旧票据失效。只按真实发出的字段和摘要来源建消费关系，浏览、未发送预览及单纯配置依赖不得冒充实发 |
 | 回查 | 区分已配置、已预览、已发送、收到回复、正式采纳。模型未引用但已收到的正文仍参与影响传播。操作记录只留版本和定位，不保存模型原始响应或敏感正文 |
 
-[咨询模型目前取自评审选项](../../apps/engine/src/reviews.ts)，[容量检查](../../apps/engine/src/review-turn.ts)限制了可用组合。分开声明讨论、结构化提炼和执行能力。仅能聊天的接收方不得取得工具许可，未验证结构化能力时可保留讨论和手工整理。所有模式仍核对平台、材料策略、容量及账号。不可为兼容直接移除现有限制。
+[咨询模型目前取自评审选项](../../apps/engine/src/review/reviews.ts)，[容量检查](../../apps/engine/src/review/review-turn.ts)限制了可用组合。分开声明讨论、结构化提炼和执行能力。仅能聊天的接收方不得取得工具许可，未验证结构化能力时可保留讨论和手工整理。所有模式仍核对平台、材料策略、容量及账号。不可为兼容直接移除现有限制。
 
 <a id="validity"></a>
 ## 6. 验收、展示和统计共用业务判定
 
-1. **交接类型。** 复用[字段定义](../../packages/protocol/src/blocks.ts)。保存时指出非法值，未完成字段只能保留为草稿。采纳、开始、派发、试跑和委派共用校验器。数量拒绝空白、非有限值和「未知」，列表需解析为数组，是非按显式词表处理，缺失与合法零值区分。
+1. **交接类型。** 复用[字段定义](../../packages/protocol/src/flow/blocks.ts)。保存时指出非法值，未完成字段只能保留为草稿。采纳、开始、派发、试跑和委派共用校验器。数量拒绝空白、非有限值和「未知」，列表需解析为数组，是非按显式词表处理，缺失与合法零值区分。
 2. **证据适用性。** 仅凭原尝试下存在一个通过的工具步骤不足以放行。按验收项核对验证对象、实际输入、成果字段、规则、工具版本、环境、期限和权限。对象或相关字段变化即撤销当前适用性。未变项可复用时记录等价依据及原期限，不延长有效期。历史缺少适用范围时转待复核，硬性失败不可用人工通过覆盖。
-3. **单一判定。** 由[状态服务](../../apps/engine/src/demand-state.ts)结合有效证据、前置、必需子项、版本与签收得出当前业务状态。执行、业务判定和签收分列。待签收、未覆盖、需重验均不解锁依赖。画布、摘要、报告、推荐、交付、[统计](../../apps/engine/src/demand-metrics.ts)共用该结果。
+3. **单一判定。** 由[状态服务](../../apps/engine/src/demand/demand-state.ts)结合有效证据、前置、必需子项、版本与签收得出当前业务状态。执行、业务判定和签收分列。待签收、未覆盖、需重验均不解锁依赖。画布、摘要、报告、推荐、交付、[统计](../../apps/engine/src/demand/demand-metrics.ts)共用该结果。
 4. **指标。** 执行成功按已终结尝试计，业务通过按当前有效且已完成最终判定的任务计，待签收单列且不计通过。签收率按当前需签收且已验收的版本计。卡片按唯一请求计，部分采纳卡单列。建议按唯一条目计，未处理或过期不进反馈分母。退回后产生新版本单列返工。必需叶子完成率按有效范围去重，分母为零显示待拆解或根状态。未知费用单列，复用、试跑和探索不计正式执行。
-5. **建议。** [规则投递](../../apps/engine/src/demand-trigger.ts)按来源事件、目标和模板版本去重，处理状态与正式修订分开。暂缓可恢复，拒绝和已采纳不再提示，来源替代或权限变化需重验。自动化无权直接应用正式计划、启动、外发新增材料或签收。
+5. **建议。** [规则投递](../../apps/engine/src/demand/demand-trigger.ts)按来源事件、目标和模板版本去重，处理状态与正式修订分开。暂缓可恢复，拒绝和已采纳不再提示，来源替代或权限变化需重验。自动化无权直接应用正式计划、启动、外发新增材料或签收。
 
 <a id="retention"></a>
 ## 7. 撤权、删除、规模与证据

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 // 标题栏、关于页和系统资源使用同一份矢量图，启动图标另加浅色圆角底板。
 const mark = readFileSync(
-  new URL("../apps/desktop/src/renderer/orbit.svg", import.meta.url),
+  new URL("../apps/desktop/src/renderer/shared/orbit.svg", import.meta.url),
   "utf8",
 );
 const logo = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-18 -18 136 136">

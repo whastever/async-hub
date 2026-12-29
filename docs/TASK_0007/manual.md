@@ -90,7 +90,7 @@
 
 ## 21 · 跨系统检出与漏更检查
 
-新增[手册生成测试](../../tests/manual.test.ts)。用独立的单章临时目录实测，改成 CRLF 时首轮报「首页需要一个分章目录」。读取源文档时先转换为 LF，避免不同系统的 Git 检出影响目录和样例。用 `node --import tsx --test --test-name-pattern='操作手册' tests/manual.test.ts` 复验两项通过，覆盖 LF、CRLF、失效锚点、封面版本、额外章节、检查模式报过期且文件仍未改写。现有两份手册的 `--single --check` 及 `tsc --noEmit` 通过。换行验证使用临时文件模拟，未在 Windows 上运行桌面程序。
+新增[手册生成测试](../../tests/tools/manual.test.ts)。用独立的单章临时目录实测，改成 CRLF 时首轮报「首页需要一个分章目录」。读取源文档时先转换为 LF，避免不同系统的 Git 检出影响目录和样例。用 `node --import tsx --test --test-name-pattern='操作手册' tests/manual.test.ts` 复验两项通过，覆盖 LF、CRLF、失效锚点、封面版本、额外章节、检查模式报过期且文件仍未改写。现有两份手册的 `--single --check` 及 `tsc --noEmit` 通过。换行验证使用临时文件模拟，未在 Windows 上运行桌面程序。
 
 ## 22 · 手册提交索引
 

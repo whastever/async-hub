@@ -39,12 +39,14 @@ Orbit 是本地运行的个人自动化工作台，通过只读连接器跟踪 G
 
 ## 代码入口与工程边界
 
+按[功能索引](./docs/TASK_0027.md#功能索引)查找对应目录。页面、局部组件和样式就近放置，跨页面通用组件放在 `renderer/shared/`。应用通过 `@orbit/protocol` 引用共享协议。测试和专项桌面冒烟分别放在 `tests/<功能>/` 和 `scripts/smoke/<功能>/`。
+
 | 模块 | 职责与修改入口 |
 | --- | --- |
-| 渲染进程 | [main.tsx](./apps/desktop/src/renderer/main.tsx) 组织页面和交互。优先复用 [components.tsx](./apps/desktop/src/renderer/components.tsx) 和 [ui.css](./apps/desktop/src/renderer/ui.css) 的组件与主题变量 |
+| 渲染进程 | [main.tsx](./apps/desktop/src/renderer/main.tsx) 组织页面和交互。优先复用 [components.tsx](./apps/desktop/src/renderer/shared/components.tsx) 和 [ui.css](./apps/desktop/src/renderer/shared/ui.css) 的组件与主题变量 |
 | 桌面与预加载 | [主进程](./apps/desktop/src/main/index.ts) 管理窗口、托盘、通知、系统凭据和引擎生命周期。[预加载脚本](./apps/desktop/src/preload/index.ts) 通过 `window.hub` 暴露业务调用和事件订阅 |
 | 共享协议 | [protocol](./packages/protocol/src/index.ts) 定义命令、字段校验、任务、备份格式和计划时间计算。调整契约时同步检查发送端、接收端和运行时校验 |
-| 任务引擎 | [worker.ts](./apps/engine/src/worker.ts) 处理进程通信，[engine.ts](./apps/engine/src/engine.ts) 管理调度、比较和通知，[reader.ts](./apps/engine/src/reader.ts) 负责远程读取，[store.ts](./apps/engine/src/store.ts) 负责 SQLite 持久化 |
+| 任务引擎 | [worker.ts](./apps/engine/src/worker.ts) 处理进程通信，[engine.ts](./apps/engine/src/engine.ts) 管理调度、比较和通知，[reader.ts](./apps/engine/src/connections/reader.ts) 负责远程读取，[store.ts](./apps/engine/src/store.ts) 负责 SQLite 持久化 |
 
 - 遵循现有 TypeScript 严格配置。所有方法用中文注释说明职责，特殊用途变量注明用途和设置原因。复杂分支解释业务边界。
 - 渲染层只通过 `window.hub.call` 和 `window.hub.listen` 与主进程通信，卸载时取消订阅。保持沙箱和上下文隔离，禁止向页面暴露原始 IPC、Node.js 或数据库访问能力。
@@ -72,9 +74,9 @@ Orbit 是本地运行的个人自动化工作台，通过只读连接器跟踪 G
 | --- | --- | --- |
 | 开发 | `pnpm dev` | 生成资源并启动 Electron 开发模式 |
 | 类型检查 | `pnpm typecheck` | 检查应用、共享包、测试和构建配置 |
-| 协议与引擎 | `pnpm exec tsx --test --test-name-pattern='禅道逐页校验' tests/engine.test.ts` | 示例仅复核禅道分页，按本次涉及的[用例名称](./tests/engine.test.ts)替换匹配表达式 |
+| 协议与引擎 | `pnpm exec tsx --test --test-name-pattern='禅道逐页校验' tests/engine/engine.test.ts` | 示例仅复核禅道分页，按本次涉及的[用例名称](./tests/engine/engine.test.ts)替换匹配表达式 |
 | 构建与启动 | `pnpm build`、`pnpm start` | 前者执行类型检查、构建并生成资源，后者启动已有产物 |
-| 桌面复核 | [后台测试入口](./scripts/desktop-test.mjs) | 参照[桌面冒烟](./scripts/smoke.mjs)或[对话冒烟](./scripts/chat-smoke.mjs)选取相关步骤，只复核受影响的操作路径 |
+| 桌面复核 | [后台测试入口](./scripts/desktop-test.mjs) | 参照[桌面冒烟](./scripts/smoke.mjs)或[对话冒烟](./scripts/smoke/chat/chat-smoke.mjs)选取相关步骤，只复核受影响的操作路径 |
 | 平台打包 | `pnpm pack:mac`、`pnpm pack:win` | 按目标平台生成 DMG 或 Windows x64 NSIS 安装包，输出至 `release/` |
 
 界面改动只检查受影响的主题和交互状态。桌面自动化和临时复核脚本统一用 `desktopTest()` 创建隔离实例，默认隐藏，结束后关闭实例并清理其 `profile`。遵循[本地开发与测试隔离](#本地开发与测试隔离)约定，避免覆盖在用产物或操作用户窗口。确需观察原生窗口时仅给该次命令设置 `HUB_TEST_WINDOW=secondary`，无可用副屏时继续隐藏。不要抢占系统焦点、鼠标或键盘。
