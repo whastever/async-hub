@@ -72,9 +72,9 @@ export function PlanSuggestions({
   /** 通过原有模型确认页发起不带附件、历史和工具的新对话。 */
   async function send(choice: ChatChoice, text: string) {
     const id = await call({
-      op: "chatSend",
+      op: "chatSendPreview",
       choice,
-      input: { text, files: [] },
+      text,
     });
     bind(id);
     say("已建立单独会话。生成完成后读取首轮建议，不会自动采纳。");

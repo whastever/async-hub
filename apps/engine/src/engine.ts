@@ -1,5 +1,9 @@
+import { inspectHost } from "./host-settings";
 import { GitPreparationService } from "./git-preparation";
 import { CodeNavigation } from "./code-navigation";
+import {withSettingsClient as verifySettingsLogin} from "./codex";
+import { hostProfile, profileTarget } from "./host-profile";
+import { delivery } from "./desktop-events";
 import { localTemplates } from "./local-templates";
 import { deviceStorage } from "./device-storage";
 import { AgentScheduler } from "./agent-scheduler";
@@ -115,6 +119,7 @@ export interface Host {
   dismissNative?: (nonce: string) => void;
   // 仅转发固定事件名称和本机编号，不携带对话、工具参数与构建输出。
   desktopEvent?: (event: DesktopEvent, id: string) => void;
+  answerNotice?: (id: string, active: boolean, backgroundOnly?: boolean) => void;
   chatChanged?: (kind: "chat" | "chatProgress", id: string) => void;
   chatVault?: (
     action: "seal" | "unlock",
@@ -244,15 +249,9 @@ export class Engine {
       this.hookLog.length = Math.min(this.hookLog.length, 100);
       if (action === "banner") this.host.hook?.(event);
     }
-    const mode =
-      event === "approval"
-        ? prefs.chatApproval
-        : event === "complete"
-          ? prefs.chatComplete
-          : event === "failure"
-            ? prefs.chatFailure
-            : undefined;
-    if (prefs.alerts && mode && mode !== "never")
+    const mode = event === "approval" || event === "complete" || event === "failure"
+      ? delivery(prefs, event) : "never";
+    if (mode !== "never")
       this.host.notify("chat:" + id, desktopEvents[event], mode === "background");
   }
   /** 时钟可替换以验证休眠与错过的计划。 */
@@ -267,6 +266,10 @@ export class Engine {
     const eventHost = {
       ...host,
       desktopEvent: (event: DesktopEvent, id: string) => this.desktopEvent(event, id),
+      answerNotice: (id: string, active: boolean) => {
+        const mode = active ? delivery(db.settings(), "answer") : "never";
+        host.answerNotice?.(id, mode !== "never", mode === "background");
+      },
     };
     this.agents = new AgentScheduler(db.agentHistory.ledger, now);
     this.portable = new PortableService(db, host, now);
@@ -367,6 +370,7 @@ export class Engine {
     this.flows.tick();
     this.builds.tick();
     if (this.db.settings().pause) return;
+    this.chat.archiveInactive();
     void this.portable.tick();
     const now = this.now();
     this.rules.tick();
@@ -1095,6 +1099,13 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if(m.op==="hostSettings")return inspectHost(this.db,this.codexAccounts,m);
+    if(m.op==="hostProfile"){
+      const a=m.action;
+      const unbound=a.kind==="apply"&&(a.enabled||a.sendInstructions&&a.instructions||Object.values(a.style).some(s=>s!=="默认"))&&!profileTarget(this.codexAccounts,m.host).identity;
+      const checked=unbound?await verifySettingsLogin(this.codexAccounts,m.host,async c=>c.identity):undefined;
+      return this.db.tx(()=>hostProfile(this.db,this.codexAccounts,m,selectedPath==="confirmed-agents",checked));
+    }
     if (m.op === "chatStorage") return this.db.chatStorage(m.action, selectedPath);
     if(m.op==="chatRecoveryStop")return this.chat.projectAccess.recovery.stop(m.batch);
     if(m.op==="chatRecoveryList")return this.chat.projectAccess.recovery.list();
@@ -1264,6 +1275,7 @@ export class Engine {
       case "chatDelete":
       case "chatFork":
       case "chatSend":
+      case "chatSendPreview":
       case "chatAccessSet":
       case "chatGitSummary":
       case "chatDevelopmentDiff":
@@ -1272,6 +1284,7 @@ export class Engine {
       case "chatProjectSend":
       case "chatQueue":
       case "chatQueueTake":
+      case "chatAnswer":
       case "chatStop":
         return this.chat.handle(m);
       case "chatRemoveProject": {

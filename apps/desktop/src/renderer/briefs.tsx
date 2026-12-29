@@ -336,9 +336,9 @@ function BriefEditor({
   /** 只有确认后的脱敏文本进入新会话。 */
   async function send(choice: ChatChoice, text: string) {
     const id = await call({
-      op: "chatSend",
+      op: "chatSendPreview",
       choice,
-      input: { text, files: [] },
+      text,
     });
     update({
       thread: id,

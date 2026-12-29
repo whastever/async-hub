@@ -10,7 +10,14 @@ import {
 import { directoryKey } from "./codex-directory";
 import type { Client } from "./codex";
 
+/** 只有明确收到工具的失败回执才允许模型在原轮继续说明。断线和权限变化仍须中止。 */
+export class ToolReportedFailure extends Problem {}
+
 export type ToolAccess = {
+  recipient?:string;
+  // 独立观察工具事件，不依赖进度面板是否支持该工具。
+  observedTool?: () => void;
+  generation?: import("../../../packages/protocol/src").GenerationSettings;
   native?: import("./native-approvals").ApprovalHost;
   project?: import("./project-snapshot").ProjectSnapshot;
   prefs: () => Prefs;
@@ -64,6 +71,7 @@ export function authorize(
   tool?: CodexTool,
 ) {
   const prefs = access.prefs();
+  if(prefs.appliedPreferences?.plugins===false)throw new Problem("插件已停用");
   if (prefs.codexItems?.[source] !== "on")
     throw new Problem("请先在设置 → 插件中启用此来源");
   if (tool && prefs.codexToolRules?.[source]?.[tool.ruleKey] === "deny")
@@ -378,7 +386,9 @@ export async function invoke(
       structuredContent: z.unknown().optional(),
     })
     .safeParse(response);
-  if (!reply.success || reply.data.isError)
+  if (reply.success && reply.data.isError)
+    throw new ToolReportedFailure("工具返回失败，请先核对目标服务，避免重复执行");
+  if (!reply.success)
     throw new Problem(
       "工具返回错误或结果无法核实，请先核对目标服务，避免重复执行",
     );

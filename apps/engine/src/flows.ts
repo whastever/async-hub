@@ -1157,9 +1157,9 @@ export class Flows {
     const token = s.token;
     try {
       const thread = (await this.chat.handle({
-        op: "chatSend",
+        op: "chatSendPreview",
         choice,
-        input: { text, files: [] },
+        text,
       })) as string;
       const latest = this.read(run.id),
         step = stepOf(latest, n.id);

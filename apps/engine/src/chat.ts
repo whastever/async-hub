@@ -1,4 +1,7 @@
-import { usesModelProxy } from "../../../packages/protocol/src";
+import { generationDefaults } from "./host-settings";
+import { personalContext } from "./host-profile";
+import { ChatIdle, ChatQuestions } from "./chat-interaction";
+import { usesModelProxy, personalText, type LocalTemplate } from "../../../packages/protocol/src";
 import { runDirect } from "./project-direct";
 import { fingerprint } from "./agent-access";
 import { randomUUID } from "node:crypto";
@@ -89,7 +92,7 @@ const segmentRecord = z
   .refine(({ snapshot, segment }) =>
     !snapshot || (!!segment && (!snapshot.worktree || !!snapshot.direct) && !(snapshot.direct && snapshot.development)),
   );
-type QueueItem = { id: string; send: Send; project?: ProjectSend };
+type QueueItem = { id: string; send: Send; project?: ProjectSend; remaining?: number };
 type Queue = {
   items: QueueItem[];
   paused?: string;
@@ -102,7 +105,12 @@ type Job = {
   verify?: boolean;
   project?: Grant;
   updates?: ChatUpdates;
+  remember?: () => void;
+  // 只在内存中传递本次剩余额度，重试、恢复和分支均不重新获得授权。
+  remaining?: number;
   steerReady?: boolean;
+  idle?: ChatIdle;
+  background?: boolean;
   native?: import("./native-approvals").NativeApprovals;
   // 审批弹窗进入校验状态也会刷新，只对新增的请求提醒一次。
   notified?: Set<string>;
@@ -374,6 +382,7 @@ export class Chat {
         const provider = this.provider(m.id);
         if (provider.protocol !== "codex" || !provider.enabled)
           throw new Problem("请选择已启用的本地 Codex 供应商");
+        if((m.op==="chatCodexShortcuts"||m.op==="chatCodexSkills")&&this.db.settings().appliedPreferences?.plugins===false)return [];
         if (m.op === "chatCodexShortcuts") {
           const { entries } = await this.accounts.useModel(provider, undefined, ()=>codexDirectory(signal));
           const policy = this.db.settings().codexItems;
@@ -432,6 +441,34 @@ export class Chat {
     if (this.queues.get(id)?.items.length) throw new Problem("请先处理该对话的排队消息");
   }
 
+  /** 批量管理不能丢弃未保存结果、占用恢复中的项目或中断已绑定的机器人。 */
+  checkBatch(id:string) {
+    this.mutable(id);
+    if(this.unsaved.has(id))throw new Problem("请先处理尚未保存的对话");
+    if(this.db.telegramBots().some(bot=>this.db.telegramChat(bot.id)?.thread===id))
+      throw new Problem("请先解除该对话的机器人绑定");
+    this.projectAccess.recovery.protect(undefined,id);
+  }
+
+  private archiveAt=0;
+  /** 每小时至多一轮，保留固定、恢复中、未发送及已绑定外部机器人的对话。 */
+  archiveInactive(){
+    const now=this.now();
+    const days=Number.parseInt(String(this.db.settings().appliedPreferences?.archiveAfter),10);
+    if(!Number.isFinite(days)||days<1||this.archiveAt>now)return;
+    this.archiveAt=now+3600000;
+    const linked=new Set(this.db.telegramBots().map(b=>this.db.telegramChat(b.id)?.thread));
+    for(const t of this.db.chatThreads()){
+      if(t.pinned||t.archived||t.snapshot||t.origin?.scheduled||linked.has(t.id)||this.jobs.has(t.id)||this.queues.has(t.id)||this.unsaved.has(t.id)||now-t.updated<days*86400000)continue;
+      try{
+        this.projectAccess.recovery.protect(undefined,t.id);
+        this.mutable(t.id);
+        this.suggestions.get(t.id)?.controller.abort();
+        this.db.putChatThread({...t,archived:true,archivedAt:now});
+        this.host.chatChanged?.("chat",t.id);
+      }catch{continue}
+    }
+  }
   /** 归档确认包含确切的会话编号和置顶状态，不把确认后新建的会话收入操作。 */
   private archiveStamp(threads: ChatThread[]) {
     return fingerprint(threads.filter(t=>!t.archived).map(t=>[t.id,t.pinned]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
@@ -491,6 +528,8 @@ export class Chat {
         snapshot: detached ? undefined : inherited.snapshot,
         id,
         title: ("分支 · " + source.title).slice(0, 100),
+        createdAt: this.now(),
+        archivedAt: undefined,
         pinned: false,
         archived: false,
         updated: this.now(),
@@ -594,7 +633,7 @@ export class Chat {
 
   /** 引导通道必须确实可用。审批和验证中的任务继续由原有队列处理。 */
   private canSteer(job?: Job): job is Job {
-    return !!job?.updates?.steer && !job.native?.views().length && !job.review && !job.verify;
+    return !!job?.updates?.steer && !job.updates.questions?.views().length && !job.native?.views().length && !job.review && !job.verify;
   }
   /** 只把当前权限段能原样接收的文本送给该轮，避免静默丢弃技能、附件或模型设置。 */
   private steerable(job: Job | undefined, item: QueueItem) {
@@ -634,7 +673,7 @@ export class Chat {
       return;
     try {
       const item = queue.items[0];
-      this.send(item.send, undefined, item.project);
+      this.send(item.send, undefined, item.project, false, item.remaining);
       queue.items.shift();
       if (!queue.items.length) this.queues.delete(id);
     } catch (error) {
@@ -734,6 +773,8 @@ export class Chat {
       resolve: (turn: ChatTurn) => void;
     },
     project?: ProjectSend,
+    background = false,
+    remaining?: number,
   ) {
     const { choice, input } = m;
     const grant = project ? this.projectAccess.require(project) : undefined;
@@ -763,6 +804,7 @@ export class Chat {
       throw new Problem(
         "工具仅允许在本地 Codex 普通对话中启用，请检查插件设置",
       );
+    if ((input.tool||input.skills?.length)&&this.db.settings().appliedPreferences?.plugins===false) throw new Problem("插件已停用，请先在通用设置中启用");
     if ((input.skills?.length || input.codexMode) && p.protocol !== "codex")
       throw new Problem("本机技能和协作模式只能发送给本地 Codex");
     const id = m.id ?? randomUUID();
@@ -794,7 +836,7 @@ export class Chat {
         queue.items.length === 1 &&
         !queue.paused &&
         !queue.pending &&
-        this.db.settings().followUpMode === "steer" &&
+        ((this.db.settings().followUpMode === "steer") !== !!input.reverseQueue) &&
         this.steerable(job, item)
       ) {
         try {
@@ -824,6 +866,7 @@ export class Chat {
             segment: grant.view.segment,
             snapshot: grant.snapshot.info,
           }),
+          createdAt: now,
           updated: now,
           pinned: false,
           archived: false,
@@ -834,6 +877,8 @@ export class Chat {
           ).slice(0, 64),
         };
     if (thread.archived) throw new Problem("请先恢复归档对话");
+    if((input.continuePlan || remaining !== undefined)&&(thread.projectId||project||background||telegram||m.retry||m.queueAfter||input.skills?.length||input.tool||input.codexMode||choice.mode!=="chat"||p.protocol!=="codex"||!this.db.settings().appliedPreferences?.persistent))
+      throw new Problem("本次不适用自动续跑，请重新核对当前对话。");
     if (thread.projectId && p.allowProjects === false)
       throw new Problem("此供应商未允许项目使用，请选择其他模型");
     if (thread.projectId) this.project(thread.projectId);
@@ -907,6 +952,10 @@ export class Chat {
       // 重试替换失败轮次时保留已分配的线程，避免外键级联删除唯一的定位。
       const retryBinding = m.retry ? this.db.nativeBinding(id, m.retry) : undefined;
       if (m.retry) this.db.removeChatTurn(id, m.retry);
+      if(!m.id&&!thread.projectId&&!telegram&&!background){
+        const dest=this.db.record("standalone-root","current");
+        if(dest)this.db.putRecord("standalone-session",id,dest);
+      }
       this.db.putChatTurn(id, turn);
       if (retryBinding?.pending) this.db.putNativeBinding(id, turn.id, retryBinding);
     });
@@ -914,10 +963,12 @@ export class Chat {
     if (grant) this.projectAccess.bind(grant, id);
     const job: Job = {
       controller: new AbortController(),
+      remaining: remaining ?? (input.continuePlan === true ? 1 : input.continuePlan),
       turn,
       revision: 0,
       project: grant,
       requestId: project?.requestId,
+      background: background || !!telegram,
       verify: project?.verify,
     };
     if (telegram) {
@@ -945,16 +996,13 @@ export class Chat {
     suggest: boolean,
   ) {
     const { turn, controller } = job;
-    // 等待用户确认与生成共用一份时限，审批不会延长作业寿命。
-    const timeout = 300000;
-    const deadline = Date.now() + timeout;
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(timeout),
-    ]);
+    // 桌面对话按实际活动续期。后台消息保持固定时限，不能在无人值守时长期占用连接。
+    const idle = job.idle = new ChatIdle();
+    const signal = AbortSignal.any([controller.signal, idle.signal]);
     /** 摘要可能早于第一段回答到达，按同一序号合并通知，停止后不再唤醒窗口。 */
     const changed = () => {
       if (signal.aborted) return;
+      if (!job.background) idle.touch();
       job.revision++;
       // 首次打开引导通道后刷新已排队条目的按钮，不随正文增量传输队列。
       if (job.updates?.steer && !job.steerReady) {
@@ -1027,6 +1075,16 @@ export class Chat {
       this.db.putNativeBinding(id, turn.id, binding);
     }, () => imageHistory(this.db, turn.choice));
     job.updates = updates;
+    if (updates) updates.interactive = !job.background;
+    if (updates?.interactive) updates.touch = () => idle.touch();
+    if (updates?.interactive && turn.choice.protocol === "codex" && (turn.choice.mode==="plan" || this.db.settings().appliedPreferences?.questions!==false)) {
+      updates.questions = new ChatQuestions(turn.id, pending => {
+        idle.wait(pending);
+        this.host.answerNotice?.(id, pending);
+        job.revision++;
+        this.host.chatChanged?.("chat", id);
+      }, (key, text, pending) => updates.question(key, text, pending));
+    }
     let route: Parameters<typeof generate>[0] | undefined;
     let invalidScope = false;
     try {
@@ -1047,6 +1105,19 @@ export class Chat {
         : undefined;
       if (protocol !== "codex") recheck?.();
       route = { ...access, protocol, auth, useProxy: usesModelProxy(provider, turn.choice.model) };
+      // 偏好只以用户级文字随当前请求发送，历史、后台任务、补充建议与跨模型重放不拼接旧偏好。
+      const usePreference = updates?.interactive && !turn.input.skipPreference;
+      const projectId = usePreference ? this.db.chatThread(id).projectId : undefined;
+      const template = usePreference
+        ? ((projectId ? this.db.record<LocalTemplate>("template:personal", projectId) : undefined) ??
+            this.db.record<LocalTemplate>("template:personal", "default"))?.value
+        : undefined;
+      const profile=usePreference?personalContext(this.db,this.accounts,id,turn):undefined;
+      job.remember=profile?.commit;
+      const preference = [profile?.text,template?.kind === "personal" && template.automatic ? personalText(template) : ""].filter(Boolean).join("\n");
+      const text = preference && !turn.input.text.includes(preference)
+        ? "我的回答偏好（本次明确要求优先）\n" + preference + "\n\n本次提问\n" + turn.input.text
+        : turn.input.text;
       // 验证轮次和开发轮次都使用独立副本，原始基准不能直接交由可写线程。
       const execute = (copy?: Grant["snapshot"]) => this.accounts.useModel(provider, turn.choice.model, ()=>generate(
         route!,
@@ -1054,6 +1125,7 @@ export class Chat {
         history,
         {
           ...turn.input,
+          text,
           files: outboundFiles(turn.input.files),
         },
         signal,
@@ -1066,12 +1138,16 @@ export class Chat {
         this.db.settings().codexItems,
         {
           prefs: () => this.db.settings(),
+          recipient: profile?.recipient,
+          observedTool: profile?.observedTool,
+          generation:updates?.interactive&&protocol==="codex"&&!copy?generationDefaults(this.db,this.accounts,turn.choice.codexAuthId??"local"):undefined,
           project: copy,
-          recheck,
+          recheck:()=>{recheck?.();profile?.verify()},
           native: copy?.execution || copy?.direct
             ? {
                 turnId: turn.id,
-                deadline,
+                /** 每次审批独立计算有效期，长轮次后半段仍可触发新审批。 */
+                get deadline() { return idle.deadline; },
                 connect: (session) => {
                   job.native = session;
                 },
@@ -1090,7 +1166,9 @@ export class Chat {
                 update: (decision) => {
                   if (this.jobs.get(id) !== job) return;
                   if (decision) (turn.nativeDecisions ??= []).push(decision);
-                  for (const review of job.native?.views() ?? []) {
+                  const reviews = job.native?.views() ?? [];
+                  idle.approval(reviews.length ? Math.min(...reviews.map(v => v.deadline)) : undefined);
+                  for (const review of reviews) {
                     if (job.notified?.has(review.nonce)) continue;
                     (job.notified ??= new Set()).add(review.nonce);
                     this.host.desktopEvent?.("approval", id);
@@ -1118,6 +1196,7 @@ export class Chat {
       } else if (grant?.snapshot.direct) {
         await runDirect(grant.plan.root, this.projectAccess.recovery, () => execute(grant.snapshot));
       } else await execute(grant?.snapshot);
+      signal.throwIfAborted();
       job.binding = updates?.binding;
       if (job.binding && job.project)
         job.binding.projectKey = job.project.snapshot.key;
@@ -1125,17 +1204,20 @@ export class Chat {
     } catch (e) {
       turn.status = "失败";
       invalidScope = e instanceof ReadScopeError;
-      turn.error = job.native && signal.aborted
-        ? job.project?.view.direct
-          ? "本轮已中断，请核对工作区中的实际修改"
-          : "本轮超时，原生审批已失效。请核对已保存版本后再试"
-        : failure(e, signal);
+      if (idle.signal.aborted && !job.background) {
+        const reason = idle.expiredApproval
+          ? "审批等待已超时，原授权请求已失效。"
+          : "连续 5 分钟未收到新进展，本轮已中断。";
+        turn.error = reason + (job.project?.view.direct
+          ? "请核对工作区中的实际修改。"
+          : "请核对已有内容后重试。");
+      } else turn.error = failure(e, signal);
     }
     // 主动停止已同步保存结果，晚到的旧请求不得覆盖重试或已关闭的库。
     if (this.jobs.get(id) !== job) return;
     this.finish(id, job);
     if (invalidScope && job.project) this.projectAccess.suspend(job.project);
-    if (!this.jobs.has(id) && !this.queues.has(id) && suggest && route && turn.status === "已完成" && !this.unsaved.has(id) && !followUp(turn))
+    if (!this.jobs.has(id) && !this.queues.has(id) && suggest && this.db.settings().appliedPreferences?.predictions!==false && route && turn.status === "已完成" && !turn.awaitingReply && !this.unsaved.has(id) && !followUp(turn))
       void this.suggest(id, turn, route, updates?.account);
   }
 
@@ -1165,6 +1247,8 @@ export class Chat {
 
   /** 终态写入后再通知界面加载最后一次结果。 */
   private finish(id: string, job: Job) {
+    job.updates?.questions?.close();
+    job.idle?.close();
     clearTimeout(job.timer);
     // 过程截图与操作索引同轮提交，未完成的生图占位和中间帧不写入历史。
     delete job.turn.imageGeneration;
@@ -1174,10 +1258,14 @@ export class Chat {
     if (job.turn.error === job.turn.imageError) delete job.turn.imageError;
     job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
     if (job.updates) job.turn.stats = job.updates.finishStats(job.turn.elapsedMs);
-    if (job.turn.status !== "已完成") delete job.turn.prediction;
+    if (job.turn.status !== "已完成") {
+      delete job.turn.prediction;
+      delete job.turn.awaitingReply;
+    }
     try {
       this.db.tx(() => {
         this.db.putChatTurn(id, job.turn);
+        job.remember?.();
         if (job.binding && job.turn.status === "已完成")
           this.db.putNativeBinding(id, job.turn.id, job.binding);
       });
@@ -1192,11 +1280,33 @@ export class Chat {
       });
     }
     this.jobs.delete(id);
+    // 有待答问题、用户追加、停止、失败或撤销开关均不再发起后续请求。
+    if (
+      job.remaining && !this.queues.has(id) && !this.unsaved.has(id) && !this.stopped.signal.aborted &&
+      !job.onFinish && !job.project && job.turn.status === "已完成" && !job.turn.awaitingReply &&
+      job.turn.plan?.some((step) => step.status !== "completed") &&
+      this.db.settings().appliedPreferences?.persistent === true
+    ) {
+      this.queues.set(id, {
+        items: [{
+          id: randomUUID(),
+          remaining: job.remaining - 1,
+          send: {
+            op: "chatSend", id, choice: job.turn.choice,
+            input: {
+              text: "继续完成当前计划中的待办。遇到缺少的信息、权限或额度限制时停下并说明。",
+              files: [], skipPreference: true,
+            },
+          },
+        }],
+      });
+    }
     const queue = this.queues.get(id);
     if (queue) {
       if (queue.revoked) queue.paused = "项目授权已撤销，请取回或移除原消息";
       else if (queue.pending) queue.paused = "引导未确认，请核对后继续";
       else if (job.turn.status !== "已完成" || this.unsaved.has(id)) queue.paused = "上一轮未完成，队列已暂停";
+      else if (job.turn.awaitingReply) queue.paused ??= "上一轮有待确认的问题，队列已暂停";
       queue.pending = undefined;
       this.advance(id, queue);
     }
@@ -1287,6 +1397,7 @@ export class Chat {
       return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       const { key, name, label, source, readOnly, reusable } = tool;
+      job.idle?.approval(job.idle.deadline);
       job.review = {
         nonce: randomUUID(),
         turnId: job.turn.id,
@@ -1299,6 +1410,7 @@ export class Chat {
       const cancel = () => job.decide?.(false);
       job.decide = (ok) => {
         signal.removeEventListener("abort", cancel);
+        job.idle?.approval();
         delete job.review;
         delete job.decide;
         resolve(ok);
@@ -1313,6 +1425,12 @@ export class Chat {
   /** 所有操作均使用主进程和引擎双重校验后的业务字段。 */
   handle(m: ChatRequest, selectedFolders: string[] = []) {
     switch (m.op) {
+      case "chatAnswer": {
+        const job = this.jobs.get(m.id);
+        if (!job?.updates?.questions || job.turn.id !== m.turnId || job.turn.status !== "生成中")
+          throw new Problem("当前问题已失效");
+        return job.updates.questions.answer(m);
+      }
       case "chatToolDecision": {
         const job = this.jobs.get(m.id),
           r = job?.review;
@@ -1330,6 +1448,7 @@ export class Chat {
       case "chatToolRevoke":
         return this.revokeTools(m.source);
       case "chatCodexTools":
+        if(this.db.settings().appliedPreferences?.plugins===false)throw new Problem("插件已停用");
         return listCodexTools(
           m.source,
           { prefs: () => this.db.settings() },
@@ -1394,6 +1513,9 @@ export class Chat {
         });
       }
       case "chatList": {
+        const pendingQuestions = Object.fromEntries(
+          [...this.jobs].map(([key, job]) => [key, job.updates?.questions?.views().length]).filter(([, count]) => !!count),
+        );
         const pending = Object.fromEntries(
           [...this.jobs]
             .map(([key, j]) => [key, j.native?.views().length])
@@ -1401,6 +1523,7 @@ export class Chat {
         );
         return {
           ...(Object.keys(pending).length&&{pendingApprovals:pending}),
+          ...(Object.keys(pendingQuestions).length && { pendingQuestions }),
           ...(this.projectAccess.recovery.count()&&{
             recoveryCount:this.projectAccess.recovery.count()-this.projectAccess.recovery.reminders(),
             reminderCount:this.projectAccess.recovery.reminders(),
@@ -1473,6 +1596,7 @@ export class Chat {
           steerReady: !this.queues.has(m.id) && this.canSteer(job),
           review: job?.review,
           nativeReviews: job?.native?.views(),
+          questions: job?.updates?.questions?.views(),
           revision: job?.revision,
         };
         return restoreImageErrors(this.db, this.accounts, m.id, turns.filter(t => t !== pending)).then(() => view);
@@ -1572,6 +1696,11 @@ export class Chat {
         this.host.chatChanged?.("chat",id);
         return id;
       }
+      case "chatSendPreview":
+        // 编排、简报和建议确认页只能发送已预览内容，不得等待桌面对话答复。
+        return this.send({
+          op: "chatSend", choice: m.choice, input: promptInput.parse({ text: m.text, files: [] }),
+        }, undefined, undefined, true);
       case "chatSend":
         return this.send(m);
       case "chatGitSummary":

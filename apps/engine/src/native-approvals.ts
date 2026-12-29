@@ -187,7 +187,8 @@ export class NativeApprovals {
       this.closed ||
       this.cancelled ||
       this.signal.aborted ||
-      Date.now() >= this.host.deadline
+      Date.now() >= this.host.deadline ||
+      this.views().some(view => Date.now() >= view.deadline)
     )
       throw new Problem(expired);
     this.host.recheck();

@@ -1,8 +1,10 @@
+import { decisionGuidance } from "./chat-interaction";
 import { modelError } from "./model-error";
 import { modelFetch } from "./model-network";
 import { inlineBitmap } from "./chat-images";
 import {
   Problem,
+  publicChatReply,
   modelId,
   type ModelOption,
   type ModelPrice,
@@ -64,12 +66,13 @@ function body(
   instruction = instructions,
 ) {
   const { protocol, model, mode, effort } = choice;
-  const system = instruction + (mode === "plan" ? plan : "");
+  const system = instruction + (mode === "plan" ? plan : "") +
+    (desktop && instruction === instructions ? "\n" + decisionGuidance : "");
   const messages = history
     .filter((t) => t.status === "已完成")
     .flatMap((t) => [
       { role: "user", content: content(t.input, protocol) },
-      { role: "assistant", content: t.reply || (t.generatedImages?.length ? "[已生成图片]" : "") },
+      { role: "assistant", content: publicChatReply(t) || (t.generatedImages?.length ? "[已生成图片]" : "") },
     ]);
   messages.push({ role: "user", content: content(input, protocol) });
   const reasoning = effort === "auto" ? undefined : effort;
@@ -422,9 +425,17 @@ function responseActivity(
         updates.imageStep(id, started, !started && (!url || failed), url);
         if (failed && !started) {
           const detail = modelError(object(item).error ?? object(item).failure, token);
-          updates.reportImageError(detail);
+          updates.reportImageError(detail, id);
         }
-      } else updates.operation(kind, id, started, object(item));
+      } else {
+        const data = object(item);
+        // 只接收协议指定的结构化错误，不透传工具结果、脚本或参数。
+        updates.operation(kind, id, started, {
+          ...data,
+          status: data.error && !started ? "failed" : data.status,
+          publicError: modelError(data.error, token),
+        });
+      }
       continue;
     }
     if (started || type !== "reasoning" || !Array.isArray(summary)) continue;
@@ -461,7 +472,7 @@ export async function generate(
       updates,
     );
   updates?.stage("准备上下文");
-  return generateHttp(access, choice, body(choice, history, input, !!updates), signal, append, updates);
+  return generateHttp(access, choice, body(choice, history, input, !!updates?.interactive), signal, append, updates);
 }
 
 /** 补充请求只接收本轮文字片段。隔离工具和图片，避免提问引用的文件再次进入模型。 */
@@ -561,21 +572,45 @@ async function generateHttp(
       break;
     }
     const row = parse(data);
-    if (row.error || row.type === "error" || row.type === "response.failed" || row.status === "failed") {
+    // 有些网关在条目结束前单独发出工具失败事件。必须同时具备已知工具类型和本次调用编号。
+    if (choice.protocol === "responses" && typeof row.type === "string" && typeof row.item_id === "string" && row.item_id) {
+      const failure = /^response\.(mcp_call|web_search_call|file_search_call|code_interpreter_call|image_generation_call)\.failed$/.exec(row.type);
+      if (failure) {
+        if (updates) responseActivity(updates, {
+          type: "response.output_item.done",
+          item: { type: failure[1], id: row.item_id, status: "failed", error: row.error },
+        }, false, access.token);
+        continue;
+      }
+    }
+    // 整轮终态嵌在 response 内时也要核对，不能因已收到正文而掩盖失败或截断。
+    const final = choice.protocol === "responses" && row.type === "response.completed" ? object(row.response) : undefined;
+    if (row.error || row.type === "error" || row.type === "response.failed" || row.status === "failed" ||
+        final?.error || final?.status === "failed") {
       const detail = row.error ?? object(row.response).error ?? row;
       throw new Problem(modelError(detail, access.token) ?? "供应商未返回错误详情");
     }
+    if (final?.status === "incomplete" || final?.status === "cancelled" ||
+        row.type === "response.cancelled" || row.status === "cancelled")
+      throw new Problem(incomplete);
     if (updates) responseStats(updates, choice.protocol, row);
     let text = "";
     if (choice.protocol === "chat") {
       const item = first(row.choices);
-      text = visible(object(json ? item.message : item.delta).content);
+      const part = object(json ? item.message : item.delta);
+      // 非公开增量仅用来判断连接仍有进展，不存储或发送到渲染进程。
+      if (typeof part.reasoning_content === "string" && part.reasoning_content) updates?.touch?.();
+      text = visible(part.content);
       if (item.finish_reason && item.finish_reason !== "stop")
         throw new Problem(incomplete);
       complete ||= json || item.finish_reason === "stop";
     } else if (choice.protocol === "responses") {
       if (row.type === "response.incomplete" || row.status === "incomplete")
         throw new Problem(incomplete);
+      // 仅认可已知的模型和工具增量。未知事件和保活帧不能让无响应的连接无限延长。
+      if (typeof row.type === "string" && typeof row.delta === "string" && row.delta &&
+          /^response\.(reasoning_text|reasoning_summary_text|function_call_arguments|mcp_call_arguments|code_interpreter_call_code|custom_tool_call_input)\.delta$/.test(row.type))
+        updates?.touch?.();
       if (updates) responseActivity(updates, row, json, access.token);
       if (
         row.type === "response.output_text.delta" &&
@@ -588,6 +623,7 @@ async function generateHttp(
       }
     } else {
       const delta = object(row.delta);
+      if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) updates?.touch?.();
       if (
         row.type === "content_block_delta" &&
         delta.type === "text_delta" &&
@@ -623,7 +659,7 @@ async function generateHttp(
     }
     break;
   }
-  if (updates?.imageError && !updates.hasImages) throw new Problem(updates.imageError);
+  if (!received && updates?.imageError && !updates.hasImages) throw new Problem(updates.imageError);
   if (!received && !updates?.hasImages) throw new Problem(invalid);
   if (!complete) throw new Problem(incomplete);
   return { streaming };

@@ -16,6 +16,7 @@ import { running as activeProjects } from "../apps/engine/src/project-developmen
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as tick } from "node:timers/promises";
 import { ChatUpdates } from "../apps/engine/src/chat-updates";
+import { ChatIdle, ChatQuestions } from "../apps/engine/src/chat-interaction";
 import { Store } from "../apps/engine/src/store";
 import { Engine, type Host } from "../apps/engine/src/engine";
 import { capturePortable } from "../apps/engine/src/portable-history";
@@ -25,6 +26,9 @@ import { describeAction } from "../apps/desktop/src/main/recent";
 import { codexIdentity } from "../apps/engine/src/codex";
 import {
   followUp,
+  listsAllChoices,
+  publicChatReply,
+  questionChoiceText,
   codexHost,
   modelHost,
   request,
@@ -33,6 +37,8 @@ import {
   type CleanupPreview,
   type ChatTurn,
   type ChatRequest,
+  type TemplateRequest,
+  emptyTemplates,
   type ProviderInput,
   type Result,
 } from "../packages/protocol/src";
@@ -46,9 +52,10 @@ const base: ProviderInput = {
 };
 const input = { text: "生成示例", files: [] };
 /** 为内存引擎模拟绑定凭据和供应商，只在测试进程中保留随机值。 */
-function fixture(t: TestContext, file = ":memory:") {
+function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChanged"]) {
   const vault = new Map<string, { key: string; target: string }>();
   const host: Host = {
+    chatChanged,
     patchAddon: join(process.cwd(), "resources/patch.node"),
     refresh: () => assert.fail("不应刷新工作台"),
     notify: () => assert.fail("不应推送对话"),
@@ -70,7 +77,7 @@ function fixture(t: TestContext, file = ":memory:") {
   const engine = new Engine(db, host);
   t.after(() => engine.close());
   /** 通过共享协议入口调用，不绕过与真实引擎相同的运行时校验。 */
-  async function call<T extends ChatRequest>(command: T, paths?: string[]): Promise<Result<T>> {
+  async function call<T extends ChatRequest | TemplateRequest>(command: T, paths?: string[]): Promise<Result<T>> {
     return (await engine.handle(command, paths)) as Result<T>;
   }
   /** 每个模拟请求都必须显式关闭自动跳转。 */
@@ -163,6 +170,10 @@ function mockCodex(t: TestContext) {
     permissionRequest: false,
     requestDependency: false,
     nativeResults: [] as unknown[],
+    // 反向提问独立于审批和动态工具，必须在原连接上单独回传。
+    ask: undefined as undefined | Record<string, unknown>,
+    isolatedQuestion: false,
+    answers: [] as unknown[],
     extraSource: false,
     configDrift: false,
     changedProjectConfig: false,
@@ -182,6 +193,7 @@ function mockCodex(t: TestContext) {
     imageOnly: false,
     imageData: "",
     toolImages: [] as unknown[],
+    reportedFailure: false,
     canDraw: true,
     canSearch: false,
     // 模拟跨进程保留的原生线程末轮，重启时可校验恢复边界。
@@ -200,6 +212,9 @@ function mockCodex(t: TestContext) {
     isolated: true,
     hold: false,
     rejectSteer: false,
+    // 用同一个模拟连接校验主输入引导和问题回复的原始传输内容。
+    expectedSteer: "补充",
+    finishTurn: undefined as undefined | (() => void),
     // 在正式回答前插入同一进程的模拟通知，允许显式覆盖线程或轮次来验证隔离。
     events: [] as { method: string; params: Record<string, unknown> }[],
     killed: 0,
@@ -363,7 +378,10 @@ function mockCodex(t: TestContext) {
       let dynamic = false;
       stdin.on("data", (buf) => {
         const { id, method, params } = JSON.parse(String(buf));
-        if (!method && id === "native") {
+        if (!method && id === "question-rpc") {
+          state.answers.push(JSON.parse(String(buf)).result);
+          write({ method: "serverRequest/resolved", params: { threadId, requestId: id } });
+        } else if (!method && id === "native") {
           state.nativeResults.push(JSON.parse(String(buf)).result);
           write({ method: "serverRequest/resolved", params: { threadId, requestId: id } });
         } else if (!method && String(id).startsWith("read-")) {
@@ -552,6 +570,15 @@ function mockCodex(t: TestContext) {
               ],
             },
           });
+        if (method === "configRequirements/read")return write({id,result:{requirements:{allowedWebSearchModes:["cached","disabled"]}}});
+        if (method === "hooks/list") {
+          // 本机 CLI 在强制关闭 hooks 时返回空列表。专用检查连接不能沿用聊天启动参数。
+          const hooks = args.includes("features.hooks=false") ? [] : [{
+            source:"user", handlerType:"prompt", sourcePath:"/demo/config.toml", currentHash:"abc",
+            eventName:"stop", enabled:true, isManaged:false,
+          }];
+          return write({id,result:{data:[{hooks}]}});
+        }
         if (method === "config/read")
           return write({
             id,
@@ -689,6 +716,7 @@ function mockCodex(t: TestContext) {
           return write({
             id,
             result: {
+              isError: state.reportedFailure,
               content: [
                 {
                   type: "text",
@@ -753,7 +781,7 @@ function mockCodex(t: TestContext) {
         if (method === "turn/steer") {
           assert.equal(params.expectedTurnId, turnId);
           assert.equal(params.threadId, threadId);
-          assert.equal(params.input[0].text, "补充");
+          assert.equal(params.input[0].text, state.expectedSteer);
           if (state.rejectSteer) return write({ id, result: { turnId: "other" } });
           write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId, delta: "接收" } });
           write({ id, result: { turnId } });
@@ -763,6 +791,16 @@ function mockCodex(t: TestContext) {
         }
         if (method && method !== "turn/start") return write({ id, result: {} });
         if (method) write({ id, result: { turn: { id: turnId } } });
+        if (method && state.ask) {
+          if (state.isolatedQuestion)
+            return write({id:"question-rpc",method:"item/tool/call",params:{threadId,turnId,callId:itemId,namespace:null,tool:"orbit_ask_user",arguments:state.ask}});
+          write({ id: "question-rpc", method: "item/tool/requestUserInput",
+            params: { threadId, turnId, itemId, ...state.ask } });
+          if (state.ask.isBlocking !== false) return;
+          write({ method: "item/completed", params: { threadId, turnId,
+            item: { id: "working", type: "agentMessage", phase: "commentary", text: "仍可并行处理" } } });
+          return;
+        }
         if (direct && method && state.directCommand)
           return write({
             id: "native",
@@ -824,7 +862,12 @@ function mockCodex(t: TestContext) {
             params: { threadId, ...target, ...event.params },
           });
         }
-        if (state.hold) return;
+        if (state.hold) {
+          state.finishTurn = () => write({
+            method: "turn/completed", params: {threadId, turn: {id: turnId, status: "completed"}},
+          });
+          return;
+        }
         if (state.imageOnly) return write({
           method: "turn/completed", params: {threadId, turn: {id: turnId, status: "completed"}},
         });
@@ -899,7 +942,7 @@ async function accountBindingFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "orbit-auth-choice-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "hub.sqlite");
-  const { call, db, engine, end, queue, provider } = fixture(t, file);
+  const { call, db, engine, end, queue, provider, seen } = fixture(t, file);
   const { state, messages } = mockCodex(t);
   const [a, b] = ["个人", "工作"].map((name) => {
     const id = randomUUID(),
@@ -943,7 +986,7 @@ async function accountBindingFixture(t: TestContext) {
     messages,
     a,
     b,
-    file, queue, provider,
+    file, queue, provider, seen,
     data,
     providerId,
     choice,
@@ -1787,7 +1830,7 @@ test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完�
   assert.match(String(first.developerInstructions), /计划模式/);
   assert.doesNotMatch(String(first.developerInstructions), /commentary/);
   assert.equal(first.isolatedDynamicTools, true);
-  assert.deepEqual(first.dynamicTools, []);
+  assert.deepEqual((first.dynamicTools as { name: string }[]).map(tool => tool.name), ["orbit_ask_user"]);
   assert.equal(first.sandbox, "read-only");
   assert.equal(
     messages.findLast((m) => m.method === "turn/start")?.params.effort,
@@ -2239,6 +2282,1311 @@ test("对话本地 Codex 线程后续添加通用附件保持原编号，旧线�
   await call({ ...send, id: old, input: { text: "读附件", files: [file] } });
   assert.match((await end(old)).error!, /原 Codex 线程不支持/);
   assert.equal(messages.filter(m => m.method === "thread/start").length, 2);
+});
+
+test("对话交互 · 预览首轮不拼接偏好、不等待回答，手动继续后恢复桌面行为", async (t) => {
+  const { call, choice, end, messages } = await accountBindingFixture(t);
+  await call({
+    op: "templateSave",
+    scope: "default",
+    value: {
+      ...emptyTemplates.personal,
+      extra: "预览外的内容",
+      automatic: true,
+    },
+  });
+  const send = {
+    op: "chatSendPreview" as const,
+    choice,
+    text: "本次确认的文字",
+  };
+  assert.equal(request.safeParse({ ...send, id: randomUUID() }).success, false);
+  const id = await call(send);
+  const first = await end(id);
+  assert.equal(first.status, "已完成", first.error);
+  const start = messages.find((m) => m.method === "thread/start")!.params;
+  assert.deepEqual(start.dynamicTools, []);
+  assert.equal(start.isolatedDynamicTools, true);
+  assert.equal(start.config, undefined);
+  assert.doesNotMatch(
+    JSON.stringify(messages),
+    /预览外的内容|不要将沉默或跳过当成同意/,
+  );
+  assert.deepEqual(
+    messages.find((m) => m.method === "turn/start")!.params.input,
+    [{ type: "text", text: send.text, text_elements: [] }],
+  );
+  await call({ op: "chatSend", choice, id, input });
+  assert.equal((await end(id)).status, "已完成");
+  assert.match(
+    JSON.stringify(
+      messages.findLast((m) => m.method === "turn/start")!.params.input,
+    ),
+    /预览外的内容/,
+  );
+});
+
+test("对话交互 · 原生操作逐项回看且不暴露参数、工作目录和私有工具输出", async (t) => {
+  const { call, state, choice, end } = await accountBindingFixture(t);
+  const operations = [
+    {
+      type: "mcpToolCall",
+      id: "m",
+      tool: "list",
+      error: { message: "不应显示的路径" },
+    },
+    { type: "dynamicToolCall", id: "d", tool: "details", success: false },
+    { type: "commandExecution", id: "c", command: "pnpm test", exitCode: 2 },
+    { type: "fileChange", id: "p", status: "declined" },
+  ];
+  state.events = operations.flatMap((item) => [
+    {
+      method: "item/started",
+      params: { item: { type: item.type, id: item.id, tool: item.tool } },
+    },
+    {
+      method: "item/completed",
+      params: {
+        item: {
+          arguments: "不应显示的参数",
+          contentItems: "不应显示的输出",
+          cwd: "不应显示的目录",
+          status: "failed",
+          ...item,
+        },
+      },
+    },
+  ]);
+  const turn = await end(await call({ op: "chatSend", choice, input }));
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.stats?.toolCalls, 4);
+  assert.deepEqual(
+    Object.values(turn.operations!).map((o) => [o.kind, o.state, o.error]),
+    [
+      ["tool", "failed", "工具未返回有效结果"],
+      ["tool", "failed", "工具未返回有效结果"],
+      ["command", "failed", "命令退出码 2"],
+      ["edit", "failed", "本次操作未获批准"],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(turn), /不应显示/);
+});
+
+for (const protocol of ["chat", "responses", "messages"] as const) {
+  test(
+    "对话交互 · " +
+      protocol +
+      " 只在当前请求应用已启用的偏好，保留项目覆盖和本轮跳过",
+    async (t) => {
+      const { call, provider, end, seen, queue, db } = fixture(t);
+      const choice = await provider({ protocol });
+      const projectId = await call({
+        op: "chatProject",
+        name: "交互",
+        pinned: false,
+      });
+      const prefs = {
+        ...emptyTemplates.personal,
+        extra: "默认偏好样本",
+        automatic: true,
+      };
+      await call({ op: "templateSave", scope: "default", value: prefs });
+      const current = await call({
+        op: "templateSave",
+        scope: projectId,
+        value: { ...prefs, extra: "项目偏好样本", automatic: undefined },
+      });
+      /** 针对三种 HTTP 协议返回最小有效答复。 */
+      const response = () =>
+        protocol === "chat"
+          ? answer()
+          : protocol === "responses"
+            ? Response.json({ output_text: "回复" })
+            : Response.json({ content: [{ type: "text", text: "回复" }] });
+      queue.push(response(), response(), response(), response());
+      const standalone = await call({ op: "chatSend", choice, input });
+      assert.equal((await end(standalone)).status, "已完成");
+      const id = await call({ op: "chatSend", choice, input, projectId });
+      assert.equal((await end(id)).status, "已完成");
+      await call({
+        op: "templateSave",
+        scope: projectId,
+        revision: current.revision,
+        value: { ...prefs, extra: "项目偏好样本" },
+      });
+      await call({ op: "chatSend", choice, id, input });
+      assert.equal((await end(id)).status, "已完成");
+      await call({
+        op: "chatSend",
+        choice,
+        id,
+        input: { ...input, skipPreference: true },
+      });
+      assert.equal((await end(id)).status, "已完成");
+      const payloads = seen.map((message) => JSON.stringify(message.body));
+      assert.equal(payloads.length, 4);
+      for (const body of payloads) {
+        assert.match(body, /不要将沉默或跳过当成同意/);
+        assert.match(body, /导出 CSV.*只保存为 TXT.*图像预览只能下载 PNG/);
+        assert.doesNotMatch(body, /request_user_input_async|orbit_ask_user/);
+      }
+      assert.match(payloads[0], /默认偏好样本/);
+      assert.doesNotMatch(payloads[1], /偏好样本/);
+      assert.equal(payloads[2].split("项目偏好样本").length, 2);
+      assert.doesNotMatch(payloads[2], /默认偏好样本/);
+      assert.doesNotMatch(payloads[3], /偏好样本/);
+      assert.doesNotMatch(
+        JSON.stringify([...db.chatTurns(id), ...db.chatTurns(standalone)]),
+        /偏好样本/,
+      );
+    },
+  );
+}
+
+test("主机生效 · 受管搜索限制、普通消息的真实配置和钩子重读", async (t) => {
+  const { engine, choice, call, messages, end, a, b } = await accountBindingFixture(t);
+  const host = (action: import("../packages/protocol/src").SettingsCommand["action"], id = a.id) =>
+    engine.handle({ op: "hostSettings", host: id, action }) as Promise<
+      import("../packages/protocol/src").HostOverview
+    >;
+  const settings = { verbosity: "高", summary: "简洁", webSearch: "缓存" } as const;
+  await assert.rejects(
+    host({ kind: "generation", settings: { ...settings, webSearch: "实时" } }),
+    /策略/,
+  );
+  assert.deepEqual((await host({ kind: "generation", settings })).defaults, settings);
+  assert.equal((await host({ kind: "inspect" }, b.id)).defaults, undefined);
+  const id = await call({ op: "chatSend", choice, input });
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  const start = messages.findLast((m) => m.method === "thread/start")!.params;
+  assert.deepEqual(start.config, {
+    web_search: "cached",
+    model_verbosity: "high",
+    "features.default_mode_request_user_input": true,
+  });
+  assert.equal(messages.findLast((m) => m.method === "turn/start")!.params.summary, "concise");
+  const before = await host({ kind: "handlers" });
+  assert.equal(before.handlers[0].approved, false);
+  const ids = before.handlers.map((h) => h.id);
+  await host({ kind: "trust", ids, trust: true });
+  assert.equal((await host({ kind: "handlers" })).handlers[0].approved, true);
+  assert.equal((await host({ kind: "handlers" }, b.id)).handlers[0].approved, false);
+  assert.equal((await host({ kind: "trust", ids, trust: false })).handlers[0].approved, false);
+  assert.equal((await host({ kind: "generation", settings: null })).defaults, undefined);
+});
+test("主机生效 · 持续模式只追加一次，计划外提问和建议均可关闭", async (t) => {
+  const { db, state, call, choice, messages } = await accountBindingFixture(t);
+  const more = { ...input, continuePlan: true as const };
+  await assert.rejects(call({ op: "chatSend", choice, input: more }), /续跑/);
+  db.setPrefs({
+    ...db.settings(),
+    appliedPreferences: { persistent: true, questions: false, predictions: false },
+  });
+  state.events.push({
+    method: "turn/plan/updated",
+    params: { plan: [{ status: "pending", step: "待确认细节" }] },
+  });
+  const id = await call({ op: "chatSend", choice, input: more, suggest: true });
+  for (let i = 0; i < 180; i++) {
+    await tick();
+    const turns = db.chatTurns(id);
+    if (turns.length === 2 && turns[1].status === "已完成") break;
+  }
+  const turns = db.chatTurns(id);
+  assert.equal(turns.length, 2, turns[0].error);
+  assert.equal(turns[1].status, "已完成", turns[1].error);
+  assert.equal(turns[1].input.continuePlan, undefined);
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(messages.find((m) => m.method === "thread/start")?.params),
+    /default_mode_request_user_input.*true/,
+  );
+});
+
+test("主机生效 · 长任务只在原授权轮数内续跑，计划全部完成立即停止", async (t) => {
+  const { db, state, call, choice } = await accountBindingFixture(t);
+  db.setPrefs({ ...db.settings(), appliedPreferences: { persistent: true } });
+  for (const status of ["pending", "completed"]) {
+    state.events = [{ method: "turn/plan/updated", params: { plan: [{ status, step: "核对" }] } }];
+    const id = await call({ op: "chatSend", choice, input: { ...input, continuePlan: 3 } });
+    const expected = status === "pending" ? 4 : 1;
+    for (let i = 0; i < 250; i++) {
+      await tick();
+      const turns = db.chatTurns(id);
+      if (turns.length >= expected && turns.at(-1)?.status === "已完成") break;
+    }
+    const turns = db.chatTurns(id);
+    assert.equal(turns.length, expected);
+    assert.ok(turns.every((turn) => turn.status === "已完成"));
+    assert.ok(turns.slice(1).every((turn) => !turn.input.continuePlan && turn.input.skipPreference));
+  }
+});
+
+test("主机生效 · 独立账号记忆与风格进入原生请求，跨号、单聊、跳过与清除隔离", async (t) => {
+  const { call, choice, a, b, db, end, messages, engine, state } = await accountBindingFixture(t);
+  const profile = (
+    host: string,
+    action: import("../packages/protocol/src").HostProfileCommand["action"],
+  ) =>
+    engine.handle({ op: "hostProfile", host, action }) as Promise<
+      import("../packages/protocol/src").HostProfile
+    >;
+  const read = (host = a.id) => profile(host, { kind: "read" });
+  const initial = await read();
+  assert.equal(initial.enabled, false);
+  const style = {
+    tone: "专业可靠",
+    warmth: "更多",
+    enthusiasm: "更少",
+    emoji: "更少",
+    visuals: "简洁",
+    format: "更多",
+  } as const;
+  await profile(a.id, {
+    kind: "apply",
+    enabled: true,
+    tools: false,
+    style,
+    instructions: "用中文概括",
+    sendInstructions: true,
+    revision: initial.revision,
+  });
+  const send = async (text: string, id?: string, skip = false) => {
+    const key = await call({
+      op: "chatSend",
+      choice,
+      id,
+      input: { text, files: [], ...(skip && { skipPreference: true as const }) },
+    });
+    const turn = await end(key);
+    assert.equal(turn.status, "已完成", turn.error);
+    return {
+      key,
+      sent: JSON.stringify(messages.findLast((m) => m.method === "turn/start")!.params.input),
+    };
+  };
+  const first = await send("记住：我喜欢山茶花");
+  assert.deepEqual((await read()).entries, ["我喜欢山茶花"]);
+  for (const token of [
+    "专业可靠",
+    "亲切程度 · 更多",
+    "热情程度 · 更少",
+    "表情符号 · 更少",
+    "可视化回答",
+    "标题和列表 · 更多",
+    "用中文概括",
+  ])
+    assert.ok(first.sent.includes(token), token);
+  assert.deepEqual((await read(b.id)).entries, []);
+  assert.equal((await read(b.id)).enabled, false);
+  const next = await send("我喜欢什么");
+  assert.match(next.sent, /山茶花/);
+  assert.doesNotMatch(JSON.stringify(db.chatTurns(next.key)), /山茶花|专业可靠/);
+  assert.doesNotMatch((await send("记住：我喜欢玫瑰花", next.key, true)).sent, /山茶花|专业可靠/);
+  await profile(a.id, {
+    kind: "policy",
+    revision: (await read()).revision,
+    id: next.key,
+    policy: { use: false, contribute: false },
+  });
+  assert.doesNotMatch((await send("记住：只回答数字", next.key)).sent, /山茶花/);
+  assert.deepEqual((await read()).entries, ["我喜欢山茶花"]);
+  await assert.rejects(
+    profile(b.id, {
+      kind: "policy",
+      revision: (await read(b.id)).revision,
+      id: next.key,
+      policy: { use: true, contribute: true },
+    }),
+  );
+  // 即使模型未声明搜索能力、界面未展示进度，收到工具事件也必须尊重贡献开关。
+  const search = { type: "webSearch", id: "query", query: "公开资料" };
+  state.events.push({ method: "item/started", params: { item: search } });
+  await send("记住：工具聊天内容");
+  assert.deepEqual((await read()).entries, ["我喜欢山茶花"]);
+  await profile(a.id, {
+    kind: "apply",
+    enabled: true,
+    tools: true,
+    style,
+    instructions: "用中文概括",
+    sendInstructions: true,
+    revision: (await read()).revision,
+  });
+  state.events.push({ method: "item/started", params: { item: search } });
+  await send("记住：工具聊天内容");
+  assert.deepEqual((await read()).entries, ["我喜欢山茶花", "工具聊天内容"]);
+  await send("记住：密码是测试数据");
+  assert.equal((await read()).entries.length, 2);
+  await assert.rejects(profile(a.id, { kind: "clear", revision: initial.revision }));
+  await profile(a.id, { kind: "clear", revision: (await read()).revision });
+  assert.doesNotMatch((await send("再试一次")).sent, /山茶花/);
+});
+
+test("对话交互 · 原生恢复和分支用本轮偏好，后台建议保持隔离", async (t) => {
+  const { call, choice, end, messages, db } = await accountBindingFixture(t);
+  await call({
+    op: "templateSave",
+    scope: "default",
+    value: { ...emptyTemplates.personal, salutation: "小明", extra: "用简短标题", automatic: true },
+  });
+  const id = await call({ op: "chatSend", choice, input });
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成");
+  const fork = await call({
+    op: "chatFork",
+    id,
+    turnId: turn.id,
+    before: false,
+  });
+  await call({
+    op: "chatSend",
+    choice,
+    id,
+    input: { ...input, skipPreference: true },
+  });
+  assert.equal((await end(id)).status, "已完成");
+  await call({ op: "chatSend", choice, id: fork, input, suggest: true });
+  assert.equal((await end(fork)).status, "已完成");
+  for (let i = 0; i < 80 && !db.chatTurns(fork).at(-1)?.prediction; i++)
+    await tick();
+  const sends = messages.filter((m) => m.method === "turn/start");
+  assert.deepEqual(
+    sends.map((m) => JSON.stringify(m.params.input).includes("用简短标题")),
+    [true, false, true, false],
+  );
+  assert.deepEqual(
+    sends.map((m) => JSON.stringify(m.params.input).includes("「小明」")),
+    [true, false, true, false],
+  );
+  for (const salutation of ["名称\n其他指令", "长".repeat(65)])
+    assert.equal(request.safeParse({
+      op: "templateSave", scope: "default", value: { ...emptyTemplates.personal, salutation },
+    }).success, false);
+  assert.doesNotMatch(JSON.stringify(db.chatTurns(id)), /小明/);
+  for (const method of ["thread/start", "thread/fork", "thread/resume"]) {
+    const item = messages.find((m) => m.method === method)!;
+    assert.deepEqual(item.params.config, {
+      "features.default_mode_request_user_input": true,
+    });
+    assert.doesNotMatch(JSON.stringify(item.params), /用简短标题/);
+  }
+  const suggestion = messages.findLast((m) => m.method === "thread/start")!;
+  assert.deepEqual(suggestion.params.dynamicTools, []);
+  assert.equal(suggestion.params.config, undefined);
+});
+
+// 与 CLI 的公开提问结构一致。协议编号必须留在引擎，不能作为页面的答复句柄。
+const sampleQuestions = [
+  {
+    id: "format-private",
+    header: "格式",
+    question: "选哪种格式？",
+    isOther: true,
+    isSecret: false,
+    options: [
+      { label: "表格", description: "便于比较" },
+      { label: "短文", description: "" },
+    ],
+  },
+  {
+    id: "note-private",
+    header: "补充",
+    question: "还有哪些要求？",
+    isOther: true,
+    isSecret: false,
+    options: null,
+  },
+];
+
+/** 等待真实反向请求到达，保证测试使用页面可取得的票据作答。 */
+async function waitQuestion(
+  call: ReturnType<typeof fixture>["call"],
+  id: string,
+) {
+  for (let i = 0; i < 80; i++) {
+    const read = await call({ op: "chatRead", id });
+    if (read.questions?.length) return read.questions[0];
+    await tick();
+  }
+  throw Error("未收到提问");
+}
+
+test("对话交互 · 隔离计划通过专用工具提问，原连接答复且不开放执行权限", async (t) => {
+  const { call, state, messages, choice, end } = await accountBindingFixture(t);
+  state.isolatedQuestion = true;
+  state.ask = { questions: sampleQuestions };
+  const id = await call({
+    op: "chatSend",
+    input,
+    choice: { ...choice, mode: "plan" },
+  });
+  const question = await waitQuestion(call, id);
+  assert.equal(question.blocking, true);
+  await call({
+    op: "chatAnswer",
+    id,
+    turnId: question.turnId,
+    nonce: question.nonce,
+    answers: [{ option: 0 }, { text: "按模块归纳" }],
+  });
+  const result = await end(id);
+  assert.equal(result.status, "已完成", result.error);
+  const start = messages.find((m) => m.method === "thread/start")!.params;
+  assert.equal(start.isolatedDynamicTools, true);
+  assert.equal(start.approvalPolicy, "never");
+  assert.equal(start.sandbox, "read-only");
+  assert.deepEqual(
+    (start.dynamicTools as { name: string }[]).map((t) => t.name),
+    ["orbit_ask_user"],
+  );
+  assert.deepEqual(state.answers, [
+    {
+      success: true,
+      contentItems: [
+        {
+          type: "inputText",
+          text: JSON.stringify({
+            answers: {
+              "format-private": { answers: ["表格"] },
+              "note-private": { answers: ["按模块归纳"] },
+            },
+          }),
+        },
+      ],
+    },
+  ]);
+});
+
+test("对话交互 · 待确认选项只补公开缺项，短答按实际字母或顺序，绝不复述模型承诺", () => {
+  const options = [
+    { label: "B 我来生成完整周报", description: "保留所有项目" },
+    { label: "C. 先核对时间", description: "" },
+  ];
+  const awaitingReply = [[{ header: "", question: "用哪种方式？", options }]];
+  const turn = { reply: "Boss，等你确认。", status: "已完成" as const, awaitingReply };
+  assert.equal(questionChoiceText(options, 0), "我选 B。");
+  assert.equal(questionChoiceText(options, 1), "我选 C。");
+  assert.equal(questionChoiceText([options[0], options[0]], 1), "我选第 2 项。");
+  assert.equal(questionChoiceText([{ label: "我将逐条核对", description: "" }], 0), "我选第 1 项。");
+  assert.equal(publicChatReply(turn), "Boss，等你确认。\n\n用哪种方式？\n- B 我来生成完整周报　保留所有项目\n- C. 先核对时间");
+  const partial = { ...turn, reply: "用哪种方式？\n- C. 先核对时间" };
+  const whole = publicChatReply(partial);
+  assert.equal(whole, partial.reply + "\n\n- B 我来生成完整周报　保留所有项目");
+  assert.equal(publicChatReply({ ...turn, reply: whole }), whole);
+  assert.equal(publicChatReply({ ...turn, status: "生成中" }), turn.reply);
+  assert.equal(publicChatReply({ ...turn, status: "失败" }), turn.reply);
+  assert.equal(listsAllChoices("Boss，等确认", [[{ ...awaitingReply[0][0], options: [{label:"B", description:""}] }]]), false);
+  assert.equal(listsAllChoices("B 我来生成完整周报、C. 先核对时间", awaitingReply), true);
+  const typed = { ...turn, awaitingReply: [[{ header: "", question: "要核对哪一天？", options: [] }]] };
+  assert.equal(publicChatReply(typed), turn.reply + "\n\n要核对哪一天？");
+});
+
+// CLI 公开异步消息的题面和选项与传统反向请求结构不同，phase 不能用来判断是否正式结束。
+const asyncQuestions = [
+  { title: "选哪种格式？", options: ["表格 (Recommended)", "短文"] },
+  { title: "还有哪些要求？", options: null },
+];
+
+/** 复现异步消息的原生帧，正文故意放入选项回显，验证不会同时显示两份。 */
+function asyncMessage(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    method: "item/completed",
+    params: {
+      item: {
+        id,
+        type: "agentMessage",
+        phase: "final_answer",
+        delivery: "async",
+        questions: asyncQuestions,
+        text: "重复的题面和选项",
+        ...extra,
+      },
+    },
+  };
+}
+
+test("对话交互 · 题面和卡片同步，旧轮和重复帧无效，回执匹配后原位记为已答", async (t) => {
+  const { call, state, messages, choice, end, db } =
+    await accountBindingFixture(t);
+  state.hold = true;
+  const event = asyncMessage("public-question");
+  state.events = [
+    {
+      ...event,
+      params: { ...asyncMessage("wrong-turn").params, turnId: "other" },
+    },
+    {
+      ...event,
+      params: { ...asyncMessage("wrong-thread").params, threadId: "other" },
+    },
+    {
+      method: "item/agentMessage/delta",
+      params: { itemId: "public-question", delta: "重复的题面" },
+    },
+    event,
+    event,
+    asyncMessage("same-question"),
+    asyncMessage("notice", { text: "并行整理进度", questions: [] }),
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const card = await waitQuestion(call, id);
+  assert.equal(card.blocking, false);
+  assert.deepEqual(
+    card.questions.map((q) => q.question),
+    asyncQuestions.map((q) => q.title),
+  );
+  assert.equal(card.questions[0].options[0].label, "表格 (Recommended)");
+  /** 仅从当前线程的真实引擎快照取值，避免在用例里拼接卡片。 */
+  const read = () => call({ op: "chatRead", id });
+  const view = await read();
+  assert.equal(view.questions?.length, 1);
+  assert.equal(view.steerReady, false);
+  assert.equal(view.turns.at(-1)?.reply, "");
+  const questionLine = asyncQuestions.map(q => q.title).join("\n");
+  assert.deepEqual(view.turns.at(-1)?.activity, [questionLine, "并行整理进度"]);
+  assert.deepEqual((await call({ op: "chatProgress", id }))?.activity, view.turns.at(-1)?.activity);
+  assert.doesNotMatch(
+    JSON.stringify(view.turns),
+    /重复的题面|Recommended|public-question|nonce/,
+  );
+  assert.equal((await call({ op: "chatList" })).pendingQuestions?.[id], 1);
+  const submit = {
+    op: "chatAnswer" as const,
+    id,
+    nonce: card.nonce,
+    turnId: card.turnId,
+    answers: [{ option: 0 }, { text: "原样保留 (Recommended)" }],
+  };
+  await assert.rejects(call({ ...submit, turnId: randomUUID() }));
+  await assert.rejects(call({ ...submit, answers: [{ option: 0 }] }));
+  await assert.rejects(
+    call({ ...submit, answers: [{ option: 20 }, { text: "补充" }] }),
+  );
+  assert.equal(
+    messages.some((m) => m.method === "turn/steer"),
+    false,
+  );
+  state.expectedSteer =
+    "本轮问题的回答\n1. 表格 (Recommended)\n2. 原样保留 (Recommended)";
+  state.rejectSteer = true;
+  await assert.rejects(call(submit), /未确认/);
+  const rejected = await read();
+  assert.equal(rejected.questions?.[0].nonce, card.nonce);
+  assert.equal(rejected.turns.at(-1)?.activity?.[0], questionLine);
+  assert.doesNotMatch(JSON.stringify(rejected.turns), /你的回答/);
+  state.rejectSteer = false;
+  await call(submit);
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "接收完成");
+  assert.equal(turn.input.text, input.text);
+  assert.equal(turn.awaitingReply, undefined);
+  assert.deepEqual(turn.activity, [
+    "选哪种格式？\n你的回答 · 表格（推荐）\n还有哪些要求？\n你的回答 · 原样保留 (Recommended)",
+    "并行整理进度",
+  ]);
+  await assert.rejects(call(submit));
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+  assert.equal(messages.filter((m) => m.method === "turn/steer").length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(db.chatTurns(id)),
+    /重复的题面|public-question|nonce/,
+  );
+  const start = String(
+    messages.find((m) => m.method === "thread/start")?.params
+      .developerInstructions,
+  );
+  assert.match(start, /request_user_input_async/);
+  assert.match(start, /不能执行本地代码/);
+  assert.match(start, /禁止为了等待回答而休眠/);
+  assert.match(start, /收到回答后按用户的选择继续执行/);
+  assert.match(start, /一句短话.*直接提问.*代价只写进选项.*无需额外资料.*推荐项排首位.*明写「推荐」/);
+  assert.match(start, /核心目标.*指定的主体/);
+  assert.match(start, /只保存为 TXT.*图像预览只能下载 PNG.*复制源码/);
+  assert.match(start, /导出 CSV.*内嵌预览.*客户端支持预览不等于你已验证/);
+  assert.doesNotMatch(start, /毁灭博士|DOOM|参考图/);
+});
+
+test("对话交互 · 正文重连只替换未完成片段，不丢已确认的进展、回答和前文", async (t) => {
+  const { call, state, choice, end, messages, db } = await accountBindingFixture(t);
+  state.hold = true;
+  state.events = [
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "intro", phase: "commentary", text: "已核对数据" } } },
+    asyncMessage("format"),
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "section", text: "第一段。\n" } } },
+    { method: "item/agentMessage/delta", params: { itemId: "draft", delta: "未写完的第" } },
+    { method: "error", params: { willRetry: true, error: { message: "stream lost" } } },
+    { method: "error", params: { willRetry: true, error: { message: "stream lost" } } },
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const card = await waitQuestion(call, id);
+  state.expectedSteer = "本轮问题的回答\n1. 短文\n2. 无";
+  await call({ op: "chatAnswer", id, nonce: card.nonce, turnId: card.turnId,
+    answers: [{ option: 1 }, { text: "无" }] });
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "第一段。\n接收完成");
+  assert.deepEqual(turn.activity, ["已核对数据", "选哪种格式？\n你的回答 · 短文\n还有哪些要求？\n你的回答 · 无"]);
+  assert.doesNotMatch(JSON.stringify(db.chatTurns(id)), /未写完|stream lost/);
+  assert.equal(messages.filter(m => m.method === "turn/start").length, 1);
+  assert.equal(messages.filter(m => m.method === "turn/steer").length, 1);
+});
+
+test("对话交互 · 正文重连复用编号可重新流出，静默换号以实际完成的正文为准", async (t) => {
+  const { call, state, choice, end } = await accountBindingFixture(t);
+  state.imageOnly = true; // 由用例自行发出全部正文，替身不追加默认消息。
+  state.events = [
+    { method: "item/agentMessage/delta", params: { itemId: "draft", delta: "临时草稿" } },
+    { method: "error", params: { willRetry: true, error: { message: "interrupted" } } },
+    { method: "item/agentMessage/delta", params: { itemId: "draft", delta: "第" } },
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "draft", text: "第一条。" } } },
+    { method: "item/agentMessage/delta", params: { itemId: "lost", delta: "第二条半" } },
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "last", phase: "final_answer", text: "第二条。" } } },
+  ];
+  const turn = await end(await call({ op: "chatSend", choice, input }));
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "第一条。第二条。");
+});
+
+test("对话交互 · 仅增量的旧版正文与其他轮的重试不相互影响", async (t) => {
+  const { call, state, choice, end } = await accountBindingFixture(t);
+  state.imageOnly = true;
+  state.events = [
+    { method: "item/agentMessage/delta", params: { itemId: "legacy", delta: "旧版" } },
+    { method: "error", params: { turnId: "other", willRetry: true } },
+    { method: "item/agentMessage/delta", params: { itemId: "legacy", delta: "正文" } },
+  ];
+  const turn = await end(await call({ op: "chatSend", choice, input }));
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "旧版正文");
+});
+
+test("对话交互 · 旧协议最后一段只发增量仍保留，重连失败不误报完成", async (t) => {
+  const { call, state, choice, end } = await accountBindingFixture(t);
+  state.imageOnly = true;
+  state.events = [
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "one", text: "结论。" } } },
+    { method: "item/agentMessage/delta", params: { itemId: "two", delta: "补充说明" } },
+  ];
+  const turn = await end(await call({ op: "chatSend", choice, input }));
+  assert.equal(turn.reply, "结论。补充说明");
+  state.events.push(
+    { method: "error", params: { willRetry: true, error: { message: "stream lost" } } },
+    { method: "error", params: { willRetry: false, error: { message: "service_unavailable" } } },
+  );
+  const failed = await end(await call({ op: "chatSend", choice, input }));
+  assert.equal(failed.status, "失败");
+  assert.equal(failed.reply, "结论。补充说明");
+});
+
+test("对话交互 · 已发过公开说明的条目在结束帧才标成异步问题，移除旧行且保留其他进度", async (t) => {
+  const { call, state, choice, end } = await accountBindingFixture(t);
+  state.events = [
+    { method: "item/started", params: { item: { type: "agentMessage", id: "later", phase: "commentary" } } },
+    { method: "item/agentMessage/delta", params: { itemId: "later", delta: "临时问题回显" } },
+    asyncMessage("other", { questions: null, text: "保留独立进度" }),
+    asyncMessage("later"),
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const turn = await end(id);
+  assert.equal(turn.reply, "本机回复");
+  assert.equal(turn.awaitingReply?.length, 1);
+  assert.deepEqual(turn.activity, ["保留独立进度"]);
+});
+
+test("对话交互 · 未回答的问题自然结束后保留选项，暂停排队且不预测或重新提交", async (t) => {
+  const { call, state, messages, choice, end, db } =
+    await accountBindingFixture(t);
+  state.hold = true;
+  state.events = [
+    { ...asyncMessage("early"), method: "item/started" },
+    {
+      method: "item/agentMessage/delta",
+      params: { itemId: "early", delta: "题面增量" },
+    },
+    {
+      method: "item/completed",
+      params: { item: { id: "early", type: "agentMessage", text: "题面增量" } },
+    },
+    {
+      method: "thread/prediction/updated",
+      params: { result: { type: "completed", text: "同意推荐方案" } },
+    },
+  ];
+  const id = await call({ op: "chatSend", choice, input, suggest: true });
+  const { nonce, turnId } = await waitQuestion(call, id);
+  await call({
+    op: "chatSend",
+    choice,
+    id,
+    queueAfter: turnId,
+    input: { text: "另外的任务", files: [] },
+  });
+  assert.ok(state.finishTurn);
+  state.finishTurn();
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.match(
+    turn.reply,
+    /选哪种格式？\n- 表格（推荐）\n- 短文\n\n还有哪些要求？/,
+  );
+  assert.equal(turn.awaitingReply?.[0][0].options[1].label, "短文");
+  assert.equal(turn.activity?.some(row => row.includes("选哪种格式")), false);
+  assert.equal(turn.prediction, undefined);
+  assert.equal(followUp(turn), undefined);
+  assert.doesNotMatch(
+    JSON.stringify(db.chatTurns(id)),
+    /nonce|题面增量|已跳过|未回答|同意推荐/,
+  );
+  const view = await call({ op: "chatRead", id });
+  assert.equal(view.questions, undefined);
+  assert.match(view.queue?.paused ?? "", /待确认/);
+  assert.equal(view.queue?.items[0].text, "另外的任务");
+  await assert.rejects(
+    call({ op: "chatAnswer", id, nonce, turnId, answers: [] }),
+  );
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+  assert.equal(
+    messages.some((m) => m.method === "turn/steer"),
+    false,
+  );
+});
+
+test("对话交互 · 同轮已有正式结语时不重复题面，空题组普通回复和下一轮保持独立", async (t) => {
+  const { call, state, messages, choice, end } = await accountBindingFixture(t);
+  state.events = [asyncMessage("first")];
+  const id = await call({ op: "chatSend", choice, input, suggest: true });
+  const first = await end(id);
+  assert.equal(first.reply, "本机回复");
+  assert.equal(first.awaitingReply?.length, 1);
+  assert.match(publicChatReply(first), /本机回复\n\n1. 选哪种格式？\n- 表格（推荐）\n- 短文\n\n2. 还有哪些要求？/);
+  assert.equal(first.prediction, undefined);
+  assert.doesNotMatch(
+    JSON.stringify(first.activity ?? []),
+    /选哪种格式|重复的题面/,
+  );
+  state.events = [
+    asyncMessage("plain", {
+      delivery: null,
+      questions: [],
+      text: "确认格式。",
+    }),
+  ];
+  await call({
+    op: "chatSend",
+    choice,
+    id,
+    input: { text: "选择表格", files: [] },
+  });
+  const second = await end(id);
+  assert.equal(second.reply, "确认格式。本机回复");
+  assert.equal(second.awaitingReply, undefined);
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 2);
+});
+
+test("对话交互 · 选择简短答复后仅重建公开选项，跨供应商沿用确认且不携带过程", async (t) => {
+  const { call, state, choice, end, provider, seen, queue } = await accountBindingFixture(t);
+  state.events = [
+    asyncMessage("preparation", { questions: [], text: "本机私有进度" }),
+    asyncMessage("format"),
+  ];
+  const id = await call({ op: "chatSend", choice, input });
+  const first = await end(id);
+  assert.equal(first.awaitingReply?.length, 1);
+  const next = {
+    op: "chatSend" as const, id, choice: await provider({ name: "其他供应商" }),
+    input: { text: "1. 我选第 2 项。\n2. 面向同事", files: [] },
+  };
+  const count = seen.length;
+  await assert.rejects(call(next));
+  assert.equal(seen.length, count);
+  queue.push(answer("完成短文"));
+  await call({ ...next, confirmHistory: true });
+  assert.equal((await end(id)).reply, "完成短文");
+  const sent = JSON.stringify(seen.at(-1)?.body);
+  assert.match(sent, /选哪种格式？.*表格（推荐）.*短文.*还有哪些要求？.*我选第 2 项/);
+  assert.doesNotMatch(sent, /本机私有进度|重复的题面|nonce|chatAnswer/);
+});
+
+test("对话交互 · 异步问题不能把出错或主动停止的轮次改成正常交接", async (t) => {
+  const { call, state, messages, choice, end } = await accountBindingFixture(t);
+  state.events = [
+    asyncMessage("failed-question"),
+    { method: "error", params: { error: { message: "service_unavailable" }, willRetry: false } },
+  ];
+  const failedId = await call({ op: "chatSend", input, choice });
+  const failed = await end(failedId);
+  assert.equal(failed.status, "失败");
+  assert.equal(failed.awaitingReply, undefined);
+  assert.equal(failed.reply, "");
+  assert.match(failed.activity?.[0] ?? "", /未回答/);
+  state.hold = true;
+  state.events = [asyncMessage("stopped-question")];
+  const id = await call({ op: "chatSend", input, choice });
+  const { turnId, nonce } = await waitQuestion(call, id);
+  await call({ op: "chatStop", id, turnId });
+  const stopped = await end(id);
+  assert.equal(stopped.status, "已停止");
+  assert.equal(stopped.awaitingReply, undefined);
+  await assert.rejects(call({ op: "chatAnswer", id, turnId, nonce, answers: [] }));
+  assert.equal(messages.some(m => m.method === "turn/steer"), false);
+});
+
+test("对话交互 · 跳过异步问题只告知未授权，不能选中推荐项或另发消息", async (t) => {
+  const { call, state, messages, choice, end } = await accountBindingFixture(t);
+  state.hold = true;
+  state.events = [asyncMessage("skip")];
+  state.expectedSteer = "已跳过本组问题，未选择或授权任何方案。";
+  const id = await call({ op: "chatSend", choice, input });
+  const { nonce, turnId } = await waitQuestion(call, id);
+  await call({ op: "chatAnswer", id, nonce, turnId, answers: [] });
+  const turn = await end(id);
+  assert.match(turn.activity?.[0] ?? "", /已跳过/);
+  assert.doesNotMatch(JSON.stringify(turn), /你的回答|推荐|Recommended/);
+  assert.equal(messages.filter((m) => m.method === "turn/start").length, 1);
+  assert.equal(messages.filter((m) => m.method === "turn/steer").length, 1);
+});
+
+test("对话交互 · 相同题面升级为原生请求时保留票据，断线结清未确认回答且迟到回执无效", async () => {
+  const records: string[] = [],
+    results: unknown[] = [],
+    waits: boolean[] = [];
+  const box = new ChatQuestions(
+    "turn",
+    (waiting) => waits.push(waiting),
+    (_, text, pending) => {
+      if (!pending) records.push(text);
+    },
+  );
+  box.message("private", [{ title: "保密内容", isSecret: true }], () =>
+    assert.fail(),
+  );
+  box.message("bad", [{ title: "不合法内容", options: [{}] }], () =>
+    assert.fail(),
+  );
+  assert.equal(box.views().length, 0);
+  assert.doesNotMatch(records.join(""), /保密内容|不合法内容/);
+  const questions = [
+    { title: sampleQuestions[0].question, options: ["表格", "短文"] },
+  ];
+  box.message("one", questions, () => assert.fail("原生请求不应再次引导"));
+  const { nonce, turnId } = box.views()[0];
+  box.receive(
+    "request",
+    {
+      threadId: "thread",
+      turnId: "native",
+      itemId: "two",
+      questions: [sampleQuestions[0]],
+    },
+    "thread",
+    "native",
+    (response) => results.push(response),
+  );
+  assert.equal(box.views().length, 1);
+  assert.equal(box.views()[0].nonce, nonce);
+  assert.equal(box.views()[0].blocking, true);
+  const answer = {
+    op: "chatAnswer" as const,
+    id: "chat",
+    turnId,
+    nonce,
+    answers: [{ option: 1 }],
+  };
+  await box.answer(answer);
+  assert.deepEqual(results, [
+    { answers: { "format-private": { answers: ["短文"] } } },
+  ]);
+  let ack: ((ok: boolean) => void) | undefined;
+  box.message("three", questions, (_, done) => {
+    ack = done;
+  });
+  const next = { ...answer, nonce: box.views()[0].nonce };
+  const pending = box.answer(next);
+  assert.ok(pending);
+  assert.equal(box.views()[0].sending, true);
+  assert.equal(waits.at(-1), false);
+  assert.throws(() => box.answer(next), /正在发送/);
+  box.close();
+  await assert.rejects(pending, /未确认/);
+  ack?.(true);
+  assert.equal(records.filter((line) => line.includes("你的回答")).length, 1);
+  assert.equal(box.views().length, 0);
+});
+
+test("对话交互 · 非阻塞提问可继续，选项和自由文本在原连接回答，不重复发送", async (t) => {
+  const { call, state, messages, choice, end, db } =
+    await accountBindingFixture(t);
+  state.ask = { questions: sampleQuestions, isBlocking: false };
+  const id = await call({ op: "chatSend", input, choice });
+  const card = await waitQuestion(call, id);
+  assert.equal(card.blocking, false);
+  assert.doesNotMatch(
+    JSON.stringify(card),
+    /question-rpc|format-private|note-private/,
+  );
+  assert.equal((await call({ op: "chatList" })).pendingQuestions?.[id], 1);
+  assert.equal((await call({ op: "chatRead", id })).steerReady, false);
+  const submit = {
+    op: "chatAnswer" as const,
+    id,
+    nonce: card.nonce,
+    turnId: card.turnId,
+    answers: [{ option: 1 }, { text: "  先写结论  " }],
+  };
+  for (const bad of [
+    { id: randomUUID() },
+    { nonce: randomUUID() },
+    { turnId: randomUUID() },
+    { answers: [{ option: 1 }] },
+    { answers: [{ option: 10 }, { text: "说明" }] },
+  ]) {
+    await assert.rejects(call({ ...submit, ...bad }));
+  }
+  assert.deepEqual(state.answers, []);
+  await call(submit);
+  await assert.rejects(call(submit));
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "本机回复");
+  assert.ok(turn.activity?.includes("仍可并行处理"));
+  assert.match(turn.activity![0], /短文.*[\s\S]*先写结论/);
+  assert.deepEqual(state.answers, [
+    {
+      answers: {
+        "format-private": { answers: ["短文"] },
+        "note-private": { answers: ["先写结论"] },
+      },
+    },
+  ]);
+  assert.equal(messages.filter((x) => x.method === "turn/start").length, 1);
+  assert.equal((await call({ op: "chatList" })).pendingQuestions, undefined);
+  assert.doesNotMatch(
+    JSON.stringify(db.chatTurns(id)),
+    /format-private|note-private|question-rpc|nonce/,
+  );
+  const start = messages.find((m) => m.method === "thread/start")!.params;
+  assert.match(String(start.developerInstructions), /不要将沉默或跳过当成同意/);
+  assert.deepEqual(start.config, {
+    "features.default_mode_request_user_input": true,
+  });
+});
+
+test("对话交互 · 阻塞问题跳过不接受默认选项，停止和失效后不能答复", async (t) => {
+  const { call, state, choice, end } = await accountBindingFixture(t);
+  state.ask = { questions: sampleQuestions, isBlocking: true };
+  for (const stop of [false, true]) {
+    const id = await call({ op: "chatSend", input, choice });
+    const { nonce, turnId, blocking } = await waitQuestion(call, id);
+    assert.equal(blocking, true);
+    const submit = {
+      op: "chatAnswer" as const,
+      id,
+      nonce,
+      turnId,
+      answers: [],
+    };
+    if (stop) await call({ op: "chatStop", id, turnId });
+    else await call(submit);
+    assert.equal((await end(id)).status, stop ? "已停止" : "已完成");
+    await assert.rejects(call(submit));
+  }
+  assert.deepEqual(state.answers, [{ answers: {} }]);
+});
+
+test("对话交互 · 乱序撤回、多个请求、敏感问题和错误归属不能串轮", () => {
+  const logs: string[] = [],
+    results: unknown[] = [],
+    waits: boolean[] = [];
+  const box = new ChatQuestions(
+    "turn",
+    (v) => waits.push(v),
+    (_, text) => logs.push(text),
+  );
+  const data = {
+    threadId: "thread",
+    turnId: "native",
+    itemId: "x",
+    questions: sampleQuestions,
+  };
+  /** 模拟同一条连接上的反向请求，并按到达顺序收集回执。 */
+  const post = (id: string, extra: object) =>
+    box.receive(id, { ...data, ...extra }, "thread", "native", (v) =>
+      results.push(v),
+    );
+  assert.throws(() => post("1", { threadId: "other" }));
+  assert.throws(() => post("1", { turnId: "other" }));
+  post("1", { isBlocking: false });
+  post("2", { itemId: "y", isBlocking: true });
+  assert.equal(box.views()[0].blocking, true);
+  assert.throws(() => post("2", { itemId: "z" }));
+  assert.equal(box.resolve("unrelated"), false);
+  assert.equal(box.resolve("2"), true);
+  assert.equal(logs.at(-1), "");
+  post("secret", {
+    itemId: "zz",
+    questions: [
+      { ...sampleQuestions[0], question: "不应进入历史", isSecret: true },
+    ],
+  });
+  assert.doesNotMatch(logs.join(""), /不应进入历史/);
+  assert.deepEqual(results, [{ answers: {} }]);
+  box.close();
+  assert.deepEqual(waits, [true, true, true, false]);
+  assert.deepEqual(box.views(), []);
+});
+
+test("对话交互 · 服务持续工作可超过五分钟，等待答复暂停，审批仍按期失效", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const idle = new ChatIdle();
+  t.mock.timers.tick(250000);
+  idle.touch();
+  t.mock.timers.tick(250000);
+  assert.equal(idle.signal.aborted, false);
+  idle.wait(true);
+  t.mock.timers.tick(700000);
+  assert.equal(idle.signal.aborted, false);
+  idle.wait(false);
+  t.mock.timers.tick(299999);
+  assert.equal(idle.signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(idle.signal.aborted, true);
+  idle.close();
+  const reviewing = new ChatIdle();
+  reviewing.approval(reviewing.deadline);
+  t.mock.timers.tick(270000);
+  reviewing.touch();
+  reviewing.wait(true);
+  t.mock.timers.tick(30000);
+  assert.equal(reviewing.signal.aborted, true);
+  assert.equal(reviewing.expiredApproval, true);
+  reviewing.close();
+});
+
+test("对话交互 · 独立工具失败不终止流，最终回执内的整轮失败和截断不能计为完成", async (t) => {
+  const { call, provider, end, queue } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  const fail = {
+    type: "response.mcp_call.failed",
+    item_id: "one",
+    error: { message: "Tool timeout", code: "tool_timeout" },
+  };
+  const data = { type: "response.output_text.delta", delta: "部分结论" };
+  queue.push(
+    stream(
+      fail,
+      { type: "response.web_search_call.failed", item_id: "two" },
+      data,
+      {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          output: [
+            { type: "mcp_call", id: "one", status: "failed" },
+            {
+              type: "web_search_call",
+              id: "two",
+              status: "failed",
+              action: { type: "search", query: "版本记录" },
+              error: {
+                code: "rate_limit_exceeded",
+                message: "Too many requests",
+              },
+            },
+          ],
+        },
+      },
+    ),
+  );
+  const id = await call({ op: "chatSend", input, choice });
+  const done = await end(id);
+  assert.equal(done.status, "已完成");
+  assert.equal(done.reply, "部分结论");
+  assert.equal(done.stats?.toolCalls, 2);
+  assert.match(done.operations![0].error!, /tool_timeout/);
+  assert.match(done.operations![1].error!, /rate_limit_exceeded/);
+  assert.match(done.activity![1], /版本记录/);
+  queue.push(
+    Response.json({ status: "cancelled", output_text: "取消时的部分结论" }),
+  );
+  const cancelled = await end(await call({ op: "chatSend", input, choice }));
+  assert.equal(cancelled.status, "失败");
+  assert.match(cancelled.error!, /未完整/);
+  for (const response of [
+    {
+      status: "failed",
+      error: { message: "service unavailable", code: "server_error" },
+    },
+    { status: "incomplete" },
+    { status: "cancelled" },
+  ]) {
+    queue.push(stream(data, { type: "response.completed", response }));
+    const turn = await end(await call({ op: "chatSend", input, choice }));
+    assert.equal(turn.status, "失败");
+    assert.equal(turn.reply, "部分结论");
+    assert.match(turn.error!, response.error ? /server_error/ : /未完整/);
+  }
+});
+
+test("对话交互 · HTTP 流式进度延长活动期，非公开增量只续期不显示", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+  const { call, provider, end, queue } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  let out!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    /** 由下方测试按模拟时间逐帧推送响应。 */
+    start(controller) {
+      out = controller;
+    },
+  });
+  queue.push(
+    new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+  );
+  const id = await call({ op: "chatSend", choice, input });
+  await tick();
+  /** 让引擎读完一帧后再推进测试时钟。 */
+  async function emit(data: object) {
+    out.enqueue(Buffer.from("data: " + JSON.stringify(data) + "\n\n"));
+    await tick();
+  }
+  t.mock.timers.tick(240000);
+  await emit({ type: "response.reasoning_text.delta", delta: "不可见内容" });
+  t.mock.timers.tick(240000);
+  await emit({ type: "response.output_text.delta", delta: "继续作答" });
+  await emit({ type: "response.completed" });
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "继续作答");
+  assert.doesNotMatch(JSON.stringify(turn), /不可见内容/);
+});
+
+test("对话交互 · 未知心跳和页面轮询不延长等待，超时后保留已收到的正文", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10000 });
+  const { call, provider, end, queue } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  let out!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    /** 由测试控制流式响应的送达时间和关闭顺序。 */
+    start(controller) {
+      out = controller;
+    },
+  });
+  queue.push(
+    new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  );
+  const id = await call({ op: "chatSend", choice, input });
+  out.enqueue(
+    Buffer.from(
+      'data: {"type":"response.output_text.delta","delta":"上半段"}\n\n',
+    ),
+  );
+  await tick();
+  t.mock.timers.tick(240000);
+  out.enqueue(
+    Buffer.from('data: {"type":"heartbeat.delta","delta":"keep-alive"}\n\n'),
+  );
+  await tick();
+  const read = await call({ op: "chatRead", id });
+  assert.equal(read.turns.at(-1)?.reply, "上半段");
+  t.mock.timers.tick(60001);
+  // 模拟网络层收到中断后关闭连接，迟来的结束事件不能将超时改为成功。
+  out.enqueue(Buffer.from('data: {"type":"response.completed"}\n\n'));
+  out.close();
+  const turn = await end(id);
+  assert.equal(turn.status, "失败");
+  assert.equal(turn.reply, "上半段");
+  assert.match(turn.error!, /连续 5 分钟未收到新进展/);
+  assert.doesNotMatch(JSON.stringify(turn), /keep-alive/);
+});
+
+test("对话交互 · Codex 工具失败后有正式答复可续聊，错误跟随对应操作", async (t) => {
+  const { call, state, choice, end, messages } = await accountBindingFixture(t);
+  state.events = ["one", "two"].flatMap((id) => [
+    {
+      method: "rawResponseItem/completed",
+      params: {
+        item: {
+          type: "custom_tool_call",
+          name: "exec",
+          input: "image_gen",
+          call_id: id,
+        },
+      },
+    },
+    {
+      method: "item/completed",
+      params: { item: { type: "imageGeneration", id, status: "failed" } },
+    },
+    {
+      method: "rawResponseItem/completed",
+      params: {
+        item: {
+          type: "custom_tool_call_output",
+          call_id: id,
+          output: JSON.stringify({
+            error: {
+              type: "image_generation_user_error",
+              code: "error_" + id,
+              message: "Rejected " + id,
+            },
+          }),
+        },
+      },
+    },
+  ]);
+  const id = await call({ op: "chatSend", input, choice });
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, "本机回复");
+  assert.match(turn.operations![0].error!, /error_one/);
+  assert.match(turn.operations![1].error!, /error_two/);
+  state.events = [];
+  await call({ op: "chatSend", id, input, choice });
+  assert.equal((await end(id)).status, "已完成");
+  assert.equal(messages.filter((m) => m.method === "thread/resume").length, 1);
+});
+
+test("对话交互 · Responses 命令、搜索和生图失败保留答复，断流仍失败", async (t) => {
+  const { call, provider, end, queue, seen } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  const actions = [
+    "code_interpreter_call",
+    "web_search_call",
+    "image_generation_call",
+  ].map((type) => ({
+    type: "response.output_item.done",
+    item: {
+      type,
+      id: type,
+      status: "failed",
+      error: {
+        message: "Rejected. Bearer do-not-copy",
+        code: type + "_failure",
+      },
+      output: "private-output",
+    },
+  }));
+  const text = { type: "response.output_text.delta", delta: "可行的后续选择" };
+  queue.push(
+    stream(...actions, text, { type: "response.completed" }),
+    stream(...actions, text),
+  );
+  const id = await call({ op: "chatSend", input, choice });
+  const turn = await end(id);
+  assert.equal(turn.status, "已完成", turn.error);
+  assert.equal(turn.reply, text.delta);
+  assert.equal(Object.keys(turn.operations!).length, 3);
+  for (const [i, x] of actions.entries())
+    assert.match(
+      turn.operations![i].error!,
+      new RegExp(x.item.type + "_failure"),
+    );
+  assert.doesNotMatch(JSON.stringify(turn), /private-output|do-not-copy/);
+  await call({ op: "chatSend", id, input, choice });
+  assert.equal((await end(id)).status, "失败");
+  assert.doesNotMatch(JSON.stringify(seen[1].body), /Rejected|private-output/);
 });
 
 test("对话原生错误 · 生图失败等同轮回执，原线程可以手动重试", async (t) => {
@@ -3701,6 +5049,7 @@ test("对话过程合并本轮搜索和命令，保留顺序与用时，仅传�
   assert.deepEqual(result.operations?.[2], {
     kind: "command",
     state: "failed",
+    error: "命令退出码 1",
   });
   assert.doesNotMatch(
     JSON.stringify(db.chatTurns(id)),
@@ -3876,7 +5225,11 @@ test("对话 Responses 搜索支持流式与完整结果，完成帧不重复计
 });
 
 test("对话 Responses 正文为空时也推送公开进度，定稿覆盖片段，摘要不进入下轮", async (t) => {
-  const { provider, call, queue, seen, end, host } = fixture(t);
+  // 引擎构造时复制宿主回调，先接好监听再切换每次等待的接收方。
+  let notify: (id: string) => void;
+  const { provider, call, queue, seen, end } = fixture(t, ":memory:", (kind, id) => {
+    if (kind === "chatProgress") notify(id);
+  });
   const choice = await provider({ protocol: "responses" });
   let pending!: ReadableStreamDefaultController<Uint8Array>;
   queue.push(
@@ -3892,9 +5245,7 @@ test("对话 Responses 正文为空时也推送公开进度，定稿覆盖片段
   /** 通过真实的节流通知等待快照，无需猜测模型延迟。 */
   function nextProgress() {
     return new Promise<string>((resolve) => {
-      host.chatChanged = (kind, id) => {
-        if (kind === "chatProgress") resolve(id);
-      };
+      notify = resolve;
     });
   }
   /** 一次写入一帧模拟的 SSE 数据。 */
@@ -4558,11 +5909,26 @@ test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限�
   assert.deepEqual(screenshot.activityImages, [sampleUrl]);
   assert.equal(state.toolResult, "OK codex_apps read");
   state.toolImages = [];
+  /** 按实际执行帧计数，失败反馈和审批不应造成二次调用。 */
+  const executions = () => messages.filter(m => m.method === "mcpServer/tool/call").length;
+  assert.equal(executions(), 3);
+  state.reportedFailure = true;
+  await call({ ...send, id });
+  const recovered = await end(id);
+  assert.equal(recovered.status, "已完成", recovered.error);
+  assert.equal(recovered.reply, "本机回复");
+  assert.equal(recovered.operations?.[0]?.state, "failed");
+  assert.match(recovered.operations![0].error!, /工具返回失败/);
+  assert.doesNotMatch(JSON.stringify(recovered.activity), /OK codex_apps|demo/);
+  assert.match(state.toolResult, /工具返回失败/);
+  assert.equal(executions(), 4, "明确的失败回执不得引起自动重试");
+  state.reportedFailure = false;
   await call({ op: "chatToolRevoke", source: app });
   assert.deepEqual((await permissions()).find((p) => p.source === app)?.sessions, []);
   await call({ ...send, id });
   await call({ ...(await pending()), decision: "deny" });
   assert.match((await end(id)).error!, /拒绝/);
+  assert.equal(executions(), 4, "拒绝授权不能触发执行");
   const [readTool] = await call({ op: "chatCodexTools", source: app });
   await engine.handle({
     op: "pref",
@@ -4578,10 +5944,7 @@ test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限�
   await assert.rejects(call({ ...write, decision: "session" }), /逐次/);
   await engine.handle({ op: "pref", data: { codexItems: { [app]: "off" } } });
   await assert.rejects(call({ ...write, decision: "once" }), /失效/);
-  assert.equal(
-    messages.filter((m) => m.method === "mcpServer/tool/call").length,
-    4,
-  );
+  assert.equal(executions(), 5, "仅有逐次同意的调用可以执行");
 });
 
 test("阶段2 A20 A22 Codex 受控回放校验登录、唯一结束、首段中止和无用量", async (t) => {

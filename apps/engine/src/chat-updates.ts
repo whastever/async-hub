@@ -115,6 +115,11 @@ export class ChatUpdates {
   // 只在本轮原生输入通道就绪期间接受补充消息。
   steer?: (text: string, done: (accepted: boolean) => void) => void;
   binding?: NativeBinding;
+  // 工作流也会记录过程，但不得附加桌面协作指令或等待用户回答。
+  interactive = false;
+  // 原生提问仅供桌面 Codex 使用。其他协议也可通过不展示的有效增量续期。
+  questions?: import("./chat-interaction").ChatQuestions;
+  touch?: () => void;
 
   // 只在终态复制数值到本轮。原生线程累计值和工具标识不随历史保存。
   private stats: ChatStats = { toolCalls: 0, toolMs: 0 };
@@ -309,10 +314,15 @@ export class ChatUpdates {
   }
 
   /** 错误可能晚于失败占位或早于正文，单独通知界面，不重置阶段和计时。 */
-  reportImageError(message?: string) {
-    if (!message || this.turn.status !== "生成中" || this.turn.imageError === message) return;
+  reportImageError(message?: string, id?: string) {
+    if (!message || this.turn.status !== "生成中") return;
+    const key = "draw:" + id;
+    const line = id ? this.lines.get(key) : undefined;
+    const changed = this.turn.imageError !== message;
     this.turn.imageError = message;
-    this.changed();
+    if (line?.operation?.state === "failed" && line.operation.error !== message)
+      this.step(key, line.text, false, { ...line.operation, error: message });
+    else if (changed) this.changed();
   }
 
   /** 每个真实开始事件对应一个占位。重复回执不重新计数或覆盖成图。 */
@@ -443,6 +453,14 @@ export class ChatUpdates {
     this.turn.prediction = chatSuggestion(value);
   }
 
+  /** 已审批的单次工具保留原来的公开名称和位置，失败回执也归属于同一次调用。 */
+  selectedTool(id: string, name: string, state: ChatOperation["state"], error?: string) {
+    this.tool("tool:" + id, state === "running");
+    const detail = publicDetail(name);
+    const prefix = state === "done" ? "已收到工具返回" : operationLabels.tool[state];
+    this.step("tool", prefix + " · " + detail, false, {kind:"tool",state,detail,error});
+  }
+
   /** 合并本轮工具的开始与结束事件。已完成或已滚出窗口的事件不重复插入。 */
   operation(
     kind: Exclude<ChatOperation["kind"], "note">,
@@ -462,11 +480,16 @@ export class ChatUpdates {
         ? searchDetail(item)
         : publicDetail(kind === "command" ? item.command : name);
     if (this.seenTools.has(key) && !this.activeTools.has(key)) {
-      // Responses 有时到整轮定稿才给出搜索词。只补全缺失的说明，不重开工具或重复计时。
-      if ((kind === "search" || kind === "fileSearch") && !started && prior && !prior.detail && value)
-        this.step(key, this.lines.get(key)!.text + "：" + value, false, {
+      // 整轮定稿可能同时补充搜索词和错误详情。只填空缺，不重开操作或重复计时。
+      if (started || !prior) return;
+      const error = prior.state === "failed" && !prior.error && typeof item.publicError === "string"
+        ? item.publicError : undefined;
+      const query = (kind === "search" || kind === "fileSearch") && !prior.detail ? value : "";
+      if (query || error)
+        this.step(key, this.lines.get(key)!.text + (query ? "：" + query : ""), false, {
           ...prior,
-          detail: value,
+          detail: query || prior.detail,
+          error: error || prior.error,
         });
       return;
     }
@@ -511,6 +534,13 @@ export class ChatUpdates {
           (ms < 1000 ? ms + " 毫秒" : Number((ms / 1000).toFixed(1)) + " 秒");
     }
     const operation: OperationLine = { kind, state, detail, since };
+    if (failed && typeof item.publicError === "string" && item.publicError)
+      operation.error = item.publicError;
+    else if (failed && kind === "command" && Number.isSafeInteger(item.exitCode) && item.exitCode !== 0)
+      operation.error = "命令退出码 " + item.exitCode;
+    else if (item.status === "declined") operation.error = "本次操作未获批准";
+    else if (item.status === "cancelled") operation.error = "本次操作已取消";
+    else if (item.status === "incomplete") operation.error = "服务未返回完整结果";
     if (prior?.previewIndexes) operation.previewIndexes = prior.previewIndexes;
     if (kind === "command")
       operation.actions = commandCounts(item.commandActions) ?? prior?.actions;
@@ -527,6 +557,23 @@ export class ChatUpdates {
       if (matches.length === 1) operation.imageIndex = matches[0];
     }
     this.step(key, text, false, operation);
+  }
+
+  /** 待答题面与进展共用顺序。回执原位更新，撤回或移交到待确认区时删除临时行。 */
+  question(key: string, text: string, pending = false) {
+    const id = "question:" + key;
+    if (!text) return this.removeLine(id);
+    // 问题可能紧接着正文到达。只有后续真实正文或工具事件才能恢复对应的忙碌指示。
+    if (pending && this.turn.progress?.stage === "生成回复") this.stage("等待响应");
+    this.step(id, text);
+  }
+
+  /** 原生线程自然结束后只保留公开待答信息，避免排队消息或追问预测代答。 */
+  awaitingReply() {
+    const groups = this.questions?.views().map(view => view.questions);
+    if (!groups?.length) return;
+    this.turn.awaitingReply = groups;
+    delete this.turn.prediction;
   }
 
   /** 同一条目增量追加，定稿原位替换。只保留最近的步骤，以免进度挤占回答空间。 */
@@ -551,6 +598,25 @@ export class ChatUpdates {
       this.characters -= this.lines.get(oldest)!.text.length;
       this.lines.delete(oldest);
     }
+    this.publishActivity();
+  }
+
+  /** 只有该条目的结束帧改成异步投递时，才撤掉作为普通进度显示过的临时增量。 */
+  removeCommentary(item: string) {
+    this.removeLine("message:" + item);
+  }
+
+  /** 只移除该条公开事件，重新对齐其后的工具下标和字符预算。 */
+  private removeLine(key: string) {
+    const row = this.lines.get(key);
+    if (!row) return;
+    this.characters -= row.text.length;
+    this.lines.delete(key);
+    this.publishActivity();
+  }
+
+  /** 公开行插入或撤回后，按同一份快照重新定位错误、缩略图和工具下标。 */
+  private publishActivity() {
     const visible = [...this.lines].filter(([, line]) => line.text.trim());
     this.turn.activity = visible.map(([, line]) => line.text);
     // 窗口淘汰旧行或空摘要变为可见时，按同一份快照重新定位操作。
@@ -561,6 +627,7 @@ export class ChatUpdates {
         (this.turn.operations ??= {})[index] = {
           kind,
           state,
+          ...(operation.error && { error: operation.error }),
           ...(actions && { actions }),
           ...(previewIndexes && { previewIndexes }),
           ...(imageIndex !== undefined && { imageIndex }),

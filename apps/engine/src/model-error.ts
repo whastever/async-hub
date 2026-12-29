@@ -58,14 +58,22 @@ function imageOutput(output: unknown) {
 
 /** 实时通知和原生历史共用本轮调用配对，失败条目与 exec 回执可先后到达。 */
 export class ImageFailure {
-  private calls = new Set<string>();
+  // 同时运行多个调用时不能凭回执顺序猜测所属图片。无法配对的错误仅供整轮诊断。
+  private calls = new Map<string, { item?: string; ambiguous: boolean }>();
   private detail?: string;
   failed = false;
 
   /** 条目的 failure 可能为空，后续回执仍可补全原因。 */
-  fail(value: unknown) {
+  fail(value: unknown, item?: string) {
     this.failed = true;
-    this.detail ??= modelError(value);
+    const message = modelError(value);
+    if (message) this.detail = message;
+    const [call] = this.calls.values();
+    if (call && this.calls.size === 1 && !call.ambiguous) {
+      if (call.item) call.ambiguous = true;
+      else call.item = item;
+    }
+    return message;
   }
 
   /** 仅消费本轮明确调用生图插件的 exec，不读取命令或其他工具的返回内容。 */
@@ -77,10 +85,17 @@ export class ImageFailure {
       item.name === "exec" &&
       typeof item.input === "string" &&
       item.input.includes("image_gen")
-    )
-      this.calls.add(id);
-    if (item.type === "custom_tool_call_output" && this.calls.delete(id))
-      this.detail ??= imageOutput(item.output);
+    ) {
+      for (const call of this.calls.values()) call.ambiguous = true;
+      this.calls.set(id, { ambiguous: this.calls.size > 0 });
+    }
+    const call = this.calls.get(id);
+    if (item.type !== "custom_tool_call_output" || !call) return;
+    this.calls.delete(id);
+    const message = imageOutput(item.output);
+    if (!message) return;
+    this.detail = message;
+    if (this.failed) return { id: call.ambiguous ? undefined : call.item, message };
   }
 
   /** 仅在有真实失败事件时将匹配到的消息作为失败原因。 */
