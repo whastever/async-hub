@@ -515,3 +515,26 @@
 .dm-coverage > button[aria-label="收起要求覆盖"] {
   float: right;
 }
+
+.dm-suggestions {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.dm-suggestions summary, .dm-references summary { cursor: pointer; color: var(--sub); }
+.demand .dm-suggestions label { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 7px; margin: 10px 0; }
+.dm-suggestions label span { min-width: 0; }
+.dm-suggestions input[type=checkbox] { width: 15px; height: 15px; flex: none; margin-top: 2px; }
+.dm-suggestions :is(textarea, input:not([type=checkbox]), select) {
+  width: 100%; min-width: 0; padding: 7px; font-size: 13px; color: inherit;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
+}
+.dm-suggestions textarea { min-height: 74px; resize: vertical; }
+.dm-suggestions .btn { margin: 10px 8px 0 0; }
+.dm-suggestions small, .dm-suggestions p, .dm-references { color: var(--sub); font-size: 12px; line-height: 1.6; }
+.dm-references button { margin-right: 10px; overflow-wrap: anywhere; text-align: left; }
+.dm-references { margin-top: 6px; }

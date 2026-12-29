@@ -378,6 +378,7 @@ function DocumentBody({
             </button>
           )}
           {doc.coverage.gaps[0] && <small>{doc.coverage.gaps[0]}</small>}
+          {!historical && !!rows.filter(r=>r.missing.length).length && <small>可在讨论栏用「AI 核对」逐项补齐</small>}
         </div>
       </div>
       {rows
@@ -401,6 +402,7 @@ function DocumentBody({
             sources,
             notes,
             missing,
+            inheritedScope,
           }) => {
             const node = available.get(n.id);
             return (
@@ -430,12 +432,8 @@ function DocumentBody({
                 <dl>
                   <dt>目标</dt>
                   <dd>{n.goal || <em>待明确</em>}</dd>
-                  {n.scope && (
-                    <>
-                      <dt>范围</dt>
-                      <dd>{n.scope}</dd>
-                    </>
-                  )}
+                  <dt>范围</dt>
+                  <dd>{n.scope || (inheritedScope ? "沿用上级 · "+inheritedScope : <em>待明确</em>)}</dd>
                   {!!deps.length && (
                     <>
                       <dt>前置</dt>

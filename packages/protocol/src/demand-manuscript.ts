@@ -11,6 +11,39 @@ export function openQuestions(notes: DemandAnnotation[] = []) {
   return notes.filter((n) => n.kind === "待澄清" && !answers.has(n.id));
 }
 
+/** 范围可继承上级，目标、交付和验收须分别写明。空白字段与验收证据分开统计。 */
+export function missingClauses(
+  n: { goal?: string; scope?: string; delivery?: string; check?: string },
+  inheritedScope = "",
+) {
+  return [
+    !n.goal?.trim() && "目标",
+    !n.scope?.trim() && !inheritedScope && "范围",
+    !n.delivery?.trim() && "交付",
+    !n.check?.trim() && "验收",
+  ].filter((x): x is string => !!x);
+}
+
+/** 在当前版本沿上级查找适用范围，避免兄弟节点的约束被误继承。 */
+export function inheritedScopes(
+  nodes: Pick<DemandDocument["nodes"][number], "id" | "scope" | "parent">[],
+) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const scopes = new Map<string, string>();
+  /** 为同一组子项缓存上级范围。 */
+  function resolve(id?: string): string {
+    if (!id) return "";
+    const node = byId.get(id);
+    if (!node) return "";
+    if (scopes.has(id)) return scopes.get(id)!;
+    scopes.set(id, "");
+    const value = node.scope.trim() || resolve(node.parent);
+    scopes.set(id, value);
+    return value;
+  }
+  return new Map(nodes.map((n) => [n.id, resolve(n.parent)]));
+}
+
 /** 一次整理可能影响多个节点，不能只凭发起讨论的房间筛选历史。 */
 export function nodeHistory(
   view: DemandView,
@@ -59,13 +92,9 @@ export function documentSections(doc: DemandDocument) {
     doc.annotations.filter((n) => n.replyTo).map((n) => [n.replyTo, n]),
   );
   /** 只列主线决定，按记录展示当前是否还可作为依据。 */
-  function section(node: Node, path: string) {
+  function section(node: Node, path: string, inheritedScope: string) {
     const state = states.get(node.id)!;
-    const missing = [
-      !node.goal.trim() && "目标",
-      !node.delivery.trim() && "交付",
-      !node.check.trim() && "验收",
-    ].filter(Boolean);
+    const missing = missingClauses(node, inheritedScope);
     const notes = doc.annotations
       .filter((n) => n.node === node.id && !n.replyTo)
       .map((note) => ({
@@ -84,6 +113,7 @@ export function documentSections(doc: DemandDocument) {
       node,
       path,
       state,
+      inheritedScope,
       status,
       missing,
       notes,
@@ -94,12 +124,16 @@ export function documentSections(doc: DemandDocument) {
   }
   const rows: ReturnType<typeof section>[] = [];
   /** 顺序仅用于阅读，所有编辑和定位仍使用稳定的节点编号。 */
-  function walk(node: Node, path: string) {
-    rows.push(section(node, path));
+  function walk(node: Node, path: string, inheritedScope = "") {
+    rows.push(section(node, path, inheritedScope));
     children
       .get(node.id)
       ?.forEach((child, i) =>
-        walk(child, path ? path + "." + (i + 1) : String(i + 1)),
+        walk(
+          child,
+          path ? path + "." + (i + 1) : String(i + 1),
+          node.scope.trim() || inheritedScope,
+        ),
       );
   }
   walk(doc.nodes[0], "");
@@ -120,6 +154,7 @@ export function manuscriptMarkdown(doc: DemandDocument) {
     node,
     path,
     status,
+    inheritedScope,
     decisions,
     notes,
     deps,
@@ -132,7 +167,9 @@ export function manuscriptMarkdown(doc: DemandDocument) {
       "",
       "- 状态 · " + (node.required ? "必需" : "选做") + " · " + status,
       "- 目标 · " + (node.goal || "待明确"),
-      "- 范围 · " + (node.scope || "未指定"),
+      "- 范围 · " +
+        (node.scope ||
+          (inheritedScope ? "沿用上级 · " + inheritedScope : "未指定")),
       "- 交付 · " + (node.delivery || "待明确"),
       "- 验收 · " + (node.check || "待明确"),
     );

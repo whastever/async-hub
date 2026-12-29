@@ -82,7 +82,10 @@ export function parseOutline(
       if (!text) invalid("请补充内容，或移除空行", i + 1);
       if (question) {
         if (++count > 60) invalid("每次最多整理 60 个疑问", i + 1);
-        item.questions.push(text);
+        // 大纲末尾顶格的疑问属于整体，缩进的疑问按所在层级归属，标题段落沿用当前节。
+        const indent=line.length-line.trimStart().length;
+        const owner=stack.findLast(s=>s.indent < indent);
+        rows[owner?.index ?? 0].questions.push(text);
       } else if (key) {
         if (key === "name" && item.name)
           invalid("名称重复，请只保留一个名称", i + 1);

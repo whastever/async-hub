@@ -15,6 +15,12 @@ const responses = [
   { changes: [{ op: "delete", node: 2 }] },
   { task: 1 },
   { changes: [{ op: "add", parent: 1, name: "角标" }] },
+  {answer:"保留站内角标，核对显示规则。",changes:[
+    {op:"edit",node:2,goal:"提示未读",check:"清空后隐藏",delivery:"数字角标"},
+    {op:"add",parent:1,name:"声音提示"}],
+    reason:"减少打扰",questions:[{node:2,text:"批量已读也隐藏吗？"}]},
+  {answer:"还需要检查零条消息。", changes:[{op:"edit",node:2,scope:"仅站内"}]},
+
 ];
 let release;
 const complete = new Promise(resolve => { release = resolve; });
@@ -125,9 +131,35 @@ try {
   const board = await read();
   assert.equal(board.nodes[2].parent, board.nodes[1].id);
   assert.equal(board.rooms[1].turns.length, 1);
+  await send("只需要站内角标，减少打扰");
+  const suggestions = region.locator(".dm-suggestions");
+  await suggestions.locator("summary").first().click();
+  assert.match(await log.innerText(), /批量已读也隐藏吗/);
+  assert.equal((await read()).nodes[2].check, "");
+  await suggestions.locator("label").filter({hasText:"新增 · 声音提示"}).click();
+  const ownership=suggestions.getByLabel("问题归属 · 批量已读也隐藏吗？");
+  assert.equal(await ownership.inputValue(),board.nodes[2].id);
+  await ownership.selectOption(board.nodes[1].id);
+  await suggestions.getByText("将本轮我的原话记为决定").click();
+  assert.equal(await suggestions.getByLabel("决定依据").inputValue(),"减少打扰");
+  await click("预览画布变更",suggestions);
+  await click("采纳",region.locator(".dm-card"));
+  await suggestions.waitFor({state:"detached"});
+  const confirmed=await read();
+  assert.equal(confirmed.nodes.length,3);
+  assert.equal(confirmed.nodes[2].check,"清空后隐藏");
+  assert.equal(confirmed.annotations.at(-1).node,board.nodes[1].id);
+  assert.equal(confirmed.marks.at(-1).reason,"减少打扰");
+  await region.getByRole("button",{name:/^AI 核对/}).click();
+  await suggestions.waitFor();
+  assert.match(requests.at(-1)[1].content,/清空后隐藏/);
+  assert.equal(await suggestions.getByText("将本轮我的原话记为决定").count(),0);
+  await click("预览画布变更",suggestions);
+  await click("拒绝",region.locator(".dm-card"));
+  assert.equal((await read()).nodes[2].scope,"");
   assert.equal(requests.length, responses.length);
   assert.deepEqual(errors, []);
-  console.log("PASS 普通对话指定画布与子任务、分片隔离、追问改名、撤销、澄清、只讨论、确认删除和任务定位");
+  console.log("PASS 普通对话指定画布与子任务、分片隔离、追问改名、撤销、澄清、只讨论、确认删除、任务定位、选择采纳、决定依据和完整性核对");
 } finally {
   release();
   await app?.close();

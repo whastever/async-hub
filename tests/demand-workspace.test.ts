@@ -4531,3 +4531,207 @@ test("演进文稿 · 一句想法经追问、改图、暂停补记、逐项验�
   );
   assert.equal(net.received.length, 2);
 });
+
+test("持续演进 · 正式条款跨节点引用，排除结构时历史也不能带回正文", async (t) => {
+  const f = fixture(t),
+    net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({
+    kind: "整理文稿",
+    node: f.canvas,
+    outline:
+      "- 补发\n  交付：补发入口\n  验收：LIST_ONLY\n  待澄清：PRIVATE_QUESTION\n- 隐私\n待澄清：整体问题",
+  });
+  const [, child, other] = (await f.read()).nodes;
+  assert.deepEqual(
+    (await f.read()).annotations?.map((q) => [q.text, q.node]),
+    [
+      ["整体问题", f.canvas],
+      ["PRIVATE_QUESTION", child.id],
+    ],
+  );
+  await f.note("PRIVATE_CHILD", "", child.id);
+  await f.apply(net.ask("补发的规则", "LIST_ONLY"));
+  const turn = (await f.read()).messages.at(-1)!;
+  assert.equal(turn.references?.[0].node, child.id);
+  assert.equal(turn.references?.[0].revision, 2);
+  assert.match(net.received[0], /LIST_ONLY/);
+  assert.doesNotMatch(net.received[0], /PRIVATE_QUESTION|PRIVATE_CHILD/);
+  await f.apply({ ...net.ask("再读", "看不到"), omit: ["当前结构"] });
+  assert.doesNotMatch(
+    net.received[1],
+    /LIST_ONLY|PRIVATE_CHILD|PRIVATE_QUESTION/,
+  );
+  await f.apply({
+    ...net.ask("只讨论补发", "明白", other.id),
+    purpose: "讨论",
+  });
+  assert.match(net.received[2], /LIST_ONLY/);
+  assert.doesNotMatch(net.received[2], /PRIVATE_CHILD|PRIVATE_QUESTION/);
+  await f.apply({
+    kind: "整理文稿",
+    node: child.id,
+    outline: "验收：OPEN_LIST_ONLY",
+  });
+  const p = await f.preview(net.ask("核对补发", "ok"));
+  assert.match(p.data.input!.text, /OPEN_LIST_ONLY/);
+  assert.match(p.data.input!.text, /条款1·r7/);
+});
+
+test("持续演进 · 回复只产生建议，选择变更、决定、回应和要求同笔采纳并可追溯", async (t) => {
+  const f = fixture(t),
+    net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({
+    kind: "批注",
+    node: f.canvas,
+    at: 1,
+    category: "待澄清",
+    text: "LOCAL_CHOICE",
+  });
+  const sent = await f.apply(
+    net.ask("仅周一到周五十点", {
+      answer: "确认时间。补发也排除周末吗？",
+      reason: "避免周末打扰",
+      changes: [
+        { op: "edit", node: 0, check: "工作日十点提醒" },
+        {
+          op: "add",
+          key: -1,
+          parent: 0,
+          name: "补发",
+          delivery: "补发入口",
+          check: "周末不补发",
+        },
+        { op: "add", parent: 0, name: "可选" },
+      ],
+      questions: [{ node: -1, text: "补发也排除周末吗？" }],
+    }),
+  );
+  const v = await f.read(),
+    msg = v.messages.at(-1)!;
+  assert.equal(v.nodes.length, 1);
+  assert.equal(v.marks.length, 0);
+  assert.equal(msg.canvas?.kind, "待确认");
+  const [root, child] = msg.canvas.changes;
+  assert.equal(child.op, "新增");
+  const change = {
+    kind: "改计划" as const,
+    source: { room: f.canvas, turn: sent.turn! },
+    changes: [root, child],
+    review: {
+      questions: [{ index: 0, node: child.id }],
+      replies: [{ question: v.annotations![0].id, text: "周一至五" }],
+      decision: { reason: msg.canvas.reason! },
+      requirements: [{ node: child.id, title: "补发不打扰" }],
+    },
+  };
+  await assert.rejects(
+    f.preview({ ...change, changes: [{ ...child, name: "伪造" }] }),
+    /不一致/,
+  );
+  await assert.rejects(f.preview({ ...change, changes: [root] }), /所属/);
+  const card = await f.preview(change);
+  assert.match(card.data.summary.join(" "), /LOCAL_CHOICE/);
+  await f.call({ ...card.msg, accept: false });
+  assert.equal((await f.read()).nodes.length, 1);
+  await f.apply(change);
+  f.restart();
+  const d = await f.call({ op: "demandDocument", canvas: f.canvas });
+  assert.equal(d.nodes.length, 2);
+  assert.equal(d.nodes[0].check, "工作日十点提醒");
+  assert.equal(d.decisions[0].text, msg.question);
+  assert.equal(d.decisions[0].reason, "避免周末打扰");
+  assert.equal(d.coverage.rows[0].tasks[0].id, child.id);
+  assert.equal(d.coverage.releasable, false);
+  assert.deepEqual(
+    openQuestions(d.annotations).map((q) => q.node),
+    [child.id],
+  );
+  assert.equal(d.sources[0].turn, msg.id);
+  await assert.rejects(f.preview(change), /已有新修订/);
+  await f.apply(
+    net.ask("改为十一点", {
+      answer: "改时间",
+      reason: "等晨会结束",
+      changes: [{ op: "edit", node: 0, check: "十一点" }],
+    }),
+  );
+  const next = (await f.read()).messages.at(-1)!;
+  assert.equal(next.canvas?.kind, "待确认");
+  await f.apply({
+    kind: "改计划",
+    source: { room: f.canvas, turn: next.id },
+    changes: next.canvas.changes,
+    review: {
+      questions: [],
+      replies: [],
+      requirements: [],
+      decision: { reason: "等晨会结束", previous: d.decisions[0].id },
+    },
+  });
+  const result = await f.call({ op: "demandDocument", canvas: f.canvas });
+  assert.deepEqual(
+    result.decisions.map((x) => x.state),
+    ["已替代", "有效"],
+  );
+  assert.doesNotMatch(net.received.join(" "), /LOCAL_CHOICE/);
+});
+
+test("持续演进 · 主动核对不自动落图、不夹带删除、不代替本人记录决定", async (t) => {
+  const f = fixture(t),
+    net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  /** 对结构化输出仅使用核对入口，不借局部操作自动执行。 */
+  const audit = (response: object) => ({
+    ...net.ask("检查需求", response),
+    purpose: "核对需求" as const,
+  });
+  await f.apply(audit({ changes: [{ op: "add", parent: 0, name: "新建议" }] }));
+  let v = await f.read();
+  const turn = v.messages.at(-1)!;
+  assert.equal(turn.canvas?.kind, "待确认");
+  assert.equal(v.nodes.length, 1);
+  await assert.rejects(
+    f.preview({
+      kind: "改计划",
+      changes: turn.canvas.changes,
+      source: { turn: turn.id, room: v.id },
+      review: {
+        questions: [],
+        replies: [],
+        requirements: [],
+        decision: { reason: "不应代签" },
+      },
+    }),
+    /决定/,
+  );
+  await f.apply(audit({ changes: [{ op: "delete", node: 0 }] }));
+  v = await f.read();
+  assert.equal(v.messages.at(-1)?.canvas, undefined);
+  assert.match(v.messages.at(-1)!.answer, /画布未修改/);
+  await f.apply(
+    audit({
+      answer: "需要核实边界",
+      questions: [{ node: 0, text: "断网时还允许手填吗？" }],
+    }),
+  );
+  const q = (await f.read()).messages.at(-1)!;
+  assert.match(q.answer, /断网时还允许手填吗/);
+  const picked = {
+    kind: "改计划" as const,
+    source: { room: v.id, turn: q.id },
+    changes: [],
+    review: {
+      questions: [{ index: 0, node: v.id }],
+      replies: [],
+      requirements: [],
+    },
+  };
+  await f.apply(picked);
+  assert.equal((await f.read()).annotations?.length, 1);
+  assert.equal((await f.read()).marks.length, 0);
+  await f.apply({ kind: "撤销" });
+  assert.equal((await f.read()).annotations?.length ?? 0, 0);
+  await assert.rejects(f.preview(picked), /已有新修订/);
+});

@@ -1,3 +1,4 @@
+import { Suggestions } from "./demand-suggestions";
 import { Loading } from "./loading";
 import { BookmarkPlus, FilePlus2, GitBranch, GitMerge, PackageCheck, PencilLine } from "lucide-react";
 import { SearchInput } from "./search-input";
@@ -44,7 +45,7 @@ import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
 import {DemandMap, dropAction, needsReview, trail} from "./demand-map";
 import { DocumentPane, type DocumentPage } from "./demand-document";
 import { DemandWriter, type Writing } from "./demand-writer";
-import { openQuestions } from "../../../../packages/protocol/src/demand-manuscript";
+import { inheritedScopes, missingClauses, openQuestions } from "../../../../packages/protocol/src/demand-manuscript";
 import { FilePenLine, MessageSquarePlus, Sparkles } from "lucide-react";
 import {ChevronRight,History,Search,Ellipsis,Clock3,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
 import "./demands.css";
@@ -559,20 +560,22 @@ function Studio({
   const editable = !!recipient && !room?.fork &&
     models.some(m => m.model === recipient.model && sameDestination(m, recipient));
   /** 普通发送由引擎核对实际材料，手动预览和拆解咨询始终展示确认卡。 */
-  function consult(mode: "发送" | "预览" | "拆解" | "只讨论" | "梳理") {
-    const question = mode === "梳理" && !draft.question.trim()
+  function consult(mode: "发送" | "预览" | "拆解" | "只讨论" | "梳理" | "核对") {
+    const question = mode === "核对"
+      ? "请核对当前需求的完整性，给出可逐项采纳的建议。先检查目标、范围、交付、可观察的验收，再检查冲突、遗漏的异常路径、决定依据和验证证据。按最新正式条款补齐有依据的缺口，不要重复建图或改写已完整的字段。无法确定的内容请按节点提出待澄清问题。"+(draft.question.trim()?"我的补充："+draft.question:"")
+      : mode === "梳理" && !draft.question.trim()
       ? "请根据当前目标和讨论，梳理已明确的需求、可执行子项和待澄清问题。" : draft.question;
     if (!v || !room || !recipient || !question.trim() || busy || card || inRoom || v.pending.includes(room.id)) return;
     preview({
       kind: "咨询",
-      purpose: mode === "梳理" ? "梳理文稿" : mode === "拆解" ? "拆解建议" : editable && mode !== "只讨论" ? "画布" : "讨论",
+      purpose: mode === "核对" ? "核对需求" : mode === "梳理" ? "梳理文稿" : mode === "拆解" ? "拆解建议" : editable && mode !== "只讨论" ? "画布" : "讨论",
       room: room.id,
       question,
       choice: recipient,
       library: { ...draft.reading.scope, project: v.project },
       files: draft.reading.files,
       omit: draft.omit,
-    }, mode === "发送" || mode === "只讨论" || mode === "梳理");
+    }, mode === "发送" || mode === "只讨论" || mode === "梳理" || mode === "核对");
   }
   // 等根讨论挂载后沿用普通发送，资料核对、流式输出、停止和失败恢复只有一套逻辑。
   useLayoutEffect(() => {
@@ -804,7 +807,16 @@ function Studio({
           .flatMap(x => trail(fresh, x.from[0]).map(n => n.id)) ?? [];
         if (parents.length) move({fold: fresh.position.fold.filter(id => !parents.includes(id))});
       }
-      if(a.kind==="改计划")displayPlan(false);
+      if(a.kind==="改计划"){
+        displayPlan(false);
+        if(a.review && fresh && fresh.revision===result.revision && fresh.id===result.canvas){
+          filterGraph("");
+          const parents=a.changes.flatMap(s=>s.op==="新增"?trail(fresh,s.parent).map(n=>n.id):[]);
+          if(parents.length)move({fold:fresh.position.fold.filter(id=>!parents.includes(id))});
+          if(!a.review.decision?.previous&&!fresh.work?.attempts.length&&!fresh.pending.length&&!fresh.nodes.some(n=>n.binding))
+            offerUndo({canvas:fresh.id,revision:fresh.revision,label:"已更新需求与讨论记录"});
+        }
+      }
       if((a.kind==="记录"&&discussionSteps(a.question,a.room).length)||(a.kind==="咨询"&&a.purpose==="拆解建议")){
         displayPlan(true);displayCoverage(false);panel.current?.scrollTo(0,0)
       }
@@ -1108,6 +1120,8 @@ function Studio({
   const review=v?.progress.states.filter(needsReview)??[];
   const currentState=v?.progress.states.find(s=>s.id===room?.node);
   const unresolved = openQuestions(v?.annotations);
+  const scopes = inheritedScopes(v?.nodes??[]);
+  const gaps = v?.nodes.filter(n=>missingClauses(n,scopes.get(n.id)).length).length;
   const allowWriting = !!enabled && !busy && !card;
   const activeBoard = !v?.work || ["草稿","推进中"].includes(v.work.phase);
   const richMap = conclusions ?? (!!v && v.nodes.length <= 8 && (!!v.annotations?.length || !!v.changes?.some(x=>x.why==="整理文稿")));
@@ -1670,6 +1684,7 @@ function Studio({
                 </button>}
                 <details className="orbit-context" key={room.id}>
                   <summary><Layers3 size={15}/> 已知背景 <span>{room.fork?.scope||node.scope||v.nodes[0].scope||v.original}</span></summary>
+                  {!room.fork&&<p>讨论会按容量引用其他节点的正式条款，优先读取点名节点。可在发送预览中排除。其他节点的私聊和本机批注不会随条款发送。</p>}
                   {trail(v,node.id).map(n=><p key={n.id}><b>{n.name}</b>　{[n.goal,n.scope].filter(Boolean).join(" · ")}</p>)}
                   {node.check&&<p>验收 · {node.check}</p>}
                   {node.deps.map(id=><button className="link" key={id} onClick={()=>enter(id)}>前置 · {v.nodes.find(n=>n.id===id)?.name}</button>)}
@@ -1768,12 +1783,17 @@ function Studio({
                           activeBoard && (!room.path || room.path.active.includes(id)) &&
                           <nav><button className="btn" disabled={!allowWriting} onClick={()=>writer({mode:"文案",node,text:x.answer,
                             source:{room:room.id,turn:id,part:"回复"}})}><Network size={14}/>核对文稿并建图</button></nav>)}
-                        {x.question && x.canvas && !x.archived && x.revision === v.revision && (
+                        {x.references?.length && !x.gap && !x.archived ? <details className="dm-references">
+                          <summary>本轮提供的其他节点条款 · {x.references.length}</summary>
+                          {x.references.map(ref=><button key={ref.node} className="link" onClick={()=>documentPage({revision:x.revision-1,node:ref.node})}>{ref.name} · r{ref.revision}</button>)}
+                        </details>:null}
+                        {x.canvas?.kind==="待确认" && x.question && !x.archived && !x.gap && x.room===room.id && !room.fork &&
+                          (x.revision===v.revision ? <Suggestions turn={x} v={v} disabled={!enabled||busy||!!card||!activeBoard} preview={preview}/>:
+                            v.changes?.some(change=>change.source?.turn===x.id&&change.revision===x.revision+1)||v.events.some(e=>e.turn===x.id&&e.kind==="改计划"&&e.revision===x.revision+1)?
+                              <button className="link" onClick={()=>documentPage({revision:x.revision+1})}>回看采纳记录 · r{x.revision+1}</button>:
+                              <small className="dm-turn-notice">已有新修订，可用「AI 核对」重新整理</small>)}
+                        {x.question && x.canvas && x.canvas.kind!=="待确认" && !x.archived && x.revision === v.revision && (
                           <nav>
-                            {x.canvas.kind === "待确认" && <button className="btn" disabled={!enabled || busy || !!card}
-                              onClick={() => x.canvas?.kind === "待确认" && preview({
-                                kind: "改计划", changes: x.canvas.changes, source: { room: room.id, turn: id },
-                              })}>预览画布变更</button>}
                             {x.canvas.kind === "任务" && <button className="btn"
                               onClick={() => x.canvas?.kind === "任务" && locateWork(x.canvas.node)}>查看任务并确认</button>}
                             {x.canvas.kind === "已调整" && (undo?.canvas !== v.id || undo.revision !== v.revision) &&
@@ -1841,6 +1861,8 @@ function Studio({
                   <nav className="orbit-chips">
                     {editable && activeBoard && <button disabled={!allowWriting || !!inRoom || v.pending.includes(room.id)}
                       title="将输入框和当前讨论发给所选模型，生成可编辑文稿" onClick={()=>consult("梳理")}><Sparkles size={13}/>AI 梳理</button>}
+                    {editable && activeBoard && <button disabled={!allowWriting || !!inRoom || v.pending.includes(room.id)}
+                      title="结合输入框核对交付、验收、相互冲突的条款及例外，生成可选建议" onClick={()=>consult("核对")}><ListChecks size={14}/>AI 核对{gaps?" · "+gaps+" 项待补":""}</button>}
                     <button disabled={!allowWriting} onClick={()=>writer({mode:"批注",node})}>补充想法</button>
                     <button aria-expanded={working} onClick={()=>{if(working)displayWork(false);else locateWork(node.id)}}>{currentState&&needsReview(currentState)?"查看成果并验收":"任务推进"}</button>
                     <button aria-expanded={planning} onClick={()=>{if(planning)displayPlan(false);else locateWork(node.id,true)}}>调整计划</button>
