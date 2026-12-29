@@ -5,6 +5,17 @@ function installTestWindows(electron, mode = process.env.HUB_TEST_WINDOW) {
     throw Error("桌面测试必须指定独立的用户目录");
   const mac = process.platform === "darwin";
   if (mac) app.setActivationPolicy("accessory");
+  // 设置回归只检查当前隔离进程内的注册与释放，避免占用宿主的真实快捷键。
+  if(process.env.HUB_TEST_SHORTCUTS==="isolated"){
+    const keys=new Map();
+    Object.defineProperties(electron.globalShortcut,{
+      register:{value:(key,listener)=>{if(keys.has(key))return false;keys.set(key,listener);return true}},
+      isRegistered:{value:key=>keys.has(key)},
+      unregister:{value:key=>keys.delete(key)},
+      unregisterAll:{value:()=>keys.clear()}
+    });
+    if(mac&&app.dock)Object.defineProperty(app.dock,"setIcon",{value:()=>{}});
+  }
 
   /** 未设置替身的原生确认框只走显式取消项，避免意外确认外部操作。 */
   function cancel(options) {

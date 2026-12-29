@@ -216,6 +216,8 @@ export const desktopRequests = [
     op: z.literal("miniWindow"),
     action: z.enum([
       "toggle",
+      "snapshotReady",
+      "snapshotDraft",
       "hide",
       "show",
       "status",

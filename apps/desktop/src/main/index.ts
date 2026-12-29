@@ -1,10 +1,19 @@
+import {desktopLabels,displayLocale} from "../desktop-language";
+import { applyWindowEffects } from "./desktop-appearance";
+import { DesktopCommands } from "./desktop-commands";
+import { Frontmost } from "./frontmost";
+import { saveRecording } from "./desktop-media";
 import { Dictation, speechBridge } from "./dictation";
 import { MiniWindow } from "./mini-window";
 import { NativeDialogs } from "./native-dialog";
-import { browserAction, replyFile } from "./reply-actions";
+import { marketURL } from "../../../../packages/protocol/src/orbit-market";
+import { OrbitBrowser } from "./browser-host";
+import { runTerminal,terminalSpec,openDocument,spaceAction } from "./local-actions";
+import { replyFile } from "./reply-actions";
 import { Releases, verifyRelease } from "./updates";
 import { DiagnosticPreview } from "./diagnostic";
 import { listLocalFonts } from "./local-fonts";
+import { localVoices, voiceExample } from "./local-voices";
 import { release } from "node:os";
 import { LocalServices, scripts } from "./services";
 import { accelerator, redact } from "../../../../packages/protocol/src";
@@ -78,6 +87,7 @@ let speechGeneration = 0;
 function stopDictation() {
   speechGeneration++;
   dictation.cancel();
+  dictation.wave("stop");
 }
 const mini = new MiniWindow(ui, () => call({ op: "desktopPulse" }), openWindow);
 const bootArg = "--login-start";
@@ -97,7 +107,7 @@ const sizeFile = join(app.getPath("userData"), "window-size.json");
 const minWidth = 920;
 const minHeight = 640;
 let win: BrowserWindow | null = null,
-  tray: Tray,
+  tray: Tray | undefined,
   worker: UtilityProcess | undefined;
 let quitting = false,
   online = false,
@@ -109,6 +119,8 @@ let engineReady = Promise.resolve();
 // 应用缩放只影响主窗口，托盘重开时恢复已校验的本机值。
 let zoomFactor = 1;
 let refreshTimer: NodeJS.Timeout | undefined;
+// 原生回调只可用于主窗口本次发起的登录。过期或取消后禁止继续打开授权页。
+let loginAttempt: string | undefined;
 const jobs = new Map<
   string,
   { resolve: (v: unknown) => void; reject: (e: Error) => void }
@@ -116,6 +128,26 @@ const jobs = new Map<
 // 按审批编号取消原生弹窗，避免其他会话的终态关闭当前确认。
 const nativeDialogs = new NativeDialogs();
 const notices = new Map<string, Notification>();
+// 等待答复期间只投递一条。用唯一标记防止授权查询结束后撤回的通知又被投递。
+const waitingNotices = new Map<string, symbol>();
+const frontmost = new Frontmost();
+const commands = new DesktopCommands(globalShortcut, (name,hold) => {
+  if (!online || quitting) return;
+  if (name === "桌面全局唤起") {
+    void mini.action("toggle").catch(() => {});
+    return;
+  }
+  if (name === "全局唤起语音聊天" && frontmost.consume(() => win && !win.isDestroyed() && !win.isFocused() ? dictation.frontmost() : undefined)) {
+    openWindow();
+    return;
+  }
+  // 其他应用中松开按住键时当前窗口可能收不到 keyup，先聚焦并要求用户重新按住。
+  if(hold&&(name==="全局听写"||name==="全局唤起语音聊天")&&!win?.isFocused()){
+    openWindow("desk:key:准备听写");
+    return;
+  }
+  openWindow("desk:key:" + name);
+}, (key) => dictation.pair(key));
 const services = new LocalServices(() => emit("refresh"));
 let acceleratorKey = "关闭",
   shortcutError = "";
@@ -161,11 +193,13 @@ function emit(kind: string, id?: string) {
     win.webContents.send("hub:event", { kind, id });
 }
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
-type WorkerResult<T extends Request, P> = T extends { op: "codexLogin" }
+type WorkerResult<T extends Request, P> = T extends { op:"gitPreparation" }
+  ? P extends "preview" ? {confirmation:{token:string;detail:string}} : Result<T>
+  : T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
   : T extends { op: "chatWorktree" | "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" }
     ? P extends "preview"
-      ? { ticket: string; detail: string; direct?: boolean }
+      ? { ticket: string; detail: string; direct?: boolean; confirmScript?:boolean; confirmFetch?:boolean; confirmSnapshot?:boolean; askCreate?:boolean }
       : Result<T>
     : Result<T>;
 /** 将业务请求送入唯一任务进程。主进程负责拒绝断线时的挂起请求。 */
@@ -181,16 +215,48 @@ function call<T extends Request, const P extends string | string[] | undefined =
     worker!.postMessage({ kind: "call", id, command, selectedPath });
   });
 }
+// 显式关闭托盘仅隐藏入口，任务、热键和二次启动唤起均保持不变。
+let menuLanguage="";
+let trayEnabled=true;
+let trayMenu:Menu|undefined;
+let caption=desktopLabels("zh-CN");
+/** 设置切换时重建原生菜单以同步主窗口语言，系统编辑与窗口角色由平台本地化。 */
+function setMenus(locale:string) {
+  menuLanguage=locale;
+  caption=desktopLabels(locale);
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(mac ? [{ role: "appMenu" as const }] : []),
+      { role: "editMenu" },
+      { role: "windowMenu" },
+      {
+        label: caption("工作台"),
+        submenu: [
+          {
+            label: caption("显示主窗口"),
+            accelerator: "CmdOrCtrl+Shift+O",
+            click: () => openWindow(),
+          },
+          {
+            label: caption("退出") + " " + productName,
+            accelerator: "CmdOrCtrl+Q",
+            click: () => app.quit(),
+          },
+        ],
+      },
+    ]),
+  );
+}
 /** 托盘和顶栏右键共用两项调度操作，离线时都禁止提交。 */
 function scheduleItems(paused: boolean): Electron.MenuItemConstructorOptions[] {
   return [
     {
-      label: online ? "立即检查全部启用任务" : "引擎离线",
+      label: caption(online ? "立即检查全部启用任务" : "引擎离线"),
       enabled: online,
       click: () => void perform({ op: "all" }).catch(() => openWindow()),
     },
     {
-      label: paused ? "恢复全局调度" : "暂停全局调度",
+      label: caption(paused ? "恢复全局调度" : "暂停全局调度"),
       enabled: online,
       click: () =>
         void perform({ op: "pref", data: { pause: !paused } }).catch(() =>
@@ -203,22 +269,32 @@ function scheduleItems(paused: boolean): Electron.MenuItemConstructorOptions[] {
 function menu(snapshot?: { prefs: Snapshot["prefs"]; unread: number }) {
   const paused = snapshot?.prefs.pause || false;
   const n = snapshot?.unread ?? 0;
-  tray.setToolTip(
-    productName +
-      " · " +
-      (online ? (paused ? "已暂停" : n + " 条未读") : "引擎离线"),
-  );
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      {
-        label: "打开工作台" + (n ? " · " + n + " 条未读" : ""),
-        click: () => openWindow(),
-      },
-      ...scheduleItems(paused),
-      { type: "separator" },
-      { label: "退出 " + productName, click: () => app.quit() },
-    ]),
-  );
+  const options=snapshot?.prefs.appliedPreferences;
+  if(snapshot)trayEnabled=options?.menuBar!==false;
+  const locale=snapshot||!menuLanguage?displayLocale(options?.language,app.getLocale()):menuLanguage;
+  if(locale!==menuLanguage)setMenus(locale);
+  const unread=n+" "+caption("条未读");
+  trayMenu=Menu.buildFromTemplate([
+    {label:caption("打开工作台")+(n?" · "+unread:""),click:()=>openWindow()},
+    ...scheduleItems(paused),
+    {type:"separator"},
+    {label:caption("退出")+" "+productName,click:()=>app.quit()},
+  ]);
+  if(!trayEnabled){
+    tray?.destroy();
+    tray=undefined;
+    return;
+  }
+  if(!tray){
+    const icon = nativeImage
+      .createFromPath(mac ? join(iconDir, "trayTemplate.png") : appIcon)
+      .resize({ width: 18, height: 18 });
+    if (mac) icon.setTemplateImage(true);
+    tray = new Tray(icon);
+    if (!mac) tray.on("click", () => openWindow());
+  }
+  tray.setToolTip(productName+" · "+(online?(paused?caption("已暂停"):unread):caption("引擎离线")));
+  tray.setContextMenu(trayMenu);
 }
 /** 合并同一轮的多个变更，避免重复刷新托盘和工作台。 */
 function refresh() {
@@ -230,7 +306,19 @@ function refresh() {
       const snapshot = await call({ op: "trayState" });
       if (quitting) return;
       menu(snapshot);
-      mini.configure(!!snapshot.prefs.keepAwake, snapshot.prefs.miniPinned !== false);
+      applyWindowEffects(win, snapshot.prefs, appIcon);
+      if (!snapshot.prefs.alerts || (snapshot.prefs.appliedPreferences?.answerNotice === "从不" &&
+          (!snapshot.prefs.miniPet || snapshot.prefs.miniPet === "none" ||
+           !["始终", "仅在后台"].includes(String(snapshot.prefs.appliedPreferences?.pendingNotice))))) dismissAnswers();
+      orbitBrowser.configure(snapshot.prefs);
+      mini.configure(
+        !!snapshot.prefs.keepAwake,
+        snapshot.prefs.miniPinned !== false,
+        snapshot.prefs.miniPet && snapshot.prefs.miniPet !== "none"
+          ? (snapshot.prefs.petSize ?? 60)
+          : 0,
+        snapshot.prefs.customPet,
+      );
       hinted = snapshot.prefs.hint;
       const nextZoom = Number(snapshot.prefs.zoom ?? "100") / 100;
       if (nextZoom >= 0.9 && nextZoom <= 1.2 && nextZoom !== zoomFactor) {
@@ -311,12 +399,16 @@ function openWindow(run?: string) {
     },
   });
   win = w;
+  refresh();
   w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   w.webContents.on("will-navigate", (e) => e.preventDefault());
   w.webContents.on("will-attach-webview", (e) => e.preventDefault());
   w.on("blur", stopDictation);
   w.on("hide", stopDictation);
   w.webContents.on("did-start-navigation", stopDictation);
+  w.webContents.on("did-start-navigation", () => frontmost.cancel());
+  w.webContents.on("render-process-gone", () => frontmost.cancel());
+  w.on("closed", () => frontmost.cancel());
   w.webContents.on("render-process-gone", stopDictation);
   w.once("ready-to-show", () => {
     if (!quitting) w.show();
@@ -332,11 +424,11 @@ function openWindow(run?: string) {
     if (!quitting && !hinted) {
       const choice = dialog.showMessageBoxSync(w, {
         type: "info",
-        buttons: ["关闭到托盘", "取消"],
+        buttons: [trayEnabled ? "关闭到托盘" : "关闭窗口", "取消"],
         cancelId: 1,
         title: productName,
         message: "关闭窗口后，任务仍会运行",
-        detail: `关闭窗口会中止项目生成并撤销目录授权，保留已保存的开发成果。可从系统托盘重新打开工作台。选择“退出 ${productName}”可停止后台调度。`,
+        detail: `关闭窗口会中止项目生成并撤销目录授权，保留已保存的开发成果。${trayEnabled?"可从系统托盘重新打开工作台。":"再次启动 Orbit 可打开主窗口。"}选择“退出 ${productName}”可停止后台调度。`,
       });
       if (choice !== 0) return e.preventDefault();
       hinted = true;
@@ -348,6 +440,7 @@ function openWindow(run?: string) {
     if (win === w) {
       stopDictation();
       win = null;
+      mini.release();
       nativeDialogs.close();
       worker?.postMessage({ kind: "releaseProjectAccess" });
     }
@@ -407,20 +500,36 @@ async function authorization(): Promise<string> {
     return "未知";
   }
 }
+/** 已回答、断开及关闭提醒时立即撤下待答提醒。 */
+function dismissAnswers(id?: string) {
+  for (const key of id ? [id] : waitingNotices.keys()) {
+    waitingNotices.delete(key);
+    notices.get(key)?.close();
+    notices.delete(key);
+  }
+}
 /** 记录系统是否接收通知。点击后显示对应检查，未读状态由用户操作决定。 */
 async function notify(id: string, text: string, backgroundOnly = false) {
   // 钉钉和构建提醒都没有查询任务执行记录，不写入任务回执。
   const dws = id.startsWith("dws:");
   const build = id.startsWith("ci:");
   const review = id.startsWith("review:");
-  const localNotice = id.startsWith("chat:") || id.startsWith("test:");
+  const ticket = waitingNotices.get(id);
+  const localNotice = !!ticket || id.startsWith("chat:") || id.startsWith("test:");
   const source = worker;
-  const permission = await authorization();
+  const [permission, preferences] = await Promise.all([
+    authorization(),
+    call({ op: "trayState" }).then((s) => s.prefs, () => undefined),
+  ]);
+  if (ticket && waitingNotices.get(id) !== ticket) return;
+  const sound = !preferences ? "none" : preferences.useNoticeAudio && preferences.noticeAudio
+    ? "custom" : preferences.notificationSound ?? "system";
   if (source !== worker || quitting || (backgroundOnly && win?.isFocused())) return;
   let settled = false;
   // 未回执不能判定失败。区分结果未知，避免重复发送已展示的摘要。
   const timer = setTimeout(() => {
     receipt(undefined);
+    if (ticket) return;
     notices.delete(id);
   }, 15000);
   timer.unref();
@@ -431,7 +540,8 @@ async function notify(id: string, text: string, backgroundOnly = false) {
     clearTimeout(timer);
     if (!dws && !build && !review && !localNotice) source?.postMessage({ kind: "receipt", id, ok });
   }
-  if (permission === "已拒绝" || permission === "不支持") {
+  if (permission === "已拒绝" || permission === "不支持" ||
+      (permission === "尚未询问" && preferences?.appliedPreferences?.requestNotice === false)) {
     receipt(false);
     return;
   }
@@ -443,20 +553,35 @@ async function notify(id: string, text: string, backgroundOnly = false) {
           ? productName + " · Jenkins"
           : productName,
       body: text,
+      silent: sound !== "system",
     });
     notices.set(id, n);
     n.once("click", () => {
-      openWindow(id.startsWith("test:") ? undefined : id);
+      if (!ticket || waitingNotices.get(id) === ticket)
+        openWindow(id.startsWith("test:") ? undefined : id.replace(/^answer:/, "chat:"));
       notices.delete(id);
     });
-    n.once("close", () => notices.delete(id));
+    n.once("close", () => { if (notices.get(id) === n) notices.delete(id); });
     n.once("failed", () => {
       receipt(false);
       notices.delete(id);
     });
     n.once(
       "show",
-      () => void authorization().then((state) => receipt(state !== "已拒绝")),
+      () =>
+        void authorization().then((state) => {
+          if (
+            !settled &&
+            source === worker &&
+            !quitting &&
+            (!ticket || waitingNotices.get(id) === ticket) &&
+            state !== "已拒绝" &&
+            sound !== "none" &&
+            sound !== "system"
+          )
+            emit("tone", sound);
+          receipt(state !== "已拒绝");
+        }),
     );
     n.show();
   } catch {
@@ -491,6 +616,9 @@ function spawn() {
           .catch(() => {
             shortcutError = "系统快捷键未注册，请检查冲突并重新设置";
           });
+        void call({op:"trayState"}).then(({prefs}) => {
+          if (online && !quitting && child === worker) void commands.install(prefs);
+        }).catch(() => {});
         emit("online");
         refresh();
         const stable = setTimeout(() => {
@@ -515,6 +643,28 @@ function spawn() {
       case "chatProgress":
         emit(m.kind, m.id);
         break;
+      case "mcpConsent": {
+        const attempt = loginAttempt;
+        const started = Date.now();
+        /** 必须先告知目标服务器和权限范围，再单独核对最终的 OAuth 站点。 */
+        async function approveLogin() {
+          if (!attempt || !win || win.isDestroyed() || typeof m.detail !== "string") return false;
+          const page = typeof m.url === "string" ? URL.parse(m.url) : null;
+          if (m.url !== undefined && (!page || page.protocol !== "https:" || page.username || page.password))
+            return false;
+          const allowed = await confirmDesktop(page ? "在浏览器中打开第三方登录页？" : "向此服务器发起 OAuth 授权？",
+            m.detail + "\n" + (page ? "请核对授权站点 · " + page.origin :
+              "将请求服务器注册客户端并重新检查连接。登录信息由本机 Codex 管理，不会启用工具或调用工具。"));
+          if (!allowed || child !== worker || quitting || loginAttempt !== attempt || Date.now()-started >= 59000)
+            return false;
+          if (page) await shell.openExternal(page.href);
+          return true;
+        }
+        void approveLogin().catch(() => false).then((ok) => {
+          if (worker === child && !quitting) child.postMessage({kind:"mcpConsent", id:m.id, ok});
+        });
+        break;
+      }
       case "vault":
         void vault(child, m);
         break;
@@ -523,6 +673,15 @@ function spawn() {
         jobs.delete(m.id);
         if (m.error) job?.reject(new Problem(m.error));
         else job?.resolve(m.data);
+        break;
+      }
+      case "answerNotice": {
+        const key = "answer:" + m.id;
+        if (!m.active) dismissAnswers(key);
+        else if (!waitingNotices.has(key)) {
+          waitingNotices.set(key, Symbol());
+          void notify(key, "对话等待你回答问题", m.backgroundOnly);
+        }
         break;
       }
       case "notify":
@@ -542,6 +701,9 @@ function spawn() {
     worker = undefined;
     stopDictation();
     mini.disconnect();
+    dismissAnswers();
+    frontmost.cancel();
+    commands.close();
     nativeDialogs.close();
     online = false;
     for (const job of jobs.values()) job.reject(new Problem("任务引擎已断开"));
@@ -590,9 +752,15 @@ function spawn() {
     version: app.getVersion(),
   });
 }
+const orbitBrowser = new OrbitBrowser(confirmDesktop, () => emit("refresh"), async () => (await call({ op: "trayState" })).prefs, key=>emit("hook","browser-note:"+key));
 /** 仅接受当前窗口主框架发起的业务级请求。 */
 async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
   try {
+    if (orbitBrowser.owns(event)) {
+      const cmd = request.parse(raw);
+      if (cmd.op !== "browserToolbar") throw new Problem("只允许浏览器工具栏命令");
+      return { data: await orbitBrowser.toolbar(cmd.data) };
+    }
     if (mini.owns(event)) return { data: await mini.handle(request.parse(raw), true) };
     if (
       !win ||
@@ -618,7 +786,101 @@ const releases = new Releases(
   (input, init) => fetch(input, init),
 );
 /** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
+// 目录授权只认当前窗口的原生选择结果。
+let standaloneChoice:{window:BrowserWindow;path:string;stamp:string}|undefined;
 async function perform(cmd: Request) {
+  if (cmd.op === "orbitMarket") {
+    const a=cmd.action;
+    if(a.kind==="add"||a.kind==="refresh"){
+      const current=await call({op:"orbitMarket",action:{kind:"read"}});
+      const location=a.kind==="add"?a.location:current.catalogs.find(x=>x.id===a.source)?.location;
+      if(!location||current.revision!==a.revision)throw new Problem("请先刷新市场");
+      if(!await confirmDesktop("本次读取公开市场？",marketURL(location)+"\n将匿名读取这份清单并保存到 Orbit，不拉取仓库、不运行脚本、不会安装或升级插件。"))throw new Problem("已取消市场读取");
+      return {data:await call(cmd,"confirmed-market")};
+    }
+    return {data:await call(cmd)};
+  }
+  if(cmd.op==="workspaceRuntime"){
+    const a=cmd.action;
+    if(a.kind==="install"){
+      if(!win)throw new Problem("请打开主窗口");
+      const selected=await dialog.showOpenDialog(win,{title:"选择本机 "+a.runtime+" 可执行文件",properties:["openFile"]});
+      if(selected.canceled||!selected.filePaths[0])throw new Problem("已取消，原登记未变化");
+      const path=await (await import("node:fs/promises")).realpath(selected.filePaths[0]);
+      if(!await confirmDesktop("在此主机登记 "+a.runtime+"？",path+"\n将以本机用户身份运行 --version 并替换此主机的原登记。请仅选择可信程序。"))throw new Problem("已取消，原登记未变化");
+      return {data:await call(cmd,path)};
+    }
+    if(a.kind==="run"){
+      const item=(await call({...cmd,action:{kind:"inspect"}})).items.find(i=>i.runtime===a.runtime&&i.valid&&i.stamp===a.stamp);
+      if(!item||!await confirmDesktop("以系统用户权限运行脚本？",item.path+"\n工作目录 · 系统临时目录。可修改文件、访问网络，请检查源码。\n"+a.code))throw new Problem("未授权或解释器已变化");
+      return {data:await call(cmd,"confirmed-runtime")};
+    }
+    return {data:await call(cmd)};
+  }
+  if (cmd.op === "nativeMcp") {
+    const a = cmd.action;
+    if (a.kind !== "login") {
+      if (a.kind === "cancel" && a.attempt === loginAttempt) loginAttempt = undefined;
+      return { data: await call(cmd) };
+    }
+    if (loginAttempt) throw new Problem("已在办理第三方登录");
+    loginAttempt = a.attempt;
+    try {
+      return {data: await call(cmd)};
+    } finally {
+      if (loginAttempt === a.attempt) loginAttempt = undefined;
+    }
+  }
+  if(cmd.op==="localMcp"&&cmd.action.kind!=="list"){
+    const operation={save:"保存或替换本机配置",connect:"重新连接并检查工具",run:"使用指定工具",remove:"卸载本机服务器配置",disconnect:"清除连接结果",reset:"重载扩展并清除工具缓存"}[cmd.action.kind];
+    const check=await call(cmd,"preview");
+    if(!check.detail||!await confirmDesktop(operation+"？",check.detail))throw new Problem("操作已取消");
+    return {data:await call(cmd,"confirmed-mcp")};
+  }
+  if (cmd.op === "nativeProvider") {
+    const a = cmd.action;
+    if (a.kind === "read") return { data: await call(cmd) };
+    if (a.kind === "variable") {
+      if (!await confirmDesktop("检查本机环境变量？", a.name+"\n只反馈是否存在，不显示或保存变量内容。")) throw new Problem("已取消检查");
+      return { data: await call(cmd, "native-confirmed") };
+    }
+    const current = await call({op:"nativeProvider",host:cmd.host,action:{kind:"read"}});
+    const item = current.entries.find(x=>x.id===a.providerId);
+    if(!item||!current.managed||current.revision!==a.revision)throw new Problem("请先选择并刷新独立登录目录");
+    let file: string|undefined;
+    if(a.kind==="gcp"&&a.file){
+      const selected=await dialog.showOpenDialog({title:"选择 Google Cloud 凭据文件",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
+      if(selected.canceled||!selected.filePaths[0])throw new Problem("已取消选择");
+      file=selected.filePaths[0];
+    }
+    const detail=a.kind==="directory"?"将连接原生提供商读取模型目录，可能消耗服务额度，不发送聊天消息。"+(a.aws?"本次仅使用已选择的 AWS 标准变量 · "+a.aws:""):
+      a.kind==="switch"?"仅更改该目录的原生默认值。重建空闲连接，不终止或改绑已有对话。":
+      a.kind==="bedrock"?a.region+" · "+(a.profile||"自动认证"):
+      a.kind==="gcp"?a.projectId+" · "+a.location+" · "+(file||"默认凭据"):
+      "今后可向 "+item.origin+" 发送 "+a.name+" 的凭据。请核对目标域名。";
+    if(!await confirmDesktop(a.kind==="directory"?"确认读取提供商目录？":"更改独立目录的原生提供商？",current.target+"\n"+item.name+" ("+item.id+")\n"+(item.origin||item.summary)+"\n"+detail+"\n运行中会话 "+current.running+" 条"))throw new Problem("已取消");
+    return {data:await call(cmd,file??"native-confirmed")};
+  }
+  if(cmd.op==="standaloneChat"&&cmd.action==="apply"){
+    const selected=standaloneChoice;standaloneChoice=undefined;
+    if(!selected||selected.window!==win||!await confirmDesktop("设置项目外新对话的文件位置？",selected.path+"/Orbit Chats\n将自动保存项目外新对话、图片和附件副本。已有会话不移动。"))throw new Problem("未更改聊天目录");
+    return {data:await call(cmd,JSON.stringify([selected.path,selected.stamp]))};
+  }
+  if(cmd.op==="hostSettings"&&(cmd.action.kind==="open"||cmd.action.kind==="openHandler")){
+    const data=await call(cmd);
+    const a=cmd.action;
+    const file=a.kind==="openHandler"?data.handlers.find(h=>h.id===a.id&&!h.managed)?.file:data.regular?data.path:undefined;
+    if(!file||!["hooks.json","config.toml"].includes((await import("node:path")).basename(file))||!await confirmDesktop("在系统编辑器中打开配置？",file+"\\n可能包含敏感配置，请勿外发。"))throw new Problem("未打开配置文件");
+    const fs=await import("node:fs");
+    if(!fs.lstatSync(file).isFile()||fs.realpathSync(file)!==file||await shell.openPath(file))throw new Problem("文件不可用或没有关联编辑器");
+    return {data};
+  }
+  if(cmd.op==="hostProfile"&&cmd.action.kind==="write"){
+    const before=await call({op:"hostProfile",host:cmd.host,action:{kind:"source"}});
+    if(!before.source||before.source.revision!==cmd.action.revision)throw new Problem("指令来源已改变，请重新核对");
+    if(!await confirmDesktop("写入所选主机指令？",before.source.path+"\n将"+(before.source.exists?"覆盖":"创建")+"该文件，共 "+cmd.action.text.length+" 字符。此主机上的其他 Codex 对话也可能使用新指令。"))throw new Problem("已取消写入");
+    return {data:await call(cmd,"confirmed-agents")};
+  }
   if (cmd.op === "state") {
     if (!online) await engineReady;
     return { data: { ...(await call(cmd)), recent } };
@@ -626,6 +888,9 @@ async function perform(cmd: Request) {
   let reply: { data: unknown } | undefined;
   try {
     reply = await dispatch(cmd);
+    // 站点和文件授权撤回后不能等托盘异步刷新，下一次请求必须按新配置处理。
+    if (cmd.op === "pref" && (cmd.data.preferenceDrafts || cmd.data.trustedSites || cmd.data.browserMode))
+      orbitBrowser.configure((await call({ op: "trayState" })).prefs);
     return reply;
   } finally {
     const action = describeAction(cmd, reply?.data, !reply);
@@ -639,7 +904,7 @@ async function perform(cmd: Request) {
 /** 将工作树的创建、清理和执行授权分开说明，完全访问始终突出权限范围。 */
 function projectConfirmation(cmd: Extract<Request, { op: "chatWorktree" | "chatAccessSet" }>) {
   if (cmd.op === "chatWorktree")
-    return cmd.action.kind === "create" ? "创建独立 Git Worktree？" : "清理整个 Worktree 目录？";
+    return cmd.action.kind === "create" ? "创建独立 Git Worktree？" : cmd.action.kind==="run"?"在工作树中执行本地操作？":cmd.action.excess?"确认清理超出保留上限的工作树？":"清理整个 Worktree 目录？";
   if (cmd.mode === "direct") {
     if (cmd.approval === "full") return "允许 Codex 完全访问电脑和互联网？";
     if (cmd.worktree) return cmd.setup ? "初始化并授权此 Worktree？" : "授权 Codex 在此 Worktree 开发？";
@@ -687,8 +952,73 @@ async function captureOrbit() {
     capturing = false;
   }
 }
+/** 带等待策略的更新与手动校验共用同一份任务、数据库及待确认构建状态。 */
+async function upgradeState() {
+  const f = await call({ op: "diagnosticFacts" });
+  const s = await call({ op: "portableStatus" });
+  const local = services.list().filter((x) => services.inUse(x.id)).length;
+  return {
+    data: {
+      database: f.database,
+      quick: f.quick,
+      checks: f.running + f.queued,
+      flows: f.flows,
+      messages: f.generating,
+      builds: f.jobs,
+      services: local,
+      unconfirmed: f.unconfirmed,
+      backup: s.receipts[0]?.time,
+      active:
+        local +
+        f.running +
+        f.queued +
+        f.flows +
+        f.generating +
+        f.jobs +
+        Number(s.running),
+    },
+  };
+}
 /** 桌面权限和通知由主进程处理，其余命令交给引擎。 */
 async function dispatch(cmd: Request) {
+  if (cmd.op === "browserControl") return { data: await orbitBrowser.handle(cmd.data) };
+  if (cmd.op === "browserToolbar") throw new Problem("请在浏览窗口中操作");
+  if (cmd.op === "keyStatus") return {data:{error: commands.error, input:dictation.inputStatus(),microphones:cmd.inputs?dictation.inputs():[]}};
+  if (cmd.op === "voiceApp") {
+    if(cmd.action === "cancel") {
+      frontmost.cancel(cmd.id);
+      return {data:""};
+    }
+    const { prefs } = await call({ op:"trayState" });
+    const key=prefs.desktopKeys?.全局唤起语音聊天;
+    if(!mac || !win?.isFocused() || !prefs.appliedPreferences?.appContext || !prefs.voiceInput || !key || commands.error)
+      throw new Problem("请在 macOS 上启用语音和本次引用，并先应用全局唤起语音聊天快捷键。");
+    return { data:await frontmost.arm(cmd.id,()=>confirmDesktop("仅本次引用前台应用？",
+      "确认后 30 秒内切换到目标应用，按 "+key+" 仅读取该应用的名称和标识符。不会截屏、读取窗口内容或输入。返回 Orbit 核对后可移除，加入草稿后仍需手动发送。")) };
+  }
+  if(cmd.op === "pref" && (cmd.data.desktopKeys || cmd.data.voiceInput===false || cmd.data.preferenceDrafts?.appContext===false)) frontmost.cancel();
+  if(cmd.op==="waveLevel"){
+    if(cmd.action==="start"&&(!await confirmDesktop("仅分析系统音频音量？","需 macOS 系统录制授权。只接收音频振幅，不请求屏幕图像、麦克风，不存盘或发送。停止或离开窗口即释放。")||!win?.isFocused()))return {data:-1};
+    return {data:dictation.wave(cmd.action)};
+  }
+  if (cmd.op === "saveRecording") return {data:await saveRecording(win,cmd)};
+  if (cmd.op === "transcribeRecording") {
+    if (!win?.isFocused()) throw new Problem("请在当前主窗口开始本机转录。");
+    const {prefs} = await call({op:"trayState"});
+    return {data: await dictation.transcribe(cmd.id,cmd.bytes,prefs)};
+  }
+  if (cmd.op === "pref" && (cmd.data.desktopKeys || cmd.data.bindings ||
+      cmd.data.snapshotEnabled !== undefined || cmd.data.voiceInput !== undefined ||
+      cmd.data.miniPet !== undefined || cmd.data.preferenceDrafts?.snapshotMode ||
+      cmd.data.preferenceDrafts?.inAppKey || cmd.data.preferenceDrafts?.dictationMode)) {
+    const {prefs} = await call({op:"trayState"});
+    const next = {...prefs,...cmd.data,appliedPreferences:{...prefs.appliedPreferences,...cmd.data.preferenceDrafts}};
+    commands.check(next,acceleratorKey);
+    if (cmd.data.voiceInput === false) stopDictation();
+    return {data: await commands.install(next,()=>call(cmd))};
+  }
+  if (cmd.op === "localVoices") return { data: await localVoices() };
+  if (cmd.op === "voiceExample") return { data: await voiceExample(cmd.id) };
   if (cmd.op === "voiceAccess" && cmd.action === "status")
     return { data: dictation.access("status") };
   if (cmd.op === "dictation" && cmd.action !== "start") {
@@ -705,10 +1035,70 @@ async function dispatch(cmd: Request) {
       data: cmd.op === "voiceAccess" ? dictation.access("request") : dictation.handle(cmd, prefs),
     };
   }
-  if (cmd.op === "pref" && cmd.data.voiceInput === false) stopDictation();
+  if(cmd.op==="miniWindow"&&cmd.action==="snapshotReady"){
+    const {prefs}=await call({op:"trayState"});
+    if(!prefs.snapshotEnabled||!prefs.miniPet||prefs.miniPet==="none")return {data:false};
+    const choice=prefs.appliedPreferences?.snapshotPet;
+    if(choice==="应用")return {data:false};
+    await mini.action("show");
+    mini.offer(choice==="菜单栏"?tray?.getBounds():undefined,choice==="上次位置");
+    return {data:true};
+  }
   if (cmd.op === "captureOrbit") return { data: await captureOrbit() };
   if (cmd.op === "miniWindow" || cmd.op === "desktopPulse") return { data: await mini.handle(cmd) };
-  if (cmd.op === "localFonts") return { data: await listLocalFonts() };
+  if (cmd.op === "previewFolder") {
+    // 取消或重新选择均使上一张目录凭证失效。
+    if(cmd.purpose==="chat")standaloneChoice=undefined;
+    const owner = win;
+    if (!owner) throw new Problem("请打开主窗口");
+    const titles = {
+      chat: "项目外聊天文件夹",
+      downloads: "下载目录",
+      worktrees: "工作树根目录",
+      mcp: "MCP 工作目录",
+      companions: "自定义伙伴目录",
+    };
+    const result = await dialog.showOpenDialog(owner, {
+      title: "选择" + titles[cmd.purpose],
+      properties: ["openDirectory"],
+    });
+    if (owner !== win || owner.isDestroyed()) throw new Problem("窗口已变化，请重新选择");
+    if(cmd.purpose==="chat"&&!result.canceled&&result.filePaths[0]){
+      const {realpath,lstat}=await import("node:fs/promises");
+      const path=await realpath(result.filePaths[0]);
+      const st=await lstat(path,{bigint:true});
+      if(!st.isDirectory()||owner!==win)throw new Problem("请重新选择实际文件夹");
+      standaloneChoice={window:owner,path,stamp:[st.dev,st.ino,st.birthtimeNs].join("/")};
+      return {data:path};
+    }
+    return { data: result.canceled ? null : (result.filePaths[0] ?? null) };
+  }
+  if (cmd.op === "showSystemSettings") {
+    // 只接受固定系统面板，渲染层不能传任意协议、命令或网址。
+    const urls = mac
+      ? {
+          notifications: "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+          microphone: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+          input: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+        }
+      : process.platform === "win32"
+        ? {
+            notifications: "ms-settings:notifications",
+            microphone: "ms-settings:privacy-microphone",
+            input: "ms-settings:typing",
+          }
+        : undefined;
+    if (!urls) return { data: false };
+    await shell.openExternal(urls[cmd.target]);
+    return { data: true };
+  }
+  if (cmd.op === "localFonts") {
+    const families = await listLocalFonts();
+    // 原有字体查询继续只返回族名和本地名。样式选择器显式请求受限字形枚举。
+    return {
+      data: cmd.styles ? families : families.map(({ family, label }) => ({ family, label })),
+    };
+  }
   if (cmd.op === "codexLogin") {
     // 引擎已校验官方域名和回调。授权链接只在主进程消费，不进入页面或最近操作。
     const result = await call(cmd);
@@ -723,17 +1113,49 @@ async function dispatch(cmd: Request) {
       throw new Problem("无法打开登录页面，请检查默认浏览器");
     }
   }
+  if (cmd.op === "terminalRun") {
+    const cwd=cmd.repo?await call({op:"repoOpen",id:cmd.repo,app:"目录"}):app.getPath("temp");
+    const spec=terminalSpec((await call({op:"trayState"})).prefs.appliedPreferences,cmd.command);
+    if(!await confirmDesktop("执行一条本机命令？",spec.exe+"\n工作目录 · "+cwd+"\n将以系统用户权限运行，可能修改文件、访问网络或启动后台进程。请核对完整命令。\n\n"+cmd.command))
+      throw new Problem("已取消执行");
+    if ((cmd.repo&&cwd!==await call({op:"repoOpen",id:cmd.repo,app:"目录"}))||JSON.stringify(spec)!==JSON.stringify(terminalSpec((await call({op:"trayState"})).prefs.appliedPreferences,cmd.command)))
+      throw new Problem("终端或仓库选择已变化");
+    return {data:await runTerminal(spec,cwd)};
+  }
+  if(cmd.op==="replyOpen"){
+    /** 用户核准的实际文件和编辑器必须与操作时相符。 */
+    const target=async()=>({
+      path:await replyFile(await call({op:"repoOpen",id:cmd.repo,app:"目录"}),cmd.file),
+      editor:(await call({op:"trayState"})).prefs.appliedPreferences?.openFile
+    });
+    const item=await target();
+    if (!await confirmDesktop("用"+(item.editor??"系统默认应用")+"打开文件？",item.path+"\n外部应用可读取文件内容。"))throw new Problem("已取消打开");
+    if(JSON.stringify(item)!==JSON.stringify(await target()))throw new Problem("文件或打开方式已更改");
+    return {data:await openDocument(item.path,String(item.editor??"系统默认应用"),p=>shell.openPath(p))};
+  }
   if (cmd.op === "replyBrowse") {
-    const action = browserAction(cmd.url, (await call({ op: "trayState" })).prefs);
+    /** 先由浏览器策略判断是否允许，再使用已应用的文档打开偏好。 */
+    const route=async()=>{
+      const prefs=(await call({op:"trayState"})).prefs;
+      const link=orbitBrowser.destination(cmd.url,prefs,cmd.external);
+      const space=!cmd.external&&!link.copy?spaceAction(link.href,prefs.appliedPreferences):undefined;
+      if (!space) return link;
+      if (space.embedded && !prefs.appliedPreferences?.embedded)
+        throw new Problem("请先在设置中启用并连接 Orbit 内置浏览器");
+      return { ...link, embedded: !!space.embedded, title: "用" + space.label + "打开文档？",
+        detail: link.detail + "\n文档仍需原站点的访问权限。", href: space.target };
+    };
+    const action=await route();
     if (!(await confirmDesktop(action.title, action.detail))) return { data: false };
-    const latest = browserAction(cmd.url, (await call({ op: "trayState" })).prefs);
-    if (action.title !== latest.title || action.detail !== latest.detail)
+    const latest=await route();
+    if (action.title !== latest.title || action.detail !== latest.detail || action.href !== latest.href || action.embedded !== latest.embedded)
       throw new Problem("浏览器偏好已变化，请重新确认");
     try {
       if (action.copy) clipboard.writeText(action.href);
+      else if (action.embedded) await orbitBrowser.open(action.href, false, true);
       else await shell.openExternal(action.href);
     } catch {
-      throw new Problem(action.copy ? "无法复制链接" : "无法打开链接，请复制后自行访问");
+      throw new Problem(action.copy ? "无法复制链接" : action.embedded ? "请检查 Orbit 内置浏览器连接和站点权限" : "无法打开链接，请复制后自行访问");
     }
     return { data: true };
   }
@@ -871,6 +1293,103 @@ async function dispatch(cmd: Request) {
     shell.showItemInFolder(folder.path);
     return { data: undefined };
   }
+  if(cmd.op==="gitPreparation"){
+    const owner=win,source=worker;
+    const {confirmation}=await call(cmd,"preview");
+    if(!owner||!confirmation||!await confirmDesktop(cmd.action.kind==="policy"?"本次仅查询合并能力？":cmd.action.kind==="save"?"保存本机请求？":"读取本机仓库引用？",confirmation.detail))
+      throw new Problem("已取消");
+    if(owner!==win||source!==worker||owner.isDestroyed())throw new Problem("窗口已变化，请重新授权");
+    return {data:await call(cmd,confirmation.token)};
+  }
+  if (cmd.op === "reviewFile") {
+    const owner=win, source=worker;
+    const t=(await call({op:"reviewList"})).targets.find(t=>t.identity===cmd.identity && t.binding===cmd.binding);
+    if(!owner||!t||!await confirmDesktop("从这个仓库读取文件？",
+      [t.host+" · "+t.account,t.repo+" / "+cmd.file,t.sha,"只读当前修订，核对账号和文件。不执行指令，不发送给模型。"].join("\n")))
+      throw new Problem("未授权读取仓库文件");
+    if(owner!==win||source!==worker||owner.isDestroyed())throw new Problem("窗口已变化，请重新授权");
+    return {data:await call(cmd,"confirm-review-file")};
+  }
+  if (cmd.op === "codeNavigation" && !["list","enable","install"].includes(cmd.action.kind)) {
+    const owner=win,source=worker;
+    if(!owner)throw new Problem("请打开主窗口");
+    let mode="preview";
+    // 原生选择结果和启动凭证均不经过渲染层。每次连接和查询都需核对程序、项目及作用范围。
+    if(cmd.action.kind==="bindServer"){
+      const picked=await dialog.showOpenDialog(owner,{title:"选择已安装的 "+cmd.action.language+" 语言服务器",properties:["openFile","showHiddenFiles"]});
+      if(picked.canceled||!picked.filePaths[0]||owner!==win||source!==worker||owner.isDestroyed())throw new Problem("未选择语言服务器");
+      mode="preview-lsp:"+picked.filePaths[0];
+    }
+    const {confirmation}=await call(cmd,mode);
+    const title=cmd.action.kind==="remove"?"删除此语言服务？":cmd.action.kind==="unbindServer"?"解除这个语言服务器的绑定？":cmd.action.kind==="query"?"本次仅在本机搜索所选项目？":"仅本次启动这个本机语言服务器？";
+    if(!confirmation||!await confirmDesktop(title,confirmation.detail))
+      throw new Problem("已取消");
+    if(owner!==win||source!==worker||owner.isDestroyed())throw new Problem("窗口已变化，请重新授权");
+    return {data:await call(cmd,confirmation.token)};
+  }
+  if (cmd.op === "dataImport" &&
+      (cmd.action.kind === "scan" || cmd.action.kind === "pull" || cmd.action.kind === "sync")) {
+    if (!win) throw new Problem("请打开主窗口");
+    const owner = win, source = worker, action = cmd.action;
+    /** 元信息、一次性读取和定期同步分别授权，窗口或引擎换代时票据不能沿用。 */
+    const active = () => {
+      if (owner !== win || source !== worker || owner.isDestroyed())
+        throw new Problem("窗口已变化，请重新授权");
+    };
+    if (action.kind === "pull") {
+      const { preview } = await call(cmd, "preview");
+      active();
+      if (!preview || !await confirmDesktop("仅读取勾选的文件并保存到本机？", preview))
+        throw new Problem("已取消本次导入");
+      active();
+      return {data: await call(cmd, "confirmed")};
+    }
+    const profile = action.kind === "sync" && action.profile;
+    let path: string | undefined;
+    if (profile) {
+      path = (await call(cmd, "preview")).preview;
+    } else {
+      const result = await dialog.showOpenDialog(owner, {
+        title: action.kind === "scan" ? "选择导出、应用或档案目录" : "选择持续同步的档案目录",
+        properties: ["openDirectory"],
+      });
+      if (!result.canceled) path = result.filePaths[0];
+    }
+    active();
+    if (!path) throw new Problem("已取消目录选择");
+    if (action.kind === "scan") {
+      if (!await confirmDesktop("仅识别这个目录中的应用和档案？",
+        path + "\n枚举已知应用、profiles、accounts 和兼容内容子目录的名称与文件大小。不会读取正文、凭据或开启同步。清单 15 分钟内有效。"))
+        throw new Problem("已取消识别");
+    } else {
+      const depth = action.scope
+        ? "该目录和适用的 sessions、archived_sessions、skills、agents、commands、plugins 子目录"
+        : "该目录第一层";
+      if (!await confirmDesktop("允许持续读取这个目录？",
+        path + " → Orbit\n每 5 分钟单向读取" + depth + "中的 " + action.categories.join("、") +
+        "。将替换已有同步授权，不会读取其他档案或未来新增类别。聊天进入独立归档，其他内容待核对。不会写回或删除，可随时停止。"))
+        throw new Problem("未开启同步");
+    }
+    active();
+    return {data: await call(cmd, profile ? "confirmed" : path)};
+  }
+  if(cmd.op==="treePolicy"&&cmd.action.kind==="home"){
+    if(!cmd.action.home)return {data:await call(cmd,"reset")};
+    if(!win)throw new Problem("请打开主窗口");
+    const target=win,source=worker;
+    const selected=await dialog.showOpenDialog(target,{title:"确认工作树根目录",defaultPath:cmd.action.home,properties:["openDirectory"]});
+    if(target!==win||source!==worker||target.isDestroyed()||selected.canceled||!selected.filePaths[0]) throw new Problem("根目录未更改");
+    return {data:await call(cmd,selected.filePaths[0])};
+  }
+  if(cmd.op==="chatBatch"){
+    const owner=win,source=worker,archive=cmd.archive;
+    const accepted=await confirmDesktop(archive?"归档所选聊天？":"永久删除所选聊天？",[
+      "本机 "+cmd.selected.length+" 条。运行、排队、已变更或受保护的会话将跳过。",
+      archive?"归档会清除置顶并撤销项目授权，可在归档列表恢复聊天。":"无法撤销。主库内聊天、消息及附件将删除，副本待同步清理。不会删除原文件或远端历史。"
+    ].join("\n"));
+    if(!owner||owner!==win||source!==worker||owner.isDestroyed())throw new Problem("窗口已变化，请重新授权");
+    return {data:accepted?await call(cmd,"confirmed-batch"):{done:0,skipped:[],cancelled:true}};
+  }
   if (cmd.op === "chatWorktreeOpen") {
     const path = await call(cmd);
     if (await shell.openPath(path)) throw new Problem("无法打开工作树目录");
@@ -880,6 +1399,9 @@ async function dispatch(cmd: Request) {
     const source = worker,
       target = win;
     if (!source || !target) throw new Problem("请打开主窗口");
+    if(cmd.op==="chatWorktree"&&cmd.action.kind==="remove"&&!cmd.action.excess&&
+      (await call({op:"treePolicy",action:{kind:"read"}})).ask&&
+      !await confirmDesktop("要清理此工作树吗？","将核对未提交修改、关联聊天和受保护文件。清理后只能恢复仍存在的提交。通过预查后仍需确认实际目录。"))return {data:null};
     // 预览票据始终留在两个受信进程之间。窗口没有提交路径和确认状态的接口。
     const preview = await call(cmd, "preview");
     if (worker !== source || target !== win || target.isDestroyed())
@@ -887,7 +1409,15 @@ async function dispatch(cmd: Request) {
     // 当前工作区的常规审批沿用引擎校验和一次性票据，无需再弹系统确认框。
     const workspace = cmd.op === "chatAccessSet" && cmd.mode === "direct" &&
       !cmd.worktree && cmd.approval !== "full";
-    const accepted = workspace || await confirmDesktop(projectConfirmation(cmd), preview.detail);
+    const needed=!preview.askCreate||await confirmDesktop("本次需要隔离到工作树吗？",preview.detail);
+    let accepted = needed && (workspace || await confirmDesktop(projectConfirmation(cmd), preview.detail));
+    // 创建或清理目录的许可不能代替联网或执行用户脚本的许可。
+    if (accepted && preview.confirmFetch)
+      accepted = await confirmDesktop("仅本次联网更新远端引用？", preview.detail);
+    if (accepted && preview.confirmSnapshot)
+      accepted = await confirmDesktop("允许写入原仓库的本地恢复引用？", preview.detail);
+    if (accepted && preview.confirmScript)
+      accepted = await confirmDesktop("允许本次执行下列脚本？", preview.detail);
     if (worker !== source || target !== win || target.isDestroyed())
       throw new Problem("窗口已变化，请重新授权");
     return {
@@ -983,52 +1513,36 @@ async function dispatch(cmd: Request) {
       throw new Problem("窗口或引擎已变化，请重新选择");
     return { data: await call(cmd, result.filePaths[0]) };
   }
-  if (cmd.op === "upgradeStatus") {
-    const f = await call({ op: "diagnosticFacts" });
-    const s = await call({ op: "portableStatus" });
-    const local = services.list().filter((x) => services.inUse(x.id)).length;
-    return {
-      data: {
-        database: f.database,
-        quick: f.quick,
-        checks: f.running + f.queued,
-        flows: f.flows,
-        messages: f.generating,
-        builds: f.jobs,
-        services: local,
-        unconfirmed: f.unconfirmed,
-        backup: s.receipts[0]?.time,
-        active:
-          local +
-          f.running +
-          f.queued +
-          f.flows +
-          f.generating +
-          f.jobs +
-          Number(s.running),
-      },
-    };
-  }
-  if (cmd.op === "updateCheck") return { data: await releases.check() };
-  if (cmd.op === "updatePage" || cmd.op === "updateDownload") {
-    if (cmd.op === "updateDownload") {
-      const item = releases.get(cmd.ticket);
-      if (!item.newer) throw new Problem("未发现可升级版本");
-      await shell.openExternal(item.url);
-    } else await shell.openExternal(releasePage);
-    return { data: undefined };
-  }
-  if (cmd.op === "updateVerify") {
-    if (!win) throw new Problem("请打开主窗口");
-    const { asset } = releases.get(cmd.ticket);
-    const result = await dialog.showOpenDialog(win, {
-      title: "选择已下载的 " + asset.name,
-      filters: [{ name: "Orbit 安装包", extensions: [mac ? "dmg" : "exe"] }],
-      properties: ["openFile"],
-    });
-    if (result.canceled || !result.filePaths.length) return { data: null };
-    releases.get(cmd.ticket);
-    return { data: await verifyRelease(result.filePaths[0], asset) };
+  if (cmd.op === "upgradeStatus") return upgradeState();
+  if (cmd.op === "updateCheck" || cmd.op === "updateVerify" || cmd.op === "updateDownload" || cmd.op === "updatePage") {
+    const settings = (await call({ op: "trayState" })).prefs.appliedPreferences;
+    const beta = settings?.updateChannel === "测试版";
+    if ((cmd.op === "updateCheck" || cmd.op === "updateDownload") && settings?.installIdle) {
+      const { data } = await upgradeState();
+      if (!data.quick || data.active || data.unconfirmed)
+        throw new Problem("更新前有待处理事项，请等待空闲后再试。");
+    }
+    if (cmd.op === "updateCheck") return { data: await releases.check(beta) };
+    if (cmd.op === "updatePage" || cmd.op === "updateDownload") {
+      if (cmd.op === "updateDownload") {
+        const item = releases.get(cmd.ticket, beta);
+        if (!item.newer) throw new Problem("未发现可升级版本");
+        await shell.openExternal(item.url);
+      } else await shell.openExternal(releasePage);
+      return { data: undefined };
+    }
+    if (cmd.op === "updateVerify") {
+      if (!win) throw new Problem("请打开主窗口");
+      const { asset } = releases.get(cmd.ticket, beta);
+      const result = await dialog.showOpenDialog(win, {
+        title: "选择已下载的 " + asset.name,
+        filters: [{ name: "Orbit 安装包", extensions: [mac ? "dmg" : "exe"] }],
+        properties: ["openFile"],
+      });
+      if (result.canceled || !result.filePaths.length) return { data: null };
+      releases.get(cmd.ticket, (await call({ op: "trayState" })).prefs.appliedPreferences?.updateChannel === "测试版");
+      return { data: await verifyRelease(result.filePaths[0], asset) };
+    }
   }
   if (cmd.op === "diagnosticPreview") {
     const facts = await call({ op: "diagnosticFacts" });
@@ -1079,6 +1593,7 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "shortcutGet")
     return { data: { key: acceleratorKey, error: shortcutError } };
   if (cmd.op === "shortcutSave") {
+    commands.check((await call({op:"trayState"})).prefs,cmd.key);
     const prior = acceleratorKey;
     bindShortcut(cmd.key);
     try {
@@ -1272,7 +1787,8 @@ async function dispatch(cmd: Request) {
     return { data: null };
   }
   if (cmd.op === "tray") {
-    tray.popUpContextMenu();
+    if (tray) tray.popUpContextMenu();
+    else if (win && !win.isDestroyed()) trayMenu?.popup({window:win});
     return { data: null };
   }
   if (cmd.op === "pref" && cmd.data.auto !== undefined) {
@@ -1304,35 +1820,7 @@ function launch() {
     reply(false),
   );
   session.defaultSession.setPermissionCheckHandler(() => false);
-  const icon = nativeImage
-    .createFromPath(mac ? join(iconDir, "trayTemplate.png") : appIcon)
-    .resize({ width: 18, height: 18 });
-  if (mac) icon.setTemplateImage(true);
-  tray = new Tray(icon);
-  if (!mac) tray.on("click", () => openWindow());
   menu();
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      ...(mac ? [{ role: "appMenu" as const }] : []),
-      { role: "editMenu" },
-      { role: "windowMenu" },
-      {
-        label: "工作台",
-        submenu: [
-          {
-            label: "显示主窗口",
-            accelerator: "CmdOrCtrl+Shift+O",
-            click: () => openWindow(),
-          },
-          {
-            label: "退出 " + productName,
-            accelerator: "CmdOrCtrl+Q",
-            click: () => app.quit(),
-          },
-        ],
-      },
-    ]),
-  );
   ipcMain.handle("hub:call", receive);
   powerMonitor.on("resume", () => worker?.postMessage({ kind: "resume" }));
   app.on("activate", () => openWindow());
@@ -1348,8 +1836,11 @@ else {
   app.on("second-instance", () => openWindow());
   app.on("window-all-closed", () => {});
   app.on("before-quit", (e) => {
+    orbitBrowser.disconnect();
     stopDictation();
     mini.disconnect();
+    frontmost.cancel();
+    commands.close();
     globalShortcut.unregisterAll();
     services.close();
     if (!worker) return;

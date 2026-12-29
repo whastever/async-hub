@@ -13,7 +13,9 @@ const macFamilies = `
   ObjC.import("AppKit");
   const manager = $.NSFontManager.sharedFontManager;
   JSON.stringify(ObjC.deepUnwrap(manager.availableFontFamilies).map(family => ({
-    family, label: ObjC.unwrap(manager.localizedNameForFamilyFace(family, $()))
+    family, label: ObjC.unwrap(manager.localizedNameForFamilyFace(family, $())),
+    styles: (ObjC.deepUnwrap(manager.availableMembersOfFontFamily(family)) || []).map(face =>
+      (face[3] & 1) ? "italic" : face[2] >= 9 ? "bold" : face[2] >= 6 ? "medium" : "regular")
   })));
 `;
 // 兼容 Windows PowerShell 默认控制台编码，优先用通用族名保存、中文名展示。
@@ -26,7 +28,13 @@ const windowsFamilies = `
   $families = foreach ($font in [System.Windows.Media.Fonts]::SystemFontFamilies) {
     $name = $font.FamilyNames[$en]
     if (!$name) { $name = $font.Source }
-    [PSCustomObject]@{ family = $name; label = $font.FamilyNames[$zh] }
+    $styles = foreach ($face in $font.GetTypefaces()) {
+      if ($face.Style.ToString() -ne "Normal") { "italic" }
+      elseif ($face.Weight.ToOpenTypeWeight() -ge 700) { "bold" }
+      elseif ($face.Weight.ToOpenTypeWeight() -ge 500) { "medium" }
+      else { "regular" }
+    }
+    [PSCustomObject]@{ family = $name; label = $font.FamilyNames[$zh]; styles = @($styles) }
   }
   ConvertTo-Json -InputObject @($families) -Compress
 `;
@@ -42,7 +50,16 @@ export function normalizeFonts(items: unknown): LocalFont[] {
     const key = family.toLowerCase();
     if (families.has(key)) continue;
     const label = localFontName.safeParse(item.label);
-    families.set(key, { family, label: label.success ? label.data : family });
+    const styles = Array.isArray(item.styles)
+      ? (["regular", "medium", "bold", "italic"] as const).filter((style) =>
+          item.styles.includes(style),
+        )
+      : [];
+    families.set(key, {
+      family,
+      label: label.success ? label.data : family,
+      ...(styles.length && { styles }),
+    });
   }
   const order = new Intl.Collator("zh-CN", { numeric: true });
   return [...families.values()].sort((a, b) => order.compare(a.label, b.label));
