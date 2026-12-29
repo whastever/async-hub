@@ -107,11 +107,11 @@ export function canvasReply(
     /** 编号仅指向本轮实际发送的结构，省略结构后不能靠猜测操作其他节点。 */
     function existing(i: number) {
       const n = b.nodes[i];
-      if (!n || (!hasStructure && n.id !== turn.room)) throw new Problem("请先明确画布中的目标节点");
+      if (!n || (turn.targets && !turn.targets.includes(n.id)) || (!hasStructure && n.id !== turn.room)) throw new Problem("请先明确画布中的目标节点");
       return n;
     }
     if ("task" in parsed.data) {
-      if(turn.audit)throw new Problem("本轮只核对需求，请重新整理建议");
+      if(turn.audit || turn.targets)throw new Problem("本轮只核对需求，请重新整理建议");
       const n = existing(parsed.data.task);
       turn.canvas = { kind: "任务", node: n.id };
       turn.answer = "「" + n.name + "」尚未执行。请在任务推进中核对并确认。";
@@ -180,7 +180,7 @@ export function canvasReply(
         turn.canvas={kind:"待确认",suggestion:true,changes:validated,reason:advice.reason,questions};
       return b;
     }
-    if (requirePreview || !localEdit(b, turn.room, validated)) {
+    if (requirePreview || turn.targets || !localEdit(b, turn.room, validated)) {
       turn.canvas = { kind: "待确认", changes: validated };
       turn.answer = "待确认，画布尚未修改。\n\n" + labels.join("、");
       return b;

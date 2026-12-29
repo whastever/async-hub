@@ -436,9 +436,9 @@ export class Demands {
         : {
             room: b.id,
             focus: b.id,
-            view: "对话",
-            fold: [],
-            zoom: 1,
+            view: saved?.position.view ?? "对话",
+            fold: saved?.position.fold ?? [],
+            zoom: saved?.position.zoom ?? 1,
             scroll: 0,
             x: 0,
             y: 0,
@@ -667,7 +667,12 @@ export class Demands {
     const editing = a.purpose === "画布" || a.purpose === "核对需求";
     const drafting = a.purpose === "梳理文稿";
     if ((editing || drafting) && r.fork) throw new Problem("探索仅供讨论，请回主线调整画布");
-    const instructions = editing ? canvasInstructions(requestId)+(a.purpose==="核对需求" ?
+    const targets = a.targets && new Set(a.targets);
+    if (targets && (r.fork || !targets.has(n.id) || targets.size !== a.targets!.length ||
+        b.nodes.filter(item=>targets.has(item.id)).length !== targets.size))
+      throw new Problem("请重新选择当前主线的讨论节点");
+    const instructions = editing ? canvasInstructions(requestId)+(targets ?
+      "本轮仅针对「当前结构」列出的选中节点。保留其原编号，只可引用这些编号或在其下新增，不能操作未选项。逐项对照最新正式条款，核对冲突时说明影响和依据，明确可修改的内容请给出建议对象。" : "")+(a.purpose==="核对需求" ?
       "本轮只核对完整性。按条款检查异常路径、验证方法、缺少的决策依据、未覆盖的原始要求与前后矛盾，按优先级提出疑问。只提必要的内容调整，不移动、删除或执行。不要把核对请求记成决定。" : "")
       : drafting ? outlineInstructions : discussionInstructions;
     add("约束", editing ? canvasFormat : instructions);
@@ -711,18 +716,18 @@ export class Demands {
         { 版本: result.version, 内容: result.body, 交接: result.fields },
         false,
       );
-    const shared = !r.fork && (editing || drafting || a.purpose === "讨论");
-    const clauses = shared ? relatedClauses(b,n,a.question) : [];
+    const shared = !r.fork && (editing || drafting || !!targets || a.purpose === "讨论");
+    const clauses = shared ? relatedClauses(b,n,a.question,targets) : [];
     if (shared) {
       // 结构与条款分开计量，私聊和本机批注始终不随节点发送。
       const scopes = inheritedScopes(b.nodes);
       const indices = new Map(b.nodes.map((item, i) => [item.id, i]));
       add("当前节点", { 编号: indices.get(n.id), 名称: n.name });
-      add("当前结构", b.nodes.map((item, i) => ({
-        编号: i, 名称: item.name, 上级: item.parent ? indices.get(item.parent) : null,
+      add("当前结构", b.nodes.flatMap((item, i) => targets && !targets.has(item.id) ? [] : [{
+        编号: i, 名称: item.name, 上级: item.parent && (!targets || targets.has(item.parent)) ? indices.get(item.parent) : null,
         状态: states?.find(s => s.id === item.id)?.stage ?? "草稿",
         待补:missingClauses(item,scopes.get(item.id)).join("、")||undefined,
-      })), false);
+      }]), !!targets);
     } else if (!r.fork && r.node === b.id)
       add(
         "当前结构",
@@ -769,6 +774,18 @@ export class Demands {
       const active=new Set(source.path.active);
       for(const id of source.turns)if(!active.has(id))removedPath.add(id);
     }
+    // 在打包之前省略依赖未选条款的决定，避免将整图依据隐式带入局部讨论。
+    const outside = new Map<string,boolean>();
+    const outsideSelection = (id:string):boolean => {
+      if (!targets) return false;
+      if (outside.has(id)) return outside.get(id)!;
+      outside.set(id,true);
+      const proof = this.db.record<Turn>("demandTurn",id)?.proof;
+      const removed = !!proof && (!!proof.clauses?.some(node=>!targets.has(node)) || proof.sources.some(outsideSelection));
+      outside.set(id,removed);
+      return removed;
+    };
+    let omittedDecisions=0;
     for (const mark of b.marks) {
       if (
         b.work?.replaced.some((x) => x.previous === mark.id) ||
@@ -792,6 +809,10 @@ export class Demands {
         notes.push("省略失效成果 " + mark.id);
         continue;
       }
+      if (!mark.name && (outsideSelection(mark.turn) || (mark.question && outsideSelection(mark.question)))) {
+        omittedDecisions++;
+        continue;
+      }
       add(
         (mark.name ? "成果" : "决定") + mark.id,
         {
@@ -805,7 +826,12 @@ export class Demands {
         [x.id, ...(q ? [q.id] : [])],
       );
     }
-    for (const {key,value} of clauses) add(key,value,false);
+    if(omittedDecisions){
+      const note="选区外条款关联的 "+omittedDecisions+" 项决定未提供，本轮只依据选中节点的当前条款。";
+      add("选区说明",note);
+      notes.push(note);
+    }
+    for (const {key,value} of clauses) add(key,value,!!targets);
     for (const id of [...r.turns].reverse()) {
       if (replaced.has(id) || (b.work && !this.delivery.currentSource(b, id))) {
         notes.push("省略已替代的来源或派生问答 " + id);
@@ -1013,7 +1039,7 @@ export class Demands {
     };
     const before =
       current &&
-      ["改计划", "调整要求", "编辑", "拆解", "子流程", "另建", "撤销", "整理文稿"].includes(
+      ["改计划", "调整要求", "编辑", "拆解", "子流程", "另建", "撤销", "重做", "整理文稿"].includes(
         a.kind,
       )
         ? coverageOf(current, this.service(current).facts())
@@ -1323,6 +1349,7 @@ export class Demands {
     }
     if (a.kind === "改计划") {
       let proposal:DemandTurn|undefined;
+      let changes = a.changes;
       if (a.source) {
         const r = get(b.rooms, a.source.room);
         const msg = this.live(r, a.source.turn, read);
@@ -1332,7 +1359,7 @@ export class Demands {
           if (msg.revision !== revision) throw new Problem("画布已有新修订，请重新讨论改动");
           if (a.review) {
             if (r.id!==msg.room || msg.gap || !this.delivery.currentSource(b,msg.id)) throw new Problem("建议来源失效，请重新讨论");
-            validateSelection(msg,a);
+            changes = validateSelection(msg,a);
             proposal=msg;
             const previous=a.review.decision?.previous;
             if(previous){
@@ -1350,14 +1377,14 @@ export class Demands {
       }
       if(a.feedback&&a.feedback.filter(x=>x==="采纳").length!==a.changes.length)throw new Problem("候选反馈与选中项数量不一致");
       if(a.review&&!proposal)throw new Problem("请重新选择本轮建议");
-      const plan = applySteps(b, a);
+      const plan = applySteps(b, {...a, changes});
       c.summary.push(...plan.summary);
       c.previewOnly = plan.previewOnly;
       if(proposal&&!c.previewOnly){
         // 替代旧决定后，引用旧决定的模型回复必须失效。把用户本轮确认的原话独立存为本地决定，保留改图记录指向原轮次。
         const decisionTurn=a.review?.decision?.previous
           ? push(get(b.rooms,proposal.room),proposal.question,"").id : proposal.id;
-        reviewSelection(b,proposal,a,time,c.summary,decisionTurn);
+        reviewSelection(b,proposal,{...a, changes},time,c.summary,decisionTurn);
       }
     }
     if (a.kind === "调整要求") {
@@ -1455,6 +1482,7 @@ export class Demands {
           c.scopeKey = ctx.scopeKey;
           x.proof = ctx.proof;
           if(ctx.references.length)x.references=ctx.references;
+          if (a.targets) x.targets = a.targets;
           x.model = a.choice.model;
           sources.push(
             ctx.input,
@@ -1738,7 +1766,11 @@ export class Demands {
         k.part === "提问" ? x.question : x.answer,
       );
     }
-    if (a.kind === "撤销") {
+    if (a.kind === "撤销" || a.kind === "重做") {
+      const redo = a.kind === "重做";
+      const { past = [], future = [] } = b.history ?? {};
+      if (redo && !future.length) throw new Problem("没有可重做的修改");
+      if (!redo && !past.length && future.length) throw new Problem("已到本轮编辑的起点");
       if (
         b.nodes.some((n) => n.binding) ||
         b.rooms.some((r) => this.pending.has(r.id))
@@ -1752,9 +1784,15 @@ export class Demands {
           ?.kind === "推进任务"
       )
         throw new Problem("正式动作不可回滚，请明确提交替代版本或取消任务");
+      // 只能使用引擎记录的同一条编辑路径，不允许客户端指定要恢复的旧快照。
+      const target = (redo ? future.at(-1) : past.at(-1)) ?? revision - 1;
       if (revision === 1) c.remove = true;
       else {
-        c.board = this.board(id, revision - 1);
+        c.board = this.board(id, target);
+        if (c.board.nodes.some(n => n.binding)) throw new Problem("不能恢复旧执行绑定");
+        c.board.history = redo
+          ? {past: [...past, revision], future: future.slice(0,-1)}
+          : {past: past.slice(0,-1), future: past.length ? [...future, revision] : []};
         if (b.work) c.board.work = b.work;
         c.board.revision = next;
         c.board.main = b.main;
@@ -1762,7 +1800,7 @@ export class Demands {
       c.summary.push(
         c.remove
           ? "撤销建立，不改动来源"
-          : "恢复至 r" + (revision - 1) + " 内容，保留外发历史",
+          : "恢复至 r" + target + " 内容，保留外发历史",
       );
     }
     if (main) c.board.main++;
@@ -1912,11 +1950,22 @@ export class Demands {
         receipt.canvas = receipt.room = id;
         receipt.revision = 1;
       }
+      if (action.kind !== "撤销" && action.kind !== "重做") {
+        // 新写入开启分支。普通讨论、正式动作和决定替代划定边界，避免后退时连带移走它们。
+        const editable = latest && !latest.nodes.some(n=>n.binding) &&
+          !b.work?.replaced.some(x=>x.revision===b.revision) &&
+          (["编辑","改计划","拆解","批注","调整要求","整理文稿"].includes(action.kind)
+            || action.kind==="咨询" && c.messages[0]?.canvas?.kind==="已调整");
+        b.history = {
+          past: editable ? [...(latest.history?.past ?? []), latest.revision].slice(-100) : [],
+          future: [],
+        };
+      }
       this.db.putRecord("demandVersion", key, b);
       if (c.remove) this.db.dropRecord("demand", b.id);
       else this.db.putRecord("demand", b.id, b);
       // 批量新增、改动和撤销从上级发起，按稳定身份保留相关节点的修订入口。
-      const affected = m.action.kind === "撤销"
+      const affected = m.action.kind === "撤销" || m.action.kind === "重做"
         ? [...new Set(documentEdits(latest, b).map(change => change.node))]
         : [...new Set([
           ...b.nodes.filter(n => n.revision === b.revision).map(n => n.id),

@@ -1,3 +1,4 @@
+import { groupDrop, positionTree } from "../apps/desktop/src/renderer/demand-layout";
 import { fingerprint } from "../apps/engine/src/agent-access";
 import { examplePlan, supply } from "./flow-fixture";
 import { demandSuggestions } from "../packages/protocol/src/demand-suggestions";
@@ -4734,4 +4735,196 @@ test("持续演进 · 主动核对不自动落图、不夹带删除、不代替�
   await f.apply({ kind: "撤销" });
   assert.equal((await f.read()).annotations?.length ?? 0, 0);
   await assert.rejects(f.preview(picked), /已有新修订/);
+});
+
+test("画布操作 · 连续撤销重做可跨重启，新写入和讨论划定编辑边界", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  await f.apply({ kind: "拆解", parent: f.canvas, names: ["收件箱", "发件箱"], chain: false });
+  const child = (await f.read()).nodes[1].id;
+  await f.apply({ kind: "批注", category: "待澄清", node: child, at: 2, text: "是否跨设备" });
+  await f.apply({ kind: "改计划", changes: [{ op: "调整", node: child, check: "仅本机", why: "明确验收" }] });
+  await f.apply({ kind: "撤销" });
+  assert.equal((await f.read()).nodes[1].check, "");
+  await f.apply({ kind: "撤销" });
+  assert.equal((await f.read()).annotations?.length ?? 0, 0);
+  await f.apply({ kind: "撤销" });
+  assert.equal((await f.read()).nodes.length, 1);
+  await assert.rejects(f.preview({ kind: "撤销" }), /起点/);
+  f.restart();
+  for (let i = 0; i < 3; i++) await f.apply({ kind: "重做" });
+  const v = await f.read();
+  assert.equal(v.nodes[1].id, child);
+  assert.equal(v.nodes[1].check, "仅本机");
+  assert.equal(v.annotations?.[0].text, "是否跨设备");
+  assert.equal(v.events.at(-1)?.kind, "重做");
+  await f.apply({ kind: "撤销" });
+  await f.apply({ kind: "拆解", parent: child, names: ["角标"], chain: false });
+  await assert.rejects(f.preview({ kind: "重做" }), /没有可重做/);
+  await f.note("新讨论");
+  assert.equal((await f.read()).history?.past.length, 0);
+});
+
+test("画布操作 · 指定节点只含所选条款，越界被拒且普通命令仍须确认", async (t) => {
+  const f = fixture(t),
+    net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({ kind: "拆解", parent: f.canvas, names: ["收件", "发件", "未选中的草稿"], chain: false });
+  const [, a, b, c] = (await f.read()).nodes;
+  await f.apply({
+    kind: "改计划",
+    changes: [
+      { op: "调整", node: b.id, check: "SELECTED_CHECK", why: "选中" },
+      { op: "调整", node: c.id, check: "HIDDEN_CHECK", why: "未选中" },
+    ],
+  });
+  await f.note("OTHER_PRIVATE", "", b.id);
+  const targets = [a.id, b.id];
+  const ask = net.ask("核对选中项", { changes: [{ op: "edit", node: 3, check: "越界" }] }, a.id);
+  await assert.rejects(f.preview({ ...ask, targets: [b.id] }), /重新选择/);
+  await assert.rejects(f.preview({ ...ask, targets: [a.id, a.id] }), /重新选择/);
+  await assert.rejects(f.preview({ ...ask, targets: [a.id, randomUUID()] }), /重新选择/);
+  await f.apply({ ...ask, targets });
+  assert.match(net.received[0], /SELECTED_CHECK/);
+  assert.doesNotMatch(net.received[0], /HIDDEN_CHECK|OTHER_PRIVATE|未选中的草稿/);
+  assert.equal((await f.read(a.id)).messages.at(-1)?.canvas, undefined);
+  await f.apply({
+    ...net.ask("加一项", { changes: [{ op: "add", parent: 1, name: "角标" }] }, a.id),
+    targets,
+  });
+  const board = await f.read(a.id);
+  assert.equal(board.nodes.length, 4);
+  const turn = board.messages.at(-1)!;
+  assert.equal(turn.canvas?.kind, "待确认");
+  assert.deepEqual(turn.targets, targets);
+  const plan = {
+    kind: "改计划" as const,
+    source: { room: a.id, turn: turn.id },
+    changes: turn.canvas.changes,
+    review: {
+      questions: [],
+      replies: [],
+      requirements: [],
+      edits: [{ index: 0, name: "人工改写", check: "角标为零时隐藏" }],
+    },
+  };
+  await assert.rejects(
+    f.preview({ ...plan, review: { ...plan.review, edits: [{ index: 1, name: "混入未选项" }] } }),
+    /未选中/,
+  );
+  const forged = { index: 0, node: c.id };
+  await assert.rejects(f.preview({ ...plan, review: { ...plan.review, edits: [forged] } }));
+  const preview = await f.preview(plan);
+  assert.match(preview.data.summary.join(" "), /本人改写.*人工改写/);
+  assert.equal((await f.read()).nodes.length, 4);
+  await f.apply(plan);
+  const changed = await f.read();
+  assert.equal(changed.nodes.at(-1)?.check, "角标为零时隐藏");
+  assert.equal(changed.nodes[3].check, "HIDDEN_CHECK");
+  assert.equal(changed.changes?.at(-1)?.source?.turn, turn.id);
+  await assert.rejects(f.preview(plan), /新修订/);
+});
+
+test("画布操作 · 根节点收窄选区时不带入依赖区外条款的决定或问答", async (t) => {
+  const f = fixture(t),
+    net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({ kind: "拆解", parent: f.canvas, names: ["提醒", "区域外"], chain: false });
+  const [, one, two] = (await f.read()).nodes;
+  await f.apply({
+    kind: "改计划",
+    changes: [{ op: "调整", node: two.id, delivery: "OUTSIDE_TEXT", why: "独立" }],
+  });
+  const result = await f.apply(
+    net.ask("ORIGINAL_WHOLE", { answer: "ALL_ANSWER", reason: "ALL_REASON", changes: [] }),
+  );
+  await f.apply({
+    kind: "改计划",
+    changes: [],
+    source: { room: f.canvas, turn: result.turn! },
+    review: {
+      decision: { reason: "ALL_REASON" },
+      questions: [],
+      replies: [],
+      requirements: [],
+    },
+  });
+  const scoped = { ...net.ask("核对这两项", "验收已收窄"), targets: [f.canvas, one.id] };
+  const p = await f.preview(scoped);
+  assert.match(p.data.input!.text, /选区外条款关联的 1 项决定未提供/);
+  assert.doesNotMatch(p.data.input!.text, /OUTSIDE_TEXT|ORIGINAL_WHOLE|ALL_REASON|ALL_ANSWER/);
+  await f.apply(scoped);
+  const full = await f.preview(net.ask("整图", "好"));
+  assert.match(full.data.input!.text, /ALL_REASON/);
+});
+test("画布操作 · 改名可同时核对单独关联的要求，原版本标题可追溯", async (t) => {
+  const f = fixture(t),
+    net = await canvasEndpoint(t, f);
+  await f.apply(start);
+  await f.apply({ kind: "拆解", parent: f.canvas, names: ["九点提醒", "录入"], chain: false });
+  const [, one, two] = (await f.read()).nodes;
+  await f.apply({ kind: "调整要求", title: one.name, required: true, nodes: [one.id], reason: "按时提醒" });
+  const id = (await f.read()).requirements![0].id;
+  const sent = await f.apply(
+    net.ask("改到十点", { answer: "建议同步", changes: [{ op: "edit", node: 1, name: "十点提醒" }] }),
+  );
+  const m = (await f.read()).messages.at(-1)!;
+  assert.equal(m.canvas?.kind, "待确认");
+  const plan = {
+    kind: "改计划" as const,
+    changes: m.canvas.changes,
+    source: { room: f.canvas, turn: sent.turn! },
+    review: {
+      questions: [],
+      replies: [],
+      requirements: [],
+      syncTitles: [{ node: one.id, requirement: id }],
+    },
+  };
+  await assert.rejects(
+    f.preview({ ...plan, review: { ...plan.review, syncTitles: [{ node: two.id, requirement: id }] } }),
+    /单独关联/,
+  );
+  await f.apply(plan);
+  assert.equal((await f.read()).requirements![0].title, "十点提醒");
+  await f.apply({ kind: "撤销" });
+  assert.equal((await f.read()).requirements![0].title, "九点提醒");
+  await f.apply({ kind: "重做" });
+  assert.equal((await f.read()).coverage.rows[0].tasks[0].name, "十点提醒");
+});
+
+test("画布操作 · 混合密度不重叠，批量排序保序，移动父子不拆散原分支", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  await f.apply({ kind: "拆解", parent: f.canvas, names: ["甲", "乙", "丙", "丁"], chain: false });
+  const [, a, b, c, d] = (await f.read()).nodes;
+  await f.apply({ kind: "拆解", parent: b.id, names: ["乙一", "乙二"], chain: false });
+  const v = await f.read();
+  const child = v.nodes[5];
+  const { points } = positionTree(v.nodes, true, "精简", new Set([child.id, a.id, c.id]));
+  assert.equal(points.size, v.nodes.length);
+  for (const [id, x] of points)
+    for (const [other, y] of points) {
+      if (id === other) continue;
+      assert(
+        x.x + x.width <= y.x || y.x + y.width <= x.x || Math.abs(x.y - y.y) >= (x.height + y.height) / 2,
+      );
+    }
+  assert.equal(groupDrop(v, [a.id, b.id], child, "inside"), undefined);
+  assert.equal(groupDrop(v, [a.id, v.id], c, "inside"), undefined);
+  await f.apply(groupDrop(v, [b.id, a.id], d, "before")!);
+  const reordered = await f.read();
+  assert.deepEqual(
+    reordered.nodes.filter((n) => n.parent === v.id).map((n) => n.name),
+    ["丙", "甲", "乙", "丁"],
+  );
+  await f.apply(groupDrop(reordered, [a.id, b.id, child.id], c, "inside")!);
+  const moved = await f.read();
+  assert.equal(moved.nodes.find((n) => n.id === child.id)?.parent, b.id);
+  assert.deepEqual(
+    moved.nodes.filter((n) => n.parent === c.id).map((n) => n.name),
+    ["甲", "乙"],
+  );
+  await f.apply({ kind: "撤销" });
+  assert.deepEqual((await f.read()).nodes, reordered.nodes);
 });

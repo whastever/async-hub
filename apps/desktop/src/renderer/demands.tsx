@@ -1,4 +1,4 @@
-import { Suggestions } from "./demand-suggestions";
+import { Suggestions, useSuggestions } from "./demand-suggestions";
 import { Loading } from "./loading";
 import { BookmarkPlus, FilePlus2, GitBranch, GitMerge, PackageCheck, PencilLine } from "lucide-react";
 import { SearchInput } from "./search-input";
@@ -42,15 +42,17 @@ import { DiscussionComposer, discussionCatalog, DiscussionQuestion, DiscussionRe
 import { MessageInput } from "./chat-input";
 import { ModelSelect, usable } from "./model-settings";
 import {canvasChildren} from "../../../../packages/protocol/src/canvas-intent";
+import type { Density } from "./demand-layout";
 import {DemandMap, dropAction, needsReview, trail} from "./demand-map";
 import { DocumentPane, type DocumentPage } from "./demand-document";
 import { DemandWriter, type Writing } from "./demand-writer";
 import { inheritedScopes, missingClauses, openQuestions } from "../../../../packages/protocol/src/demand-manuscript";
 import { FilePenLine, MessageSquarePlus, Sparkles } from "lucide-react";
-import {ChevronRight,History,Search,Ellipsis,Clock3,Plus,Minus,Scan,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
+import {ChevronRight,History,Search,Ellipsis,Clock3,GitFork,Layers3,PanelRightClose,PanelRightOpen,ArrowRight} from "lucide-react";
 import "./demands.css";
 import "./demand-map.css";
 import "./demand-document.css";
+import "./demand-studio.css";
 const { call } = window.hub;
 type Entry = {
   canvas?: string;
@@ -75,6 +77,7 @@ type Draft = {
   reading: ReadingDraft;
   model?: ChatChoice;
   omit: string[];
+  targets?: string[];
 };
 const blank: Draft = {
   question: "",
@@ -229,7 +232,7 @@ function Studio({
     if (current.current?.position.view === "对话") move({view:"分屏"});
   }
   const [links,displayLinks]=useState(false);
-  const [conclusions,displayConclusions]=useState<boolean>();
+  const [density,displayDensity]=useState<Density>();
   const [split,resize]=useState(63);
   const [compact,condense]=useState(false);
   const [mobileChat,talk]=useState(false);
@@ -329,7 +332,7 @@ function Studio({
   function paint(next?: DemandView) {
     if (current.current?.id !== next?.id) {
       readPage(undefined);
-      displayConclusions(undefined);
+      displayDensity(undefined);
       startWriting(undefined);
       writerOpen.current = false;
       approved.current.clear();
@@ -547,6 +550,8 @@ function Studio({
     room = v?.rooms.find((x) => x.id === pos?.room),
     focus = v?.nodes.find((x) => x.id === pos?.focus),
     node = v?.nodes.find((x) => x.id === room?.node);
+  const suggestions = useSuggestions(v,v?.messages.find(x=>x.revision===v.revision && x.room===room?.id &&
+    x.canvas?.kind==="待确认" && !x.archived && !x.gap && x.question && !room?.fork));
   const recommended = v?.nodes.find(x=>x.id===v.progress.recommendation?.node);
   const executing = v?.nodes.filter(n=>v.work?.attempts.some(a=>a.node===n.id&&!a.invalid&&["运行","排队","等待输入"].includes(a.state)))??[];
   const draft = (room && drafts.get(room.id)) || blank;
@@ -559,6 +564,21 @@ function Studio({
   const recipient = usable(discussions, model) ? model : undefined;
   const editable = !!recipient && !room?.fork &&
     models.some(m => m.model === recipient.model && sameDestination(m, recipient));
+  /** 将所选节点绑定到主线草稿，用户确认输入后才发送。已有文字和附加材料保留。 */
+  function askSelected(ids:string[],prompt:string) {
+    if(!v||!ids.length||ids.length>60)return;
+    const id=ids.includes(v.position.room)?v.position.room:ids[0];
+    const prior=drafts.get(id)??blank;
+    const question=[prior.question,prompt].filter(Boolean).join("\n");
+    if(question.length>4000)return fail("合并后超过 4000 字，请先精简草稿");
+    drafts.set(id,{...prior,model:prior.model??preferred,question,targets:ids});
+    talk(true); move({view:"分屏"});
+    void run(async()=>{
+      await open(v.id,id,undefined,"提问",false,true);
+      if(current.current?.position.room!==id)return;
+      requestAnimationFrame(()=>log.current?.parentElement?.querySelector<HTMLElement>('[aria-label="讨论输入"]')?.focus());
+    });
+  }
   /** 普通发送由引擎核对实际材料，手动预览和拆解咨询始终展示确认卡。 */
   function consult(mode: "发送" | "预览" | "拆解" | "只讨论" | "梳理" | "核对") {
     const question = mode === "核对"
@@ -568,6 +588,7 @@ function Studio({
     if (!v || !room || !recipient || !question.trim() || busy || card || inRoom || v.pending.includes(room.id)) return;
     preview({
       kind: "咨询",
+      targets: draft.targets,
       purpose: mode === "核对" ? "核对需求" : mode === "梳理" ? "梳理文稿" : mode === "拆解" ? "拆解建议" : editable && mode !== "只讨论" ? "画布" : "讨论",
       room: room.id,
       question,
@@ -633,7 +654,7 @@ function Studio({
         return;
       // 仅本人明确发起、可撤销且无执行影响的局部编辑可跳过二次点击。
       if (immediate && v && !data.previewOnly && current.current?.revision===request.revision &&
-          (action.kind==="拆解" || action.kind==="编辑" || action.kind==="改计划" || action.kind==="撤销" || action.kind==="批注")) {
+          (action.kind==="拆解" || action.kind==="编辑" || action.kind==="改计划" || action.kind==="撤销" || action.kind==="重做" || action.kind==="批注")) {
         decide(true,{request,data},true);
         return;
       }
@@ -741,11 +762,22 @@ function Studio({
       }
       if (old && from && (immediate || a.kind==="拆解" && a.question)) {
         const keep=old.position;
-        if(a.kind==="撤销"){
+        if(a.kind==="撤销"||a.kind==="重做"){
           // 被撤销的可能正是用户刚点开的节点。重新读取引擎选出的有效房间和消息窗口。
           await open(old.id);
           offerUndo(undefined);
-          notice("已撤销");
+          notice(a.kind==="重做"?"已重做":"已撤销");
+          return;
+        }
+        const created=a.kind==="改计划"&&a.changes.length===1&&a.changes[0].op==="新增"?a.changes[0]:undefined;
+        if(created){
+          filterGraph("");
+          await open(old.id,created.id,undefined,"提问",false,true);
+          if(current.current?.revision===result.revision){
+            move({view:keep.view});
+            offerUndo({canvas:old.id,revision:result.revision,label:"已新增 "+created.name});
+            requestAnimationFrame(()=>map.current?.focus({preventScroll:true}));
+          }
           return;
         }
         await open(old.id,from,undefined,"提问",true);
@@ -1083,17 +1115,18 @@ function Studio({
     enter(id);
     notice("已带入节点输入框，核对后再发送");
   }
-  /** 单次撤销限当前修订，执行中、已有验收或存在绑定时必须查看实际影响。 */
+  /** 快速编辑仍需通过引擎票据，执行中、已有验收或存在绑定时必须查看实际影响。 */
   function changeMap(a:DemandAction){
     if(!v||!enabled||busy||card)return;
     const local=!v.work?.attempts.length&&!v.pending.length&&!v.nodes.some(n=>n.binding)
       && (a.kind==="拆解"||a.kind==="编辑"&&v.nodes.find(n=>n.id===a.node)?.parent===a.parent
-        ||a.kind==="改计划"&&a.changes.every(x=>x.op==="排序")
-        ||a.kind==="撤销"&&undo?.canvas===v.id&&undo.revision===v.revision);
+        ||a.kind==="改计划"&&!a.source&&a.changes.length===1&&["排序","新增"].includes(a.changes[0].op)
+        ||a.kind==="批注" || a.kind==="重做"&&!!v.history?.future.length
+        ||a.kind==="撤销"&&!!v.history?.past.length);
     preview(a,false,local);
   }
   const plain=!draft.answer&&!draft.reading.files.length&&!draft.reading.scope.picks.length&&!draft.reading.scope.directions.length;
-  const offline = !discussions.length && !model && plain;
+  const offline = !draft.targets && !discussions.length && !model && plain;
   const names=offline&&!room?.fork&&canvasChildren(draft.question);
   const branch=offline?draft.question.trim().match(/^(?:从这里)?探索[：: ]?([^？?。！!\n]{1,60})[。]?$/):null;
   const relocate=offline&&!room?.fork?draft.question.trim().match(/^把(.{1,80}?)(?:移动到|移到|放到)(.{1,80}?)(?:下面|下)[。]?$/):null;
@@ -1124,7 +1157,7 @@ function Studio({
   const gaps = v?.nodes.filter(n=>missingClauses(n,scopes.get(n.id)).length).length;
   const allowWriting = !!enabled && !busy && !card;
   const activeBoard = !v?.work || ["草稿","推进中"].includes(v.work.phase);
-  const richMap = conclusions ?? (!!v && v.nodes.length <= 8 && (!!v.annotations?.length || !!v.changes?.some(x=>x.why==="整理文稿")));
+  const richMap = (!!v && v.nodes.length <= 8 && (!!v.annotations?.length || !!v.changes?.some(x=>x.why==="整理文稿")));
   const confirmation = card && <CardPanel key={card.data.ticket} {...card}
     {...{busy,v,decide,preview}} edit={()=>show(undefined)}/>;
   const views=v&&(<div className="dm-segments" aria-label="视图">
@@ -1447,7 +1480,7 @@ function Studio({
               </button>
               <button
                 className="icon" title="撤销上次修改" aria-label="撤销上次修改"
-                onClick={() => preview({ kind: "撤销" })}
+                disabled={!v.history?.past.length && !!v.history?.future.length} onClick={() => preview({ kind: "撤销" })}
               >
                 <Undo2 size={16}/>
               </button>
@@ -1783,12 +1816,16 @@ function Studio({
                           activeBoard && (!room.path || room.path.active.includes(id)) &&
                           <nav><button className="btn" disabled={!allowWriting} onClick={()=>writer({mode:"文案",node,text:x.answer,
                             source:{room:room.id,turn:id,part:"回复"}})}><Network size={14}/>核对文稿并建图</button></nav>)}
+                        {x.targets?.length && !x.gap && !x.archived ? <button className="link dm-range-link"
+                          onClick={()=>documentPage({revision:x.revision-1,node:x.room})} title="回看发送前的文稿">
+                          选区讨论 · {x.targets.length} 项 · r{x.revision-1}</button> : null}
                         {x.references?.length && !x.gap && !x.archived ? <details className="dm-references">
                           <summary>本轮提供的其他节点条款 · {x.references.length}</summary>
                           {x.references.map(ref=><button key={ref.node} className="link" onClick={()=>documentPage({revision:x.revision-1,node:ref.node})}>{ref.name} · r{ref.revision}</button>)}
                         </details>:null}
                         {x.canvas?.kind==="待确认" && x.question && !x.archived && !x.gap && x.room===room.id && !room.fork &&
-                          (x.revision===v.revision ? <Suggestions turn={x} v={v} disabled={!enabled||busy||!!card||!activeBoard} preview={preview}/>:
+                          (x.revision===v.revision && suggestions?.turn.id===x.id ? <Suggestions review={suggestions} disabled={!enabled||busy||!!card||!activeBoard}
+                            onMap={()=>{documentPage();changeLayout(false);talk(false);move({view:"分屏"});suggestions.compare(0)}} preview={preview}/> :
                             v.changes?.some(change=>change.source?.turn===x.id&&change.revision===x.revision+1)||v.events.some(e=>e.turn===x.id&&e.kind==="改计划"&&e.revision===x.revision+1)?
                               <button className="link" onClick={()=>documentPage({revision:x.revision+1})}>回看采纳记录 · r{x.revision+1}</button>:
                               <small className="dm-turn-notice">已有新修订，可用「AI 核对」重新整理</small>)}
@@ -1855,6 +1892,11 @@ function Studio({
                   {inRoom && <StreamingTurn key={inRoom.requestId} job={inRoom} />}
                 </div>
                 <div className="dm-compose">
+                  {draft.targets&&<div className="dm-targets">
+                    <b>已选 {draft.targets.length} 项</b>
+                    <span>{draft.targets.map(id=>v.nodes.find(n=>n.id===id)?.name??"已移除，请重选").join("、")}</span>
+                    <button aria-label="清除讨论范围" onClick={()=>write({targets:undefined})}><X size={14}/></button>
+                  </div>}
                   {recommended&&v.progress.recommendation&&<button className="orbit-next" onClick={()=>enter(recommended.id)}>
                     <ArrowRight size={14}/>建议下一步 · {recommended.name} · {v.progress.recommendation.reason}
                   </button>}
@@ -1995,38 +2037,16 @@ function Studio({
                   bring={bringNote}
                   coverage={id=>{assignCoverage(id);highlightRequirement("");displayCoverage(true);panel.current?.scrollTo(0,0)}}
                   disabled={!allowWriting}/> : <>
-                <div
-                  ref={map}
-                  onPointerDown={e=>{if(!asList&&!(e.target as Element).closest(".dm-tile")&&e.button===0)e.currentTarget.setPointerCapture(e.pointerId)}}
-                  onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.scrollBy(-e.movementX,-e.movementY)}}
-                  onPointerUp={()=>move({})}
-                  className={"dm-map"+(asList?" dm-list":"")}
-                  onScroll={(e) =>
-                    move(
-                      {
-                        x: e.currentTarget.scrollLeft,
-                        y: e.currentTarget.scrollTop,
-                      },
-                      false,
-                    )
-                  }
-                  onMouseLeave={() => move({})}
-                >
-                  {asList?<TaskList v={v} filter={filter} select={id=>enter(id)}/>:<DemandMap
-                    expanded={richMap}
-                    {...{v,move,filter,links}} select={id=>enter(id)} change={changeMap} edit={id=>enter(id,undefined,"提问",true)}
-                    annotate={id=>documentPage({node:id})}
-                    add={n=>writer({mode:"文案",node:n,text:"- "})}
-                    disabled={!allowWriting||!activeBoard}/>}
-                </div>
-                {!asList&&<nav className="orbit-zoom">
-                  <button className="icon" aria-label="缩小" onClick={()=>move({zoom:Math.max(.5,pos.zoom-.1)})}><Minus size={14}/></button>
-                  <button onClick={()=>move({zoom:1})}>{Math.round(pos.zoom*100)}%</button>
-                  <button className="icon" aria-label="放大" onClick={()=>move({zoom:Math.min(2,pos.zoom+.1)})}><Plus size={14}/></button>
-                  <button className="icon" aria-label="适应画布" onClick={()=>{move({zoom:1,x:0,y:0});map.current?.scrollTo(0,0)}}><Scan size={15}/></button>
-                  <button aria-pressed={richMap} title="在图上查看决定、目标与验收" onClick={()=>displayConclusions(!richMap)}>结论</button>
-                  <button aria-pressed={links} onClick={()=>displayLinks(!links)}><GitFork size={14}/>依赖</button>
-                </nav>}
+                {asList?<div ref={map} className="dm-map dm-list" onScroll={e=>move({x:e.currentTarget.scrollLeft,y:e.currentTarget.scrollTop},false)}>
+                  <TaskList v={v} filter={filter} select={id=>enter(id)}/>
+                </div>:<DemandMap key={v.id} rich={richMap} density={density} display={displayDensity} {...{v,map,move,filter,links}}
+                  clearFilter={()=>filterGraph("")} toggleLinks={()=>displayLinks(!links)}
+                  select={id=>{if(pos.view==="画布"||compact)move({focus:id});else enter(id)}}
+                  change={changeMap} edit={id=>enter(id,undefined,"提问",true)}
+                  add={n=>writer({mode:"文案",node:n,text:"- "})}
+                  disabled={!allowWriting||!activeBoard} review={suggestions}
+                  coverage={()=>{assignCoverage(undefined);highlightRequirement("");displayCoverage(true);panel.current?.scrollTo(0,0)}}
+                  ask={askSelected} preview={a=>{talk(true);move({view:"分屏"});preview(a)}}/>}
                 <nav className="dm-map-context" aria-label="节点快捷操作">
                   <b title={focus.name}>{focus.name}</b>
                   {activeBoard && <>

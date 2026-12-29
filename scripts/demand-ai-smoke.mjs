@@ -115,7 +115,12 @@ try {
   await log.getByText("仅供讨论的方案", {exact:true}).waitFor();
   assert.doesNotMatch(requests[3][0].content, /本轮 canvas/);
   await send("邮件这条先去掉");
-  await click("预览画布变更",region);
+  await click("图上预演", region);
+  await region.locator('.dm-tile[data-op="删除"]').waitFor();
+  await click("排除此项",region);
+  assert(await region.getByRole("button",{name:"预览所选",exact:true}).isDisabled());
+  await click("选回此项",region);
+  await click("预览所选",region);
   assert.equal((await read()).nodes.length, 3);
   await click("采纳", region);
   await region.locator(".dm-map [aria-label='邮件']").waitFor({state:"detached"});
@@ -136,7 +141,13 @@ try {
   await suggestions.locator("summary").first().click();
   assert.match(await log.innerText(), /批量已读也隐藏吗/);
   assert.equal((await read()).nodes[2].check, "");
+  await click("图上预演",suggestions);
+  await region.locator('.dm-tile[data-op="新增"]').waitFor();
+  await region.locator('.dm-tile[data-op="调整"]').waitFor();
+  await region.getByLabel("建议交付").fill("仅未读时显示数字角标");
+  assert.equal((await read()).nodes[2].delivery,"");
   await suggestions.locator("label").filter({hasText:"新增 · 声音提示"}).click();
+  await region.locator('.dm-tile[data-op="新增"][data-skipped="true"]').waitFor();
   const ownership=suggestions.getByLabel("问题归属 · 批量已读也隐藏吗？");
   assert.equal(await ownership.inputValue(),board.nodes[2].id);
   await ownership.selectOption(board.nodes[1].id);
@@ -148,6 +159,7 @@ try {
   const confirmed=await read();
   assert.equal(confirmed.nodes.length,3);
   assert.equal(confirmed.nodes[2].check,"清空后隐藏");
+  assert.equal(confirmed.nodes[2].delivery,"仅未读时显示数字角标");
   assert.equal(confirmed.annotations.at(-1).node,board.nodes[1].id);
   assert.equal(confirmed.marks.at(-1).reason,"减少打扰");
   await region.getByRole("button",{name:/^AI 核对/}).click();

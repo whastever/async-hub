@@ -173,7 +173,7 @@ export function CoveragePanel({
         <details>
           <summary>范围变更记录</summary>
           {v.scopeChanges.map((s) => (
-            <p key={s.revision}>
+            <p key={s.revision+":"+s.id}>
               r{s.revision} · {s.title} · {s.required ? "必需" : "选做"} ·{" "}
               {s.reason}
             </p>

@@ -107,8 +107,7 @@
   border: 0;
   padding: 0;
 }
-.orbit-actions,
-.orbit-zoom {
+.orbit-actions {
   position: absolute;
   z-index: 1;
   left: 16px;
@@ -129,14 +128,6 @@
   width: 100%;
   text-overflow: ellipsis;
 }
-.orbit-board .orbit-zoom {
-  bottom: 16px;
-  width: fit-content;
-  font-size: 13px;
-  gap: 4px;
-  padding: 4px 8px;
-}
-.orbit-board .orbit-zoom,
 .orbit-board .orbit-actions :is(.dm-segments, .icon, .select) {
   border: 1px solid var(--line);
   background: var(--paper);
@@ -153,17 +144,6 @@
 }
 .orbit-actions .dm-segments button[aria-pressed="true"] {
   background: var(--tint);
-  color: var(--accent);
-}
-.orbit-zoom button:last-child {
-  border-left: 1px solid var(--line);
-  padding: 0 8px 0 14px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.orbit-zoom button[aria-pressed="true"],
-.orbit-zoom button:hover {
   color: var(--accent);
 }
 .orbit-tree {
@@ -283,10 +263,6 @@
 .orbit-chips [aria-expanded="true"] {
   color: var(--accent);
   background: var(--tint);
-}
-.orbit-tree form,
-.orbit-tree form input {
-  width: 100%;
 }
 .orbit-board .dm-rail-title {
   padding: 12px 18px;

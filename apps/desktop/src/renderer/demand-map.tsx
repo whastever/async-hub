@@ -13,84 +13,37 @@ import {
   GitFork,
   PauseCircle,
 } from "lucide-react";
-import type {
-  DemandView,
-  DemandNode,
-  DemandPosition,
-  DemandAction,
-} from "../../../../packages/protocol/src";
+import type { DemandView, DemandNode, DemandPosition, DemandAction } from "../../../../packages/protocol/src";
 import { visibleTasks } from "./demand-filter";
 import { openQuestions } from "../../../../packages/protocol/src/demand-manuscript";
 import { useManuscript } from "./demand-document";
 
-type Point = { x: number; y: number; tone: string; width: number };
-const tones = [
-  "#10ae8a",
-  "#9165f6",
-  "var(--accent)",
-  "#ee9341",
-  "#6094ec",
-  "#19a8bf",
-];
-
-/** 只按归属排树，给每棵子树留出独立的纵向空间，依赖关系始终单独绘制。 */
-export function positionTree(nodes: DemandNode[], compact: boolean, expanded = false) {
-  const children = new Map<string, DemandNode[]>(),
-    points = new Map<string, Point>();
-  for (const n of nodes) {
-    if (!n.parent) continue;
-    if (!children.has(n.parent)) children.set(n.parent, []);
-    children.get(n.parent)!.push(n);
-  }
-  let cursor = 0,
-    width = 0;
-  const row = expanded ? 134 : compact ? 60 : 72;
-  /** 父节点与首尾孩子的中点对齐。兄弟节点顺序由引擎快照决定。 */
-  function place(
-    n: DemandNode,
-    x: number,
-    depth: number,
-    tone: string,
-  ): number {
-    const w = expanded ? compact ? 178 : 212 : (compact ? 140 : 166) + (depth === 1 ? 12 : 0);
-    width = Math.max(width, x + w);
-    const ys = (children.get(n.id) ?? []).map((child, i) => {
-      if (!depth && i) cursor += compact ? 6 : 16;
-      return place(
-        child,
-        x + w + (compact ? 36 : expanded ? 48 : 74),
-        depth + 1,
-        depth ? tone : tones[i % tones.length],
-      );
-    });
-    const y = ys.length ? (ys[0] + ys.at(-1)!) / 2 : cursor + row / 2;
-    if (!ys.length) cursor += row;
-    points.set(n.id, { x, y, tone, width: w });
-    return y;
-  }
-  if (nodes.length) place(nodes[0], 0, 0, "var(--accent)");
-  return { points, width, height: cursor };
-}
+import { useMemo, type RefObject, type PointerEvent } from "react";
+import {
+  Crosshair,
+  Scan,
+  Redo2,
+  Undo2,
+  BoxSelect,
+  Maximize,
+  Ellipsis,
+  ChevronDown,
+  ChevronUp,
+  X,
+  Sparkles,
+  MessageSquarePlus,
+} from "lucide-react";
+import { descendants, groupDrop, positionTree, project, type Density } from "./demand-layout";
+import { Compare } from "./demand-compare";
+import { fields, type Field, type Review } from "./demand-suggestions";
 
 /** 编辑只携带允许变更的字段，不复制绑定、验证版本或执行授权。 */
 export function editNode(
   n: DemandNode,
   name = n.name,
   parent = n.parent,
-): DemandAction {
-  const {
-    goal,
-    scope,
-    delivery,
-    check,
-    required,
-    kind,
-    tool,
-    agent,
-    deps,
-    when,
-    inputs,
-  } = n;
+): Extract<DemandAction, { kind: "编辑" }> {
+  const { goal, scope, delivery, check, required, kind, tool, agent, deps, when, inputs } = n;
   return {
     kind: "编辑",
     node: n.id,
@@ -128,8 +81,7 @@ export function dropAction(
   if (!n?.parent || id === target.id) return;
   if (zone !== "inside" && target.parent === n.parent) {
     const siblings = v.nodes.filter((x) => x.parent === n.parent);
-    const before =
-      zone === "before" ? target : siblings[siblings.indexOf(target) + 1];
+    const before = zone === "before" ? target : siblings[siblings.indexOf(target) + 1];
     if (before === n || siblings[siblings.indexOf(n) + 1] === before) return;
     return {
       kind: "改计划",
@@ -157,309 +109,1201 @@ export function dropAction(
 export function trail(v: DemandView, id: string) {
   const byId = new Map(v.nodes.map((n) => [n.id, n]));
   const result: DemandNode[] = [];
-  for (let n = byId.get(id); n; n = n.parent ? byId.get(n.parent) : undefined)
-    result.unshift(n);
+  for (let n = byId.get(id); n; n = n.parent ? byId.get(n.parent) : undefined) result.unshift(n);
   return result;
 }
 
-/** 画布可直接进入节点讨论，移动和重命名始终作用于原节点编号。 */
+type Editor = { id: string; field: Field; text: string; parent?: string; revision: number };
+type Selection = { x: number; y: number; endX: number; endY: number; append: boolean };
+const prompts = {
+  "AI 讨论": "",
+  继续拆解:
+    "请只围绕选中节点，把尚未拆清的工作分成可独立交付、可验收的子项。复用已有内容，给出建议供我确认。",
+  补充验收: "请逐项检查选中节点的当前验收，补上有依据的前置条件、操作、可观察结果和异常边界，给出修改建议。",
+  核对冲突: "请核对选中节点之间的冲突、遗漏与重复。引用对应条款，解释影响，提出可以逐项确认的最小修改建议。",
+};
+type Props = {
+  v: DemandView;
+  filter: string;
+  links: boolean;
+  rich: boolean;
+  density?: Density;
+  display: (value: Density) => void;
+  map: RefObject<HTMLDivElement | null>;
+  move: (p: Partial<DemandPosition>, save?: boolean) => void;
+  select: (id: string) => void;
+  change: (a: DemandAction) => void;
+  edit: (id: string) => void;
+  add: (node: DemandNode) => void;
+  disabled: boolean;
+  review?: Review;
+  preview: (a: DemandAction) => void;
+  coverage: () => void;
+  ask: (ids: string[], question: string) => void;
+  toggleLinks: () => void;
+  clearFilter: () => void;
+};
+/** 画布的选择、缩放和草稿只改变工作视图。正式变更统一走引擎预览。 */
 export function DemandMap({
   v,
   filter,
   links,
-  expanded,
+  rich,
+  density,
+  display,
+  map,
   move,
   select,
   change,
   edit,
-  annotate,
   add,
   disabled,
-}: {
-  v: DemandView;
-  filter: string;
-  links: boolean;
-  expanded: boolean;
-  move: (p: Partial<DemandPosition>) => void;
-  select: (id: string) => void;
-  change: (a: DemandAction) => void;
-  edit: (id: string) => void;
-  annotate: (id: string) => void;
-  add: (node: DemandNode) => void;
-  disabled: boolean;
-}) {
+  review,
+  preview,
+  coverage,
+  ask,
+  toggleLinks,
+  clearFilter,
+}: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [area, size] = useState({ width: 0, height: 0 });
-  const [drag, dragging] = useState("");
-  const [drop, aim] = useState<{ id: string; zone: string }>();
-  const [rename, label] = useState<{ id: string; text: string }>();
+  const [drag, dragging] = useState(""),
+    [drop, aim] = useState<{ id: string; zone: string }>();
+  const [editor, label] = useState<Editor>();
+  const level = density ?? (rich ? "标准" : "精简");
+  const [details, detail] = useState(new Set<string>());
+  const [picked, pick] = useState<string[]>([]),
+    [lasso, draw] = useState<Selection>();
+  const [boxing, enableBox] = useState(false),
+    [more, menu] = useState(false),
+    [solo, isolate] = useState("");
+  const [note, annotate] = useState(""),
+    [tip, warn] = useState("");
+  const [fit, fitting] = useState<boolean>(),
+    [mini, overviewOpen] = useState(true);
   const { zoom, focus, fold } = v.position;
-  const visible = visibleTasks(v, filter);
-  const { points, width, height } = positionTree(visible, area.width < 620, expanded);
-  const scale =
-    zoom * Math.max(0.8, Math.min(1, area.width / width, area.height / height));
-  const path = new Set(trail(v, focus).map((n) => n.id));
-  const parents = new Set(v.nodes.map((n) => n.parent));
-  const branches = new Set(v.rooms.filter((r) => r.fork).map((r) => r.node));
-  const states = new Map(v.progress.states.map((s) => [s.id, s]));
-  const questions = new Map(openQuestions(v.annotations).map(q=>[q.node,q.text]));
-  const {doc} = useManuscript(v.id, expanded && v.marks.some(m=>!m.name) ? v.revision : undefined);
-  const decisions = new Map(doc?.decisions.filter(d=>d.state==="有效").map(d=>[d.node,d.text]));
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(([{ contentRect: r }]) =>
-      size({ width: r.width, height: r.height }),
+  const diff = review?.stage !== undefined ? review : undefined;
+  const draft = useMemo(() => (diff ? project(v, diff) : undefined), [diff, v.nodes]);
+  const byId = useMemo(() => new Map(v.nodes.map((n) => [n.id, n])), [v.nodes]);
+  const branch = useMemo(
+    () => (solo && byId.has(solo) ? descendants(v.nodes, [solo]) : undefined),
+    [solo, byId],
+  );
+  const visible = useMemo(() => {
+    if (draft) return draft.nodes;
+    const items = visibleTasks(v, filter);
+    return branch ? items.filter((n) => branch.has(n.id)) : items;
+  }, [draft, branch, v.nodes, v.annotations, v.rooms, v.marks, v.progress, filter, focus, fold]);
+  const { points, width, height } = useMemo(
+    () => positionTree(visible, area.width < 620, level, details),
+    [visible, area.width < 620, level, details],
+  );
+  const selected = picked.filter((id) => points.has(id) && byId.has(id));
+  const primary = byId.get(selected.at(-1) ?? focus) ?? v.nodes[0];
+  const chosen = new Set(selected.length ? selected : [focus]);
+  const parents = useMemo(() => new Set(v.nodes.map((n) => n.parent)), [v.nodes]);
+  const path = useMemo(() => new Set(trail(v, focus).map((n) => n.id)), [focus, v.nodes]);
+  const branches = useMemo(() => new Set(v.rooms.filter((r) => r.fork).map((r) => r.node)), [v.rooms]);
+  const states = useMemo(() => new Map(v.progress.states.map((s) => [s.id, s])), [v.progress]);
+  const notes = useMemo(() => new Set(v.annotations?.map((n) => n.node)), [v.annotations]);
+  const questions = useMemo(() => openQuestions(v.annotations), [v.annotations]);
+  const pending = useMemo(() => new Map(questions.map((q) => [q.node, q.text])), [questions]);
+  const { doc } = useManuscript(
+    v.id,
+    (level !== "精简" || details.size > 0) && v.marks.some((m) => !m.name) ? v.revision : undefined,
+  );
+  const decisions = useMemo(
+    () => new Map(doc?.decisions.filter((d) => d.state === "有效").map((d) => [d.node, d])),
+    [doc],
+  );
+  // 小幅缩小即可放下时自动适配，避免刚好截断最后一列。用户手动缩放优先。
+  const fitScale = Math.max(0.001, Math.min(1, (area.width - 58) / width, (area.height - 100) / height));
+  const scale = fit || (fit === undefined && zoom === 1 && fitScale >= 0.86) ? fitScale : zoom;
+  const overview = scale < 0.3;
+  const [port, view] = useState({ x: 0, y: 0 });
+  const canUndo = !disabled && !!v.history?.past.length && !v.pending.length;
+  const canRedo = !disabled && !!v.history?.future.length && !v.pending.length;
+  const large = visible.length > 80;
+  const cursor = diff?.proposal.changes[diff.stage!];
+  const compareId =
+    cursor && cursor.op !== "合并" ? (cursor.op === "新增" ? cursor.id : cursor.node) : undefined;
+  const scrollTo = useRef("");
+  const previous = useRef(focus);
+  const lastComparison = useRef<string | undefined>(undefined);
+  /** 定位使用布局坐标，目标节点即便尚未挂载也可以到达。 */
+  function center(id: string, factor = scale) {
+    const p = points.get(id),
+      el = map.current;
+    if (!p || !el) return;
+    el.scrollTo(
+      Math.max(0, 26 + (p.x + p.width / 2) * factor - el.clientWidth / 2),
+      Math.max(0, 49 + p.y * factor - el.clientHeight / 2),
     );
-    observer.observe(box.current!.parentElement!);
-    return () => observer.disconnect();
-  }, []);
-  /** 只有当前画布内的拖动可以进入预览，外部文件或文本不能触发变更。 */
+  }
+  /** 更换比例后仍把目标保留在屏幕中。 */
+  function magnify(value: number, id = primary.id) {
+    scrollTo.current = id;
+    fitting(false);
+    move({ zoom: Math.min(2, Math.max(0.5, Math.round(value * 10) / 10)) });
+  }
+  /** 原生非被动监听只截获画布的组合滚轮，普通滚动仍由浏览器处理。 */
+  const wheelZoom = useRef<(value: number) => void>(() => {});
+  wheelZoom.current = (delta) => magnify(scale + (delta < 0 ? 0.1 : -0.1));
+  const latestMove = useRef(move);
+  latestMove.current = move;
+  useLayoutEffect(() => {
+    const el = map.current!;
+    const observer = new ResizeObserver(() => size({ width: el.clientWidth, height: el.clientHeight }));
+    observer.observe(el);
+    let frame = 0;
+    /** 滚动过程中只刷新局部视口，停止后才保存位置。 */
+    function scroll() {
+      if (!frame)
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          view({ x: el.scrollLeft, y: el.scrollTop });
+        });
+    }
+    /** 原生滚轮和触控板捏合使用同一比例步长。 */
+    function wheel(e: WheelEvent) {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        wheelZoom.current(e.deltaY);
+      }
+    }
+    el.addEventListener("wheel", wheel, { passive: false });
+    /** 仅在浏览结束时持久化坐标。 */
+    function save() {
+      latestMove.current({ x: el.scrollLeft, y: el.scrollTop });
+    }
+    el.addEventListener("scroll", scroll);
+    el.addEventListener("scrollend", save);
+    scroll();
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("wheel", wheel);
+      cancelAnimationFrame(frame);
+      el.removeEventListener("scroll", scroll);
+      el.removeEventListener("scrollend", save);
+    };
+  }, [map]);
+  useLayoutEffect(() => {
+    if (previous.current !== focus) {
+      previous.current = focus;
+      if (branch && !branch.has(focus)) isolate("");
+      if (!picked.includes(focus)) {
+        pick([]);
+        annotate("");
+        menu(false);
+      }
+      if (!points.has(focus) || !picked.includes(focus)) scrollTo.current = focus;
+    }
+    if (!area.width || !area.height) return;
+    if (compareId !== lastComparison.current) {
+      lastComparison.current = compareId;
+      scrollTo.current = compareId ?? focus;
+    }
+    const target = scrollTo.current;
+    if (target && points.has(target)) {
+      center(target);
+      scrollTo.current = "";
+    }
+  }, [focus, points, scale, compareId, area]);
+  useLayoutEffect(() => {
+    pick([]);
+    menu(false);
+    warn("");
+    annotate("");
+  }, [filter, v.revision]);
+  /** 所有改变正文的输入都绑定开始输入时的修订。 */
+  function begin(n: DemandNode, field: Field = "name", parent?: string) {
+    if (disabled || diff || editor || n.binding) return;
+    menu(false);
+    warn("");
+    pick([n.id]);
+    annotate("");
+    label({ id: n.id, field, text: parent ? "" : n[field], parent, revision: v.revision });
+  }
+  /** 回车保存或取消，冲突时让用户保留现有输入。 */
+  function save() {
+    if (!editor || disabled || diff) return;
+    const { id, field, parent, revision } = editor,
+      n = byId.get(id),
+      value = editor.text.trim();
+    if (!n || revision !== v.revision) return warn("画布已更新，请复制输入并重新核对");
+    if (field === "goal" && !n.parent && !value) return warn("请填写根节点目标");
+    if (field === "name" && !value) return warn("请填写节点名称");
+    if (
+      field === "name" &&
+      v.nodes.some((x) => x.parent === (parent ?? n.parent) && x.name === value && (!!parent || x.id !== id))
+    )
+      return warn("同一上级下已有这个名称");
+    warn("");
+    label(undefined);
+    if (parent) {
+      const id = crypto.randomUUID();
+      scrollTo.current = id;
+      change({
+        kind: "改计划",
+        changes: [
+          {
+            op: "新增",
+            parent,
+            id,
+            name: value,
+            goal: "",
+            delivery: "",
+            check: "",
+            deps: [],
+            required: true,
+            why: "画布快速新增",
+          },
+        ],
+      });
+    } else if (n[field] !== value) {
+      const action = editNode(n);
+      action.details[field] = value;
+      change(action);
+    }
+  }
+  /** 多选只改变工作集，单击才切换讨论，防止把房间草稿一起切走。 */
+  function choose(id: string, multiple = false) {
+    if (editor) return;
+    menu(false);
+    annotate("");
+    warn("");
+    if (diff) {
+      const item = draft?.changes.get(id);
+      if (item) diff.compare(item.index);
+      return;
+    }
+    if (multiple) {
+      pick((current) => {
+        const list = current.filter((x) => points.has(x));
+        return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+      });
+    } else {
+      pick([id]);
+      if (focus !== id || v.position.room !== id) select(id);
+    }
+  }
+  /** 无修订的局部折叠只更新位置，聚焦时仍保留面包屑以便返回。 */
+  function foldNodes(ids: string[], collapsed: boolean, deep = false) {
+    const targets = deep ? descendants(v.nodes, ids) : new Set(ids);
+    const next = new Set(fold);
+    for (const id of targets) if (parents.has(id)) collapsed ? next.add(id) : next.delete(id);
+    if (next.size > 256) return warn("一次最多保留 256 个折叠位置，请先展开部分分支");
+    move({ fold: [...next] });
+    menu(false);
+  }
+  /** 详细卡片逐个展开，其他节点保持当前密度。 */
+  function expandOne(id: string) {
+    const next = new Set(details);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    scrollTo.current = id;
+    detail(next);
+  }
+  /** 定位缺口时展开完整归属链。 */
+  function navigate(id: string) {
+    clearFilter();
+    isolate("");
+    annotate("");
+    pick([id]);
+    scrollTo.current = id;
+    move({ fold: fold.filter((x) => !trail(v, id).some((n) => n.id === x)) });
+    select(id);
+  }
+  /** 仅在画布持有焦点时接管快捷键，文本编辑保留系统撤销和输入法行为。 */
+  function shortcuts(e: React.KeyboardEvent) {
+    if (
+      (e.target as Element).closest("input,textarea,select,[contenteditable=true]") ||
+      e.nativeEvent.isComposing
+    )
+      return;
+    const mod = e.ctrlKey || e.metaKey,
+      key = e.key.toLowerCase();
+    if (key === "escape") {
+      if (diff) diff.compare(undefined);
+      else if (editor) label(undefined);
+      else if (more) menu(false);
+      else if (note) annotate("");
+      else if (selected.length) pick([]);
+      else isolate("");
+      warn("");
+      enableBox(false);
+      draw(undefined);
+      return;
+    }
+    if (mod && ["0", "=", "+", "-"].includes(key)) {
+      e.preventDefault();
+      magnify(key === "0" ? 1 : scale + (key === "-" ? -0.1 : 0.1));
+      return;
+    }
+    if (diff || disabled || editor) return;
+    if (mod && (key === "z" || key === "y")) {
+      e.preventDefault();
+      const redo = key === "y" || e.shiftKey;
+      if (redo ? canRedo : canUndo) change({ kind: redo ? "重做" : "撤销" });
+      return;
+    }
+    if (mod && key === "a") {
+      e.preventDefault();
+      pick(visible.filter((n) => n.parent).map((n) => n.id));
+      return;
+    }
+    if ((e.target as Element).closest("button:not(.dm-node-title)")) return;
+    if (mod || e.altKey || e.shiftKey) return;
+    if ((key === "enter" || key === "tab") && selected.length <= 1 && points.has(primary.id)) {
+      e.preventDefault();
+      begin(primary, "name", key === "tab" ? primary.id : (primary.parent ?? primary.id));
+    } else if (key === "f2") {
+      e.preventDefault();
+      begin(primary);
+    } else if (key === "delete" || key === "backspace") {
+      e.preventDefault();
+      remove();
+    } else if (key.startsWith("arrow")) {
+      const siblings = visible.filter((n) => n.parent === primary.parent);
+      const target =
+        key === "arrowleft"
+          ? primary.parent
+          : key === "arrowright"
+            ? visible.find((n) => n.parent === primary.id)?.id
+            : siblings[siblings.indexOf(primary) + (key === "arrowup" ? -1 : 1)]?.id;
+      if (target) {
+        e.preventDefault();
+        choose(target);
+        scrollTo.current = target;
+        map.current?.focus({ preventScroll: true });
+      }
+    }
+  }
+  /** 删除和跨级移动必须先展示影响。 */
+  function remove() {
+    if (chosen.has(v.id) || chosen.size > 60) return warn("请选择 1 至 60 个非根节点");
+    change({
+      kind: "改计划",
+      changes: [...chosen].map((node) => ({ op: "删除", node, why: "画布选中删除" })),
+    });
+    menu(false);
+  }
+  /** 同一组拖动按起始选择计算，不把其他拖动并入。 */
+  function dragAction(n: DemandNode, zone: string) {
+    return selected.includes(drag) && selected.length > 1
+      ? groupDrop(v, selected, n, zone)
+      : dropAction(v, drag, n, zone);
+  }
+  /** 拖动边缘排序，中央调整归属。仅内部拖动可投递。 */
   function over(e: DragEvent, n: DemandNode) {
-    if (!drag || disabled) return;
+    if (!drag || disabled || diff) return;
     e.preventDefault();
     const r = e.currentTarget.getBoundingClientRect(),
       y = (e.clientY - r.top) / r.height;
-    const same = n.parent === v.nodes.find((x) => x.id === drag)?.parent;
-    const zone =
-      same && y < 0.27 ? "before" : same && y > 0.73 ? "after" : "inside";
-    if (drop?.id !== n.id || zone !== drop.zone) aim({ id: n.id, zone });
-    e.dataTransfer.dropEffect = dropAction(v, drag, n, zone) ? "move" : "none";
+    const same = n.parent === byId.get(drag)?.parent;
+    const zone = same && y < 0.27 ? "before" : same && y > 0.73 ? "after" : "inside";
+    const valid = dragAction(n, zone);
+    e.dataTransfer.dropEffect = valid ? "move" : "none";
+    if (!valid) aim(undefined);
+    else if (drop?.id !== n.id || zone !== drop.zone) aim({ id: n.id, zone });
   }
-  return (
-    <div
-      ref={box}
-      className="orbit-tree"
-      data-expanded={expanded}
-      style={{ zoom: scale, width, height }}
-    >
-      <svg width="100%" height="100%" aria-hidden="true">
-        <defs>
-          <marker
-            id="dm-arrow"
-            markerWidth="6"
-            markerHeight="6"
-            refX="6"
-            refY="3"
-            orient="auto"
-          >
-            <path d="M0 0 6 3 0 6Z" fill="var(--accent)" />
-          </marker>
-        </defs>
-        {visible.flatMap((n) =>
-          [n.parent, ...(links ? n.deps : [])].map((id, i) => {
-            const a = id && points.get(id),
-              b = points.get(n.id)!;
-            if (!a) return null;
-            const x = a.x + a.width,
-              mid = (x + b.x) / 2;
-            const d =
-              i && b.x <= a.x
-                ? "M" +
-                  x +
-                  " " +
-                  a.y +
-                  " C" +
-                  (width + 36) +
-                  " " +
-                  a.y +
-                  "," +
-                  (width + 36) +
-                  " " +
-                  b.y +
-                  "," +
-                  (b.x + b.width) +
-                  " " +
-                  b.y
-                : "M" +
-                  x +
-                  " " +
-                  a.y +
-                  " C" +
-                  mid +
-                  " " +
-                  a.y +
-                  "," +
-                  mid +
-                  " " +
-                  b.y +
-                  "," +
-                  b.x +
-                  " " +
-                  b.y;
-            const active = !i && path.has(n.id);
-            return (
-              <path
-                key={n.id + i}
-                d={d}
-                stroke={i || active ? "var(--accent)" : b.tone}
-                strokeWidth={active ? 2.4 : 1.5}
-                opacity={active || i ? 1 : 0.55}
-                fill="none"
-                strokeDasharray={i ? "5 4" : undefined}
-                markerEnd={i ? "url(#dm-arrow)" : undefined}
-              />
-            );
-          }),
-        )}
-      </svg>
-      {visible.map((n) => {
-        const p = points.get(n.id)!,
-          s = states.get(n.id)!;
-        const attempt =
-          s.attempt && v.work?.attempts.find((a) => a.id === s.attempt);
-        const paused = v.work?.deferred.includes(n.id),
-          pending = needsReview(s);
-        const Icon = s.passed
-          ? CheckCircle2
-          : pending
-            ? Clock3
-            : paused
-              ? PauseCircle
-              : s.stage === "进行中"
-                ? Loading
-                : n.deps.some((id) => !states.get(id)?.passed)
-                  ? LockKeyhole
-                  : Circle;
-        const state = s.passed
-          ? "已通过"
-          : pending
-            ? "待确认"
-            : paused
-              ? "已暂缓"
-              : s.stage;
-        const hint = [
-          state,
-          questions.has(n.id) && "有待澄清问题",
-          attempt && "第 " + attempt.generation + " 代 · " + attempt.state,
-          s.review,
-          ...s.blocked,
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        const symbol = branches.has(n.id) ? (
-          <GitFork size={16} />
-        ) : !n.parent ? (
-          <MessagesSquare size={17} />
-        ) : parents.has(n.id) ? (
-          <Layers3 size={16} />
-        ) : null;
-        const result = decisions.get(n.id);
-        const pendingQuestion = questions.get(n.id);
-        const conclusion = result ? "决定 · " + result : n.goal && n.goal!==n.name ? n.goal :
-          n.delivery ? "交付 · " + n.delivery : n.scope || "目标待明确";
-        const detail = pendingQuestion ? "待澄清 · " + pendingQuestion : n.check ? "验收 · " + n.check : "验收待明确";
+  /** 用未缩放的图坐标做命中检测，支持在滚动后继续框选。 */
+  function pointer(e: PointerEvent) {
+    const r = box.current!.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
+  }
+  /** 框选以节点矩形相交为准，保留组合键加入的已有选择。 */
+  function release() {
+    if (!lasso) return;
+    const { x, y, endX, endY, append } = lasso;
+    const ids = visible
+      .filter((n) => {
+        const p = points.get(n.id)!;
         return (
-          <div
-            key={n.id}
-            data-node={n.id}
-            className={"dm-tile" + (focus === n.id ? " chosen" : "")}
-            data-root={!n.parent}
-            data-zone={drop?.id === n.id ? drop.zone : undefined}
-            style={{ left: p.x, top: p.y, width: p.width, color: p.tone }}
-            title={n.name + " · " + hint + (expanded ? "\n"+conclusion+"\n"+detail : "")}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              edit(n.id);
-            }}
-            onDragOver={(e) => over(e, n)}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (disabled || drop?.id !== n.id) return;
-              const action = dropAction(v, drag, n, drop.zone);
-              if (action) change(action);
-              dragging("");
-              aim(undefined);
+          p.x <= Math.max(x, endX) &&
+          p.x + p.width >= Math.min(x, endX) &&
+          p.y - p.height / 2 <= Math.max(y, endY) &&
+          p.y + p.height / 2 >= Math.min(y, endY)
+        );
+      })
+      .map((n) => n.id);
+    pick([...new Set([...(append ? selected : []), ...ids])]);
+    draw(undefined);
+    enableBox(false);
+  }
+  const rendered = !large
+    ? visible
+    : visible.filter((n) => {
+        const p = points.get(n.id)!;
+        return (
+          [focus, drag, editor?.id, compareId].includes(n.id) ||
+          ((p.x + p.width) * scale > port.x - 240 &&
+            p.x * scale < port.x + area.width + 240 &&
+            p.y * scale > port.y - 360 &&
+            p.y * scale < port.y + area.height + 360)
+        );
+      });
+  const waiting = byId.get(note);
+  const showTools = !diff && !editor && selected.length > 0;
+  const targets = [...chosen];
+  const incomplete = v.nodes.filter((n) => !n.check.trim());
+  const questionsAt = [...pending.keys()];
+  /** 每次点击前往下一个缺口，经过末尾后回到第一项。 */
+  function cycle(ids: string[], comment = false) {
+    const id = ids[(ids.indexOf(focus) + 1) % ids.length];
+    navigate(id);
+    if (comment) annotate(id);
+  }
+
+  return (
+    <div className="dm-studio" data-revision={v.revision} onKeyDown={shortcuts}>
+      {(showTools || solo || diff || tip) && (
+        <div className="dm-selection-bar" aria-label="选中节点操作">
+          {tip && <button onClick={() => warn("")}>{tip} ×</button>}
+          {solo && !diff && (
+            <button
+              onClick={() => {
+                isolate("");
+                scrollTo.current = solo;
+              }}
+            >
+              ← 完整画布
+            </button>
+          )}
+          {diff ? (
+            <>
+              <b>图上预演</b>
+              <span data-op="新增">新增</span>
+              <span data-op="调整">调整</span>
+              <span data-op="删除">删除</span>
+              <small>{draft?.invalid ? "请选回缺失的上级变更" : "虚线为拟变更关系"}</small>
+            </>
+          ) : (
+            showTools && (
+              <>
+                {selected.length > 60 && <small>单次讨论或批量更改最多 60 项</small>}
+                <b title={selected.map((id) => byId.get(id)?.name).join("、")}>
+                  {selected.length > 1 ? "已选 " + selected.length + " 项" : primary.name}
+                </b>
+                {(Object.keys(prompts) as (keyof typeof prompts)[]).map((k) => (
+                  <button
+                    key={k}
+                    disabled={disabled || selected.length > 60}
+                    onClick={() => ask(selected, prompts[k])}
+                  >
+                    {k === "AI 讨论" && <Sparkles size={13} />}
+                    {k}
+                  </button>
+                ))}
+                {selected.length === 1 && (
+                  <button
+                    title="就地批注与回应"
+                    aria-label="节点批注"
+                    onClick={() => annotate(note ? "" : primary.id)}
+                  >
+                    <MessageSquarePlus size={15} />
+                  </button>
+                )}
+                <button aria-expanded={more} aria-label="更多节点操作" onClick={() => menu(!more)}>
+                  <Ellipsis size={16} />
+                </button>
+                <button
+                  aria-label="清除选择"
+                  onClick={() => {
+                    pick([]);
+                    annotate("");
+                    menu(false);
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              </>
+            )
+          )}
+        </div>
+      )}
+      {showTools && more && (
+        <div className="dm-node-menu">
+          {selected.length === 1 && (
+            <>
+              <button
+                onClick={() => {
+                  isolate(primary.id);
+                  clearFilter();
+                  foldNodes([primary.id], false);
+                  scrollTo.current = primary.id;
+                }}
+              >
+                聚焦此分支
+              </button>
+              <button disabled={disabled} onClick={() => begin(primary)}>
+                重命名　F2
+              </button>
+              <button disabled={disabled} onClick={() => begin(primary, "name", primary.id)}>
+                新增子项　Tab
+              </button>
+              {primary.parent && (
+                <button disabled={disabled} onClick={() => begin(primary, "name", primary.parent)}>
+                  新增同级　Enter
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  edit(primary.id);
+                  menu(false);
+                }}
+              >
+                高级操作
+              </button>
+            </>
+          )}
+          <button onClick={() => foldNodes(targets, false, true)}>展开所选分支</button>
+          <button onClick={() => foldNodes(targets, true)}>收起所选分支</button>
+          <button
+            onClick={() => {
+              detail(new Set([...details, ...targets]));
+              menu(false);
             }}
           >
-            {rename?.id === n.id ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const name = rename.text.trim();
-                  if (name && name !== n.name && !disabled)
-                    change(editNode(n, name));
-                  label(undefined);
-                }}
-              >
-                <input
-                  autoFocus
-                  aria-label="节点名称"
-                  maxLength={180}
-                  value={rename.text}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onBlur={() => label(undefined)}
-                  onChange={(e) => label({ ...rename, text: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") label(undefined);
-                  }}
-                />
-              </form>
-            ) : (
-              <button
-                type="button"
-                aria-label={n.name}
-                aria-pressed={focus === n.id}
-                onClick={() => select(n.id)}
-                onDoubleClick={() => {
-                  if (!disabled) label({ id: n.id, text: n.name });
-                }}
-                draggable={!!n.parent && !disabled}
-                onDragStart={(e) => {
-                  dragging(n.id);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("application/x-orbit-node", n.id);
-                }}
-                onDragEnd={() => {
-                  dragging("");
-                  aim(undefined);
-                }}
-              >
-                {symbol && (
-                  <i style={{ color: n.parent ? p.tone : "white" }}>{symbol}</i>
-                )}
-                <span>{n.name}</span>
-                <Icon
-                  size={15}
-                  style={{
-                    color: !n.parent
-                      ? "white"
-                      : s.passed
-                        ? "var(--good)"
-                        : pending
-                          ? "#df8415"
-                          : s.stage === "进行中"
-                            ? "var(--accent)"
-                            : "var(--sub)",
-                  }}
-                />
-                <small className="orbit-access">{hint}</small>
-                {expanded && <div className="dm-tile-conclusion">
-                  <div>{conclusion}</div><div data-open={!!pendingQuestion}>{detail}</div>
-                </div>}
-              </button>
+            查看所选详情
+          </button>
+          <button disabled={disabled || chosen.has(v.id) || chosen.size > 60} onClick={remove}>
+            预览删除
+          </button>
+          <small>⌘ / Ctrl 或 Shift 多选 · 拖动空白平移 · Shift 拖动框选</small>
+        </div>
+      )}
+      <div
+        className="dm-map"
+        ref={map}
+        tabIndex={0}
+        aria-label="节点关系图"
+        data-boxing={boxing}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || (e.target as Element).closest(".dm-tile,button,[data-locate]")) return;
+          if (editor) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          menu(false);
+          annotate("");
+          warn("");
+          if (!diff && (e.shiftKey || boxing)) {
+            const { x, y } = pointer(e);
+            draw({ x, y, endX: x, endY: y, append: e.metaKey || e.ctrlKey });
+          } else pick([]);
+        }}
+        onPointerMove={(e) => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          if (lasso) {
+            const { x, y } = pointer(e);
+            draw({ ...lasso, endX: x, endY: y });
+          } else e.currentTarget.scrollBy(-e.movementX, -e.movementY);
+        }}
+        onPointerUp={release}
+        onPointerCancel={() => draw(undefined)}
+      >
+        <div className="orbit-tree" ref={box} style={{ zoom: scale, width, height }}>
+          <svg width={width} height={height} aria-hidden="true">
+            <defs>
+              <marker id="dm-arrow" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto">
+                <path d="M0 0 6 3 0 6Z" fill="var(--accent)" />
+              </marker>
+            </defs>
+            {visible.flatMap((n) =>
+              [n.parent, ...(links ? n.deps : [])].map((id, i) => {
+                const a = id && points.get(id),
+                  b = points.get(n.id)!;
+                if (!a) return null;
+                if (
+                  large &&
+                  (Math.max(a.y, b.y) * scale < port.y - 180 ||
+                    Math.min(a.y, b.y) * scale > port.y + area.height + 180)
+                )
+                  return null;
+                const x = a.x + a.width,
+                  back = i && b.x <= a.x,
+                  mid = back ? width + 26 : (x + b.x) / 2;
+                const active = !i && path.has(n.id),
+                  item = draft?.changes.get(n.id);
+                return (
+                  <path
+                    key={n.id + i}
+                    d={["M", x, a.y, "C", mid, a.y, mid, b.y, back ? b.x + b.width : b.x, b.y].join(" ")}
+                    stroke={i || active ? "var(--accent)" : b.tone}
+                    strokeWidth={active ? 2.4 : 1.5}
+                    opacity={active || i ? 1 : 0.55}
+                    fill="none"
+                    strokeDasharray={i || item?.included ? "5 4" : undefined}
+                    markerEnd={i ? "url(#dm-arrow)" : undefined}
+                  />
+                );
+              }),
             )}
-            {questions.has(n.id) && <button className="dm-tile-note" title="查看待澄清问题"
-              aria-label={"待澄清 · " + n.name} onClick={()=>annotate(n.id)}><CircleHelp size={14}/></button>}
-            {!disabled && !n.binding && <button className="dm-tile-add" title="添加子项"
-              aria-label={"为"+n.name+"添加子项"} onClick={()=>add(n)}><Plus size={14}/></button>}
-            {parents.has(n.id) && (
-              <button
-                className="orbit-fold"
-                aria-label={(fold.includes(n.id) ? "展开 " : "收起 ") + n.name}
-                aria-expanded={!fold.includes(n.id)}
-                onClick={() =>
-                  move({
-                    fold: fold.includes(n.id)
-                      ? fold.filter((x) => x !== n.id)
-                      : [...fold, n.id],
-                  })
-                }
-              >
-                {fold.includes(n.id) ? <Plus size={11} /> : <Minus size={11} />}
-              </button>
-            )}
+            {overview &&
+              visible.map((n) => {
+                const p = points.get(n.id)!;
+                return (
+                  <rect
+                    key={n.id}
+                    data-locate={n.id}
+                    style={{ pointerEvents: "all", cursor: "zoom-in" }}
+                    x={p.x}
+                    y={p.y - p.height / 2}
+                    width={p.width}
+                    height={p.height}
+                    fill={chosen.has(n.id) ? "var(--accent)" : p.tone}
+                    onClick={() => magnify(1, n.id)}
+                  />
+                );
+              })}
+          </svg>
+          {lasso && (
+            <div
+              className="dm-lasso"
+              style={{
+                left: Math.min(lasso.x, lasso.endX),
+                top: Math.min(lasso.y, lasso.endY),
+                width: Math.abs(lasso.x - lasso.endX),
+                height: Math.abs(lasso.y - lasso.endY),
+              }}
+            />
+          )}
+          {!overview &&
+            rendered.map((n) => {
+              const p = points.get(n.id)!,
+                s = states.get(n.id),
+                id = n.id;
+              const attempt = s?.attempt && v.work?.attempts.find((a) => a.id === s.attempt);
+              const paused = v.work?.deferred.includes(id),
+                due = s && needsReview(s);
+              const Icon = s?.passed
+                ? CheckCircle2
+                : due
+                  ? Clock3
+                  : paused
+                    ? PauseCircle
+                    : s?.stage === "进行中"
+                      ? Loading
+                      : n.deps.some((id) => !states.get(id)?.passed)
+                        ? LockKeyhole
+                        : Circle;
+              const status = s?.passed
+                ? "已通过"
+                : due
+                  ? "待确认"
+                  : paused
+                    ? "已暂缓"
+                    : (s?.stage ?? "拟新增");
+              const hint = [
+                status,
+                pending.has(id) && "有待澄清问题",
+                attempt && "第 " + attempt.generation + " 代 · " + attempt.state,
+                s?.review,
+                ...(s?.blocked ?? []),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const symbol = branches.has(id) ? (
+                <GitFork size={16} />
+              ) : !n.parent ? (
+                <MessagesSquare size={17} />
+              ) : parents.has(id) ? (
+                <Layers3 size={16} />
+              ) : null;
+              const result = decisions.get(id),
+                question = pending.get(id);
+              const conclusion = result
+                ? "决定 · " + result.text
+                : n.goal && n.goal !== n.name
+                  ? n.goal
+                  : n.delivery
+                    ? "交付 · " + n.delivery
+                    : n.scope || "目标待明确";
+              const info = question ? "待澄清 · " + question : n.check ? "验收 · " + n.check : "验收待明确";
+              const summaryKey =
+                n.goal && n.goal !== n.name ? "goal" : n.delivery ? "delivery" : n.scope ? "scope" : "goal";
+              const diffItem = draft?.changes.get(id);
+              const active = diff ? compareId === id : chosen.has(id);
+              const editing = editor?.id === id ? editor : undefined;
+              return (
+                <div
+                  key={id}
+                  data-node={id}
+                  className={"dm-tile" + (active ? " chosen" : "")}
+                  data-root={!n.parent}
+                  data-density={p.density}
+                  data-op={diffItem?.step.op}
+                  data-skipped={diffItem && !diffItem.included}
+                  data-zone={drop?.id === id ? drop.zone : undefined}
+                  style={{ left: p.x, top: p.y, width: p.width, height: p.height, color: p.tone }}
+                  title={
+                    n.name + " · " + hint + (p.density !== "精简" ? "\n" + conclusion + "\n" + info : "")
+                  }
+                  onContextMenu={(e) => {
+                    if (diff || editor) return;
+                    e.preventDefault();
+                    if (!selected.includes(id)) pick([id]);
+                    menu(true);
+                  }}
+                  onDragOver={(e) => over(e, n)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (!drag || disabled || drop?.id !== id) return;
+                    const a = dragAction(n, drop.zone);
+                    if (a) change(a);
+                    dragging("");
+                    aim(undefined);
+                  }}
+                >
+                  <button
+                    className="dm-node-title"
+                    type="button"
+                    aria-label={n.name}
+                    aria-pressed={active}
+                    onClick={(e) => choose(id, e.shiftKey || e.ctrlKey || e.metaKey || boxing)}
+                    onDoubleClick={() => begin(n)}
+                    draggable={!!n.parent && !disabled && !diff && !editor}
+                    onDragStart={(e) => {
+                      dragging(id);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("application/x-orbit-node", id);
+                    }}
+                    onDragEnd={() => {
+                      dragging("");
+                      aim(undefined);
+                    }}
+                  >
+                    {symbol && <i style={{ color: n.parent ? p.tone : "white" }}>{symbol}</i>}
+                    <span>{n.name}</span>
+                    <Icon
+                      size={15}
+                      style={{
+                        color: !n.parent
+                          ? "white"
+                          : s?.passed
+                            ? "var(--good)"
+                            : due
+                              ? "#df8415"
+                              : s?.stage === "进行中"
+                                ? "var(--accent)"
+                                : "var(--sub)",
+                      }}
+                    />
+                    <small className="orbit-access">{hint}</small>
+                  </button>
+                  {p.density === "标准" && (
+                    <div className="dm-tile-conclusion">
+                      <button
+                        title={result ? "查看决定和依据" : "编辑" + fields[summaryKey]}
+                        onClick={(e) => {
+                          if (diff || disabled || e.ctrlKey || e.metaKey || e.shiftKey || boxing)
+                            choose(id, e.ctrlKey || e.metaKey || e.shiftKey || boxing);
+                          else if (result) expandOne(id);
+                          else begin(n, summaryKey);
+                        }}
+                      >
+                        {conclusion}
+                      </button>
+                      <button
+                        data-open={!!question}
+                        title={question ? "查看问题" : "编辑验收"}
+                        onClick={(e) => {
+                          if (diff || disabled || e.ctrlKey || e.metaKey || e.shiftKey || boxing)
+                            choose(id, e.ctrlKey || e.metaKey || e.shiftKey || boxing);
+                          else if (question) {
+                            pick([id]);
+                            annotate(id);
+                          } else begin(n, "check");
+                        }}
+                      >
+                        {info}
+                      </button>
+                    </div>
+                  )}
+                  {p.density === "详细" && (
+                    <div className="dm-details">
+                      {(["goal", "scope", "delivery", "check"] as const).map((key) => (
+                        <button
+                          key={key}
+                          aria-label={fields[key] + " · " + n.name}
+                          onClick={() => (diff ? choose(id) : begin(n, key))}
+                        >
+                          <b>{fields[key]}</b>
+                          {n[key] || "点击补充"}
+                        </button>
+                      ))}
+                      {doc?.decisions
+                        .filter((d) => d.state === "有效" && d.node === id)
+                        .map((d) => (
+                          <p key={d.id}>
+                            决定 · {d.text}
+                            <br />
+                            依据 · {d.reason || "待补充"}
+                          </p>
+                        ))}
+                      {question && <p>待澄清 · {question}</p>}
+                    </div>
+                  )}
+                  {diffItem && (
+                    <button className="dm-change-flag" onClick={() => choose(id)}>
+                      {diffItem.included ? diffItem.step.op : "已排除"}
+                    </button>
+                  )}
+                  {!diff && (
+                    <>
+                      {level !== "详细" && !editor && (
+                        <button
+                          className="dm-node-detail"
+                          aria-label={(details.has(id) ? "精简此项 · " : "查看详情 · ") + n.name}
+                          onClick={() => expandOne(id)}
+                        >
+                          {details.has(id) ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        </button>
+                      )}
+                      {notes.has(id) && (
+                        <button
+                          className="dm-tile-note"
+                          title="查看批注和问题"
+                          aria-label={(question ? "待澄清 · " : "查看批注 · ") + n.name}
+                          onClick={() => {
+                            pick([id]);
+                            annotate(id);
+                          }}
+                        >
+                          {question ? <CircleHelp size={14} /> : <MessageSquarePlus size={14} />}
+                        </button>
+                      )}
+                      {!disabled && !n.binding && (
+                        <button
+                          className="dm-tile-add"
+                          title="添加子项"
+                          aria-label={"为" + n.name + "添加子项"}
+                          onClick={() => add(n)}
+                        >
+                          <Plus size={14} />
+                        </button>
+                      )}
+                      {parents.has(id) && (
+                        <button
+                          className="orbit-fold"
+                          aria-label={(fold.includes(id) ? "展开 " : "收起 ") + n.name}
+                          aria-expanded={!fold.includes(id)}
+                          onClick={() => foldNodes([id], !fold.includes(id))}
+                        >
+                          {fold.includes(id) ? <Plus size={11} /> : <Minus size={11} />}
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {editing && (
+                    <div className="dm-in-place">
+                      <b>
+                        {editing.parent
+                          ? editing.parent === id
+                            ? "新增子项"
+                            : "新增同级"
+                          : fields[editing.field]}
+                      </b>
+                      <textarea
+                        autoFocus
+                        aria-label={editing.parent ? "新节点名称" : "节点" + fields[editing.field]}
+                        rows={editing.field === "name" ? 1 : 5}
+                        maxLength={editing.field === "name" ? 180 : 4000}
+                        value={editing.text}
+                        onFocus={(e) => {
+                          e.currentTarget.select();
+                          e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                        }}
+                        onChange={(e) => label({ ...editing, text: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing) return;
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            label(undefined);
+                            warn("");
+                            map.current?.focus({ preventScroll: true });
+                          }
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            save();
+                            map.current?.focus({ preventScroll: true });
+                          }
+                        }}
+                      />
+                      <div>
+                        <button
+                          onClick={() => {
+                            label(undefined);
+                            warn("");
+                          }}
+                        >
+                          取消
+                        </button>
+                        <button disabled={disabled} onClick={save}>
+                          保存 ↵
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+        </div>
+      </div>
+      {large && !diff && !editor && !waiting && !fit && (
+        <aside className="dm-mini" data-open={mini}>
+          <button aria-label={mini ? "收起缩略图" : "显示缩略图"} onClick={() => overviewOpen(!mini)}>
+            {mini ? "收起" : "缩略图"}
+          </button>
+          {mini && (
+            <svg
+              viewBox="0 0 128 110"
+              role="img"
+              aria-label="点击缩略图定位"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                map.current?.scrollTo(
+                  ((e.clientX - rect.left) / rect.width) * width * scale + 26 - area.width / 2,
+                  ((e.clientY - rect.top) / rect.height) * height * scale + 49 - area.height / 2,
+                );
+              }}
+            >
+              {visible.map((n) => {
+                const p = points.get(n.id)!;
+                return (
+                  <rect
+                    key={n.id}
+                    x={(128 * p.x) / width}
+                    y={(110 * (p.y - p.height / 2)) / height}
+                    width={(128 * p.width) / width}
+                    height={Math.max(0.5, (110 * p.height) / height)}
+                    rx={1}
+                    opacity={0.65}
+                    fill={p.tone}
+                  />
+                );
+              })}
+              <rect
+                x={(128 * (port.x - 26)) / (width * scale)}
+                y={(110 * (port.y - 49)) / (height * scale)}
+                width={Math.max(4, (128 * area.width) / (width * scale))}
+                height={Math.max(4, (110 * area.height) / (height * scale))}
+                stroke="var(--accent)"
+                strokeWidth={1.5}
+                fill="var(--accent)"
+                fillOpacity={0.18}
+              />
+            </svg>
+          )}
+        </aside>
+      )}
+      {diff ? (
+        <Compare review={diff} disabled={disabled} invalid={draft?.invalid} preview={preview} />
+      ) : (
+        waiting && (
+          <Notes
+            key={note + v.revision}
+            v={v}
+            node={waiting}
+            change={change}
+            disabled={disabled}
+            close={() => annotate("")}
+          />
+        )
+      )}
+      {!diff && (
+        <div className="dm-control-row">
+          <div role="group" aria-label="画布工具">
+            <button
+              title="撤销 ⌘/Ctrl Z"
+              aria-label="撤销画布编辑"
+              disabled={!canUndo}
+              onClick={() => change({ kind: "撤销" })}
+            >
+              <Undo2 size={15} />
+            </button>
+            <button
+              title="重做 ⌘/Ctrl Shift Z"
+              aria-label="重做画布编辑"
+              disabled={!canRedo}
+              onClick={() => change({ kind: "重做" })}
+            >
+              <Redo2 size={15} />
+            </button>
+            <button
+              title="框选节点 · Shift 拖动"
+              aria-label="框选节点"
+              aria-pressed={boxing}
+              onClick={() => enableBox(!boxing)}
+            >
+              <BoxSelect size={15} />
+            </button>
+            <select
+              aria-label="信息密度"
+              value={level}
+              onChange={(e) => {
+                scrollTo.current = primary.id;
+                display(e.target.value as Density);
+                detail(new Set());
+              }}
+            >
+              <option>精简</option>
+              <option>标准</option>
+              <option>详细</option>
+            </select>
+            <button
+              className="dm-conclusions"
+              aria-pressed={level !== "精简"}
+              onClick={() => {
+                display(level === "精简" ? "标准" : "精简");
+                detail(new Set());
+              }}
+            >
+              结论
+            </button>
+            <button aria-label="依赖" title="显示依赖连线" aria-pressed={links} onClick={toggleLinks}>
+              <GitFork size={14} />
+            </button>
           </div>
-        );
-      })}
+          <div role="group" aria-label="画布缩放">
+            <button aria-label="缩小" disabled={scale <= 0.5} onClick={() => magnify(scale - 0.1)}>
+              <Minus size={14} />
+            </button>
+            <button title="恢复 100%" onClick={() => magnify(1)}>
+              {scale < 0.01 ? "<1" : Math.round(scale * 100)}%
+            </button>
+            <button aria-label="放大" disabled={scale >= 2} onClick={() => magnify(scale + 0.1)}>
+              <Plus size={14} />
+            </button>
+            <button
+              aria-label="适应画布"
+              title="适应全部可见节点"
+              aria-pressed={fit}
+              onClick={() => {
+                fitting(!fit);
+                if (fit) scrollTo.current = primary.id;
+                else map.current?.scrollTo(0, 0);
+              }}
+            >
+              <Scan size={15} />
+            </button>
+            <button
+              aria-label="定位当前节点"
+              title="回到当前节点"
+              onClick={() => {
+                if (!points.has(focus)) navigate(focus);
+                else if (fit) magnify(1, focus);
+                else center(focus);
+              }}
+            >
+              <Crosshair size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+      {!diff && !waiting && (
+        <div className="dm-counts">
+          <span>
+            {visible.length} / {v.nodes.length} 节点
+          </span>
+          <button disabled={!questionsAt.length} onClick={() => cycle(questionsAt, true)}>
+            待澄清 {questions.length}
+          </button>
+          <button disabled={!incomplete.length} onClick={() => cycle(incomplete.map((n) => n.id))}>
+            缺验收 {incomplete.length}
+          </button>
+          <button title="检查原始要求及未关联任务" onClick={coverage}>
+            要求 {v.coverage.rows.length} · 未关联 {v.coverage.extra.length}
+          </button>
+          <button title="展开所有分支" disabled={!fold.length} onClick={() => move({ fold: [] })}>
+            <Maximize size={12} /> 展开全部
+          </button>
+        </div>
+      )}
     </div>
+  );
+}
+
+/** 本地批注只关联原节点，回应必须引用尚未回答的问题。 */
+function Notes({
+  v,
+  node,
+  disabled,
+  change,
+  close,
+}: {
+  v: DemandView;
+  node: DemandNode;
+  disabled: boolean;
+  change: Props["change"];
+  close: () => void;
+}) {
+  const [text, write] = useState(""),
+    [kind, category] = useState("补充");
+  const list = v.annotations?.filter((a) => a.node === node.id) ?? [];
+  const replies = new Map(list.map((n) => [n.replyTo, n.text]));
+  return (
+    <section className="dm-compare dm-quick-note" aria-label="节点批注与回应">
+      <header>
+        <b>批注 · {node.name}</b>
+        <small>仅保存在本机</small>
+        <button aria-label="关闭批注" onClick={close}>
+          <X size={14} />
+        </button>
+      </header>
+      {list.length > 0 && (
+        <div className="dm-compare-rows">
+          {list
+            .filter((n) => !n.replyTo)
+            .map((n) => (
+              <p key={n.id}>
+                {n.kind} · {n.text}
+                {replies.has(n.id) ? (
+                  <strong>　回应 · {replies.get(n.id)}</strong>
+                ) : (
+                  n.kind === "待澄清" && (
+                    <button className="link" onClick={() => category(n.id)}>
+                      回应此问题
+                    </button>
+                  )
+                )}
+              </p>
+            ))}
+        </div>
+      )}
+      <footer>
+        <select aria-label="批注类型" value={kind} onChange={(e) => category(e.target.value)}>
+          <option>补充</option>
+          <option>待澄清</option>
+          {openQuestions(list).map((q) => (
+            <option key={q.id} value={q.id}>
+              回应 · {q.text.slice(0, 14)}
+            </option>
+          ))}
+        </select>
+        <textarea
+          rows={2}
+          aria-label="就地批注"
+          placeholder="补充说明或提出问题"
+          maxLength={4000}
+          value={text}
+          onChange={(e) => write(e.target.value)}
+        />
+        <button
+          disabled={disabled || !text.trim()}
+          onClick={() =>
+            change({
+              kind: "批注",
+              node: node.id,
+              category: kind === "待澄清" || kind === "补充" ? kind : "回应",
+              at: v.revision,
+              text,
+              replyTo: kind === "待澄清" || kind === "补充" ? undefined : kind,
+            })
+          }
+        >
+          保存批注
+        </button>
+      </footer>
+    </section>
   );
 }

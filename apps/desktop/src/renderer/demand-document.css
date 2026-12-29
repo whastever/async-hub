@@ -54,9 +54,6 @@
   color: var(--accent);
   background: var(--tint);
 }
-.orbit-board .orbit-zoom {
-  bottom: 62px;
-}
 .dm-note-link {
   color: var(--accent);
   padding: 3px 18px 6px;
@@ -456,58 +453,6 @@
   .dm-log .dm-turn-tools nav:has(button:nth-child(5)) button {
     padding-inline: 4px;
   }
-}
-.orbit-board .orbit-tree[data-expanded="true"] .dm-tile {
-  height: 110px;
-}
-.orbit-board .orbit-tree[data-expanded="true"] .dm-tile > button:first-child {
-  align-content: center;
-  flex-wrap: wrap;
-  padding: 10px 13px;
-  gap: 5px 8px;
-}
-.orbit-board
-  .orbit-tree[data-expanded="true"]
-  .dm-tile
-  > button:first-child
-  span:not(.orbit-loading) {
-  -webkit-line-clamp: 1;
-  min-width: 0;
-}
-.dm-tile-conclusion {
-  flex: 0 0 100%;
-  min-width: 0;
-  color: var(--text);
-  text-align: left;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.45;
-  display: grid;
-  gap: 5px;
-}
-.dm-tile-conclusion > div {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.dm-tile-conclusion > div:last-child {
-  -webkit-line-clamp: 1;
-  color: var(--sub);
-}
-.dm-tile-conclusion > div[data-open="true"] {
-  color: var(--orange);
-}
-.dm-tile[data-root="true"] .dm-tile-conclusion,
-.dm-tile[data-root="true"] .dm-tile-conclusion > div:last-child {
-  color: white;
-}
-.orbit-tree[data-expanded="true"] form {
-  display: flex;
-  align-items: center;
-  height: 100%;
 }
 .dm-doc-decision button + button {
   margin-left: 10px;

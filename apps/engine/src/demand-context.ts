@@ -5,6 +5,7 @@ export function relatedClauses(
   b: DemandBoard,
   current: DemandNode,
   question: string,
+  targets?: Set<string>,
 ) {
   const parents = new Set<string>();
   const byId = new Map(b.nodes.map((n) => [n.id, n]));
@@ -32,7 +33,7 @@ export function relatedClauses(
   // 限定可选段数量，长文稿按字段整体装入，避免把截断的验收条件当成完整条款。
   return b.nodes
     .map((node, i) => ({ node, i, score: score(node) }))
-    .filter((x) => x.node.id !== current.id)
+    .filter((x) => x.node.id !== current.id && (!targets || targets.has(x.node.id)))
     .sort((a, b) => b.score - a.score || b.node.revision - a.node.revision)
     .slice(0, 64)
     .map(({ node: n, i }) => ({
@@ -41,14 +42,14 @@ export function relatedClauses(
       value: {
         编号: i,
         名称: n.name,
-        上级: byId.get(n.parent ?? "")?.name,
+        上级: !targets || targets.has(n.parent ?? "") ? byId.get(n.parent ?? "")?.name : undefined,
         修订: n.revision,
         目标: n.goal,
         范围: n.scope,
         交付: n.delivery,
         验收: n.check,
         必需: n.required,
-        前置: n.deps.map((id) => byId.get(id)?.name),
+        前置: n.deps.filter(id=>!targets || targets.has(id)).map((id) => byId.get(id)?.name),
         原始要求: n.requirements?.map((id) => criteria.get(id)),
       },
     }));
