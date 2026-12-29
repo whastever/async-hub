@@ -45,6 +45,8 @@ import type { Outcome } from "./agent-ledger";
 import type { WorkspaceService } from "./workspace";
 import type { Chat } from "./chat";
 import { reviewEvidence } from "./details";
+import { reviewSettings } from "./review-settings";
+import type { ReviewEffect } from "../../../packages/protocol/src";
 import {
   reviewInstruction,
   roleId,
@@ -1264,6 +1266,10 @@ export class Reviews {
           continue;
         }
     return targets;
+  }
+  /** 设置和评审入口复用同一清单和授权绑定。 */
+  settings(m:Exclude<ReviewEffect,{op:"codeNavigation"}>,confirmed:boolean){
+    return reviewSettings(this.db, this.host, this.workspace, ()=>this.targets(),m,confirmed);
   }
   /** 协议入口只开放草稿、明确审批、有限控制及本地查询。 */
   async handle(m: ReviewRequest) {

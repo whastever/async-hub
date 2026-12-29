@@ -1,3 +1,5 @@
+import { GitPreparationService } from "./git-preparation";
+import { CodeNavigation } from "./code-navigation";
 import { localTemplates } from "./local-templates";
 import { deviceStorage } from "./device-storage";
 import { AgentScheduler } from "./agent-scheduler";
@@ -224,6 +226,8 @@ export class Engine {
   private discussions:Discussions;
   private demands: Demands;
   private knowledge: Knowledge;
+  private navigation: CodeNavigation;
+  private gitPreparation:GitPreparationService;
   private capabilities: Capabilities;
   private reviews: Reviews;
   private workspace: WorkspaceService;
@@ -285,6 +289,7 @@ export class Engine {
       this.rules.tick();
     });
     this.knowledge = new Knowledge(db, now);
+    this.navigation = new CodeNavigation(db);
     this.codexAccounts = new CodexAccounts(db, now);
     this.chat = new Chat(db, eventHost, now, this.knowledge, this.codexAccounts);
     this.discussions=new Discussions(db,this.chat,now);
@@ -299,6 +304,7 @@ export class Engine {
     this.flows = new Flows(db, host, this.workspace, this.chat, now);
     this.capabilities = new Capabilities(db, this.flows.skills);
     this.patches = new Patches(db,now,publisher(host.patchAddon),undefined,()=>this.demands.patchBranches());
+    this.gitPreparation=new GitPreparationService(db,this.workspace);
     this.reviews = new Reviews(
       db,
       eventHost,
@@ -433,7 +439,28 @@ export class Engine {
   private preferences(change: Partial<Prefs>) {
     const old = this.db.settings(),
       value = { ...old, ...change };
-    // 逐项合并，快速连续切换时不让较早的窗口快照覆盖其他插件。
+    // 主机与会话独立更新，防止其他窗口用旧快照覆盖未编辑项。
+    if (change.showCustomPermissions)
+      value.showCustomPermissions = {
+        ...old.showCustomPermissions,
+        ...change.showCustomPermissions,
+      };
+    // 每个会话单独覆盖，恢复继承只移除该会话的设置。
+    if (change.contextByChat) {
+      value.contextByChat = { ...old.contextByChat };
+      for (const [id, visible] of Object.entries(change.contextByChat)) {
+        if (visible === null) delete value.contextByChat[id];
+        else value.contextByChat[id] = visible;
+      }
+    }
+    // 渲染层不能直接升级历史草稿。仅提升本次明确操作的字段。
+    value.appliedPreferences = old.appliedPreferences;
+    value.branchPrefixActive = change.branchPrefixDraft===undefined?old.branchPrefixActive:!!change.branchPrefixDraft;
+    if (change.preferenceDrafts) {
+      if(change.preferenceDrafts.navigation===false)this.navigation.cancel();
+      value.preferenceDrafts = { ...old.preferenceDrafts, ...change.preferenceDrafts };
+      value.appliedPreferences = { ...old.appliedPreferences, ...change.preferenceDrafts };
+    }
     if (change.hooks) value.hooks = { ...old.hooks, ...change.hooks };
     if (change.codexToolRules) {
       value.codexToolRules = { ...old.codexToolRules };
@@ -1173,6 +1200,14 @@ export class Engine {
       case "capTrust":
       case "capRevoke":
         return this.capabilities.handle(m, selectedPath);
+      case "gitPreparation":
+        return this.gitPreparation.handle(m.action,selectedPath);
+      case "codeNavigation":
+        return this.navigation.handle(m.action,selectedPath);
+      case "reviewLink":
+      case "reviewScope":
+      case "reviewFile":
+        return this.reviews.settings(m,selectedPath==="confirm-review-file");
       case "reviewList":
       case "reviewRole":
       case "reviewImport":
@@ -1618,6 +1653,7 @@ export class Engine {
     if (this.stopped) return;
     this.stopped = true;
     this.patches.close();
+    this.navigation.cancel();
     this.reviews.close();
     this.portable.close();
     this.rules.close();

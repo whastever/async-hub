@@ -183,11 +183,7 @@ export async function externalRead(
   };
 }
 /** 文件接口必须返回目标提交本身，不能拿文件最后修改提交代替。 */
-export async function commitLines(
-  reader: Reader,
-  target: ReviewTarget,
-  x: Extract<ExtraRead, { kind: "file" }>,
-) {
+export async function commitBytes(reader:Reader,target:ReviewTarget,x:{path:string}) {
   checkFile(x.path);
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(target.sha))
     throw new Problem("必须使用完整固定提交");
@@ -210,7 +206,11 @@ export async function commitLines(
     raw = Buffer.from(b64, "base64");
   if (raw.toString("base64") !== b64 || raw.length !== result.data.size)
     throw new Problem("文件内容不完整");
-  return slice(x, raw, target.sha);
+  return raw;
+}
+/** 审查补读取严格行范围，不将整个仓库文件发送给模型。 */
+export async function commitLines(reader:Reader,target:ReviewTarget,x:Extract<ExtraRead,{kind:"file"}>){
+  return slice(x,await commitBytes(reader,target,x),target.sha);
 }
 /** 任务只绑定项目定位和授权版本，绝对路径不进入审计字段。 */
 export function extraBinding(db: Store, x?: ExtraRead) {
