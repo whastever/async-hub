@@ -1,4 +1,6 @@
+import { LocalChatActions } from "./conversation-storage";
 import { useEffect, useState } from "react";
+import { BrowserDataRange } from "./browser-data";
 import { ExternalLink, Plus, RefreshCw } from "lucide-react";
 import {
   enabledModels,
@@ -41,11 +43,12 @@ export function BrowserSettings({ prefs, change }: PreferenceProps) {
           value={prefs.browserMode ?? "ask"}
           onChange={(e) => change({ browserMode: e.target.value as Prefs["browserMode"] })}
         >
-          <option value="ask">确认后在系统浏览器打开</option>
+          <option value="ask">确认后按链接目标打开</option>
           <option value="trusted">只允许打开可信站点</option>
           <option value="copy">仅复制地址</option>
         </NativeSelect>
       </Option>
+      <BrowserDataRange />
       <section className="pref-section">
         <h3>可信站点 · {sites.length}</h3>
         <p className="note">
@@ -94,7 +97,7 @@ export function BrowserSettings({ prefs, change }: PreferenceProps) {
         ))}
       </section>
       <p className="note">
-        不会连接登录中的浏览器、读取浏览记录或修改
+        内置浏览器仅管理自己的资料。不会连接登录中的系统浏览器或读取其历史与
         Cookie。原单、系统登录、更新与模型联网检索仍遵循各自的校验和授权。
       </p>
     </>
@@ -238,6 +241,9 @@ export function PrivacySettings({ openSection, openArchive, services: { state },
       </section>
       <section className="pref-section">
         <h3>本机保留与备份</h3>
+        <Option title="导入对话" hint="选择来源，先预览当前可导入的内容。">
+          <button className="btn" onClick={() => openSection("external")}>导入外部聊天</button>
+        </Option>
         <Option
           title="对话、附件与指令"
           hint={
@@ -249,6 +255,8 @@ export function PrivacySettings({ openSection, openArchive, services: { state },
             已归档的聊天
           </button>
         </Option>
+        {data && <LocalChatActions list={data.threads} refresh={(message)=>{note(message);reload(retry+1)}} />}
+
         <Option
           title="备份排除项"
           hint="加密换机包按选择包含正文和附件，不迁移原凭据、运行授权、本机手写指令、个人与项目模板。已经作为消息发送的文字或图片属于对话内容。"
