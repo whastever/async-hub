@@ -52,6 +52,7 @@ if (process.platform === "darwin") {
       "AVFoundation",
       "-framework",
       "Speech",
+      ...["AppKit","AudioToolbox","CoreMedia","CoreGraphics","CoreAudio","ScreenCaptureKit"].flatMap(name=>["-framework",name]),
       "-bundle",
       "-undefined",
       "dynamic_lookup",

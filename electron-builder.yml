@@ -13,6 +13,7 @@ asar: true
 npmRebuild: false
 mac:
   extendInfo:
+    NSAudioCaptureUsageDescription: "仅在你主动开始音频可视化时分析系统音量。Orbit 不保留声音或屏幕图像。"
     NSMicrophoneUsageDescription: "仅在你主动开始听写时使用麦克风，将语音转成可编辑的草稿。"
     NSSpeechRecognitionUsageDescription: "Orbit 使用系统本机语音识别生成草稿，不上传录音。"
   extraResources:

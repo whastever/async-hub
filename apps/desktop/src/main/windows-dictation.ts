@@ -14,6 +14,17 @@ const program = [
   "$speech = [System.Speech.Recognition.SpeechRecognitionEngine]::new($culture)",
   "try {",
   "  $speech.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())",
+  "  $terms = [Console]::ReadLine()",
+  "  if ($terms) {",
+  "    $words = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($terms)) | ConvertFrom-Json",
+  "    if ($words.Count) {",
+  "      $choices = [System.Speech.Recognition.Choices]::new([string[]]@($words))",
+  "      $grammar = [System.Speech.Recognition.GrammarBuilder]::new()",
+  "      $grammar.Culture = $culture",
+  "      $grammar.Append($choices)",
+  "      $speech.LoadGrammar([System.Speech.Recognition.Grammar]::new($grammar))",
+  "    }",
+  "  }",
   "  $speech.SetInputToDefaultAudioDevice()",
   "  Register-ObjectEvent -InputObject $speech -EventName SpeechRecognized -SourceIdentifier Final | Out-Null",
   "  Register-ObjectEvent -InputObject $speech -EventName SpeechHypothesized -SourceIdentifier Partial | Out-Null",
@@ -37,7 +48,7 @@ export class WindowsDictation implements SpeechBridge {
   private process?: ChildProcess;
   private value: VoiceResult = { state: "idle", text: "" };
   /** 只启动固定系统路径的识别进程。识别结果限长，不将标准错误传给页面或写日志。 */
-  private start(language: string) {
+  private start(language: string,options?:string) {
     this.end("idle");
     const root = process.env.SystemRoot ?? "C:\\Windows";
     const bin = join(root, "System32", "WindowsPowerShell", "v1.0");
@@ -48,7 +59,7 @@ export class WindowsDictation implements SpeechBridge {
         cwd: bin,
         windowsHide: true,
         shell: false,
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "ignore"],
         env: {
           SystemRoot: root,
           WINDIR: root,
@@ -58,6 +69,9 @@ export class WindowsDictation implements SpeechBridge {
       },
     );
     this.process = child;
+    // 词语经标准输入作为数据传递，不加入脚本、命令行或环境。
+    child.stdin.on("error",()=>{});
+    child.stdin.end(Buffer.from(JSON.stringify(options?JSON.parse(options).words:[])).toString("base64")+"\n");
     this.value = { state: "starting", text: "" };
     let final = "";
     const lines = createInterface({ input: child.stdout });
@@ -89,8 +103,8 @@ export class WindowsDictation implements SpeechBridge {
     this.value = { state, text: state === "done" ? this.value.text : "" };
   }
   /** 查询状态和打开设置时均不创建进程。 */
-  run(action: string, language = "zh-CN") {
-    if (action === "start") this.start(language);
+  run(action: string, language = "zh-CN",options?:string) {
+    if (action === "start") this.start(language,options);
     if (action === "cancel") this.end("idle");
     if (action === "stop") this.end(this.value.text ? "done" : "empty");
     return { ...this.value, permission: "windows" as const };

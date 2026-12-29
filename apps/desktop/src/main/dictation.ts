@@ -13,7 +13,14 @@ export interface SpeechBridge {
   run: (
     action: VoiceCommand["action"] | "request" | "status",
     language?: Prefs["voiceLanguage"],
+    options?: string,
+    samples?: Buffer,
   ) => VoiceResult & { permission: VoicePermission };
+  file?: (language: string, options: string, samples: Buffer) => void;
+  pair?: (key: string) => boolean | undefined;
+  frontmost?: () => { name: string; bundle: string } | undefined;
+  inputs?: () => string[];
+  wave?: (action: string) => number;
 }
 const idle: VoiceResult = { state: "idle", text: "" };
 
@@ -40,6 +47,64 @@ export class Dictation {
     private readonly load: () => SpeechBridge,
     private readonly now: () => number = Date.now,
   ) {}
+  private waveTimer?: NodeJS.Timeout;
+  /** 可视化只接收本机音量标量。失焦、断联或丢失心跳时结束采集。 */
+  wave(action: "start" | "read" | "stop") {
+    clearTimeout(this.waveTimer);
+    if (action !== "stop") {
+      this.backend ??= this.load();
+      this.waveTimer = setTimeout(() => this.wave("stop"), 2200);
+      this.waveTimer.unref();
+    }
+    return this.backend?.wave?.(action) ?? -1;
+  }
+  /** 仅在前台引用的一次性授权生效期间由主进程调用。 */
+  frontmost() {
+    this.backend ??= this.load();
+    return this.backend.frontmost?.();
+  }
+  /** 只检查绑定在设置中的两侧同名修饰键，不收集任意按键。 */
+  pair(key: string) {
+    this.backend ??= this.load();
+    return this.backend.pair?.(key);
+  }
+  /** 不主动申请输入权限，仅返回当前授权状态。 */
+  inputStatus() {
+    return this.pair("status") === true ? "已授权" : "请以系统输入权限为准";
+  }
+  /** 设备名只在主动检测且已有系统权限时读取。 */
+  inputs() {
+    return this.access("status") === "ready" ? (this.backend?.inputs?.() ?? []) : [];
+  }
+  /** 同一份词典用于本机实时识别与手动选择的录音重转。 */
+  private options(prefs: Prefs) {
+    return JSON.stringify({
+      device: prefs.audioInputLabel ?? "",
+      words: prefs.voiceWords?.map((w) => w.text) ?? [],
+      duck: !!prefs.appliedPreferences?.duck,
+    });
+  }
+  /** 仅处理手选录音的内存样本，不请求话筒、不写临时文件、不连接在线服务。 */
+  async transcribe(id: string, bytes: Uint8Array, prefs: Prefs) {
+    if (this.current || this.access("status") !== "ready" || !this.backend?.file)
+      throw new Problem("请检查本机听写授权或等待当前听写结束。");
+    if (!bytes.length || bytes.byteLength % 4 || bytes.byteLength > 16000 * 55 * 4)
+      throw new Problem("重转单次限 55 秒");
+    const start = this.now();
+    this.current = { id, started: start, heartbeat: start };
+    try {
+      this.backend.file(prefs.voiceLanguage ?? "zh-CN", this.options(prefs), Buffer.from(bytes));
+      while (this.current?.id === id && this.now() - start < 60000) {
+        const result = this.backend.run("read");
+        if (result.state === "done" && result.text.trim()) return result.text.slice(0, 16000);
+        if (!["starting", "listening", "finishing"].includes(result.state)) break;
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+      throw new Problem("未能转录，已保留原文本。");
+    } finally {
+      if (this.current?.id === id) this.cancel();
+    }
+  }
   /** 获取一次系统状态，不返回别的会话的识别文本。 */
   access(action: "status" | "request") {
     this.backend ??= this.load();
@@ -86,7 +151,11 @@ export class Dictation {
     session.heartbeat = this.now();
     if (action === "stop") session.stopped ??= this.now();
     try {
-      const result = this.backend!.run(action, prefs?.voiceLanguage ?? "zh-CN");
+      const result = this.backend!.run(
+        action,
+        prefs?.voiceLanguage ?? "zh-CN",
+        action === "start" && prefs ? this.options(prefs) : undefined,
+      );
       const text = result.text.slice(0, 16000);
       const state =
         session.stopped !== undefined && this.now() - session.stopped > 3500
