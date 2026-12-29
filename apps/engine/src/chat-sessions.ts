@@ -1,3 +1,5 @@
+import {gzipSync} from "node:zlib";
+import {identity} from "./project-folders";
 import { ChatStorage, storageSchema } from "./chat-storage";
 import { stamp } from "./project-snapshot";
 import { createHash, randomUUID } from "node:crypto";
@@ -91,14 +93,17 @@ class SessionFiles {
   constructor(
     private root: string,
     private previous: Record<string, string> = {},
+    private compressed=false,
   ) {}
 
+  /** 元数据与文件名一并标明编码；不把压缩字节伪装成文本。 */
+  get transcript(){return this.compressed?"conversation.jsonl.gz":"conversation.jsonl"}
   /** 主文件及独立资源都要核对。旧版本没有清单时重新发布一次。 */
   intact() {
-    if (!this.previous["metadata.json"] || !this.previous["conversation.jsonl"])
+    if (!this.previous["metadata.json"] || !this.previous[this.transcript])
       return false;
     return Object.entries(this.previous).every(([key, value]) => {
-      if (key === "metadata.json" || key === "conversation.jsonl")
+      if (key === "metadata.json" || key === this.transcript)
         return fileStamp(join(this.root, key)) === value;
       const match =
         /^(attachments|images)\/([a-f0-9]{64}\.(?:txt|bin|png|jpeg|webp|gif))$/.exec(
@@ -121,7 +126,7 @@ class SessionFiles {
 
   /** 主文件每次都会重新生成，资源文件在保存时记录。 */
   manifest() {
-    for (const key of ["metadata.json", "conversation.jsonl"])
+    for (const key of ["metadata.json", this.transcript])
       this.record(key, join(this.root, key));
     return JSON.stringify(this.keep);
   }
@@ -177,8 +182,10 @@ class SessionFiles {
       ),
     }));
     // 时间和模型均取自所属轮次，不推算单个操作时间。
-    const line = (message: object) =>
-      writeFileSync(fd, JSON.stringify({ ...common, ...message }) + "\n");
+    const line = (message: object) => {
+      const data=JSON.stringify({ ...common, ...message }) + "\n";
+      writeFileSync(fd,this.compressed?gzipSync(data):data);
+    };
     line({
       role: "user",
       content: input.text,
@@ -221,7 +228,8 @@ class SessionFiles {
           /^\.orbit-[a-f0-9-]{36}\.tmp$/.test(name) ||
           (group
             ? /^[a-f0-9]{64}\.(txt|bin|png|jpeg|webp|gif)$/.test(name)
-            : deleted && ["conversation.jsonl", "metadata.json"].includes(name))
+            : (deleted && ["conversation.jsonl", "conversation.jsonl.gz", "metadata.json"].includes(name))||
+              (!deleted && name!==this.transcript && ["conversation.jsonl","conversation.jsonl.gz"].includes(name)&& !!this.previous[name]&&this.previous[name]===fileStamp(file)))
         )
           unlinkSync(file);
       }
@@ -235,6 +243,7 @@ export class ChatSessions {
   private scheduled?: NodeJS.Immediate;
   private retry?: NodeJS.Timeout;
   private readonly locationSettings: ChatStorage;
+  private readonly compressed:boolean;
   // 只核对文件属性，缺失时逐个从库内回填，不在启动时载入附件。
   private readonly check: { id: string; day: string }[];
   /** 首次启动或异常退出后继续未完成工作。 */
@@ -243,6 +252,7 @@ export class ChatSessions {
     path: string,
   ) {
     this.locationSettings = new ChatStorage(db, path);
+    this.compressed=this.db.prepare("SELECT json_extract(data,'$.appliedPreferences.compress') AS value FROM prefs WHERE id=1").get()?.value===1;
     this.locationSettings.retryCleanup((root, day, id) =>
       this.prunePrevious(root, day, id),
     );
@@ -306,7 +316,7 @@ export class ChatSessions {
     const row = this.db
       .prepare("SELECT files FROM chat_session_manifest WHERE id=?")
       .get(id);
-    return new SessionFiles(root, row && JSON.parse(String(row.files)));
+    return new SessionFiles(root, row && JSON.parse(String(row.files)),this.compressed);
   }
 
   /** 检测用户清空缓存或迁移数据库后缺少的副本。检查不跟随目录链接。 */
@@ -324,12 +334,20 @@ export class ChatSessions {
       .run(row.id);
   }
 
+  /** 项目外新聊天在首发时锁定目录。移动磁盘后必须复核，禁止意外改写同名路径。 */
+  private target(id:string,create:boolean){
+    const row=this.db.prepare("SELECT data FROM orbit_records WHERE kind='standalone-session' AND id=?").get(id);
+    if(!row)return this.locationSettings.current(create);
+    const {path,stamp}=JSON.parse(String(row.data));
+    if(identity(path)!==stamp)throw Error("独立目录身份已变更");
+    return path as string;
+  }
   /** 目录只取自内部标识和已校验日期，不采用用户标题、附件名或外部路径。 */
   private location(
     id: string,
     day: string,
     create: boolean,
-    root = this.locationSettings.current(create),
+    root = this.target(id,create),
   ) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("对话日期异常");
     return [...day.split("-"), folder(id)].reduce(
@@ -409,6 +427,7 @@ export class ChatSessions {
         } = thread;
         const meta = {
           format: "orbit.chat",
+          ...(this.compressed?{compression:"gzip"}:{}),
           version: 1,
           id,
           title,
@@ -419,7 +438,7 @@ export class ChatSessions {
           pinned,
           segment,
         };
-        replace(join(path, "conversation.jsonl"), (fd) => {
+        replace(join(path, files.transcript), (fd) => {
           for (const turn of this.db
             .prepare(
               "SELECT data FROM chat_turns WHERE thread=? ORDER BY rowid",
@@ -438,7 +457,7 @@ export class ChatSessions {
             "INSERT OR REPLACE INTO chat_session_manifest(id,files) VALUES(?,?)",
           )
           .run(id, files.manifest());
-      if (!thread) this.pruneDate(path);
+      if (!thread){this.pruneDate(path);this.db.prepare("DELETE FROM orbit_records WHERE kind=\'standalone-session\' AND id=?").run(id)}
       this.locationSettings.cleanup(id, (root, oldDay) =>
         this.prunePrevious(root, oldDay, id),
       );

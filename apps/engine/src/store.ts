@@ -1,4 +1,5 @@
 import { ChatSessions, sessionSchema, sessionTriggers } from "./chat-sessions";
+import { conversationInventory } from "./conversation-inventory";
 import type { NativeBinding } from "./chat-updates";
 import type { StoredCodexAccount } from "./codex-accounts";
 import { dirname, join } from "node:path";
@@ -422,6 +423,8 @@ export class Store {
       this.write(sql`DELETE FROM chat_projects WHERE id=${id}`);
     });
   }
+  /** 仅在用户查看用量或核对归档/删除范围时聚合，避免拖慢普通聊天列表。 */
+  chatInventory(){return conversationInventory(this.db);}
   /** 侧栏只取会话摘要，刷新时不传输消息和附件。 */
   chatThreads() {
     return this.rows<ChatThread>(

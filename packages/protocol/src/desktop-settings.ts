@@ -281,9 +281,12 @@ export type ManagedTree = {
   usage?: DirectoryUsage;
 };
 export type DiskReport = {
+  scannedAt: number;
   database: { path: string; bytes?: number };
   protection: { count: number; bytes: number; unknown?: boolean };
   sessions: { path: string; usage?: DirectoryUsage };
+  standalone?: {path:string;usage?:DirectoryUsage}[];
+  sharedFiles?:{bytes:number;roots:string[]}[];
   lastBackup?: { bytes: number; time: number };
   trees: ManagedTree[];
   incomplete?: boolean;

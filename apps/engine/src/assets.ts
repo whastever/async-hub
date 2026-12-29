@@ -138,21 +138,28 @@ export class AssetCatalog {
     private sql: DatabaseSync,
     private path: string,
   ) {}
-  /** 主库与 WAL 是独立文件，逻辑字节数不含同机保护副本。 */
-  disk() {
+  /** 主库和 SQLite 辅助文件按实际逻辑字节统计，同机保护副本独立列示。 */
+  disk(linked?: (root: string, key: string, bytes: number) => void) {
     let bytes: number | undefined;
     try {
       const main = lstatSync(this.path);
-      if (main.isFile()) bytes = main.size;
-      const wal = lstatSync(this.path + "-wal", { throwIfNoEntry: false });
-      if (bytes !== undefined && wal?.isFile()) bytes += wal.size;
+      if (!main.isFile()) throw new Error();
+      bytes = main.size;
+      if (main.nlink > 1) linked?.(this.path, main.dev + ":" + main.ino, main.size);
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const part = lstatSync(this.path + suffix, { throwIfNoEntry: false });
+        if (!part) continue;
+        if (!part.isFile()) throw new Error();
+        bytes += part.size;
+        if (part.nlink > 1) linked?.(this.path, part.dev + ":" + part.ino, part.size);
+      }
     } catch {
       bytes = undefined;
     }
-    return { database: { path: this.path, bytes }, protection: this.migration() };
+    return { database: { path: this.path, bytes }, protection: this.migration(linked) };
   }
   /** 同机迁移副本仅接受当前数据库旁具有数值时间戳的普通文件。 */
-  private migration(): AssetList["migration"] {
+  private migration(linked?: (root: string, key: string, bytes: number) => void): AssetList["migration"] {
     const info: AssetList["migration"] = { count: 0, bytes: 0 };
     if (this.path === ":memory:") return info;
     const dir = dirname(this.path),
@@ -163,6 +170,7 @@ export class AssetCatalog {
           continue;
         const s = lstatSync(join(dir, file));
         if (!s.isFile()) continue;
+        if (s.nlink > 1) linked?.(this.path, s.dev + ":" + s.ino, s.size);
         info.count++;
         info.bytes += s.size;
         info.time = Math.max(info.time ?? 0, Number(file.slice(p.length)));

@@ -117,7 +117,7 @@ export class ChatStorage {
         this.db
           .prepare(
             `INSERT OR REPLACE INTO chat_storage_cleanup(id,day,path,stamp)
-        SELECT id,day,?,? FROM chat_session_files WHERE day IS NOT NULL`,
+        SELECT id,day,?,? FROM chat_session_files WHERE day IS NOT NULL AND id NOT IN (SELECT id FROM orbit_records WHERE kind=\'standalone-session\')`,
           )
           .run(previous.path, previous.stamp);
       this.db

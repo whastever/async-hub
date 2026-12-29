@@ -1,6 +1,8 @@
+import {standalone} from "./standalone-chat";
 import { inspectHost } from "./host-settings";
 import { GitPreparationService } from "./git-preparation";
 import { CodeNavigation } from "./code-navigation";
+import {DataImport} from "./data-import";
 import {withSettingsClient as verifySettingsLogin} from "./codex";
 import { hostProfile, profileTarget } from "./host-profile";
 import { delivery } from "./desktop-events";
@@ -231,6 +233,7 @@ export class Engine {
   private discussions:Discussions;
   private demands: Demands;
   private knowledge: Knowledge;
+  private imports: DataImport;
   private navigation: CodeNavigation;
   private gitPreparation:GitPreparationService;
   private capabilities: Capabilities;
@@ -293,6 +296,7 @@ export class Engine {
     });
     this.knowledge = new Knowledge(db, now);
     this.navigation = new CodeNavigation(db);
+    this.imports=new DataImport(db,this.knowledge,now,d=>this.preferences(d),id=>host.chatChanged?.("chat",id));
     this.codexAccounts = new CodexAccounts(db, now);
     this.chat = new Chat(db, eventHost, now, this.knowledge, this.codexAccounts);
     this.discussions=new Discussions(db,this.chat,now);
@@ -371,6 +375,7 @@ export class Engine {
     this.builds.tick();
     if (this.db.settings().pause) return;
     this.chat.archiveInactive();
+    this.imports.tick();
     void this.portable.tick();
     const now = this.now();
     this.rules.tick();
@@ -1099,6 +1104,7 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if(m.op==="dataImport")return this.imports.handle(m.action,selectedPath);
     if(m.op==="treePolicy")return this.chat.projectAccess.worktrees.policy(m.action,selectedPath);
     if(m.op==="treeExcess")return this.chat.projectAccess.worktrees.excess(m.created);
     if(m.op==="treeChat"){
@@ -1106,12 +1112,31 @@ export class Engine {
       this.host.chatChanged?.("chat",id);
       return id;
     }
+    if(m.op==="standaloneChat")return standalone(this.db,m.action,selectedPath);
     if(m.op==="hostSettings")return inspectHost(this.db,this.codexAccounts,m);
     if(m.op==="hostProfile"){
       const a=m.action;
       const unbound=a.kind==="apply"&&(a.enabled||a.sendInstructions&&a.instructions||Object.values(a.style).some(s=>s!=="默认"))&&!profileTarget(this.codexAccounts,m.host).identity;
       const checked=unbound?await verifySettingsLogin(this.codexAccounts,m.host,async c=>c.identity):undefined;
       return this.db.tx(()=>hostProfile(this.db,this.codexAccounts,m,selectedPath==="confirmed-agents",checked));
+    }
+    if (m.op === "chatInventory") return this.db.chatInventory();
+    if (m.op === "chatBatch") {
+      if (selectedPath!=="confirmed-batch") throw new Problem("请在桌面窗口重新确认本机聊天操作");
+      const index=new Map(this.db.chatInventory().items.map(i=>[i.id,i.stamp]));
+      const skipped:{id:string;reason:string}[]=[];
+      // 重用单条处理路径，运行中、排队、待恢复的项目和外部文件仍受原有保护。
+      for(const item of m.selected){
+        try{
+          if(index.get(item.id)!==item.stamp) throw new Problem("范围或记录已变化");
+          if (m.archive && this.db.chatThread(item.id).archived) throw new Problem("已归档");
+          this.chat.checkBatch(item.id);
+          this.chat.handle(m.archive ? {op:"chatUpdate",id:item.id,data:{archived:true}} : {op:"chatDelete",id:item.id});
+        }catch(e){
+          skipped.push({id:item.id,reason:e instanceof Problem?e.message:"操作失败，请刷新核对"});
+        }
+      }
+      return {done:m.selected.length-skipped.length, skipped};
     }
     if (m.op === "chatStorage") return this.db.chatStorage(m.action, selectedPath);
     if(m.op==="chatRecoveryStop")return this.chat.projectAccess.recovery.stop(m.batch);
