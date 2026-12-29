@@ -5,9 +5,9 @@ import {
 
 /** 优先采用本轮预测，旧会话和没有预测的供应商只取回答里明确提出的下一步。 */
 export function followUp(
-  turn?: Pick<ChatTurn, "status" | "reply" | "prediction">,
+  turn?: Pick<ChatTurn, "status" | "reply" | "prediction" | "awaitingReply">,
 ) {
-  if (turn?.status !== "已完成") return;
+  if (turn?.status !== "已完成" || turn.awaitingReply) return;
   const prediction = chatSuggestion(turn.prediction);
   if (prediction) return prediction;
 

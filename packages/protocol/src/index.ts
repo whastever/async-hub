@@ -1,3 +1,14 @@
+import {serverCommand,nativeMcpCommand,type NativeMcpResult,type ServerResult} from "./server-settings";
+import {workspaceRuntime,type RuntimeResult,hostSettingsRequest,type HostOverview} from "./host-settings";
+export * from "./host-settings";
+import {hostProfileRequest,type HostProfile} from "./host-effects";
+export * from "./host-effects";
+import {orbitMarketRequest,type MarketView} from "./orbit-market";
+export * from "./orbit-market";
+import {nativeProviderRequest, type NativeProviderView} from "./native-provider";
+export * from "./native-provider";
+import {browserEffectsRequest, type BrowserEffectsReplies} from "./browser-effects";
+export * from "./browser-effects";
 import { updateRequests, type UpdateReplies } from "./updates";
 import { desktopPreferences, desktopRequests, type DesktopReplies } from "./desktop-settings";
 export * from "./desktop-settings";
@@ -22,6 +33,10 @@ export * from "./trace";
 export * from "./actions";
 export * from "./agent";
 export * from "./review";
+export * from "./review-effects";
+export * from "./git-preparation";
+import {gitPreparation,type GitPreparationView} from "./git-preparation";
+import { reviewEffects, type ReviewEffectReplies } from "./review-effects";
 export * from "./discussion";
 import { discussionRequests,type DiscussionReplies } from "./discussion";
 export * from "./demand";
@@ -585,6 +600,9 @@ export type ImportPlan = {
   unbound: string[];
 };
 export const request = z.discriminatedUnion("op", [
+  ...browserEffectsRequest.options,
+  orbitMarketRequest,
+  nativeProviderRequest,
   ...desktopRequests,
   ...workspaceRequests,
   ...briefRequests,
@@ -600,14 +618,25 @@ export const request = z.discriminatedUnion("op", [
   ...knowledgeRequests,
   ...capabilityRequests,
   ...reviewRequests,
+  ...reviewEffects,
+  gitPreparation,
   ...flowRequests,
   ...templatesRequests,
   ...deskRequests,
   ...buildRequests,
+  z.strictObject({op:z.literal("standaloneChat"),action:z.enum(["read","apply","reset"])}),
+  serverCommand,
+  nativeMcpCommand,
+  z.strictObject({op:z.literal("terminalRun"),command:z.string().trim().min(1).max(1000).regex(/^[^\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+$/u),repo:z.string().min(1).max(128).optional()}),
+  z.strictObject({op:z.literal("replyOpen"),repo:z.string().min(1).max(128),file:z.string().min(1).max(4096)}),
+  workspaceRuntime,
+  hostSettingsRequest,
+  hostProfileRequest,
   ...chatRequests,
   ...codexAccountRequests,
   z.strictObject({
     op: z.literal("replyBrowse"),
+    external: z.literal(true).optional(),
     url: z.string().min(1).max(8192),
   }),
   z.strictObject({
@@ -696,11 +725,14 @@ export const request = z.discriminatedUnion("op", [
   }),
   z.strictObject({ op: z.literal("scheduleMenu") }),
   z.object({ op: z.literal("tray") }),
-  z.strictObject({ op: z.literal("localFonts") }),
+  z.strictObject({ op: z.literal("localFonts"), styles: z.literal(true).optional() }),
   z.object({ op: z.literal("permission") }),
 ]);
 export type Request = z.infer<typeof request>;
 export type Replies = DesktopReplies &
+  BrowserEffectsReplies &
+  {orbitMarket:MarketView} &
+  {nativeProvider:NativeProviderView} &
   AssetReplies &
   UpdateReplies &
   DiagnosticReplies &
@@ -713,6 +745,8 @@ export type Replies = DesktopReplies &
   KnowledgeReplies &
   CapabilityReplies &
   ReviewReplies &
+  ReviewEffectReplies &
+  {gitPreparation:GitPreparationView} &
   FlowReplies &
   AutomationReplies &
   BriefReplies &
@@ -721,7 +755,15 @@ export type Replies = DesktopReplies &
   ChatReplies &
   CodexAccountReplies &
   DeskReplies & {
+    standaloneChat:string;
+    localMcp:ServerResult;
+    nativeMcp: NativeMcpResult;
+    workspaceRuntime:RuntimeResult;
+    hostSettings:HostOverview;
+    hostProfile:HostProfile;
     replySave: boolean;
+    terminalRun:string;
+    replyOpen:{text?:string};
     replyBrowse: boolean;
     state: Snapshot;
     save: string;
@@ -758,7 +800,7 @@ export interface Bridge {
   call<T extends Request>(cmd: T): Promise<Result<T>>;
   listen(
     cb: (event: {
-      kind: "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
+      kind: "tone" | "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
       id?: string;
     }) => void,
   ): () => void;

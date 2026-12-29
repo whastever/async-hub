@@ -1,5 +1,8 @@
+import { memoryPolicy } from "./host-effects";
 import { z } from "zod";
 import { fileRef } from "./file-ref";
+import {dataRequests,type DataReplies} from "./data-effects";
+export * from "./data-effects";
 
 const id = z.uuid();
 const name = z
@@ -427,6 +430,12 @@ export const promptInput = z
     files: z.array(file),
     skills: z.array(codexSkillRef).optional(),
     codexMode: effortId.optional(),
+    // 本轮仅使用手动输入，队列、编辑和重试保留此次选择。
+    skipPreference: z.literal(true).optional(),
+    memory:memoryPolicy.optional(),
+    reverseQueue:z.literal(true).optional(),
+    // true 兼容已有的单轮授权。额外额度只随用户本次明确提交的选择进入队列。
+    continuePlan: z.union([z.literal(true), z.literal(3), z.literal(5)]).optional(),
     tool: codexToolRef.optional(),
   })
   .refine((v) => {
@@ -455,6 +464,7 @@ export function compatibleSteer(turn: ChatTurn, choice: ChatChoice, input: Promp
     !input.files.length &&
     !input.skills?.length &&
     !input.codexMode &&
+    !input.memory && !input.continuePlan && input.skipPreference === turn.input.skipPreference &&
     !input.tool &&
     turn.input.text.length + input.text.length + 2 <= 100000
   );
@@ -589,6 +599,17 @@ export type DevelopmentDetail = {
   issue?: string;
 };
 export type ChatThread = {
+  // 仅用于导入历史的归类和来源展示，不含凭据、会话恢复标识或授权。
+  origin?: {
+    source: string;
+    project?: string;
+    scheduled?: boolean;
+    // 按导入档案隔离的本机摘要，仅供归档筛选和关联，不携带外部身份、任务编号或凭据。
+    sourceKey?: string;
+    taskKey?: string;
+    agentKey?: string;
+    agentParent?: string;
+  };
   // 用户主动选普通对话后，后续发送不再自动切入当前工作区。
   plainChat?: true;
   segment?: string;
@@ -598,6 +619,8 @@ export type ChatThread = {
   projectId?: string | null;
   pinned: boolean;
   archived: boolean;
+  // 独立记录本次创建或分支的时刻，旧记录缺失时不按归档或更新时间推算。
+  createdAt?: number;
   // 旧记录没有归档时间，筛选时回退到最后更新。
   archivedAt?: number;
   updated: number;
@@ -637,6 +660,8 @@ export const operationLabels = {
 
 /** 只标记服务实际返回的事件。公开说明不计入工具调用次数。 */
 export type ChatOperation = {
+  // 与本次操作绑定的脱敏详情，折叠时只显示易读的错误说明。
+  error?: string;
   kind: keyof typeof operationLabels | "note";
   // 命令解析出的子操作只参与分组摘要，不重复计入工具调用。
   actions?: { read: number; search: number; other: number };
@@ -673,6 +698,86 @@ export type NativeReview = {
 };
 // 仅用于估计等待进度。计时来自每张图片的首次事件，非服务端的进度回执。
 export type ChatImageTiming = { since: number; estimateMs: number; historical: boolean };
+/** 原生请求编号、选项映射和通信通道只留在引擎。问题仅在当前轮有效。 */
+export type ChatQuestion = {
+  nonce: string;
+  turnId: string;
+  blocking: boolean;
+  // 已明确提交、尚未得到本轮回执。切回会话也不能再次发送。
+  sending?: boolean;
+  questions: {
+    header: string;
+    question: string;
+    options: { label: string; description: string }[];
+  }[];
+};
+/** 只翻译明确的推荐标记，回答时仍按序号交回原文，保留命令、名称和选项正文。 */
+export function questionLabel(label: string) {
+  return label.replace(/\s*[(（]\s*recommended\s*[)）]/gi, "（推荐）");
+}
+
+/** 下一轮只代填选择意向。选项说明可能是模型自己的承诺，不能整段变成用户发言。 */
+export function questionChoiceText(options: ChatQuestion["questions"][number]["options"], index: number) {
+  const keys = options.map(o => /^([A-Z])(?=$|[\s.、。:：)）(（])/u.exec(o.label.trim())?.[1]);
+  const key = keys[index];
+  return key && keys.filter(k => k === key).length === 1
+    ? "我选 " + key + "。"
+    : "我选第 " + (index + 1) + " 项。";
+}
+
+/** 只忽略 Markdown 装饰和空白，保持姓名、数字、选项顺序和大小写原义。 */
+function questionTextKey(value: string) {
+  return questionLabel(value).replace(/[\\`*_\s]/g, "");
+}
+
+/** 单独的字母或序号须独立出现，不能把称呼、版本号中的字符当成已列出的选项。 */
+function includesChoice(text: string, label: string) {
+  const key = questionTextKey(label);
+  if (!key) return false;
+  if (/^[a-z0-9]$/i.test(key))
+    return new RegExp("(?<![a-zA-Z0-9])" + key + "(?![a-zA-Z0-9])").test(text);
+  return text.includes(key);
+}
+
+/** 正文已列出每个选项即可默认收起。复制和朗读仍应保留选项的完整说明。 */
+export function listsAllChoices(reply: string, groups: ChatQuestion["questions"][]) {
+  const text = questionTextKey(reply);
+  return groups.every(group => group.every(q => q.options.length
+    ? q.options.every(o => includesChoice(text, o.label))
+    : text.includes(questionTextKey(q.question))));
+}
+
+/** 将未在正文列全的公开问题补给复制、朗读和历史重建。只读取完成轮次，绝不拼入窗口草稿。 */
+export function publicChatReply(turn: Pick<ChatTurn, "status" | "reply" | "awaitingReply">) {
+  const { reply, awaitingReply } = turn;
+  if (turn.status !== "已完成" || !awaitingReply?.length) return reply;
+  const text = questionTextKey(reply);
+  const extra: string[] = [];
+  const questions = awaitingReply.flat();
+  for (const [i, q] of questions.entries()) {
+    const title = questionTextKey(q.question);
+    const options = q.options.filter(o => !includesChoice(text, o.label) ||
+      (!!o.description && !text.includes(questionTextKey(o.description))));
+    if (q.options.length && !options.length) continue;
+    const lines: string[] = [];
+    if (!title || !text.includes(title))
+      lines.push((questions.length > 1 ? i + 1 + ". " : "") + q.question);
+    for (const option of options)
+      lines.push("- " + questionLabel(option.label) +
+        (option.description ? "　" + questionLabel(option.description) : ""));
+    if (lines.length) extra.push(lines.join("\n"));
+  }
+  return [reply, ...extra].filter(Boolean).join("\n\n");
+}
+
+/** 仅当题面、原文选项及顺序一致时复用草稿。后到的请求可能补有独立标题和选项说明。 */
+export function sameQuestions(a: ChatQuestion["questions"], b: ChatQuestion["questions"]) {
+  return a.length === b.length && a.every((q, i) =>
+    q.question === b[i].question &&
+    q.options.length === b[i].options.length &&
+    q.options.every((o, j) => o.label === b[i].options[j].label),
+  );
+}
 export type ChatTurn = {
   // 计划来自本轮公开通知，旧轮次可能没有步骤。
   plan?: { step: string; status: "pending" | "inProgress" | "completed" }[];
@@ -685,6 +790,8 @@ export type ChatTurn = {
   choice: ChatChoice;
   providerName: string;
   reply: string;
+  // 服务已结束本轮但仍有选择未决。下一轮由用户发起，不把队列或预测当作回答。
+  awaitingReply?: ChatQuestion["questions"][];
   // 仅在收到本轮真实生图开始事件后标记绘制中。
   imageGeneration?: boolean;
   // 单次生图的脱敏错误独立于整轮状态，模型仍可继续回答或返回其他图片。
@@ -755,6 +862,7 @@ export type ChatProgress = Pick<
   revision: number;
 };
 export const chatRequests = [
+  ...dataRequests,
   z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional() }),
   z.strictObject({ op: z.literal("chatProviders") }),
   z.strictObject({ op: z.literal("chatModels"), data: access }),
@@ -842,7 +950,7 @@ export const chatRequests = [
     revision: z.int().nonnegative(),
     detail: z.strictObject({ scan: id, index: z.int().nonnegative() }).optional(),
   }),
-  z.strictObject({ op: z.literal("chatGitSummary"), id, projectId: id, version: id }),
+  z.strictObject({ op: z.literal("chatGitSummary"), id, projectId: id, version: id, review:z.strictObject({file:z.string().min(1).max(4096).optional()}).optional() }),
   z.strictObject({ op: z.literal("chatWorktrees"), projectId: id, folderId: id }),
   z.strictObject({ op: z.literal("chatWorktreeOpen"), projectId: id, folderId: id, worktree: id }),
   z.strictObject({
@@ -850,8 +958,9 @@ export const chatRequests = [
     projectId: id,
     folderId: id,
     action: z.discriminatedUnion("kind", [
-      z.strictObject({ kind: z.literal("create"), branch: z.string().min(1).max(512).optional() }),
-      z.strictObject({ kind: z.literal("remove"), worktree: id }),
+      z.strictObject({ kind: z.literal("create"), branch: z.string().min(1).max(512).optional(),suffix:z.string().trim().min(1).max(150).optional(),restore:id.optional() }),
+      z.strictObject({kind:z.literal("run"),worktree:id,action:z.string().min(1).max(60)}),
+      z.strictObject({ kind: z.literal("remove"), worktree: id, excess:z.literal(true).optional() }),
     ]),
   }),
   z.strictObject({
@@ -955,6 +1064,10 @@ export const chatRequests = [
     before: z.boolean(),
   }),
   z.strictObject({
+    // 只能把模型确认页中预览的纯文本作为独立首轮，不能附加工具或旧会话。
+    op: z.literal("chatSendPreview"), choice: desktopChatChoice, text: promptInput.shape.text,
+  }),
+  z.strictObject({
     op: z.literal("chatSend"),
     plainChat: z.literal(true).optional(),
     // 只有桌面对话显式请求时才允许额外调用模型，后台消息沿用原请求次数。
@@ -980,10 +1093,18 @@ export const chatRequests = [
     // 不传文件序号即拒绝。正向答复必须经主进程另行核对。
     file: z.number().int().nonnegative().optional(),
   }),
+  z.strictObject({
+    op: z.literal("chatAnswer"), id, turnId: id, nonce: id,
+    // 整组跳过是空数组。选项只提交序号，自填答案不能夹带权限决定。
+    answers: z.array(z.union([
+      z.strictObject({ option: z.int().nonnegative() }),
+      z.strictObject({ text: z.string().trim().min(1).max(8000) }),
+    ])).max(32),
+  }),
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
-export type ChatReplies = {
+export type ChatReplies = DataReplies & {
   chatMentions: { items: MentionHit[]; note?: string };
   chatMentionRead: ChatFile;
   chatProxy: string;
@@ -1001,6 +1122,7 @@ export type ChatReplies = {
     threads: ChatThread[];
     projects: (ChatProject & { primaryFolderId?: string })[];
     pendingApprovals?: Record<string, number>;
+    pendingQuestions?: Record<string, number>;
     recoveryCount?: number;
     reminderCount?: number;
     running: string[];
@@ -1021,6 +1143,7 @@ export type ChatReplies = {
       pending?: string;
       items: { id: string; text: string; files: string[]; model: string; verify?: boolean; steerable: boolean }[];
     };
+    questions?: ChatQuestion[];
     nativeReviews?: NativeReview[];
     review?: ToolReview;
     revision?: number;
@@ -1030,8 +1153,11 @@ export type ChatReplies = {
   chatHistoryStats: { id: string; stats: ChatStats }[];
   chatProgress: ChatProgress | null;
   chatSend: string;
-  chatGitSummary: { branch: string; total: number; files: { path: string; status: string }[] } | null;
-  chatWorktrees: { head: string; branches: string[]; items: ChatWorktree[] };
+  chatSendPreview: string;
+  chatGitSummary: { branch: string; total: number; files: { path: string; status: string; staged?:string; unstaged?:string }[];
+    comparison?: {file:string;head:string;before:DevelopmentFile;index:DevelopmentFile;after:DevelopmentFile}
+  } | null;
+  chatWorktrees: { head: string; branches: string[]; items: ChatWorktree[]; rule?:string; dirty?:boolean;prefix?:string };
   chatWorktree: string | null;
   chatWorktreeOpen: string;
   chatAccessSet: ChatReadAccess | null;

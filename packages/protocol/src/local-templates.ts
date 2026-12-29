@@ -27,6 +27,10 @@ export const evidenceFormats = ["文件及行号", "差异片段与影响", "复
 export const severities = ["全部级别", "中等及以上", "仅高风险"] as const;
 const personal = z.strictObject({
   kind: z.literal("personal"),
+  // 兼容手动引用的已有模板，只有明确开启才进入每轮模型请求。
+  automatic: z.boolean().optional(),
+  // 称呼随整份偏好由用户决定是否发送，旧模板和未设置的账号不带默认称呼。
+  salutation: plain(64).refine((v) => !/[\r\n]/.test(v)).optional(),
   language: z.enum(languages),
   format: z.enum(styles),
   detail: z.enum(lengths),
@@ -124,6 +128,7 @@ export function activeTemplate(rows: LocalTemplate[], scope?: string) {
 /** 编辑预览和对话引用共用最终文字；不携带来源路径、项目名和权限。 */
 export function personalText(v: PersonalTemplate) {
   return [
+    v.salutation?.trim() ? "每次面向我的回复（含进展、提问和结论）都以「" + v.salutation.trim() + "」开头。" : "",
     "回答语言 · " + v.language,
     "输出格式 · " + v.format,
     "说明详略 · " + v.detail,

@@ -238,9 +238,21 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowReplay":
     case "flowCopy":
     // 回复内容、地址及路径不进入最近操作。
+    case "browserControl":
+    case "orbitMarket":
+    case "nativeProvider":
+    case "browserToolbar":
     case "replyBrowse":
+    case "workspaceRuntime":
+    case "terminalRun":
+    case "replyOpen":
     case "replyReveal":
     case "replySave":
+    case "standaloneChat":
+    case "nativeMcp":
+    case "localMcp":
+    case "hostSettings":
+    case "hostProfile":
     case "state":
     case "chatProxy":
     case "chatProviders":
@@ -262,6 +274,12 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatSaveProvider":
     case "chatRemoveProvider":
     case "chatDefault":
+    case "dataImport":
+    case "treePolicy":
+    case "treeChat":
+    case "treeExcess":
+    case "chatInventory":
+    case "chatBatch":
     case "chatList":
     case "chatProjectDetail":
     case "chatSaveProjectInstructions":
@@ -289,6 +307,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatDelete":
     case "chatFork":
     case "chatSend":
+    case "chatSendPreview":
     case "chatAccessSet":
     case "chatRecoveryStop":
     case "chatRecoveryList":
@@ -301,6 +320,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatProjectSend":
     case "chatQueue":
     case "chatQueueTake":
+    case "chatAnswer":
     case "chatStop":
     case "ciMapping":
     case "ciCatalog":
@@ -317,6 +337,10 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "ciSubmit":
     case "list":
     case "localFonts":
+    case "previewFolder":
+    case "showSystemSettings":
+    case "localVoices":
+    case "voiceExample":
     case "permission":
     case "scheduleMenu":
     case "tray":
@@ -414,6 +438,11 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "capProbe":
     case "capTrust":
     case "capRevoke":
+    case "gitPreparation":
+    case "reviewScope":
+    case "reviewLink":
+    case "reviewFile":
+    case "codeNavigation":
     case "reviewList":
     case "reviewRole":
     case "reviewImport":
@@ -436,6 +465,11 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "miniWindow":
     case "voiceAccess":
     case "dictation":
+    case "keyStatus":
+    case "saveRecording":
+    case "transcribeRecording":
+    case "voiceApp":
+    case "waveLevel":
     case "captureOrbit":
     case "noticeTest":
     case "hookLog":

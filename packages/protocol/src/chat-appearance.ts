@@ -29,7 +29,11 @@ export const localFontName = z
   .regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._&'()+,-]*$/u);
 
 // 本机字体只传名称，family 用于排版与保存，label 用于显示本地化名称。
-export type LocalFont = { family: string; label: string };
+export type LocalFont = {
+  family: string;
+  label: string;
+  styles?: import("./interface-theme").FontStyle[];
+};
 
 export const chatAppearance = z.strictObject({
   font: z.union([

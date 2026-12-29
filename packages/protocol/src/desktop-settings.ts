@@ -1,7 +1,13 @@
-import { localTemplateRequests, type TemplateReplies } from "./local-templates";
+import { branchIssue, localTemplateRequests, type TemplateReplies } from "./local-templates";
 export * from "./local-templates";
+import {desktopEffectPreferences,desktopEffectRequests} from "./desktop-effects";
+export * from "./desktop-effects";
 import { z } from "zod";
+import { preferenceDrafts } from "./preference-drafts";
+export * from "./preference-drafts";
 import { accelerator } from "./automation";
+import { interfacePreferences } from "./interface-theme";
+export * from "./interface-theme";
 import { localFontName } from "./chat-appearance";
 
 // 只配置窗口内的命令。系统级唤起继续走独立的原生注册与回退流程。
@@ -40,7 +46,8 @@ const bindings = z
     mini: z.string(),
   })
   .refine((value) => {
-    const values = Object.values(value);
+    // 空字符串是显式解绑，允许多项未绑定。缺少整份映射时才回退默认键。
+    const values = Object.values(value).filter(Boolean);
     return !values.some(shortcutIssue) && new Set(values).size === values.length;
   });
 
@@ -73,7 +80,79 @@ const sites = z
   )
   .max(50)
   .refine((a) => new Set(a).size === a.length);
+// 环境操作只保存本机展示信息，不保存或执行任意命令。
+export const actionIcons = ["run", "debug", "test", "tool", "build", "terminal"] as const;
+export const environmentDetails = z.strictObject({
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(500),
+  actions: z
+    .array(
+      z.strictObject({
+        name: z.string().trim().min(1).max(60),
+        icon: z.enum(actionIcons),
+      }),
+    )
+    .max(32),
+});
+export type EnvironmentDetails = z.infer<typeof environmentDetails>;
+export type LocalVoice = { id: string; name: string; lang: string };
+export const soundChoices = [
+  "system",
+  "none",
+  "classic",
+  "basso",
+  "glass",
+  "ping",
+  "pop",
+  "purr",
+  "tink",
+] as const;
+export type SoundChoice = (typeof soundChoices)[number];
 export const desktopPreferences = {
+  ...interfacePreferences,
+  ...desktopEffectPreferences,
+  preferenceDrafts: preferenceDrafts.optional(),
+  // 只在用户重新选择后生效，旧版本保留的预览值不构成授权。
+  appliedPreferences: preferenceDrafts.optional(),
+  // 历史草稿仅用于回显。引擎只在用户本次明确保存前缀时启用它。
+  branchPrefixActive: z.boolean().optional(),
+  branchPrefixDraft: z
+    .string()
+    .max(100)
+    .refine((s) => !branchIssue(s + "topic"))
+    .optional(),
+  // 展示设置只影响本机控件，绝不改变当前会话的升权、模型参数或系统缩放。
+  contextUsage: z.boolean().optional(),
+  contextByChat: z.record(z.uuid(), z.boolean().nullable()).optional(),
+  showFullAccess: z.boolean().optional(),
+  showCustomPermissions: z.record(z.union([z.literal("local"), z.uuid()]), z.boolean()).optional(),
+  hiddenEfforts: z
+    .array(z.string().regex(/^[a-z0-9_-]{1,40}$/i))
+    .max(64)
+    .refine((a) => new Set(a).size === a.length)
+    .optional(),
+  interfaceSize: z.number().int().min(12).max(18).optional(),
+  // 生成指令与模板分开保存，不会自动加入对话、写仓库或提交远程请求。
+  commitInstructions: z
+    .string()
+    .max(6000)
+    .refine((s) => !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s))
+    .optional(),
+  prInstructions: z
+    .string()
+    .max(6000)
+    .refine((s) => !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s))
+    .optional(),
+  plainText: z.boolean().optional(),
+  editorTips: z.boolean().optional(),
+  confetti: z.boolean().optional(),
+  notificationSound: z.enum(soundChoices).optional(),
+  snapshotSound: z.boolean().optional(),
+  voiceName: z.string().max(512).optional(),
+  miniPet: z.enum(["none", "sprout", "comet", "custom"]).optional(),
+  petSize: z.number().int().min(32).max(96).optional(),
+  collapseTestFiles: z.boolean().optional(),
+  environmentDetails: environmentDetails.optional(),
   trustedSites: sites.optional(),
   browserMode: z.enum(["ask", "trusted", "copy"]).optional(),
   hooks: z
@@ -110,6 +189,8 @@ export type VoiceResult = {
   text: string;
 };
 export type DesktopPulse = {
+  pet?: { id: "sprout" | "comet" | "custom"; size: number; image?: string };
+  snapshot?: boolean;
   running: number;
   waiting: number;
   failed: number;
@@ -120,6 +201,7 @@ export type DesktopPulse = {
 };
 export const desktopRequests = [
   ...localTemplateRequests,
+  ...desktopEffectRequests,
   z.strictObject({ op: z.literal("modelEvidence") }),
   z.strictObject({ op: z.literal("toolPermissions") }),
   z.strictObject({ op: z.literal("diskReport") }),
@@ -146,6 +228,8 @@ export const desktopRequests = [
     ]),
   }),
   z.strictObject({ op: z.literal("hookLog"), clear: z.boolean().optional() }),
+  z.strictObject({ op: z.literal("localVoices") }),
+  z.strictObject({ op: z.literal("voiceExample"), id: z.string().min(1).max(512) }),
   z.strictObject({ op: z.literal("voiceAccess"), action: z.enum(["status", "request"]) }),
   z.strictObject({
     op: z.literal("dictation"),
@@ -154,19 +238,36 @@ export const desktopRequests = [
   }),
   z.strictObject({ op: z.literal("captureOrbit") }),
   z.strictObject({ op: z.literal("noticeTest") }),
+  z.strictObject({
+    op: z.literal("previewFolder"),
+    purpose: z.enum(["chat", "downloads", "worktrees", "mcp", "companions"]),
+  }),
+  z.strictObject({
+    op: z.literal("showSystemSettings"),
+    target: z.enum(["notifications", "microphone", "input"]),
+  }),
 ] as const;
 export type DesktopReplies = TemplateReplies & {
   modelEvidence: ModelEvidence[];
+  voiceApp:string;
+  waveLevel: number;
+  keyStatus: { error: string; input: string; microphones:string[] };
+  saveRecording: boolean;
+  transcribeRecording: string;
   toolPermissions: ToolPermissions[];
   diskReport: DiskReport;
   treeCheck: { head: string; blocked?: string };
   desktopPulse: DesktopPulse;
   miniWindow: boolean;
   hookLog: HookEntry[];
+  localVoices: LocalVoice[];
+  voiceExample: string;
   voiceAccess: VoicePermission;
   dictation: VoiceResult;
   captureOrbit: string;
   noticeTest: string;
+  previewFolder: string | null;
+  showSystemSettings: boolean;
 };
 
 export type DirectoryUsage = { bytes: number; files: number; media: number; incomplete?: boolean };
