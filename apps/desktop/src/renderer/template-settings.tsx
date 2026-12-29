@@ -20,22 +20,30 @@ import {
   type LocalTemplate,
   type ReviewRole,
   type ReviewTemplate,
+  type Snapshot,
   type Template,
 } from "../../../../packages/protocol/src";
-import { NativeSelect, Sheet, Toggle, type ExitGuard } from "./components";
+import { NativeSelect, Option, Sheet, Toggle, type ExitGuard } from "./components";
 import { PageLoading } from "./loading";
 import type { SettingsSection } from "./settings";
+import { PersonalizationSettings } from "./personalization-settings";
+import { GitPreferences } from "./git-preferences";
+import type { ReviewTarget } from "../../../../packages/protocol/src";
+import { GitInstructions } from "./local-preferences";
+import { ReviewPreferences } from "./review-settings";
+import type { PreferenceProps } from "./desktop-preferences";
 
 const { call } = window.hub;
-type Props = {
+type Props = PreferenceProps & {
   section: SettingsSection;
   confirmModelExit: ExitGuard;
-  services: { focus?: string };
+  services: { focus?: string; state: Snapshot };
 };
-type Target = { id: string; name: string; label: string };
+type Target = { id: string; name: string; label: string; targets?: ReviewTarget[] };
 type Options = { rows: LocalTemplate[]; projects: Target[]; roles: ReviewRole[] };
 const hints = {
-  personal: "聊天输入框中选择「偏好与指令」预览后加入草稿。不会自动发送，也不会覆盖手写项目指令。",
+  personal:
+    "设置称呼、语言和回答习惯。可在「偏好与指令」中手动引用，或编辑模板开启自动应用。项目模板整套优先，手写项目指令仍需单独引用。",
   review: "在只读评审的「分配」中按目标推荐模板。套用后可编辑，发送仍需审批，结果只保存到本机。",
   git: "选择项目并填写本次变更，复制到自己的 Git 工具中使用。预览值只在本页保留，不操作仓库。",
 };
@@ -83,6 +91,7 @@ async function load(kind: Template["kind"]): Promise<Options> {
     if (t.projectKey && !projects.some((p) => p.id === t.projectKey))
       projects.push({
         id: t.projectKey,
+        targets: index?.targets.filter((target) => target.projectKey === t.projectKey),
         name: t.repo,
         label: [t.repo, t.account, t.host].join(" · "),
       });
@@ -97,7 +106,7 @@ async function load(kind: Template["kind"]): Promise<Options> {
 }
 
 /** 模板按用途独立加载。只读列表中的目标不能触发登录、联网或目录扫描。 */
-export function TemplateSettings({ section, confirmModelExit, services }: Props) {
+export function TemplateSettings({ section, confirmModelExit, services, prefs, change }: Props) {
   const kind = section === "personal" || section === "git" ? section : "review";
   const [data, set] = useState<Options>(),
     [scope, pick] = useState(services.focus ?? "default"),
@@ -115,7 +124,7 @@ export function TemplateSettings({ section, confirmModelExit, services }: Props)
         if (live) set(value);
       },
       () => {
-        if (live) fail("模板载入失败");
+        if (live) fail(kind === "review" ? "审查仓库与模板载入失败" : "模板载入失败");
       },
     );
     return () => {
@@ -150,6 +159,23 @@ export function TemplateSettings({ section, confirmModelExit, services }: Props)
   }
   return (
     <>
+      {kind === "personal" && <PersonalizationSettings accounts={services.state.codexAccounts} />}
+      {kind === "git" && (
+        <>
+          <GitInstructions {...{ prefs, change }} />
+          <GitPreferences />
+        </>
+      )}
+      {kind === "review" && (
+        <ReviewPreferences
+          prefs={prefs}
+          change={change}
+          selected={selected.id}
+          projects={data.projects}
+          connected={services.state.conns.some((c) => c.s === 0 && c.active)}
+          choose={(id) => { pick(id); say(""); fail(""); }}
+        />
+      )}
       <p className="note">{hints[kind]}</p>
       <div className="pref-toolbar">
         <NativeSelect
@@ -192,7 +218,7 @@ export function TemplateSettings({ section, confirmModelExit, services }: Props)
             ? "继承已保存的默认模板"
             : kind === "git"
               ? "内置模板"
-              : "示例 · 保存后可在" + (kind === "personal" ? "对话中引用" : "评审中套用")}
+              : "示例 · 保存后可在" + (kind === "personal" ? "对话中使用" : "评审中套用")}
       </small>
       {current.kind === "git" ? (
         <GitPreview key={selected.id} template={current} project={selected.name} />
@@ -282,7 +308,7 @@ function TemplateText({ value, roles }: { value: Template; roles: ReviewRole[] }
         ))
       ) : (
         <pre className="pref-text">
-          {value.kind === "personal" ? personalText(value) : reviewText(value)}
+          {value.kind === "personal" ? (value.automatic ? "自动应用于桌面对话" : "仅手动引用") + "\n\n" + personalText(value) : reviewText(value)}
         </pre>
       )}
     </div>
@@ -359,7 +385,29 @@ function EditTemplate({
       }
     >
       {v.kind === "personal" && (
+        <Option
+          title="自动应用于桌面对话"
+          hint="每轮将偏好和补充说明发送给所选模型，包括第三方接口。关闭后从下一轮生效，已发送的内容可能留在原生线程中。"
+        >
+          <Toggle
+            label="自动应用于桌面对话"
+            on={!!v.automatic}
+            change={(automatic) => set({ ...v, automatic })}
+          />
+        </Option>
+      )}
+      {v.kind === "personal" && (
         <div className="pref-grid">
+          <label className="pref-label">
+            如何称呼你
+            <input
+              className="input"
+              placeholder="可选，留空不指定"
+              maxLength={64}
+              value={v.salutation ?? ""}
+              onChange={(e) => set({ ...v, salutation: e.target.value || undefined })}
+            />
+          </label>
           <Choice
             label="回答语言"
             value={v.language}

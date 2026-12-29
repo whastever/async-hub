@@ -1,3 +1,4 @@
+import {PreferenceControls} from "./preference-controls";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, X, Pin } from "lucide-react";
 import {
@@ -15,6 +16,9 @@ import {
 import { NativeSelect, Option, Toggle } from "./components";
 import { keyLabel, type PreferenceProps } from "./desktop-preferences";
 import { NoticePolicy } from "./desk";
+import { NotificationSound } from "./sound-settings";
+import { CompanionSettings, MiniPet } from "./companion-settings";
+import { HookDetails } from "./hook-details";
 
 const { call } = window.hub;
 type NoticeProps = PreferenceProps & {
@@ -62,6 +66,7 @@ export function NotificationSettings({
         <Toggle label="系统通知" on={prefs.alerts} change={(alerts) => change({ alerts })} />
       </Option>
       {hint && <p role="status">{hint}</p>}
+      <NotificationSound {...{ prefs, change }} />
       <h3>对话</h3>
       <p className="note">
         总开关控制系统投递。对话、构建和钉钉提醒不套用检查任务的工作时段与汇总规则。
@@ -221,6 +226,7 @@ export function HookSettings({ prefs, change }: PreferenceProps) {
         );
       })}
       {result && <p role="status">{result}</p>}
+      <PreferenceControls.Provider value={{prefs,change}}><HookDetails prefs={prefs} /></PreferenceControls.Provider>
       <div className="pref-toolbar">
         <h3>本次运行记录</h3>
         <span className="flex" />
@@ -272,6 +278,7 @@ export function MiniSettings({ prefs, change }: PreferenceProps) {
           显示或隐藏
         </button>
       </Option>
+      <CompanionSettings {...{ prefs, change }} />
       <Option title="始终置顶" hint="关闭主窗口后，迷你窗可继续显示后台状态。">
         <Toggle
           label="始终置顶"
@@ -321,7 +328,7 @@ export function MiniStatus() {
   }, []);
   /** 点击仅定位原业务页面，禁止在浮层执行审批或重跑。 */
   function open(
-    action: "home" | "hide" | "running" | "waiting" | "checking" | "builds" | "failed",
+    action: "home" | "hide" | "snapshotDraft" | "running" | "waiting" | "checking" | "builds" | "failed",
   ) {
     void call({ op: "miniWindow", action }).catch((e) => fail(e.message));
   }
@@ -329,6 +336,7 @@ export function MiniStatus() {
     <section className="mini-surface" aria-label="Orbit 迷你窗">
       <header>
         <strong>Orbit</strong>
+        {pulse?.snapshot&&<button aria-label="查看快照草稿" onClick={()=>open("snapshotDraft")}>查看快照</button>}
         {pulse?.pinned && <Pin size={12} />}
         <span className="flex" />
         <button aria-label="打开工作台" onClick={() => open("home")}>
@@ -338,6 +346,7 @@ export function MiniStatus() {
           <X size={16} />
         </button>
       </header>
+      <MiniPet pet={pulse?.pet} />
       <div>
         {(
           [
