@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import {desktopLabels,displayLocale} from "../desktop-language";
+import {DesktopPrefs} from "./desktop-preferences";
+import { useContext,useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
   Network,
@@ -97,6 +99,7 @@ type SidebarProps = {
 
 /** 模块和常用任务共享滚动区，手动折叠开关固定在侧栏底部。 */
 export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
+  const t = desktopLabels(displayLocale(useContext(DesktopPrefs).appliedPreferences?.language,navigator.language));
   const [compact, setCompact] = useState(initialCompact);
   const [narrow, setNarrow] = useState(narrowWindow.matches);
   const thin = narrow || compact;
@@ -167,7 +170,8 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
   /** 分组名称进入默认页面，箭头单独切换该组的显示状态。 */
   function renderModule(id: number) {
     const { parent } = pages[id];
-    const { label, icon: Glyph } = parent ?? pages[id];
+    const { label:source, icon: Glyph } = parent ?? pages[id];
+    const label=t(source);
     const children = parent?.children;
     const open = thin ? popup?.id === id : !!expanded[id];
     const active = children ? children.includes(page) : page === id;
@@ -265,7 +269,7 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
                     onClick={() => navigate(child)}
                   >
                     <ChildIcon size={15} />
-                    <span>{name}</span>
+                    <span>{t(name)}</span>
                   </button>
                 );
               })}
@@ -298,11 +302,11 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
               key={label}
               className="nav-section"
               role="group"
-              aria-label={label}
+              aria-label={t(label)}
             >
               {!thin && (
                 <span className="nav-section-label" aria-hidden="true">
-                  {label}
+                  {t(label)}
                 </span>
               )}
               {entries.map(renderModule)}
@@ -335,7 +339,7 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
       {!narrow && (
         <Icon
           cls="nav-toggle"
-          label={thin ? "展开侧栏" : "收起侧栏"}
+          label={t(thin ? "展开侧栏" : "收起侧栏")}
           i={thin ? PanelLeftOpen : PanelLeftClose}
           onClick={toggle}
         />

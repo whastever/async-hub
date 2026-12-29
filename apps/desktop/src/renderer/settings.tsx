@@ -1,3 +1,15 @@
+import {desktopLabels,displayLocale} from "../desktop-language";
+import { ApplicationPreferences, AppearancePreferences, NotificationPreferences } from "./application-preferences";
+import { CompanionDrafts } from "./companion-drafts";
+import { SnapshotPreferences } from "./command-drafts";
+import { VoicePreferences } from "./voice-preferences";
+import { ImportPreferences } from "./import-preferences";
+import { BrowserPreferences } from "./browser-preferences";
+import { ProviderPreferences } from "./provider-preferences";
+import { PreferenceControls } from "./preference-controls";
+import { ComposerPreferences } from "./local-preferences";
+import "./preference-groups.css";
+import { GeneralOptions } from "./general-settings";
 import { ArchiveSettings } from "./archive-settings";
 import { VoiceSettings } from "./voice-settings";
 import { SnapshotSettings } from "./app-snapshot";
@@ -110,7 +122,7 @@ function SettingRow({
 }
 
 /** 外观、登录和通知偏好仍由主窗口统一保存。 */
-function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
+function GeneralSettings({ prefs, rights, change, openTray, chatSession }: SettingsProps) {
   return (
     <>
       <SettingRow
@@ -200,6 +212,8 @@ function GeneralSettings({ prefs, rights, change, openTray }: SettingsProps) {
           打开托盘菜单
         </button>
       </SettingRow>
+      <ComposerPreferences prefs={prefs} change={change} threadId={chatSession.active} />
+      <GeneralOptions {...{ prefs, change }} />
     </>
   );
 }
@@ -301,6 +315,7 @@ function ModelSettings({ confirmModelExit, openArchive, openSection }: SettingsP
         </SettingRow>
         {models.list}
       </section>
+      <ProviderPreferences providers={models.providers} />
     </>
   );
 }
@@ -430,7 +445,7 @@ function ServiceSettings({ services }: SettingsProps) {
 }
 
 /** 设置与头像弹窗共用构建时的应用信息，检查更新仍由用户手动发起。 */
-export function About() {
+export function About({chatSession}:Partial<SettingsProps>) {
   return (
     <div className="about-info">
       <div className="about-brand">
@@ -441,7 +456,7 @@ export function About() {
           </h3>
           <p>个人自动化工作台</p>
         </div>
-        <Updates version={version} />
+        <Updates version={version} chatSession={chatSession} />
       </div>
       <p>
         在本机跟踪合并请求、Bug 和消息，管理构建、模型对话与自动化任务。
@@ -507,28 +522,29 @@ const groups: [string, SettingsSection[]][] = [
   ["系统", ["about"]],
 ];
 const keywords: Partial<Record<SettingsSection, string>> = {
-  general: "常规 发送 引导 排队 休眠 自启 托盘 系统通知",
-  appearance: "颜色 字体 排版 行高 主题 密度 缩放",
-  notifications: "提醒 免打扰 任务 审批",
-  personal: "偏好 项目 指令 语言 格式",
-  git: "提交信息 分支 描述 MR 模板",
-  review: "模板 角色 检查项 严重度 证据 只读评审",
-  mini: "悬浮窗 置顶",
-  hooks: "事件 自动化 触发",
-  shortcuts: "改键 命令 搜索",
-  effective: "生效配置 对话 目录 权限 审批",
+  general: "常规 发送 引导 排队 休眠 自启 托盘 系统通知 纯文本 编辑器 提示 许可证 开源 声明 彩纸 界面显示语言 菜单栏 启动界面 插件 上下文用量 消息预测 反转 首页建议 文件打开方式 资料空间 项目外 文件夹 WSL Shell 默认权限 完全访问 推理等级 速度 持续模式 自动归档 压缩 更新通道 实验性功能 音频可视化 波形",
+  appearance:
+    "颜色 背景色 前景色 字体样式 排版 行高 主题 导入主题 复制当前主题 密度 缩放 代码 高亮 高对比度 动效 减少动态效果 指针光标 差异标记 智能标点 页面内容字号 全宽页面 界面字号 字体平滑 半透明侧栏 拼写检查 Dock 图标",
+  notifications: "提醒 免打扰 任务 审批 提示音 试听 回答 权限 导入音频 伙伴消息",
+  personal: "偏好 项目 指令 语言 格式 记忆 主机 单聊 风格 语气 亲切程度 热情程度 表情符号 可视化回答 标题和列表 自定义指令 AGENTS.md",
+  git: "提交信息 分支 描述 MR 模板 指令 PR 合并 推送 草稿 审查",
+  review: "模板 角色 检查项 严重度 证据 只读评审 仓库 测试文件 折叠 打开目标 分享格式 AGENTS.md 代码导航 语言服务器 JavaScript TypeScript Java Kotlin Python Rust Swift LaTeX",
+  mini: "悬浮窗 置顶 智能伙伴 大小 全局唤起 外观 伙伴图片 导入 自定义伙伴",
+  hooks: "事件 自动化 触发 匹配 超时 诊断 处理程序 来源 插件 审核 变更 详情 重试",
+  shortcuts: "改键 命令 搜索 分类 分组 预设 恢复默认 录入 取消绑定 重新分配 数字快捷键 全局 热键 智能伙伴",
+  effective: "生效配置 对话 目录 权限 审批 配置文件 配置层 沙箱 主机 自定义选项 域名 网络 网页搜索 诊断 重新安装",
   capabilities: "模型能力 图片 推理 工具 供应商",
-  plugins: "MCP 工具 应用 已连接 会话授权 撤销",
-  models: "模型提供商 供应商 代理 归档",
-  trees: "独立工作树 Git 清理",
-  disk: "容量 目录 聊天副本 占用 附件",
+  plugins: "MCP 文档 工具 应用 已连接 会话授权 撤销 插件分类 安装 升级 技能 应用 市场 服务器 传输 环境变量 请求头 认证",
+  models: "模型提供商 供应商 代理 归档 原生 切换 认证 API 密钥 AWS Bedrock Azure",
+  trees: "独立工作树 Git 清理 本地环境 高级选项 自定义操作 操作名称 图标 初始化脚本 清理脚本 操作脚本 平台 覆盖 继承 根目录 创建规则 远程更新 保留数量 恢复快照 仓库规则 变量",
+  disk: "容量 目录 聊天副本 占用 附件 上次更新时间 聊天清理 已归档的聊天",
   resources: "源文件夹 存储位置 知识目录 权限",
-  archive: "归档 对话 恢复 时间 筛选 历史",
-  privacy: "隐私 发送 模型 归档 数据控制 训练",
-  voice: "按键听写 麦克风 转写 识别",
-  snapshot: "截图 附件 遮盖 抓图 相机",
-  browser: "网页 链接 可信站点",
-  external: "外部 指令 技能 SKILL 迁移",
+  archive: "归档 对话 恢复 时间 筛选 历史 分组 排序 按创建时间 字母 按更新时间排序 清理",
+  privacy: "隐私 发送 模型 归档 数据控制 训练 归档全部 删除全部 聊天导入 导入外部聊天",
+  voice: "按键听写 麦克风 转写 识别 音色 录音 转录 回放 音频输入 输出 朗读 屏幕上下文 听写行为 词典 词汇 快捷键 降低音量 暂停媒体 重新转录 下载",
+  snapshot: "截图 附件 遮盖 抓图 相机 提示音 系统级 捕获快捷键 智能伙伴 屏外",
+  browser: "网页 链接 可信站点 清除浏览数据 缓存 Cookie 搜索引擎 扩展 历史记录 网站设置 网站权限 下载 例外 摄像头 麦克风 通知 弹出式窗口 位置 JavaScript",
+  external: "外部 指令 技能 SKILL 迁移 聊天 文件夹 数据源 导入记录",
   data: "备份 恢复 迁移 清理 任务 导入 导出",
   services: "GitLab Jenkins 禅道 钉钉 Telegram Codex 账号",
   about: "版本 检查更新",
@@ -536,14 +552,20 @@ const keywords: Partial<Record<SettingsSection, string>> = {
 
 /** 目录切页和跨模块定位共用主窗口的选中状态与草稿保护。 */
 export function SettingsPage(props: SettingsProps) {
+  const t=desktopLabels(displayLocale(props.prefs.appliedPreferences?.language,navigator.language));
   const current = sections[props.section];
+  const [origin, remember] = useState<{
+    from: SettingsSection;
+    to: SettingsSection;
+    scroll: number;
+  }>();
   const [filter, search] = useState("");
   const term = filter.trim().toLowerCase();
   const found = groups
     .map(([label, items]) => ({
       label,
       items: items.filter((key) =>
-        (label + " " + sections[key].title + " " + (keywords[key] ?? ""))
+        (t(label)+" "+t(sections[key].title)+" "+label + " " + sections[key].title + " " + (keywords[key] ?? ""))
           .toLowerCase()
           .includes(term),
       ),
@@ -566,11 +588,18 @@ export function SettingsPage(props: SettingsProps) {
     content.current?.scrollTo(0, 0);
     heading.current?.focus({ preventScroll: true });
   }
-  useLayoutEffect(focusPage, [current]);
+  useLayoutEffect(() => {
+    focusPage();
+    if (origin && origin.from === props.section) {
+      content.current?.scrollTo(0,origin.scroll);
+      remember(undefined);
+    }
+  }, [current]);
 
   /** 重选当前页只滚动正文，保留表单和已展开的服务。 */
   function open(next: SettingsSection) {
     if (next === props.section) return focusPage();
+    remember(undefined);
     props.openSection(next);
   }
 
@@ -581,7 +610,7 @@ export function SettingsPage(props: SettingsProps) {
           className="input settings-search"
           type="search"
           aria-label="搜索设置"
-          placeholder="搜索设置"
+          placeholder={t("搜索设置")}
           value={filter}
           onChange={(e) => search(e.target.value)}
           onKeyDown={(e) => {
@@ -598,7 +627,7 @@ export function SettingsPage(props: SettingsProps) {
         {!found.length && <p className="note">未找到相关设置</p>}
         {found.map(({ label, items }) => (
           <Fragment key={label}>
-            <h3>{label}</h3>
+            <h3>{t(label)}</h3>
             {items.map((key) => {
               const { title, icon: Icon } = sections[key];
               const selected = key === props.section;
@@ -610,7 +639,7 @@ export function SettingsPage(props: SettingsProps) {
                   onClick={() => open(key)}
                 >
                   <Icon size={17} aria-hidden="true" />
-                  {title}
+                  {t(title)}
                   {selected && <ChevronRight size={15} aria-hidden="true" />}
                 </button>
               );
@@ -625,7 +654,7 @@ export function SettingsPage(props: SettingsProps) {
       >
         <div className="settings-heading">
           <h2 id="settings-title" ref={heading} tabIndex={-1}>
-            {current.title}
+            {t(current.title)}
           </h2>
           {props.section === "services" && (
             <button
@@ -640,7 +669,31 @@ export function SettingsPage(props: SettingsProps) {
           )}
         </div>
         <PageBody className="settings-content" ref={content}>
-          <current.Page key={props.section} {...props} />
+          {origin?.to === props.section && (
+            <button className="link preference-back" onClick={() => props.openSection(origin.from)}>
+              返回{t(sections[origin.from].title)}
+            </button>
+          )}
+          <PreferenceControls.Provider value={{ prefs: props.prefs, change: props.change }}>
+            <current.Page
+              key={props.section}
+              {...props}
+              openSection={(to) => {
+                remember({ from: props.section, to, scroll: content.current?.scrollTop ?? 0 });
+                props.openSection(to);
+              }}
+            />
+            {props.section === "general" && (
+              <ApplicationPreferences openSection={props.openSection} />
+            )}
+            {props.section === "appearance" && <AppearancePreferences />}
+            {props.section === "notifications" && <NotificationPreferences />}
+            {props.section === "mini" && <CompanionDrafts />}
+            {props.section === "snapshot" && <SnapshotPreferences />}
+            {props.section === "voice" && <VoicePreferences />}
+            {props.section === "external" && <ImportPreferences />}
+            {props.section === "browser" && <BrowserPreferences />}
+          </PreferenceControls.Provider>
         </PageBody>
       </article>
     </div>

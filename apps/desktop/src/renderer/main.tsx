@@ -1,3 +1,6 @@
+import {TerminalPanel} from "./terminal-panel";
+import {useDesktopCommands} from "./desktop-commands";
+import { useBrowserDraft } from "./browser-draft";
 import { useAppSnapshot } from "./app-snapshot";
 import { Loading, PageLoading } from "./loading";
 import { highlightMatch } from "./search-match";
@@ -81,7 +84,7 @@ import {
   period,
 } from "./components";
 import {
-  label,
+  label as defaultLabel,
   providers,
   scopeSummary,
   week,
@@ -103,6 +106,7 @@ import { serviceFor, type ActivityRow } from "./activity";
 import { Messages } from "./messages";
 import { MiniStatus } from "./status-settings";
 import { desktopEvents, type DesktopEvent } from "../../../../packages/protocol/src";
+import { notificationTone } from "./sound-settings";
 import { useInterfaceStyle } from "./interface-style";
 import { DesktopPrefs, useShortcuts, keyLabel } from "./desktop-preferences";
 import { About, SettingsPage, type SettingsSection } from "./settings";
@@ -110,6 +114,8 @@ import { BuildTasks, BuildHistory } from "./builds";
 import "./ui.css";
 import "./scrollbars.css";
 import { Sidebar, pages } from "./sidebar";
+import {useStartup,HomeSuggestion} from "./startup";
+import {displayLocale} from "../desktop-language";
 import type { ChatSession } from "./chat";
 
 const { call } = window.hub;
@@ -293,6 +299,7 @@ function App() {
   }
   React.useLayoutEffect(() => {
     const off = window.hub.listen((event) => {
+      if (event.kind === "tone") return notificationTone(event.id);
       if (event.kind === "hook" || event.kind === "chat" || event.kind === "chatProgress") return;
       if (event.kind === "offline") {
         ++syncVersion.current;
@@ -519,6 +526,17 @@ function Desktop({
     const { id } = destination;
     if (id?.startsWith("chat:")) go(3, undefined, id.slice(5));
     else if (id === "mini:home") go(0);
+    else if (id === "mini:snapshot") go(3,3);
+    else if(id?.startsWith("desk:key:")){
+      const command=id.slice(9);
+      if(command==="准备听写"){
+        if(!document.querySelector(".dictation-trigger"))go(3);
+        say("请在当前对话重新按住快捷键开始听写，松开即停止。");
+      }else if(command==="全局听写"||command==="全局唤起语音聊天"){
+        if(document.querySelector(".dictation-trigger")) window.dispatchEvent(new Event("orbit:voice-key"));
+        else {go(3);say("请在目标对话中再次按快捷键或点击麦克风开始。")}
+      }else void snapshot.capture?.(command);
+    }
     else if (id?.startsWith("mini:task:")) show("task", id.slice("mini:task:".length));
     else if (id?.startsWith("review:")) openReviews({ source: "direct", id: id.slice(7) });
     else if (id === "desk:palette") {
@@ -560,6 +578,7 @@ function Desktop({
       }),
     [],
   );
+  useBrowserDraft(chat.current,()=>go(3,3),say);
   const snapshot = useAppSnapshot(
     pref,
     chat.current,
@@ -567,6 +586,15 @@ function Desktop({
     (independent) => go(3, independent ? 3 : undefined),
     say,
   );
+  const locale=displayLocale(pref.appliedPreferences?.language,navigator.language);
+  /** 仅展示本地化日期，不改变任务调度、时间戳及跨进程校验。 */
+  function label(time?:number|null){
+    if(locale==="zh-CN"||!time)return defaultLabel(time);
+    const when=new Date(time);
+    return when.toLocaleString(locale,{...(when.toDateString()!==new Date(now).toDateString()&&{month:"numeric",day:"numeric"}),hour:"2-digit",minute:"2-digit"});
+  }
+  const translate=useStartup(pref,!!destination||navigation>0||page!==0,go,say);
+  useDesktopCommands(pref, page, id => go(3, id ? undefined : 3, id || undefined), () => openReviews({ source: "direct" }), say);
   const keys = useShortcuts({
     snapshot: snapshot.capture,
     search: openSearch,
@@ -589,11 +617,13 @@ function Desktop({
     if (index === 7 && target)
       setWorkFilterState({ id: target, q: "", docs: "" });
     if (index === 3 && target) {
-      chat.current.projectView = undefined;
-      chat.current.project = view === 2 ? target : undefined;
-      chat.current.active = view === 2 ? undefined : target;
+      // 项目详情与项目内新草稿是两个独立目的地，均不复用其他会话的授权。
+      const projectTarget = view === 2 || view === 4;
+      chat.current.projectView = view === 4 ? target : undefined;
+      chat.current.project = projectTarget ? target : undefined;
+      chat.current.active = projectTarget ? undefined : target;
       chat.current.archive =
-        view !== 2 && (archived ?? data.threads.some((t) => t.id === target && t.archived));
+        !projectTarget && (archived ?? data.threads.some((t) => t.id === target && t.archived));
     }
     if (index === 3 && view === 3) {
       chat.current.projectView = undefined;
@@ -1000,7 +1030,7 @@ function Desktop({
   const settingsButton = (
     <Icon
       i={pages[4].icon}
-      label={pages[4].label}
+      label={translate(pages[4].label)}
       aria-current={!canvasOpen && page === 4 ? "page" : undefined}
       onClick={() => go(4)}
     />
@@ -1168,11 +1198,11 @@ function Desktop({
           <header>
             {pages[page].parent && (
               <span className="page-parent">
-                {pages[page].parent.label}
+                {translate(pages[page].parent.label)}
                 <ChevronRight size={15} aria-hidden="true" />
               </span>
             )}
-            <h1>{pages[page].label}</h1>
+            <h1>{translate(pages[page].label)}</h1>
             {page < 2 && (
               <div
                 className="actions"
@@ -1314,6 +1344,7 @@ function Desktop({
             )}
             {!page && (
               <>
+                {pref.appliedPreferences?.suggestions&&!offline&&<HomeSuggestion go={go} locale={locale} />}
                 {!active.length &&
                   !state.flowHome?.total &&
                   !state.daily?.count &&
@@ -1772,6 +1803,7 @@ function Desktop({
               ) : (
                 <PageLoading label="正在打开对话" />
               ))}
+            <TerminalPanel />
             {page === 4 && (
               <SettingsPage
                 section={settingsSection}
@@ -2186,7 +2218,7 @@ function Desktop({
                 ["触发方式", r.way],
                 ["配置版本", r.version],
                 ["计划时间", label(r.plan)],
-                ["提交时间", new Date(r.time).toLocaleString()],
+                ["提交时间", new Date(r.time).toLocaleString(locale)],
                 ["实际开始", label(r.started)],
                 ["耗时", duration(r)],
                 ["已读页数", r.pages],
@@ -2502,7 +2534,7 @@ function Desktop({
         )}
         {kind === "about" && (
           <Sheet center close={close} title="关于 Orbit">
-            <About />
+            <About chatSession={chat.current} />
           </Sheet>
         )}
         {!kind && feedback}
