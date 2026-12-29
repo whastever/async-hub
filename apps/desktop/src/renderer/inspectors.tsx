@@ -1,5 +1,6 @@
 import { Loading, PageLoading } from "./loading";
 import { NativeSelect } from "./native-select";
+import { ReviewLinkActions } from "./review-link";
 import { openReviews } from "./reviews";
 import { BriefContext } from "./brief-context";
 import { useContext } from "react";
@@ -71,6 +72,14 @@ export function MrInspect({ row }: { row: PendingItem }) {
         >
           打开原单
         </button>
+        {row.sha && (
+          <ReviewLinkActions
+            key={row.identity + row.sha}
+            identity={row.identity}
+            sha={row.sha}
+            open={() => openReviews({ source: "mr", identity: row.identity })}
+          />
+        )}
         <button
           className="btn"
           onClick={() =>

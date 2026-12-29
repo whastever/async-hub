@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import type { ChatWorktree } from "../../../../packages/protocol/src";
+import {
+  branchIssue,
+  type ChatReplies,
+} from "../../../../packages/protocol/src";
 
 /** 工作树由引擎枚举和校验。页面只能选择登记编号，不能指定检出或删除路径。 */
 export function WorktreePicker({
@@ -25,11 +28,12 @@ export function WorktreePicker({
   setBusy: (v: boolean) => void;
   blocked: boolean;
 }) {
-  const [state, setState] = useState<{
-    head: string;
-    branches: string[];
-    items: ChatWorktree[];
-  }>();
+  const [state, setState] = useState<ChatReplies["chatWorktrees"]>();
+  const [suffix, name] = useState("");
+  const branchError = suffix ? branchIssue((state?.prefix ?? "") + suffix) : "";
+  const blockedRule =
+    state?.rule === "从不创建" ||
+    (state?.rule === "仅有本地改动时允许" && !state.dirty);
   const [branch, setBranch] = useState("");
   const [error, fail] = useState("");
   const [revision, refresh] = useState(0);
@@ -79,11 +83,35 @@ export function WorktreePicker({
         ...target,
         action:
           kind === "create"
-            ? { kind, branch: branch || undefined }
+            ? { kind, branch: branch || undefined, suffix: suffix || undefined }
             : { kind, worktree: value },
       });
       if (!id) return;
       choose(kind === "create" ? id : "");
+      if (kind === "create") {
+        name("");
+        try {
+          const excess = await window.hub.call({
+            op: "treeExcess",
+            created: id,
+          });
+          for (const candidate of excess) {
+            const done = await window.hub.call({
+              op: "chatWorktree",
+              projectId: candidate.projectId,
+              folderId: candidate.folderId,
+              action: {
+                kind: "remove",
+                excess: true,
+                worktree: candidate.worktree,
+              },
+            });
+            if (!done) break;
+          }
+        } catch {
+          fail("已创建新目录。超出上限的目录未全部清理，请到设置逐项检查。");
+        }
+      }
       refresh((n) => n + 1);
     } catch (e) {
       fail((e as Error).message);
@@ -109,10 +137,33 @@ export function WorktreePicker({
           ))}
         </select>
       )}
+      {state && (
+        <>
+          <small>
+            创建规则 · {state.rule} ·{" "}
+            {state.dirty ? "来源工作区有本地改动" : "未检测到本地改动"}
+          </small>
+          <input
+            aria-label="新建工作树分支名称"
+            placeholder="分支名（可选），留空使用分离 HEAD"
+            disabled={busy || blocked}
+            className="input"
+            value={suffix}
+            onChange={(e) => name(e.target.value)}
+            maxLength={150}
+          />
+          {suffix && (
+            <small>
+              {branchError ||
+                "将新建本地分支 · " + (state.prefix ?? "") + suffix}
+            </small>
+          )}
+        </>
+      )}
       <div className="chat-access-modes">
         <button
           className="btn"
-          disabled={blocked || busy || !state}
+          disabled={blocked || busy || !state || blockedRule || !!branchError}
           onClick={() => void manage("create")}
         >
           新建工作树
@@ -177,7 +228,8 @@ export function WorktreePicker({
             disabled={busy || blocked}
           />
           <small>
-            在工作树内离线执行一次，限时 90 秒。缓存和临时文件请写入工作树，不要输入密钥。失败可重试或留空跳过。
+            在工作树内离线执行一次，限时 90
+            秒。缓存和临时文件请写入工作树，不要输入密钥。失败可重试或留空跳过。
           </small>
         </>
       )}

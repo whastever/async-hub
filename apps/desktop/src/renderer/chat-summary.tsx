@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { GitReview } from "./git-review";
+import { DesktopPrefs } from "./desktop-preferences";
+import { useEffect, useState, useContext, type ReactNode } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -83,6 +85,7 @@ function GitSummary({
   access: ChatReadAccess;
   revision: string;
 }) {
+  const enabled=useContext(DesktopPrefs).appliedPreferences?.gitReview;
   const [result, setResult] = useState<ChatReplies["chatGitSummary"]>();
   const [error, report] = useState("");
   const [attempt, refresh] = useState(0);
@@ -116,6 +119,7 @@ function GitSummary({
           onClick={() => refresh((n) => n + 1)}
         />
       </div>
+      {result&&enabled&&<GitReview key={id+version+revision} id={id} version={version} projectId={projectId}/>}
       {result?.files.map((file) => (
         <div key={file.path} className="cs-row cs-file" title={file.path}>
           <span>{file.path}</span>
@@ -153,6 +157,7 @@ export function ChatSummary({
   access?: ChatReadAccess;
   close: () => void;
 }) {
+  const gitReview=useContext(DesktopPrefs).appliedPreferences?.gitReview;
   const [preview, inspect] = useState<ChatFile>();
   const links = useReplyLinks(turns);
   const last = turns.at(-1)!;
@@ -296,7 +301,7 @@ export function ChatSummary({
                 )}
               </Section>
             )}
-          {access?.direct && (
+          {access?.direct && gitReview!==false && (
             <GitSummary
               key={access.version}
               id={id}

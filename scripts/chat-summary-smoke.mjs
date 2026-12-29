@@ -147,6 +147,7 @@ try {
     development: { kind: "edit", revision: 3 },
   };
   seed(devId, "副本示例", "chat", dev, {});
+  db.setPrefs({ ...db.settings(), collapseTestFiles: true, diffMarkers: "color" });
   db.close();
   app = await desktop.launch();
   const page = await app.firstWindow();
@@ -162,6 +163,26 @@ try {
       const original = ipcMain._invokeHandlers.get("hub:call");
       ipcMain.removeHandler("hub:call");
       ipcMain.handle("hub:call", async (e, cmd) => {
+        // 两个文件的原始清单始终完整。展开只影响详情请求，绝不调用回写。
+        if (cmd.op === "chatDevelopmentDiff" && cmd.id === devId) {
+          if (cmd.detail) {
+            const text = cmd.detail.index ? "business-file" : "test-file";
+            return { data: { kind: "detail", saved: { text, size: text.length } } };
+          }
+          return {
+            data: {
+              kind: "list",
+              scan: "fixture",
+              checked: Date.now(),
+              changes: ["src/plan.test.ts", "src/plan.ts"].map((path, index) => ({
+                path,
+                index,
+                kind: "新增",
+                state: "待审阅",
+              })),
+            },
+          };
+        }
         if (cmd.op === "chatGitSummary") {
           if (cmd.id !== gitId) throw Error("误读其他项目");
           globalThis.gitReads = (globalThis.gitReads || 0) + 1;
@@ -273,8 +294,43 @@ try {
   await open("普通示例");
   await panel.locator(".chat-reply-image img").waitFor();
   assert.equal(await panel.getByText("目录说明.md").count(), 0);
+  await page.emulateMedia({ contrast: "no-preference" });
   await open("副本示例");
-  await panel.getByText("查看差异").waitFor();
+  await panel.getByText("查看差异").click();
+  const diff = page.getByRole("dialog", { name: "开发差异" });
+  const files = diff.getByRole("navigation", { name: "变更文件" });
+  await btn("展开测试文件").waitFor();
+  fs.mkdirSync("test-results/task0022", { recursive: true });
+  await page.screenshot({
+    path: "test-results/task0022/collapsed.png",
+    animations: "disabled",
+    scale: "css",
+  });
+  assert.equal(await files.getByRole("button").count(), 2);
+  assert.equal(await diff.getByText(/test-file/).count(), 0);
+  await files.getByText("src/plan.ts", { exact: true }).click();
+  await diff.getByText(/business-file/).waitFor();
+  // 在真正的差异行检查颜色模式和高对比度覆盖，不只读取设置页中的示例。
+  const plus = diff.locator('.chat-project-diff-code [data-sign="+"] b').first();
+  assert.equal(await plus.innerText(), "+");
+  assert.equal(await plus.evaluate((el) => getComputedStyle(el).color), "rgba(0, 0, 0, 0)");
+  await page.emulateMedia({ contrast: "more" });
+  await page.locator('html[data-contrast="high"]').waitFor();
+  assert.notEqual(await plus.evaluate((el) => getComputedStyle(el).color), "rgba(0, 0, 0, 0)");
+  await page.emulateMedia({ contrast: "no-preference" });
+  await files.getByText("src/plan.test.ts", { exact: true }).click();
+  await btn("展开测试文件").click();
+  await diff.getByText(/test-file/).waitFor();
+  await page.screenshot({
+    path: "test-results/task0022/expanded.png",
+    animations: "disabled",
+    scale: "css",
+  });
+  await diff.getByRole("button", { name: "关闭", exact: true }).click();
+  await panel.getByText("查看差异").click();
+  await btn("展开测试文件").waitFor();
+  await diff.getByRole("button", { name: "关闭", exact: true }).click();
+  console.log("✓ 24.01.04 测试文件默认折叠、展开与重新打开，保留完整文件清单");
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].setSize(920, 720),
   );

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
+import { DesktopPrefs } from "./desktop-preferences";
 import { createPortal } from "react-dom";
 import { GitCompareArrows, RefreshCw } from "lucide-react";
 import type {
@@ -8,9 +9,9 @@ import type {
   DevelopmentDetail,
   DevelopmentFile,
 } from "../../../../packages/protocol/src";
-import {RecoveryInbox} from "./chat-recovery";
+import { RecoveryInbox } from "./chat-recovery";
 import { Sheet } from "./components";
-import { developmentLines } from "./development-lines";
+import { developmentLines, isTestFile } from "./development-lines";
 import "./development-diff.css";
 
 type Action = Extract<ChatRequest, { op: "chatDevelopmentPublish" }>["action"];
@@ -226,6 +227,8 @@ function Changes({
   submit: (action: Action) => Promise<void>;
 }) {
   const [chosen, choose] = useState<number[]>([]);
+  const { collapseTestFiles } = useContext(DesktopPrefs);
+  const [expanded, expand] = useState<Set<number>>(new Set());
   const editable = list.writable && !list.recovery;
   const [state, filter] = useState<string>("全部"),
     [query, search] = useState(""),
@@ -342,25 +345,40 @@ function Changes({
               </button>
             )}
           </nav>
-          <FileView
-            key={current.index}
-            {...{ list, target, follow }}
-            change={current}
-            pick={
-              editable
-                ? {
-                    checked: chosen.includes(current.index),
-                    full: chosen.length >= 24,
-                    toggle: () =>
-                      choose((items) =>
-                        items.includes(current.index)
-                          ? items.filter((i) => i !== current.index)
-                          : [...items, current.index],
-                      ),
-                  }
-                : undefined
-            }
-          />
+          {collapseTestFiles && isTestFile(current.path) && !expanded.has(current.index) ? (
+            <section aria-label="已折叠的测试文件">
+              <strong>
+                <bdi>{current.path}</bdi>
+              </strong>
+              <p>测试文件已折叠，仍包含在本次差异中。</p>
+              <button
+                className="btn"
+                onClick={() => expand((prev) => new Set(prev).add(current.index))}
+              >
+                展开测试文件
+              </button>
+            </section>
+          ) : (
+            <FileView
+              key={current.index}
+              {...{ list, target, follow }}
+              change={current}
+              pick={
+                editable
+                  ? {
+                      checked: chosen.includes(current.index),
+                      full: chosen.length >= 24,
+                      toggle: () =>
+                        choose((items) =>
+                          items.includes(current.index)
+                            ? items.filter((i) => i !== current.index)
+                            : [...items, current.index],
+                        ),
+                    }
+                  : undefined
+              }
+            />
+          )}
         </div>
       )}
     </>

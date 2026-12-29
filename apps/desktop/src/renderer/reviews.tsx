@@ -35,6 +35,7 @@ import {
 } from "../../../../packages/protocol/src";
 import { NativeSelect, Sheet } from "./components";
 import { reason } from "./auth";
+import type {ReviewScope} from "../../../../packages/protocol/src";
 import "./reviews.css";
 
 type Entry = {
@@ -44,6 +45,9 @@ type Entry = {
   capabilities?: boolean;
   identity?: string;
   turns?: ChatTurn[];
+  // 只转交已展示的评审结论，评审证据、访问权限与角色凭据留在评审中心。
+  publish?:(text:string)=>boolean;
+  separate?:boolean;
 };
 type Control = Extract<ReviewRequest, { op: "reviewControl" }>["action"];
 const { call } = window.hub;
@@ -127,7 +131,11 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
   const [dirty, mark] = useState(false);
   const s = detail?.session,
     latest = index?.roles.find((x) => x.id === role?.id);
-  const selected = index?.targets.find((x) => x.identity === target);
+  const [reviewScope,setReviewScope]=useState<ReviewScope>();
+  // 从具体 MR 进入时保留显式目标，普通分配默认仅列设置页选定的实例。
+  const eligible=index?.targets.filter(t=>entry.identity===t.identity||!reviewScope||
+    (reviewScope.provider==="GitLab"&&(!reviewScope.instance||reviewScope.instance===t.host)))??[];
+  const selected = eligible.find((x) => x.identity === target);
   const [templates, setTemplates] = useState<LocalTemplate[]>([]);
   const [applied, apply] = useState("");
   const saved = activeTemplate(templates, selected?.projectKey);
@@ -190,6 +198,7 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
   /** 刷新版本历史和独立任务列表。 */
   async function refresh() {
     const result = await call({ op: "reviewList" });
+    setReviewScope(await call({op:"reviewScope"}));
     list(result);
     setTemplates(await call({ op: "templates", kind: "review" }));
     update(await call({ op: "capIndex" }));
@@ -564,13 +573,14 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                     onChange={(e) => pick(e.target.value)}
                   >
                     <option value="">合成样本</option>
-                    {index.targets.map((t) => (
+                    {eligible.map((t) => (
                       <option value={t.identity} key={t.identity}>
                         {t.host} · {t.account} · {t.repo} · {t.key}
                       </option>
                     ))}
                   </NativeSelect>
                 </label>
+                {!offline&&!entry.identity&&reviewScope&&<small>{reviewScope.provider} · {reviewScope.instance||"全部实例"}{!eligible.length?" · 暂无可用目标，可在代码审查设置切换":""}</small>}
                 {target ? (
                   <small>
                     {selected
@@ -1071,6 +1081,11 @@ function Editor({ entry, close }: { entry: Entry; close: () => void }) {
                         : "本次范围未发现问题"}{" "}
                   · {s.decision ?? "待本人复核"}
                 </b>
+                {entry.publish && <button className="btn" onClick={()=>{
+                  const a=s.answer!;
+                  const text=[a.summary,...a.issues.map(i=>i.kind+" · "+i.reason+"\n影响 · "+i.impact+"\n建议 · "+i.fix),...a.gaps.map(g=>"待验证 · "+g)].join("\n\n");
+                  if(entry.publish?.(text))close()
+                }}>{entry.separate?"在独立审查聊天中打开":"在当前聊天中查看"}</button>}
                 <p>{s.answer.summary}</p>
                 {s.answer.issues.map((i, n) => (
                   <p key={n}>

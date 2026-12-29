@@ -1,3 +1,14 @@
+/** 只匹配常用测试目录或文件约定，避免把 contest、latest 等业务文件折叠。 */
+export function isTestFile(path: string) {
+  const name = path.replaceAll("\\", "/");
+  return (
+    /(?:^|\/)(?:__tests__|tests?|specs?|e2e)\//i.test(name) ||
+    /(?:^|\/)(?:test_[^/]+|[^/]+[._-](?:test|spec)(?:\.[^/]+)?|[^/]+Tests?\.(?:java|kt|cs|swift))$/.test(
+      name,
+    )
+  );
+}
+
 export type ChangeLine = { left?: number; right?: number; text: string };
 
 /** 保留行尾，避免把 CRLF、无末行换行或空文件显示为相同内容。 */
