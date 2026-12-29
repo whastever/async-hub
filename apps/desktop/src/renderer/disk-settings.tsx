@@ -3,6 +3,7 @@ import { ArrowUpRight, FolderOpen, GitBranch, RefreshCw } from "lucide-react";
 import {
   assetSize,
   type DirectoryUsage,
+  type ChatReplies,
   type DiskReport,
   type ManagedTree,
   type Replies,
@@ -10,8 +11,12 @@ import {
 import { Badge, Option } from "./components";
 import { PageLoading } from "./loading";
 import { StorageLocation } from "./resource-center";
+import { ConversationStorage, StorageTotal } from "./conversation-storage";
 import { Cleanup } from "./cleanup";
 import type { SettingsSection } from "./settings";
+import { TreeChat, useTreeScope, WorktreePreferences } from "./worktree-preferences";
+import { EnvironmentSettings } from "./environment-settings";
+import type { PreferenceProps } from "./desktop-preferences";
 
 const { call } = window.hub;
 /** 文件体积统计失败、部分完成和空目录分开显示。 */
@@ -23,10 +28,12 @@ function usage(value?: DirectoryUsage) {
 /** 页面只传工作树编号，所有检查、打开目录和清理都在原有权限边界内执行。 */
 function Tree({
   item,
+  list,
   openChat,
   refresh,
 }: {
   item: ManagedTree;
+  list?:ChatReplies["chatList"];
   openChat: (id: string) => void;
   refresh: () => void;
 }) {
@@ -88,6 +95,7 @@ function Tree({
       ) : (
         <p className="note">未关联已保存的对话</p>
       )}
+      <TreeChat item={item} list={list} openChat={openChat} />
       {(error || blocked) && (
         <p role="status" className="danger">
           {error || blocked}
@@ -118,19 +126,20 @@ function Tree({
     </section>
   );
 }
-type DiskProps = {
+type DiskProps = PreferenceProps & {
   openSection: (section: SettingsSection) => void;
   openChat: (id: string) => void;
   section: SettingsSection;
 };
 /** 统一读取设备报告，不把已包含在聊天目录中的媒体作为另一份额外占用。 */
-export function DiskSettings({ openSection, openChat, section }: DiskProps) {
+export function DiskSettings({ openSection, openChat, section, prefs, change }: DiskProps) {
   const [report, set] = useState<DiskReport>();
   const [error, fail] = useState("");
   const [rev, reload] = useState(0);
   const [cleanup, clean] = useState(false);
   const [query, search] = useState("");
   const inventory = section === "trees";
+  const treeScope = useTreeScope(inventory, rev);
   useEffect(() => {
     let live = true;
     set(undefined);
@@ -163,6 +172,7 @@ export function DiskSettings({ openSection, openChat, section }: DiskProps) {
   const sessions = report?.sessions;
   return (
     <>
+      {inventory && <EnvironmentSettings {...{ prefs, change }} />}
       <div className="pref-toolbar">
         {inventory ? (
           <input
@@ -192,16 +202,35 @@ export function DiskSettings({ openSection, openChat, section }: DiskProps) {
         <>
           <p className="note">
             已登记和保留的目录共 {report.trees.length}{" "}
-            个。仅手动清理，不自动删除。独立工作树创建入口在 macOS 项目对话的直接开发设置中。
+            个。清理均需确认。独立工作树创建入口在 macOS 项目对话的直接开发设置中。
           </p>
           {report.incomplete && <p className="danger">部分登记目录不可读，列表可能不完整。</p>}
           {!trees?.length && <p className="note">{query ? "没有匹配项" : "暂无工作树"}</p>}
           {trees?.map((t) => (
-            <Tree key={t.id} item={t} openChat={openChat} refresh={refresh} />
+            <Tree
+              key={t.id}
+              item={t}
+              list={treeScope.info?.list}
+              openChat={openChat}
+              refresh={refresh}
+            />
           ))}
         </>
       ) : (
         <>
+          <StorageTotal report={report} />
+          <Option title="上次更新时间" hint="本次文件占用统计完成时间，不代表整盘容量。">
+            <time dateTime={new Date(report.scannedAt).toISOString()}>
+              {new Date(report.scannedAt).toLocaleString()} ·{" "}
+              {partial ||
+              !sessions?.usage ||
+              sessions.usage.incomplete ||
+              report.protection.unknown ||
+              report.database.bytes === undefined
+                ? "部分数据不可用"
+                : "统计完整"}
+            </time>
+          </Option>
           <Option title="SQLite 主库与预写日志" hint={report.database.path}>
             {report.database.bytes === undefined ? "不可用" : assetSize(report.database.bytes)}
           </Option>
@@ -240,12 +269,17 @@ export function DiskSettings({ openSection, openChat, section }: DiskProps) {
             <button className="btn" onClick={() => clean(true)}>
               预览清理
             </button>
+            <button className="btn" onClick={() => openSection("archive")}>
+              已归档的聊天
+            </button>
             <button className="link" onClick={() => openSection("data")}>
               管理备份与迁移
             </button>
           </div>
+          <ConversationStorage key={report.scannedAt} at={report.scannedAt} />
         </>
       )}
+      {inventory && <WorktreePreferences trees={report?.trees ?? []} scope={treeScope} />}
       {!inventory && <StorageLocation changed={refresh} />}
       {cleanup && (
         <Cleanup
