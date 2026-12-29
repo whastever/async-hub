@@ -473,6 +473,9 @@ test("画布 坐标缩放保持鼠标锚点，回折和跨层连线绕过中间�
   assert(
     Math.abs(before.x - after.x) < 1e-8 && Math.abs(before.y - after.y) < 1e-8,
   );
+  // 两种画布沿用各自的缩放下限，连续滚轮触底也必须满足位置协议。
+  assert.equal(zoom(view, anchor, 0.01).k, 0.12);
+  assert.equal(zoom(view, anchor, 0.01, 0.5).k, 0.5);
   assert.match(route(left, middle, points).path, / C/);
   for (const link of [
     route(left, right, points),

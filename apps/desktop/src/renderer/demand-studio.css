@@ -1,4 +1,4 @@
-/* 工具栏与节点分别布局，滚动和缩放不改变按钮的实际尺寸。 */
+/* 工具栏与节点分别布局，平移和缩放不改变按钮的实际尺寸。 */
 .dm-studio {
   flex: 1;
   min-height: 0;
@@ -16,13 +16,25 @@
   flex: none;
 }
 .orbit-board .dm-studio .dm-map:not(.dm-list) {
-  padding: 49px 26px;
-  scroll-padding: 50px 20px;
+  position: relative;
+  overflow: clip;
+  padding: 0;
+  min-width: 0;
   flex: 1 1 0;
   outline-offset: -2px;
   touch-action: none;
 }
-.dm-studio .dm-map[data-boxing="true"] {
+.dm-studio .dm-map > .orbit-tree {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+  transform-origin: 0 0;
+}
+.orbit-board .dm-studio .dm-map:active {
+  cursor: grabbing;
+}
+.orbit-board .dm-studio .dm-map[data-boxing="true"] {
   cursor: crosshair;
 }
 .dm-studio

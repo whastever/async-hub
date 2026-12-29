@@ -38,6 +38,72 @@ try {
   const root = await page.evaluate(async () => (await window.hub.call({ op: "demandIndex" }))[0].id);
   /** 对照引擎状态，避免把临时显示当作提交。 */
   const read = () => page.evaluate((canvas) => window.hub.call({ op: "demandRead", canvas }), root);
+  /** 测量屏幕实际变换，不能把节点已挂载当作已进入可见区域。 */
+  const scene = () => map.locator(".orbit-tree").boundingBox();
+  /** 允许高分屏和鼠标位置造成不足一个像素的舍入差。 */
+  const near = (actual, expected) => assert(Math.abs(actual - expected) < 1, actual + " ≠ " + expected);
+  /** 小图无溢出时也能拖动，松手后记录的负坐标可以跨清单切换恢复。 */
+  async function checkViewport() {
+    const frame = await map.boundingBox(),
+      start = await scene();
+    await page.mouse.move(frame.x + 36, frame.y + 65);
+    await page.mouse.down();
+    await page.mouse.move(frame.x + 156, frame.y + 155, { steps: 10 });
+    await page.mouse.up();
+    const moved = await scene();
+    near(moved.x, start.x + 120);
+    near(moved.y, start.y + 90);
+    await page.waitForFunction(async (canvas) => {
+      const { position } = await window.hub.call({ op: "demandRead", canvas });
+      return position.x === -120 && position.y === -90;
+    }, root);
+    const nav = area.locator(".orbit-actions");
+    await click("清单", nav);
+    await click("画布", nav);
+    await map.locator(".orbit-tree").waitFor();
+    near((await scene()).x, moved.x);
+    near((await scene()).y, moved.y);
+    await page.mouse.move(frame.x + 36, frame.y + 65);
+    await page.mouse.wheel(170, 130);
+    await page.waitForFunction(
+      (x) => document.querySelector(".orbit-tree").getBoundingClientRect().x < x,
+      start.x,
+    );
+    const shifted = await scene();
+    near(shifted.x, moved.x - 170);
+    near(shifted.y, moved.y - 130);
+    // 在远离视口中心的固定点缩放，指针下的图坐标应保持不动。
+    const x = Math.round(shifted.x + 16),
+      y = Math.round(shifted.y + 10);
+    await page.mouse.move(x, y);
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -60);
+    await page.keyboard.up("Control");
+    await page.waitForFunction(
+      (w) => document.querySelector(".orbit-tree").getBoundingClientRect().width > w + 1,
+      shifted.width,
+    );
+    const scaled = await scene();
+    near(scaled.x, x - (x - shifted.x) * scaled.width / shifted.width);
+    near(scaled.y, y - (y - shifted.y) * scaled.height / shifted.height);
+    await click("清单", nav);
+    await click("画布", nav);
+    near((await scene()).width, scaled.width);
+    await map.press("Control+0");
+    await page.mouse.move(frame.x + 36, frame.y + 65);
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(0, -1800);
+    await page.keyboard.up("Shift");
+    await page.waitForFunction(() => document.querySelector(".orbit-tree").getBoundingClientRect().left > innerWidth);
+    await map.press("F2");
+    const editor = await field("节点名称").boundingBox();
+    assert(editor.x > frame.x && editor.x + editor.width < frame.x + frame.width);
+    await field("节点名称").press("Escape");
+    await click("定位当前节点");
+    near((await scene()).x, start.x);
+    near((await scene()).y, start.y);
+  }
+  await checkViewport();
   /** 用实际键盘事件核对连续创建和焦点恢复，检测输入法确认以外的 Enter。 */
   async function add(key, text, r) {
     await page.keyboard.press(key);
@@ -109,6 +175,7 @@ try {
   await click("← 完整画布");
   await tile("约定助手").waitFor();
   await click("清除选择");
+  await click("放大");
   const a = await tile("提醒").boundingBox(),
     b = await tile("补发").boundingBox();
   await page.keyboard.down("Shift");
@@ -121,6 +188,7 @@ try {
   await tile("提醒").dragTo(tile("录入"));
   await click("采纳", area.locator(".dm-card"));
   await revision(13);
+  await map.press("Control+0");
   const grouped = await read();
   assert(grouped.nodes.slice(1, 3).every((n) => n.parent === grouped.nodes[3].id));
   await tile("录入").click();
@@ -157,14 +225,34 @@ try {
   await area.getByText("504 / 504 节点", { exact: true }).waitFor();
   const mounted = await map.locator(".dm-tile").count();
   assert(mounted > 0 && mounted < 80);
-  await area.locator(".dm-mini svg").click({ position: { x: 58, y: 70 } });
-  await page.waitForFunction(() => {
-    const el = document.querySelector(".dm-map");
-    return el.scrollTop > el.scrollHeight * 0.55;
-  });
+  const mini = area.locator(".dm-mini svg");
+  await mini.click({ position: { x: 58, y: 70 } });
+  const frame = await map.boundingBox(),
+    focused = await scene();
+  // 鼠标事件按整像素派发，换回缩略图坐标核对点击点，避免在 500 行大图上放大取整误差。
+  near((frame.y + frame.height / 2 - focused.y) * 110 / focused.height, 70);
+  near((frame.x + frame.width / 2 - focused.x) * 128 / focused.width, 58);
+  assert.deepEqual(
+    await map.evaluate((el) => {
+      el.scrollTo(800, 800);
+      const css = getComputedStyle(el);
+      return [css.overflowX, css.overflowY, el.scrollLeft, el.scrollTop];
+    }),
+    ["clip", "clip", 0, 0],
+  );
+  const tools = area.locator(".orbit-actions");
+  await click("清单", tools);
+  await map.evaluate((el) => el.scrollTo(0, 600));
+  await page.waitForFunction(() => document.querySelector(".dm-list").scrollTop === 600);
+  await click("画布", tools);
+  near((await scene()).y, focused.y);
+  await click("清单", tools);
+  assert.equal(await map.evaluate((el) => el.scrollTop), 600);
+  await click("画布", tools);
   await click("收起缩略图");
   await click("显示缩略图");
-  await map.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  const thumb = await mini.boundingBox();
+  await page.mouse.click(thumb.x + thumb.width / 2, Math.ceil(thumb.y + thumb.height) - 1);
   await tile("场景 500").waitFor();
   await tile("场景 500").click();
   await field("信息密度").selectOption({ label: "详细" });
@@ -173,10 +261,14 @@ try {
   await screen("大图定位");
   await click("适应画布");
   await map.locator("rect[data-locate]").first().waitFor();
-  const overflow = await map.evaluate((el) => [
-    el.scrollWidth - el.clientWidth,
-    el.scrollHeight - el.clientHeight,
-  ]);
+  const overflow = await map.evaluate((el) => {
+    const viewport = el.getBoundingClientRect(),
+      tree = el.querySelector(".orbit-tree").getBoundingClientRect();
+    return [
+      Math.max(0, viewport.left - tree.left, tree.right - viewport.right),
+      Math.max(0, viewport.top - tree.top, tree.bottom - viewport.bottom),
+    ];
+  });
   assert(
     overflow.every((s) => s <= 2),
     String(overflow),
@@ -185,7 +277,7 @@ try {
   await tile("场景 500").waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS 原地编辑、连续新增、三档密度、撤销重做、范围草稿、批注回应、框选拖动、聚焦折叠、窄窗及大图",
+    "PASS 自由平移、滚轮缩放、位置恢复、原地编辑、连续新增、三档密度、撤销重做、范围草稿、批注回应、框选拖动、聚焦折叠、窄窗及大图",
     { total: 504, mounted, overflow },
   );
 } catch (e) {

@@ -1,5 +1,5 @@
 import { Loading } from "./loading";
-import { useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import {
   CheckCircle2,
   Circle,
@@ -34,6 +34,7 @@ import {
   MessageSquarePlus,
 } from "lucide-react";
 import { descendants, groupDrop, positionTree, project, type Density } from "./demand-layout";
+import { useDemandViewport } from "./demand-viewport";
 import { Compare } from "./demand-compare";
 import { fields, type Field, type Review } from "./demand-suggestions";
 
@@ -130,7 +131,8 @@ type Props = {
   density?: Density;
   display: (value: Density) => void;
   map: RefObject<HTMLDivElement | null>;
-  move: (p: Partial<DemandPosition>, save?: boolean) => void;
+  locate: RefObject<((id: string) => void) | null>;
+  move: (p: Partial<DemandPosition>) => void;
   select: (id: string) => void;
   change: (a: DemandAction) => void;
   edit: (id: string) => void;
@@ -152,6 +154,7 @@ export function DemandMap({
   density,
   display,
   map,
+  locate,
   move,
   select,
   change,
@@ -179,9 +182,8 @@ export function DemandMap({
     [solo, isolate] = useState("");
   const [note, annotate] = useState(""),
     [tip, warn] = useState("");
-  const [fit, fitting] = useState<boolean>(),
-    [mini, overviewOpen] = useState(true);
-  const { zoom, focus, fold } = v.position;
+  const [mini, overviewOpen] = useState(true);
+  const { focus, fold } = v.position;
   const diff = review?.stage !== undefined ? review : undefined;
   const draft = useMemo(() => (diff ? project(v, diff) : undefined), [diff, v.nodes]);
   const byId = useMemo(() => new Map(v.nodes.map((n) => [n.id, n])), [v.nodes]);
@@ -216,76 +218,50 @@ export function DemandMap({
     () => new Map(doc?.decisions.filter((d) => d.state === "有效").map((d) => [d.node, d])),
     [doc],
   );
-  // 小幅缩小即可放下时自动适配，避免刚好截断最后一列。用户手动缩放优先。
-  const fitScale = Math.max(0.001, Math.min(1, (area.width - 58) / width, (area.height - 100) / height));
-  const scale = fit || (fit === undefined && zoom === 1 && fitScale >= 0.86) ? fitScale : zoom;
+  const { view, fit, fitAll, magnify, centerAt, beginPan, pan, finish } = useDemandViewport(
+    map,
+    area,
+    { width, height },
+    v.position,
+    move,
+    filter,
+  );
+  const scale = view.k;
   const overview = scale < 0.3;
-  const [port, view] = useState({ x: 0, y: 0 });
+  // 可见区域和缩略图使用同一套相对图原点的屏幕坐标，允许越过任意边界。
+  const port = { x: -view.x, y: -view.y };
   const canUndo = !disabled && !!v.history?.past.length && !v.pending.length;
   const canRedo = !disabled && !!v.history?.future.length && !v.pending.length;
   const large = visible.length > 80;
   const cursor = diff?.proposal.changes[diff.stage!];
   const compareId =
     cursor && cursor.op !== "合并" ? (cursor.op === "新增" ? cursor.id : cursor.node) : undefined;
-  const scrollTo = useRef("");
+  const centerTarget = useRef("");
   const previous = useRef(focus);
   const lastComparison = useRef<string | undefined>(undefined);
   /** 定位使用布局坐标，目标节点即便尚未挂载也可以到达。 */
-  function center(id: string, factor = scale) {
-    const p = points.get(id),
-      el = map.current;
-    if (!p || !el) return;
-    el.scrollTo(
-      Math.max(0, 26 + (p.x + p.width / 2) * factor - el.clientWidth / 2),
-      Math.max(0, 49 + p.y * factor - el.clientHeight / 2),
-    );
+  function center(id: string, factor?: number) {
+    const p = points.get(id);
+    if (!p) return;
+    if (!area.width || !area.height) {
+      centerTarget.current = id;
+      return;
+    }
+    centerAt({ x: p.x + p.width / 2, y: p.y }, factor);
   }
-  /** 更换比例后仍把目标保留在屏幕中。 */
-  function magnify(value: number, id = primary.id) {
-    scrollTo.current = id;
-    fitting(false);
-    move({ zoom: Math.min(2, Math.max(0.5, Math.round(value * 10) / 10)) });
-  }
-  /** 原生非被动监听只截获画布的组合滚轮，普通滚动仍由浏览器处理。 */
-  const wheelZoom = useRef<(value: number) => void>(() => {});
-  wheelZoom.current = (delta) => magnify(scale + (delta < 0 ? 0.1 : -0.1));
-  const latestMove = useRef(move);
-  latestMove.current = move;
+  useImperativeHandle(locate, () => center);
   useLayoutEffect(() => {
     const el = map.current!;
-    const observer = new ResizeObserver(() => size({ width: el.clientWidth, height: el.clientHeight }));
+    /** 首次绘制前量取真实尺寸，避免切回画布时先闪现左上角。 */
+    function resize() {
+      const width = el.clientWidth,
+        height = el.clientHeight;
+      size((old) => (old.width === width && old.height === height ? old : { width, height }));
+    }
+    resize();
+    const observer = new ResizeObserver(resize);
     observer.observe(el);
-    let frame = 0;
-    /** 滚动过程中只刷新局部视口，停止后才保存位置。 */
-    function scroll() {
-      if (!frame)
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          view({ x: el.scrollLeft, y: el.scrollTop });
-        });
-    }
-    /** 原生滚轮和触控板捏合使用同一比例步长。 */
-    function wheel(e: WheelEvent) {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        wheelZoom.current(e.deltaY);
-      }
-    }
-    el.addEventListener("wheel", wheel, { passive: false });
-    /** 仅在浏览结束时持久化坐标。 */
-    function save() {
-      latestMove.current({ x: el.scrollLeft, y: el.scrollTop });
-    }
-    el.addEventListener("scroll", scroll);
-    el.addEventListener("scrollend", save);
-    scroll();
-    return () => {
-      observer.disconnect();
-      el.removeEventListener("wheel", wheel);
-      cancelAnimationFrame(frame);
-      el.removeEventListener("scroll", scroll);
-      el.removeEventListener("scrollend", save);
-    };
+    return () => observer.disconnect();
   }, [map]);
   useLayoutEffect(() => {
     if (previous.current !== focus) {
@@ -296,17 +272,17 @@ export function DemandMap({
         annotate("");
         menu(false);
       }
-      if (!points.has(focus) || !picked.includes(focus)) scrollTo.current = focus;
+      if (!points.has(focus) || !picked.includes(focus)) centerTarget.current = focus;
     }
     if (!area.width || !area.height) return;
     if (compareId !== lastComparison.current) {
       lastComparison.current = compareId;
-      scrollTo.current = compareId ?? focus;
+      centerTarget.current = compareId ?? focus;
     }
-    const target = scrollTo.current;
+    const target = centerTarget.current;
     if (target && points.has(target)) {
       center(target);
-      scrollTo.current = "";
+      centerTarget.current = "";
     }
   }, [focus, points, scale, compareId, area]);
   useLayoutEffect(() => {
@@ -342,7 +318,7 @@ export function DemandMap({
     label(undefined);
     if (parent) {
       const id = crypto.randomUUID();
-      scrollTo.current = id;
+      centerTarget.current = id;
       change({
         kind: "改计划",
         changes: [
@@ -393,6 +369,8 @@ export function DemandMap({
     const next = new Set(fold);
     for (const id of targets) if (parents.has(id)) collapsed ? next.add(id) : next.delete(id);
     if (next.size > 256) return warn("一次最多保留 256 个折叠位置，请先展开部分分支");
+    // 收起很长的分支会使整棵树变短，保留操作节点，避免视口停在原图下方的空白处。
+    centerTarget.current = ids[0];
     move({ fold: [...next] });
     menu(false);
   }
@@ -401,7 +379,7 @@ export function DemandMap({
     const next = new Set(details);
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    scrollTo.current = id;
+    centerTarget.current = id;
     detail(next);
   }
   /** 定位缺口时展开完整归属链。 */
@@ -410,7 +388,7 @@ export function DemandMap({
     isolate("");
     annotate("");
     pick([id]);
-    scrollTo.current = id;
+    centerTarget.current = id;
     move({ fold: fold.filter((x) => !trail(v, id).some((n) => n.id === x)) });
     select(id);
   }
@@ -474,7 +452,7 @@ export function DemandMap({
       if (target) {
         e.preventDefault();
         choose(target);
-        scrollTo.current = target;
+        centerTarget.current = target;
         map.current?.focus({ preventScroll: true });
       }
     }
@@ -507,7 +485,7 @@ export function DemandMap({
     if (!valid) aim(undefined);
     else if (drop?.id !== n.id || zone !== drop.zone) aim({ id: n.id, zone });
   }
-  /** 用未缩放的图坐标做命中检测，支持在滚动后继续框选。 */
+  /** 按变换后的图原点还原逻辑坐标，平移和缩放后仍可精确框选。 */
   function pointer(e: PointerEvent) {
     const r = box.current!.getBoundingClientRect();
     return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
@@ -564,7 +542,7 @@ export function DemandMap({
             <button
               onClick={() => {
                 isolate("");
-                scrollTo.current = solo;
+                centerTarget.current = solo;
               }}
             >
               ← 完整画布
@@ -631,7 +609,7 @@ export function DemandMap({
                   isolate(primary.id);
                   clearFilter();
                   foldNodes([primary.id], false);
-                  scrollTo.current = primary.id;
+                  centerTarget.current = primary.id;
                 }}
               >
                 聚焦此分支
@@ -679,29 +657,49 @@ export function DemandMap({
         tabIndex={0}
         aria-label="节点关系图"
         data-boxing={boxing}
+        style={{
+          backgroundSize: Math.max(10, 22 * scale) + "px " + Math.max(10, 22 * scale) + "px",
+          backgroundPosition: view.x + "px " + view.y + "px",
+        }}
         onPointerDown={(e) => {
           if (e.button !== 0 || (e.target as Element).closest(".dm-tile,button,[data-locate]")) return;
-          if (editor) return;
+          if (editor || !e.isPrimary) return;
           e.currentTarget.setPointerCapture(e.pointerId);
+          e.currentTarget.focus({ preventScroll: true });
+          e.preventDefault();
           menu(false);
           annotate("");
           warn("");
           if (!diff && (e.shiftKey || boxing)) {
             const { x, y } = pointer(e);
             draw({ x, y, endX: x, endY: y, append: e.metaKey || e.ctrlKey });
-          } else pick([]);
+          } else {
+            pick([]);
+            beginPan(e);
+          }
         }}
         onPointerMove={(e) => {
           if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
           if (lasso) {
             const { x, y } = pointer(e);
             draw({ ...lasso, endX: x, endY: y });
-          } else e.currentTarget.scrollBy(-e.movementX, -e.movementY);
+          } else pan(e);
         }}
         onPointerUp={release}
-        onPointerCancel={() => draw(undefined)}
+        onLostPointerCapture={() => {
+          finish();
+          draw(undefined);
+        }}
       >
-        <div className="orbit-tree" ref={box} style={{ zoom: scale, width, height }}>
+        <div
+          className="orbit-tree"
+          ref={box}
+          style={{
+            width,
+            height,
+            transform: "translate(" + view.x + "px," + view.y + "px) scale(" + scale + ")",
+          }}
+        >
           <svg width={width} height={height} aria-hidden="true">
             <defs>
               <marker id="dm-arrow" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto">
@@ -751,7 +749,7 @@ export function DemandMap({
                     width={p.width}
                     height={p.height}
                     fill={chosen.has(n.id) ? "var(--accent)" : p.tone}
-                    onClick={() => magnify(1, n.id)}
+                    onClick={() => center(n.id, 1)}
                   />
                 );
               })}
@@ -1011,7 +1009,12 @@ export function DemandMap({
                         value={editing.text}
                         onFocus={(e) => {
                           e.currentTarget.select();
-                          e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                          const frame = map.current!.getBoundingClientRect(),
+                            form = e.currentTarget.parentElement!.getBoundingClientRect();
+                          if (form.left < frame.left || form.right > frame.right ||
+                              form.top < frame.top + 49 || form.bottom > frame.bottom) {
+                            centerAt({ x: p.x + p.width / 2, y: p.y - p.height / 2 + form.height / (2 * scale) });
+                          }
                         }}
                         onChange={(e) => label({ ...editing, text: e.target.value })}
                         onKeyDown={(e) => {
@@ -1049,7 +1052,7 @@ export function DemandMap({
             })}
         </div>
       </div>
-      {large && !diff && !editor && !waiting && !fit && (
+      {large && !diff && !editor && !waiting && !fit && !overview && (
         <aside className="dm-mini" data-open={mini}>
           <button aria-label={mini ? "收起缩略图" : "显示缩略图"} onClick={() => overviewOpen(!mini)}>
             {mini ? "收起" : "缩略图"}
@@ -1061,10 +1064,10 @@ export function DemandMap({
               aria-label="点击缩略图定位"
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
-                map.current?.scrollTo(
-                  ((e.clientX - rect.left) / rect.width) * width * scale + 26 - area.width / 2,
-                  ((e.clientY - rect.top) / rect.height) * height * scale + 49 - area.height / 2,
-                );
+                centerAt({
+                  x: ((e.clientX - rect.left) / rect.width) * width,
+                  y: ((e.clientY - rect.top) / rect.height) * height,
+                });
               }}
             >
               {visible.map((n) => {
@@ -1083,8 +1086,8 @@ export function DemandMap({
                 );
               })}
               <rect
-                x={(128 * (port.x - 26)) / (width * scale)}
-                y={(110 * (port.y - 49)) / (height * scale)}
+                x={(128 * port.x) / (width * scale)}
+                y={(110 * port.y) / (height * scale)}
                 width={Math.max(4, (128 * area.width) / (width * scale))}
                 height={Math.max(4, (110 * area.height) / (height * scale))}
                 stroke="var(--accent)"
@@ -1141,7 +1144,7 @@ export function DemandMap({
               aria-label="信息密度"
               value={level}
               onChange={(e) => {
-                scrollTo.current = primary.id;
+                centerTarget.current = primary.id;
                 display(e.target.value as Density);
                 detail(new Set());
               }}
@@ -1154,6 +1157,7 @@ export function DemandMap({
               className="dm-conclusions"
               aria-pressed={level !== "精简"}
               onClick={() => {
+                centerTarget.current = primary.id;
                 display(level === "精简" ? "标准" : "精简");
                 detail(new Set());
               }}
@@ -1179,9 +1183,8 @@ export function DemandMap({
               title="适应全部可见节点"
               aria-pressed={fit}
               onClick={() => {
-                fitting(!fit);
-                if (fit) scrollTo.current = primary.id;
-                else map.current?.scrollTo(0, 0);
+                if (fit) center(primary.id, v.position.zoom);
+                else fitAll();
               }}
             >
               <Scan size={15} />
@@ -1191,7 +1194,7 @@ export function DemandMap({
               title="回到当前节点"
               onClick={() => {
                 if (!points.has(focus)) navigate(focus);
-                else if (fit) magnify(1, focus);
+                else if (fit || scale < 0.5) center(focus, 1);
                 else center(focus);
               }}
             >

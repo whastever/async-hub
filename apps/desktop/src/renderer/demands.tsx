@@ -295,6 +295,8 @@ function Studio({
     followEnd = useRef(false),
     log = useRef<HTMLDivElement>(null),
     map = useRef<HTMLDivElement>(null),
+    // 画布可以定位尚未挂载的节点，清单仍使用原生滚动。
+    locateMap = useRef<((id: string) => void) | null>(null),
     panel = useRef<HTMLDivElement>(null),
     [tick, refresh] = useState(0);
   useEffect(()=>{
@@ -317,7 +319,11 @@ function Studio({
     displayWork(!plan);
     filterGraph("");
     move({focus:id,fold:[],view:"分屏"});
-    requestAnimationFrame(()=>map.current?.querySelector(".dm-tile.chosen,.dm-list-item[aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"}));
+    requestAnimationFrame(() => {
+      if (current.current?.position.focus !== id) return;
+      locateMap.current?.(id);
+      map.current?.querySelector(".dm-list-item[aria-pressed=true]")?.scrollIntoView({block:"nearest"});
+    });
   }
   /** 统一显示协议拒绝，保留用户输入以便修订。 */
   async function run(fn: () => Promise<void>) {
@@ -373,6 +379,10 @@ function Studio({
           });
         })
         .catch((e) => fail(reason(e)));
+  }
+  /** 画布卸载也会保存最后一次平移，不能写到刚打开的另一张画布。 */
+  function moveMap(change: Partial<DemandPosition>) {
+    if (current.current?.id === v?.id) move(change);
   }
   /** 首次打开与跨区间定位使用完整快照。 */
   async function open(
@@ -630,8 +640,10 @@ function Studio({
       const anchor = log.current.querySelector("mark");
       if (anchor && !pos.scroll) anchor.scrollIntoView({ block: "center" });
     }
-    if (map.current) map.current.scrollTo(pos.x, pos.y);
   }, [tick, pos?.view]);
+  useLayoutEffect(() => {
+    if (asList && pos && map.current) map.current.scrollTop = pos.listScroll ?? 0;
+  }, [asList, tick, pos?.view, filter]);
   /** 所有按钮和自然语言共用预览，未采纳时不会创建正式记录。 */
   function preview(action: DemandAction, send = false, immediate = false, moveDraft?: Card["moveDraft"]) {
     if (busy) return;
@@ -1092,7 +1104,7 @@ function Studio({
     void run(async()=>{
       await open(v.id,id,turn,part,false,!turn);
       if(current.current?.position.room!==id)return;
-      requestAnimationFrame(()=>map.current?.querySelector(".dm-tile.chosen,.dm-list-item[aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"}));
+      requestAnimationFrame(()=>map.current?.querySelector(".dm-list-item[aria-pressed=true]")?.scrollIntoView({block:"nearest"}));
     });
   }
   /** 图上查看保留节点讨论的草稿，定位时展开祖先并清空筛选。 */
@@ -1103,7 +1115,7 @@ function Studio({
     void run(async()=>{
       await open(v.id,id,undefined,"提问",false,true);
       if (current.current?.position.room !== id) return;
-      requestAnimationFrame(()=>map.current?.querySelector(".dm-tile.chosen")?.scrollIntoView({block:"center",inline:"center"}));
+      requestAnimationFrame(()=>locateMap.current?.(id));
     });
   }
   /** 批注仅应本人选择进入输入框，不覆盖已有草稿，也不自动提交。 */
@@ -2010,7 +2022,7 @@ function Studio({
                     value={filter}
                     onChange={(e) => {
                       filterGraph(e.target.value);
-                      move({ fold: [], x: 0, y: 0 });
+                      move({ fold: [], x: 0, y: 0, listScroll: 0 });
                     }}
                   >
                     <option value="">完整需求</option>
@@ -2037,9 +2049,9 @@ function Studio({
                   bring={bringNote}
                   coverage={id=>{assignCoverage(id);highlightRequirement("");displayCoverage(true);panel.current?.scrollTo(0,0)}}
                   disabled={!allowWriting}/> : <>
-                {asList?<div ref={map} className="dm-map dm-list" onScroll={e=>move({x:e.currentTarget.scrollLeft,y:e.currentTarget.scrollTop},false)}>
+                {asList?<div ref={map} className="dm-map dm-list" onScroll={e=>move({listScroll:Math.max(0,e.currentTarget.scrollTop)},false)}>
                   <TaskList v={v} filter={filter} select={id=>enter(id)}/>
-                </div>:<DemandMap key={v.id} rich={richMap} density={density} display={displayDensity} {...{v,map,move,filter,links}}
+                </div>:<DemandMap key={v.id} locate={locateMap} move={moveMap} rich={richMap} density={density} display={displayDensity} {...{v,map,filter,links}}
                   clearFilter={()=>filterGraph("")} toggleLinks={()=>displayLinks(!links)}
                   select={id=>{if(pos.view==="画布"||compact)move({focus:id});else enter(id)}}
                   change={changeMap} edit={id=>enter(id,undefined,"提问",true)}

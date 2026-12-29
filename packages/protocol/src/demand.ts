@@ -295,8 +295,10 @@ const position = z.strictObject({
   fold: ids,
   zoom: z.number().min(0.5).max(2),
   scroll: z.number().nonnegative(),
-  x: z.number().nonnegative(),
-  y: z.number().nonnegative(),
+  // 旧画布的滚动量仍表示从默认布局向右、向下查看的距离。反方向平移可为负。
+  x: z.number(),
+  y: z.number(),
+  listScroll: z.number().nonnegative().optional(),
 });
 export type DemandPosition = z.infer<typeof position>;
 const change = { requestId: id, canvas: id, revision: rev, action };

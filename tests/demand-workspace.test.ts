@@ -1107,6 +1107,23 @@ test("T6.19 主线两次恢复后从旧旁支消息再接续，不带回原先�
   assert.doesNotMatch(net.received[0], /DRIFT/);
 });
 
+test("画布操作 · 旧滚动坐标与双向平移坐标可恢复，清单和对话仍只接受非负滚动量", async (t) => {
+  const f = fixture(t);
+  await f.apply(start);
+  const b = await f.read();
+  const save = { op: "demandPosition" as const, canvas: b.id, revision: b.revision, serial: b.serial };
+  const legacy = { ...b.position, x: 120, y: 240 };
+  const serial = await f.call({ ...save, position: legacy });
+  assert.deepEqual((await f.read()).position, legacy);
+  const position = { ...legacy, x: -401.5, y: -789, zoom: 1.24, listScroll: 320 };
+  for (const invalid of [{ listScroll: -1 }, { scroll: -1 }, { x: Infinity }, { y: NaN }]) {
+    assert.equal(request.safeParse({ ...save, serial, position: { ...position, ...invalid } }).success, false);
+  }
+  await f.call({ ...save, serial, position });
+  f.restart();
+  assert.deepEqual((await f.read()).position, position);
+});
+
 test("T6.16 撤销已定位的轮次并重启，不保留悬空锚点或重放", async (t) => {
   const f = fixture(t);
   await f.apply(start);

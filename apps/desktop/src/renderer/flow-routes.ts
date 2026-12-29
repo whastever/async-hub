@@ -115,10 +115,10 @@ export type View = XY & { k: number };
 export function world(point: XY, v: View): XY {
   return { x: (point.x - v.x) / v.k, y: (point.y - v.y) / v.k };
 }
-/** 缩放时鼠标或视口中心所指向的逻辑位置保持不动。 */
-export function zoom(v: View, anchor: XY, factor: number): View {
+/** 在各画布允许的比例内缩放，鼠标或视口中心所指向的逻辑位置保持不动。 */
+export function zoom(v: View, anchor: XY, factor: number, minimum = 0.12): View {
   const p = world(anchor, v),
-    k = Math.max(0.12, Math.min(2, v.k * factor));
+    k = Math.max(minimum, Math.min(2, v.k * factor));
   return { x: anchor.x - p.x * k, y: anchor.y - p.y * k, k };
 }
 /** 首次打开和主动整理时预留端口及工具栏空间。 */
