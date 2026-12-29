@@ -74,6 +74,9 @@ test("回复链接和保存协议拒绝非网页、越权字段和可执行扩�
   assert.throws(() =>
     request.parse({ op: "replySave", format: "exe", content: "hi" }),
   );
+  // 预览和下载分离，渲染成功也不能把模型提供的代码直接写成活动文档。
+  for (const format of ["svg", "html", "js"])
+    assert.throws(() => request.parse({ op: "replySave", format, content: "source" }));
   assert.throws(() =>
     request.parse({
       op: "replySave",

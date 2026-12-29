@@ -113,6 +113,53 @@ try {
   events.imageStep("poster", false, false, "data:image/png;base64," + screenshot.data);
   drawing.stats = events.finishStats(drawing.elapsedMs);
   store.putChatTurn(poster, drawing);
+  // 失败、重试说明和再次失败必须按时间排列，连续同类操作仍可合并。
+  const search = randomUUID();
+  store.putChatThread({
+    id: search,
+    choice,
+    title: "搜索失败复核",
+    pinned: false,
+    archived: false,
+    updated: time + 2,
+  });
+  const repeated = {
+    id: randomUUID(),
+    choice,
+    time,
+    providerName: "本地 Codex",
+    status: "已完成",
+    input: { text: "核对发布时间", files: [] },
+    reply: "暂时无法核对线上版本。",
+    elapsedMs: 83000,
+  };
+  const queries = new ChatUpdates(repeated, () => {});
+  queries.operation("search", "first", false, {
+    query: "发布时间",
+    status: "failed",
+    publicError: "rate_limit first",
+  });
+  queries.step("comment", "我会换一个可用的数据来源。");
+  queries.operation("search", "second", false, {
+    query: "发布历史",
+    status: "failed",
+    publicError: "HTTP 429 second",
+  });
+  queries.step("explain", "再核对工作区内的版本号。");
+  queries.operation("command", "version", false, { command: "git describe" });
+  queries.operation("search", "third", false, {
+    query: "版本号",
+    status: "failed",
+    publicError: "rate_limit third",
+  });
+  queries.step("retry", "服务仍未返回结果。");
+  queries.operation("search", "fourth", false, {
+    query: "发布公告",
+    status: "failed",
+    publicError: "timeout fourth",
+  });
+  store.putChatTurn(search, repeated);
+
   store.close();
   app = await desktop.launch();
   const page = await app.firstWindow();
@@ -134,9 +181,9 @@ try {
   await groups.nth(4).waitFor();
   for (const group of await groups.all()) await group.click();
   assert.deepEqual(await groups.allInnerTexts(), [
-    "已运行命令 2 次",
+    "已运行 2 条命令",
     "已搜索网页 4 次",
-    "已读取文件 2 次 · 已搜索文件 1 次 · 已运行命令 1 次",
+    "已读取文件 2 次 · 已搜索文件 1 次 · 已运行 1 条命令",
     "已查看 2 张图像",
     "命令执行 2 次 · 1 次失败 · 1 次未返回",
   ]);
@@ -187,7 +234,36 @@ try {
   await page.locator(".chat-receipt").screenshot({
     path: "test-results/drawing-activity.png", scale: "css",
   });
-  console.log("通过 · 命令、耗时、分组、搜索、失败和未返回");
+  await page.locator(".chat-link").filter({ hasText: "搜索失败复核" }).click();
+  await timeline.getByText("我会换一个可用的数据来源。").waitFor();
+  assert.equal(await groups.count(), 5);
+  const order = await timeline.locator(":scope > li").allInnerTexts();
+  assert.match(order[0], /请求过于频繁/);
+  assert.match(order[1], /我会换一个可用的数据来源/);
+  assert.match(order[2], /请求过于频繁/);
+  assert.match(await groups.nth(3).innerText(), /请求过于频繁/);
+  assert.match(await groups.nth(4).innerText(), /等待服务响应超时/);
+  assert.doesNotMatch(await timeline.innerText(), /rate_limit|HTTP 429|timeout/);
+  await groups.first().click();
+  assert.deepEqual(await timeline.locator(".chat-operation-error:visible").allInnerTexts(), ["rate_limit first"]);
+  await groups.nth(1).click();
+  assert.deepEqual(
+    await timeline.locator(".chat-operation-error:visible").allInnerTexts(),
+    ["rate_limit first", "HTTP 429 second"],
+  );
+  const expanded = await timeline
+    .locator(".chat-operation-row:visible")
+    .allInnerTexts();
+  assert.match(expanded[0], /发布时间/);
+  assert.match(expanded[1], /发布历史/);
+  assert.equal(expanded.length, 2);
+  await page
+    .locator(".chat-receipt")
+    .screenshot({ path: "test-results/chat-repeated-errors.png", scale: "css" });
+  console.log(
+    "通过 · 命令、耗时、相邻分组、搜索、重试前后顺序、明细保留、失败和未返回",
+  );
+
 } finally {
   await app?.close();
   rmSync(desktop.profile, { recursive: true, force: true });

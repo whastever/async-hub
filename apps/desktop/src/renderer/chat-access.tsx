@@ -77,6 +77,7 @@ export function AccessMenu({
   previous,
   defaultDirect,
   draftApproval,
+  preferFull,
   setDraftApproval,
   choosePlain,
   choice,
@@ -89,6 +90,7 @@ export function AccessMenu({
 }: Scope & {
   defaultDirect: boolean;
   draftApproval?: ChatDraft["approval"];
+  preferFull?:boolean;
   setDraftApproval: (approval: "user" | "auto_review") => void;
   choosePlain: () => void;
   choice?: ChatChoice;
@@ -273,6 +275,8 @@ export function AccessMenu({
   }
   return (
     <>
+      {preferFull&&canPreselect&&!access&&!draftApproval&&<button className="chat-plan" disabled={disabled||!!approvalBlock||!choice}
+        title="完全访问尚未授权，不确认时沿用当前受限档" onClick={()=>configure("direct","full")}>核对完全访问…</button>}
       <button
         className="chat-plan"
         aria-pressed={!!access || defaultDirect}
@@ -380,6 +384,7 @@ export function AccessMenu({
         )}
         {(panel === "approval" || panel === "draft") && (
           <ApprovalPicker
+            host={choice?.codexAuthId ?? "local"}
             value={panel === "draft" ? approval : initialApproval}
             disabled={disabled}
             blocked={panel === "approval" ? approvalBlock : ""}

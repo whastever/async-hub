@@ -55,7 +55,9 @@ try {
       canceled: false,
     });
     dialog.showMessageBox = async (_, options) => ({
-      response: options.detail === "https://example.invalid/" ? 1 : 0,
+      // 仅确认完整匹配测试站点、信任提示和规范地址的弹窗，其他请求仍一律取消。
+      response: options.message === "在系统浏览器中打开？ · example.invalid" &&
+        options.detail === "未登记的站点\nhttps://example.invalid\n\nhttps://example.invalid/" ? 1 : 0,
     });
     shell.openExternal = async (url) => {
       globalThis.actions.push(url);
@@ -173,9 +175,9 @@ try {
   await answer.locator(".reply-wrap").waitFor();
   await button("折叠代码").first().click();
   await button("展开代码").click();
-  await button("下载代码").first().click();
+  await button("下载代码（TXT）").first().click();
   await page.waitForFunction(
-    () => document.querySelector('[aria-label="下载代码"]')?.disabled === false,
+    () => document.querySelector('[aria-label="下载代码（TXT）"]')?.disabled === false,
   );
   assert.equal(
     readFileSync(join(desktop.profile, "Orbit-代码.txt"), "utf8"),

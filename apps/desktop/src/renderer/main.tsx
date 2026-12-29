@@ -1766,6 +1766,7 @@ function Desktop({
                   now={now}
                   session={chat.current}
                   settings={() => go(4, "models")}
+                  voiceSettings={() => go(4, "voice")}
                   projectSettings={(section, project) => go(4, section, project)}
                 />
               ) : (

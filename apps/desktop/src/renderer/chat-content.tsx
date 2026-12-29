@@ -1,4 +1,5 @@
 import { Loading } from "./loading";
+import { QuestionRecap, type QuestionRecovery } from "./chat-question";
 import {
   MentionPreview,
   mentionIcon,
@@ -7,12 +8,13 @@ import {
 } from "./chat-mentions";
 import { accessLabels, accessMode } from "./chat-access-mode";
 import { BriefContext } from "./brief-context";
+import { ChatIssue } from "./chat-issue";
 import { ActivityLines } from "./chat-activity-lines";
 import { TurnStats } from "./chat-stats";
 import { streamEnd } from "./chat-stream";
 import { fileSummary } from "./chat-attachments";
 import { useContext } from "react";
-import { approvalLabels, parseSeed, type ChatImageTiming } from "../../../../packages/protocol/src";
+import { approvalLabels, parseSeed, publicChatReply, type ChatImageTiming } from "../../../../packages/protocol/src";
 import {
   memo,
   useCallback,
@@ -33,6 +35,7 @@ import {
   ImageIcon,
 } from "lucide-react";
 import { Answer } from "./reply-markdown";
+import { ReadAloud } from "./reply-read-aloud";
 import { CopyButton, ReplyImage } from "./reply-tools";
 import {
   label,
@@ -86,6 +89,12 @@ function StreamAnswer({ text, running }: { text: string; running: boolean }) {
       streaming={running}
     />
   );
+}
+
+/** 复制和朗读共用屏幕上的公开答案，不依赖问题区是否展开。 */
+function ReplyActions({ turn }: { turn: ChatTurn }) {
+  const text = publicChatReply(turn);
+  return text ? <><CopyButton text={text} /><ReadAloud text={text} /></> : null;
 }
 
 /** 执行中和结束时均从发送开始计时，避免准备阶段切换时反复归零。 */
@@ -165,8 +174,10 @@ function TurnImages({ turn }: { turn: ChatTurn }) {
 const Activity = memo(function Activity({
   turn,
   recovered,
+  waiting,
 }: {
   turn: ChatTurn;
+  waiting: boolean;
   recovered?: ChatStats;
 }) {
   const running = turn.status === "生成中";
@@ -194,7 +205,9 @@ const Activity = memo(function Activity({
     生成图片: "正在生成图片",
     生成回复: "正在生成回复",
   };
-  const label = turn.imageGeneration
+  // 有独立操作时保留真实进度。只有待答项时停止滚动计时，避免制造仍在工作的错觉。
+  const resting = waiting && !turn.imageGeneration && !pending && !writing;
+  const label = resting ? "等待你回答" : turn.imageGeneration
     ? stageLabels.生成图片
     : writing
       ? stageLabels.生成回复
@@ -208,14 +221,14 @@ const Activity = memo(function Activity({
     </span>
   ) : (
     <>
-      <Loading size={18} />
-      <span className="chat-stage-label">{label}</span>
-      <TurnTime start={turn.time} />
+      {!resting && <Loading size={18} />}
+      <span className="chat-stage-label">{label}{waiting && !resting && " · 有问题待答"}</span>
+      {!resting && <TurnTime start={turn.time} />}
     </>
   );
   // 只有绘图卡片时不提供空的折叠区。
   const drawingOnly = running && turn.imageGeneration &&
-    lines.every((_, i) => turn.operations?.[i]?.kind === "draw");
+    lines.every((_, i) => turn.operations?.[i]?.kind === "draw" && turn.operations[i].state !== "failed");
   const activity = !drawingOnly && lines.length > 0 ? (
     <details
       className="chat-activity"
@@ -361,6 +374,8 @@ function DirectSegment({ turn, previous }: { turn: ChatTurn; previous?: ChatTurn
 
 type Props = {
   preparingId?: string;
+  waitingFor?: string;
+  recovery?: QuestionRecovery;
   thread?: string;
   history?: Map<string, ChatStats>;
   turns: ChatTurn[];
@@ -373,6 +388,8 @@ type Props = {
 /** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
 export function Timeline({
   preparingId,
+  waitingFor,
+  recovery,
   thread,
   history,
   turns,
@@ -402,7 +419,7 @@ export function Timeline({
       const bottom = el.scrollHeight - el.clientHeight;
       const gap = bottom - el.scrollTop;
       // 上翻可能先于 scroll 事件到达，不能用待执行的动画覆盖用户操作。
-      if (el.scrollTop < autoTop.current && gap > 1) {
+      if (el.scrollTop < autoTop.current - 1 && gap > 1) {
         setAway(true);
         return;
       }
@@ -418,6 +435,8 @@ export function Timeline({
     }
     // 图片、窗口和输入框尺寸变化共用一个跟随循环，不因连续追加反复重启动画。
     const observer = new ResizeObserver(() => {
+      // 明细收起后浏览器会先把滚动位置钳制到新底部，不能将这次回退判作主动上翻。
+      autoTop.current = Math.min(autoTop.current, el.scrollHeight - el.clientHeight);
       if (frame) return;
       previous = performance.now();
       frame = requestAnimationFrame(follow);
@@ -439,8 +458,11 @@ export function Timeline({
         ref={scroll}
         onScroll={(e) => {
           const el = e.currentTarget;
-          if (!away && el.scrollTop === autoTop.current) return;
-          setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+          // Retina 下 scrollTop 可有半像素，scrollHeight 却按整像素返回。
+          if (!away && Math.abs(el.scrollTop - autoTop.current) <= 1) return;
+          const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+          if (atEnd) autoTop.current = el.scrollTop;
+          setAway(!atEnd);
         }}
       >
         <div className="chat-width">
@@ -527,26 +549,28 @@ export function Timeline({
                   )}
                 </div>
               </div>
-              <Activity turn={t} recovered={history?.get(t.id)} />
-              {t.imageError && t.imageError !== t.error && (
-                <p role="status" className="danger chat-image-error">
-                  {t.generatedImages?.length ? "此前生图失败 · " : ""}{t.imageError}
-                </p>
+              <Activity turn={t} recovered={history?.get(t.id)} waiting={t.id === waitingFor} />
+              {t.imageError && t.imageError !== t.error &&
+                !Object.values(t.operations ?? {}).some(op => op.error === t.imageError) && (
+                <ChatIssue detail={t.imageError} prefix="此前生成图片失败 · " />
               )}
               {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
+              {t.status === "已完成" && !!t.awaitingReply?.length && (
+                <QuestionRecap groups={t.awaitingReply} turnId={t.id} reply={t.reply}
+                  recovery={t === last ? recovery : undefined} />
+              )}
               <TurnImages turn={t} />
               {t.status !== "生成中" && (
                 <>
                   {t.status !== "已完成" && (
-                    <p role="status" className={t.error ? "danger" : ""}>
-                      {t.status === "失败" && t.progress && (
-                        <span>最后阶段 · {t.progress.stage}　</span>
-                      )}
-                      {t.error || (t.status === "失败" ? "生成失败" : "已停止生成")}
-                    </p>
+                    t.error ? <ChatIssue
+                      prefix={t.progress ? "最后阶段 · " + t.progress.stage + "　" : ""}
+                      detail={Object.values(t.operations ?? {}).some(op => op.error === t.error)
+                        ? "本轮未完成，请展开失败的操作查看详情" : t.error} />
+                    : <p role="status">{t.status === "失败" ? "生成失败" : "已停止生成"}</p>
                   )}
                   <div className="chat-message-tools">
-                    {t.reply && <CopyButton text={t.reply} />}
+                    <ReplyActions turn={t} />
                     <Icon
                       i={GitBranch}
                       size={14}

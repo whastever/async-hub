@@ -4,14 +4,14 @@ import {
   resolvedChoice,
   suggestedDirect,
 } from "./chat-access-mode";
-import { useShortcuts } from "./desktop-preferences";
+import { DesktopPrefs, useShortcuts } from "./desktop-preferences";
 import {RecoveryInbox} from "./chat-recovery";
 import { PageLoading } from "./loading";
 import {discussionAction, requestsCanvas} from "../../../../packages/protocol/src/discussion";
 import { ChatDemandDock, openDemands } from "./demands";
 import { openReviews } from "./reviews";
 import { ToolApproval } from "./codex-tools";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveRestore,
   ChevronLeft,
@@ -38,6 +38,7 @@ import {
 } from "../../../../packages/protocol/src";
 import { Icon, NativeSelect, Sheet } from "./components";
 import { defaultModel, loadModelProviders, usable } from "./model-settings";
+import { QuestionCard, useQuestionCard, type QuestionDrafts, type QuestionRecovery } from "./chat-question";
 import { ChatHistory } from "./chat-history";
 import { AccessMenu, AccessStatus, NativeApproval } from "./chat-access";
 import { ChatProjectPage,initialProjectView,type ProjectViewState } from "./chat-project";
@@ -49,11 +50,13 @@ import { Timeline } from "./chat-content";
 import { ChatSummary } from "./chat-summary";
 import "./chat.css";
 
+import {rememberProject} from "./startup";
 const { call } = window.hub;
 export type ChatSession = {
   // 仅在本窗口复用已经过滤的模型目录，后台按供应商配置重新校验。
   catalog?: { key: string; error?: never; models: ChatReplies["chatCodexEfforts"] };
   drafts: Map<string, ChatDraft>;
+  questionDrafts?: QuestionDrafts;
   // 仅在对话页挂载期间使用，避免为一张图片重建页面和中断正在准备的发送。
   revealDraft?: (key: string) => boolean;
   // 未发送时的普通对话选择按草稿隔离，发送后由会话记录接管。
@@ -77,6 +80,7 @@ type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
 type Props = {
   session: ChatSession;
   settings: () => void;
+  voiceSettings: () => void;
   projectSettings: (section: "personal" | "git", project: string) => void;
   now: number;
 };
@@ -148,7 +152,9 @@ function useHistoryStats(thread: string | undefined, turns: ChatTurn[]) {
 }
 
 /** 会话索引和正文独立加载，快速切换时只展示当前会话的最新结果。 */
-export default function ChatPage({ session, settings, projectSettings, now }: Props) {
+export default function ChatPage({ session, settings, voiceSettings, projectSettings, now }: Props) {
+  const desktopPrefs=useContext(DesktopPrefs);
+  const livePreferences=desktopPrefs.appliedPreferences;
   const [list, setList] = useState<ChatReplies["chatList"]>({
     projects: [],
     threads: [],
@@ -158,6 +164,7 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
   const [read, setRead] = useState<ChatReplies["chatRead"]>();
   const [ready, setReady] = useState(false);
   const [active, setActive] = useState(session.active);
+  const [reviewNote,noteReview]=useState<{key:string;text:string}>();
   const [project, setProject] = useState(session.project);
   const [projectView,setProjectView]=useState(session.projectView);
   // 同一项目从行菜单跳转时，重新读取已指定的初始页签。
@@ -178,6 +185,9 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
     };
   }, []);
   const [pending, confirm] = useState<Delivery>();
+  // 当前窗口切换对话时保留待答内容，不能让它进入主输入框或持久化历史。
+  const [questionDrafts] = useState<QuestionDrafts>(() => session.questionDrafts ?? new Map());
+  useEffect(() => { session.questionDrafts = questionDrafts; }, [session, questionDrafts]);
   const [, renderDraft] = useState(0);
   const latest = useRef(0);
   const selected = list.threads.find((t) => t.id === active);
@@ -193,6 +203,9 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
       : undefined;
   }, [last?.id, last?.imageRevision]);
   const running = last?.status === "生成中";
+  // 仅同会话、同轮次的卡片可影响输入框。非阻塞表示还能继续独立工作，用户仍需知道有问题待答。
+  const inquiry = thread && running && read?.questions?.[0]?.turnId === last.id
+    ? read.questions[0] : undefined;
   const suggestion = useMemo(() => followUp(last), [last]);
   // 索引是当前归属的依据，移动时旧正文不会把另一项目的草稿带入新项目。
   const inProject=active?(selected?selected.projectId??undefined:thread?.projectId??undefined):project;
@@ -234,12 +247,21 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
       ? "本机 Codex 目录中没有该模型，请重新选择"
       : undefined);
   // 历史记录只恢复仍受支持的档位。新模型和失效档位使用引擎按本机偏好解析的默认值。
-  const choice = resolvedChoice(saved, codexModel);
+  const resolved=resolvedChoice(saved,codexModel);
+  const speed=livePreferences?.speed;
+  const choice=resolved&&!thread&&!draft.choice&&codexModel?.fastTier&&(speed==="快速"||speed==="标准")
+    ? {...resolved,speed:(speed==="快速"?"fast":"standard") as "fast"|"standard"} : resolved;
+  // 完全访问始终走原有原生确认，不因储存偏好获得权限。
+  const preferredApproval=draft.approval??(!thread&&livePreferences?.access==="用户审批"?"user":undefined);
   const parent = list.threads.find((t) => t.id === thread?.parentId);
   const group = list.projects.find(
     (p) => p.id === (active ? thread?.projectId : project),
   );
 
+  useEffect(()=>{
+    const id=viewedProject?.id??group?.id;
+    if(id&&!archive)rememberProject(id);
+  },[viewedProject?.id,group?.id,archive]);
   // 只在用户发送时建立授权。重开仅沿用同一主目录的受限审批，不替换其他工作方式。
   const previous = thread?.snapshot;
   const plainChat = session.plainDrafts?.has(key) || thread?.plainChat;
@@ -352,6 +374,9 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
       const next = await call({ op: "chatList" });
       if (ticket !== latest.current) return;
       setList(next);
+      for (const [nonce, draft] of questionDrafts) {
+        if (!next.threads.some(t => t.id === draft.id)) questionDrafts.delete(nonce);
+      }
       if(project&&!next.projects.some(p=>p.id===project)){
         // 删除分组不把旧项目未发资料移入无项目草稿。
         session.project=undefined;setProject(undefined);
@@ -366,27 +391,32 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
           return;
         }
         const content = await call({ op: "chatRead", id: active });
-        if (ticket === latest.current)
-          setRead((prior) => {
-            // 读取审批状态期间可能已收到更新的摘要，终态则始终以引擎落库结果为准。
-            if (
-              content.revision !== undefined &&
-              prior?.thread.id === active &&
-              prior.turns.at(-1)?.id === content.turns.at(-1)?.id &&
-              (prior.revision ?? 0) > content.revision
-            )
-              return {
-                ...content,
-                turns: prior.turns,
-                revision: prior.revision,
-              };
-            return content;
-          });
+        if (ticket !== latest.current) return;
+        for (const [nonce, draft] of questionDrafts) {
+          if (draft.id !== active || content.questions?.some(q => q.nonce === nonce)) continue;
+          const latestTurn = content.turns.at(-1);
+          if (!latestTurn?.awaitingReply || latestTurn.id !== draft.turnId) questionDrafts.delete(nonce);
+        }
+        setRead((prior) => {
+          // 读取审批状态期间可能已收到更新的摘要，终态则始终以引擎落库结果为准。
+          if (
+            content.revision !== undefined &&
+            prior?.thread.id === active &&
+            prior.turns.at(-1)?.id === content.turns.at(-1)?.id &&
+            (prior.revision ?? 0) > content.revision
+          )
+            return {
+              ...content,
+              turns: prior.turns,
+              revision: prior.revision,
+            };
+          return content;
+        });
       }
     } catch (e) {
       if (ticket === latest.current) report((e as Error).message);
     }
-  }, [active, archive, project, select, session]);
+  }, [active, archive, project, select, session, questionDrafts]);
 
   useEffect(() => {
     let mounted = true;
@@ -549,7 +579,7 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
         try {
           const selected = await call({
             op: "chatAccessSet", id, projectId, folderId: defaultDirect, requestId,
-            primaryOnly: true, mode: "direct", approval: previous?.direct ?? draft.approval ?? "auto_review", choice,
+            primaryOnly: true, mode: "direct", approval: previous?.direct ?? preferredApproval ?? "auto_review", choice,
           });
           if (preparing.current.get(key)?.turn.id !== requestId) return;
           if (!selected) throw new Error("当前工作区未启用");
@@ -577,7 +607,7 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
           })
         : await call({
             op: "chatSend",
-            suggest: true,
+            suggest: livePreferences?.predictions!==false,
             plainChat: plainChat ? true : undefined,
             queueAfter: running ? last?.id : undefined,
             id,
@@ -623,6 +653,21 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
   }
 
   const docked = !!thread && !archive && dockThread === thread.id;
+  // 保持卡片输入与主草稿分离，只有明确点击才向当前轮次的主草稿追加。
+  const recovery: QuestionRecovery | undefined =
+    thread && last?.awaitingReply && last === context.at(-1) && !archive && !docked && !preview
+      ? {
+          id: thread.id, drafts: questionDrafts, disabled: busy || running,
+          space: 100000 - draft.text.length - (draft.text ? 2 : 0),
+          insert: value => {
+            update({ ...draft, choice, text: [draft.text, value].filter(Boolean).join("\n\n") });
+            requestAnimationFrame(() => {
+              if (session.active === thread.id)
+                document.querySelector<HTMLTextAreaElement>(".chat-composer textarea")?.focus();
+            });
+          },
+        } : undefined;
+  const { request: card, handoff } = useQuestionCard(thread?.id, last, inquiry, recovery);
   // 只有单一、显式引用的画布或节点能作为投递目标。普通回车仍按只读引用发送。
   const mention = !draft.tool && !draft.skills?.length && draft.files.length === 1
     ? draft.files[0].mention : undefined;
@@ -677,7 +722,7 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
       return report("请先选择可用模型");
     if (local && !codexModel)
       return report(catalogError ?? "正在读取本机 Codex 推理强度，请稍后重试");
-    const { text, files, skills, codexMode, tool } = retry?.input ?? outgoing;
+    const { text, files, skills, codexMode, tool, skipPreference,memory,reverseQueue } = retry?.input ?? outgoing;
     // 编辑重发只继承所选提问之前的历史，在创建分支前就报告不兼容附件。
     if (
       (access || defaultDirect) &&
@@ -706,6 +751,10 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
         files,
         skills,
         tool,
+        ...(skipPreference && { skipPreference }),
+        ...(local && memory && {memory}),
+        ...(running&&reverseQueue&&{reverseQueue}),
+        ...(!retry&&!running&&local&&!inProject&&livePreferences?.persistent&&choice.mode==="chat"&&!tool&&!skills?.length&&!codexMode&&outgoing.continueWith===JSON.stringify(choice)&&{continuePlan: outgoing.extraTurns ?? true as const}),
         codexMode:
           local && (!retry || retry.choice.mode === choice.mode)
             ? codexMode
@@ -811,13 +860,24 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
             <button className="link" onClick={organize}>
               {thread && !archive ? "整理为需求" : "需求画布"}
             </button>
-            <button className="link" onClick={() => openReviews({ source: "chat", turns })}>分配评审</button>
+            <button className="link" onClick={() => openReviews({ source:"chat",turns,separate:livePreferences?.reviewTarget==="独立审查聊天",publish:text=>{
+              if(livePreferences?.reviewTarget==="独立审查聊天"){
+                const old=session.drafts.get("new:");
+                if(old&&(old.text||old.files.length||old.skills?.length||old.tool||old.recall)){
+                  report("新聊天有未发送草稿，请先处理再打开独立审查聊天。");return true
+                }
+                session.drafts.set("new:",{text:"请协助复核以下审查结论。\n\n"+text,files:[]});
+                select();noteReview({key:"new:",text:"审查结论已放入新聊天草稿，请核对内容与接收方后发送。"});
+              }else noteReview({key,text});
+              return true
+            }})}>分配评审</button>
           </>}
           {thread && !!turns.length && !projectView && !docked && (
             <Icon i={ListChecks} label="切换摘要" aria-pressed={summaryOpen} onClick={() => showSummary(!summaryOpen)} />
           )}
           <Icon i={Settings2} label="模型与集成" size={16} onClick={settings} />
         </div>
+        {reviewNote?.key===key&&<details open style={{maxHeight:"30vh",overflow:"auto",padding:"0 16px"}}><summary>审查结果</summary><pre style={{whiteSpace:"pre-wrap"}}>{reviewNote.text}</pre><button className="link" onClick={()=>noteReview(undefined)}>收起审查结果</button></details>}
         <RecoveryInbox count={list.recoveryCount??0} reminders={list.reminderCount}/>
         {error && (
           <div className="chat-warning" role="alert">
@@ -863,7 +923,7 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
         ) : (
           <ImageDraft.Provider value={archive || busy ? undefined : {
             files: draft.files,
-            controls: (fail) => <ChatModelControls draft={{...draft, choice}} turns={context} {...{providers, update, codexModel, busy, fail}} history={historyStats} />,
+            controls: (fail) => <ChatModelControls threadId={active} draft={{...draft, choice}} turns={context} {...{providers, update, codexModel, busy, fail}} history={historyStats} />,
             stop: running ? stop : undefined,
             // 有其他未显示的草稿材料时，先回填主输入框，避免用户在预览中误发。
             canSend: (original) => !!usable(providers, choice) && (!local || !!codexModel) &&
@@ -892,6 +952,8 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
                 key={"timeline:" + active}
                 turns={visibleTurns}
                 preparingId={preview?.turn.id}
+                waitingFor={inquiry?.sending ? undefined : inquiry?.turnId}
+                recovery={recovery && { ...recovery, editingGroup: handoff?.group }}
                 archived={archive}
                 fork={fork}
                 retry={send}
@@ -921,6 +983,11 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
                 </h2>
               </div>
             )}
+            {thread && card && (
+                <QuestionCard key={card.nonce} id={thread.id} handoff={handoff}
+                  request={card} pending={read?.questions?.length ?? 1} drafts={questionDrafts}
+                  voiceSettings={voiceSettings} />
+              )}
             {thread && read?.thread.id===thread.id && !!read.nativeReviews?.length && (
               <NativeApproval id={thread.id} requests={read.nativeReviews} folder={thread.snapshot?.name??"开发副本"} />
             )}
@@ -954,10 +1021,12 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
               </div>
             ) : (
               <Composer
+                threadId={active}
                 history={historyStats}
                 key={"composer:" + key}
                 turns={context}
                 projectId={inProject ?? undefined}
+                sourceDraft={preview && !preview.retryId ? blank : draft}
                 draft={{ ...(preview && !preview.retryId ? blank : draft), choice }}
                 suspended={suspended}
                 projectRead={!!access || suspended}
@@ -970,7 +1039,8 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
                       access={access}
                       previous={previous}
                       defaultDirect={!!defaultDirect}
-                      draftApproval={draft.approval}
+                      preferFull={livePreferences?.access==="完全访问"&&desktopPrefs.showFullAccess!==false}
+                      draftApproval={preferredApproval}
                       setDraftApproval={(approval) => update({ ...draft, approval })}
                       choosePlain={choosePlain}
                       choice={choice}
@@ -1038,7 +1108,7 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
                   </>
                 }
                 suggestion={
-                  read?.queue || access || suspended || !context.length ? undefined : suggestion
+                  livePreferences?.predictions===false||read?.queue || access || suspended || !context.length ? undefined : suggestion
                 }
                 turnId={context.at(-1)?.id}
                 codexModel={codexModel}
@@ -1048,11 +1118,12 @@ export default function ChatPage({ session, settings, projectSettings, now }: Pr
                 providers={providers}
                 projectRestricted={providers.length < configured.length}
                 running={running || !!preview}
+                answering={!!inquiry}
                 preparing={!!preview}
                 steerReady={!!read?.steerReady && !preview}
                 busy={busy}
                 settings={settings}
-                send={() => send()}
+                send={reverse=>send(undefined,reverse?{...draft,reverseQueue:true}:draft)}
                 start={() => select()}
                 stop={stop}
                 update={update}

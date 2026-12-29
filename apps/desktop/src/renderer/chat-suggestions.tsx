@@ -53,6 +53,7 @@ type Options = {
   settings: () => void;
   running: boolean;
   projectRead?: boolean;
+  celebrate?: () => void;
 };
 
 /** 斜杠只在整条命令中触发，技能允许放在正文的独立词位，避开路径、金额和代码插值。 */
@@ -110,6 +111,7 @@ export function useSuggestions({
   settings,
   running,
   projectRead,
+  celebrate,
 }: Options) {
   const { choice, text } = draft;
   const provider = choice?.protocol === "codex" ? choice.providerId : undefined;
@@ -260,6 +262,13 @@ export function useSuggestions({
             update(clean);
             start();
           },
+        });
+      if (celebrate)
+        items.push({
+          label: "/confetti",
+          hint: "撒彩纸 · 仅本机播放",
+          icon: Command,
+          run: celebrate,
         });
       for (const entry of provider && !projectRead
         ? (catalog?.modes ?? [])

@@ -1,7 +1,7 @@
 import { DictationButton } from "./voice-settings";
 import { InstructionPicker } from "./instruction-import";
 import { PageLoading } from "./loading";
-import { useContext, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   AtSign,
   Paperclip,
@@ -25,9 +25,10 @@ import {
   type ChatTurn,
   type PromptInput,
 } from "../../../../packages/protocol/src";
-import { Icon } from "./components";
+import { Icon, NativeSelect } from "./components";
 import { useSuggestions } from "./chat-suggestions";
 import { DesktopPrefs, keyLabel } from "./desktop-preferences";
+import { useConfetti } from "./confetti";
 import { MessageInput, SendControl, useModifiedSend } from "./chat-input";
 import { questionText } from "./chat-mentions";
 import { ContextMeter } from "./chat-stats";
@@ -39,15 +40,23 @@ import { usable } from "./model-settings";
 export type ChatDraft = PromptInput & {
   // 首次发送时才校验主目录，完全访问不能通过草稿预选。
   approval?: "user" | "auto_review";
+  // 绑定接收方和模型，历史记录和重试不能恢复追加请求的同意。
+  continueWith?: string;
+  extraTurns?: 3 | 5;
   choice?: ChatChoice;
   // 跟随会话草稿保存浏览位置，切换对话后仍能找回原输入。发送时只取协议字段。
   recall?: { index: number; original: ChatDraft };
 };
+// 选区只随当前窗口的草稿对象存活，不进入历史、模型请求或磁盘。
+const positions = new WeakMap<ChatDraft, [number, number]>();
 type Props = {
+  threadId?: string;
   turns: ChatTurn[];
   history?: Map<string, ChatStats>;
   projectId?: string;
   draft: ChatDraft;
+  // 展示用的 draft 合并了临时模型选择，选区需绑定会话原始草稿。
+  sourceDraft: ChatDraft;
   suggestion?: string;
   turnId?: string;
   codexModel?: CodexModel;
@@ -64,22 +73,25 @@ type Props = {
   accessAccount?: string;
   busy: boolean;
   running: boolean;
+  answering?: boolean;
   preparing?: boolean;
   steerReady?: boolean;
   update: (draft: ChatDraft) => void;
   settings: () => void;
-  send: () => void;
+  send: (reverse?:boolean) => void;
   stop: () => void;
   start: () => void;
 };
 
 /** 主输入框与图片预览复用目标、上下文用量、推理档位和切换校验。 */
 export function ChatModelControls({
-  draft, providers, update, turns, history, codexModel, busy, settings, fail,
-}: Pick<Props,"draft" | "providers" | "update" | "turns" | "history" | "codexModel" | "busy"> & {
+  threadId, draft, providers, update, turns, history, codexModel, busy, settings, fail,
+}: Pick<Props,"threadId" | "draft" | "providers" | "update" | "turns" | "history" | "codexModel" | "busy"> & {
   settings?: () => void;
   fail: (message:string) => void;
 }) {
+  const { contextUsage, contextByChat } = useContext(DesktopPrefs);
+  const showUsage = (threadId ? contextByChat?.[threadId] : undefined) ?? contextUsage ?? true;
   const { choice, files } = draft;
   const target = usable(providers, choice);
   const local = target?.protocol === "codex";
@@ -88,7 +100,7 @@ export function ChatModelControls({
   const measured = choice && lastComplete && choice.model === lastComplete.choice.model &&
     sameDestination(choice, lastComplete.choice) ? lastComplete : undefined;
   return <>
-          {choice && <ContextMeter turn={measured} recovered={measured && history?.get(measured.id)} />}
+          {showUsage && choice && <ContextMeter turn={measured} recovered={measured && history?.get(measured.id)} />}
           {enabled ? (
             <ChatModelPicker
               choice={choice}
@@ -129,10 +141,12 @@ export function ChatModelControls({
 
 /** 新对话居中显示，续聊固定在底部。计划开关和推理强度都随本次请求提交。 */
 export function Composer({
+  threadId,
   turns,
   history,
   projectId,
   draft,
+  sourceDraft,
   suggestion,
   turnId,
   codexModel,
@@ -148,6 +162,7 @@ export function Composer({
   projectRead,
   accessAccount,
   running,
+  answering = false,
   preparing,
   steerReady,
   update,
@@ -157,6 +172,10 @@ export function Composer({
   start,
 }: Props) {
   const { text, files, choice } = draft;
+  const prefs = useContext(DesktopPrefs);
+  const { followUpMode, voiceInput, plainText, editorTips } = prefs;
+  const confetti = useConfetti(prefs);
+  const confettiCommand = text.trim().toLowerCase() === "/confetti";
   /** 菜单优先处理方向键。浏览只取提问文字，避免意外重发旧附件、技能或工具。 */
   function recallInput(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (busy || loading || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
@@ -190,6 +209,17 @@ export function Composer({
   const target = usable(providers, choice);
   const input = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const area = editor.current;
+    if (!area) return;
+    const position = positions.get(sourceDraft);
+    if (position) area.setSelectionRange(...position);
+    // 切换设置时输入框可能直接卸载，没有 blur 事件。只保存仍与此草稿一致的选区。
+    return () => {
+      if (area.value === sourceDraft.text)
+        positions.set(sourceDraft, [area.selectionStart, area.selectionEnd]);
+    };
+  }, [sourceDraft]);
   const [loading, load] = useState(false);
   const [error, fail] = useState("");
   const [dismissed, dismiss] = useState<string>();
@@ -199,7 +229,20 @@ export function Composer({
   /** 普通附件与引用都按当前接收方识别文件。 */
   const read = (file: File) => readAttachment(file, local);
   const waiting = local && !codexModel;
+  // 首次发送时若目录尚未就绪，提示保留草稿，加载完成后不自动补发。
+  const [unsent, markUnsent] = useState<string>();
+  /** 显式命令不会发起模型调用或丢弃附件，禁用动效时保留草稿。 */
+  function celebrate() {
+    if (!confetti.play) {
+      fail(confetti.reduced ? "已减少动态效果，暂停播放。" : "可在「通用」中开启彩纸效果。");
+      return;
+    }
+    fail("");
+    update({ ...draft, text: "" });
+    confetti.play();
+  }
   const suggestions = useSuggestions({
+    celebrate: confetti.play ? celebrate : undefined,
     projectId,
     projectRead,
     read,
@@ -214,6 +257,7 @@ export function Composer({
   });
   // 草稿和显式选择优先。只在确实显示建议时接管 Tab，Esc 可恢复焦点导航。
   const preview =
+    !plainText &&
     target &&
     !busy &&
     !running &&
@@ -261,10 +305,10 @@ export function Composer({
     }
   }
 
-  const { followUpMode, voiceInput } = useContext(DesktopPrefs);
+
   /** 预览确认后只附加正文，不替换原有文字、附件和模型选择。 */
-  function appendText(content: string) {
-    update({ ...draft, text: text ? text + "\n\n" + content : content });
+  function appendText(content: string, manualPreference = false) {
+    update({ ...draft, ...(manualPreference && { skipPreference: true }), text: text ? text + "\n\n" + content : content });
     requestAnimationFrame(() => editor.current?.focus());
   }
   const insertion = {
@@ -272,10 +316,15 @@ export function Composer({
     space: 100000 - text.length - (text ? 2 : 0),
     insert: appendText,
   };
-  const sendLabel = useModifiedSend(text) ? keyLabel("Mod+Enter") : "Enter";
+  const voiceLevel = ({低:"low",中:"medium",高:"high",极高:"xhigh"} as Record<string,string>)[String(prefs.appliedPreferences?.voiceDepth)];
+  const voiceEffort = choice?.protocol==="codex" && codexModel?.model===choice.model &&
+    codexModel.efforts.includes(voiceLevel) && !prefs.hiddenEfforts?.includes(voiceLevel) ? voiceLevel:undefined;
+  const normalSend = useModifiedSend(text) ? "Mod+Enter" : "Enter";
+  const sendLabel = keyLabel(prefs.desktopKeys?.发送消息 || normalSend);
   const last = turns.at(-1);
   const nextAction =
     running &&
+    !answering &&
     steerReady &&
     local &&
     choice &&
@@ -286,8 +335,16 @@ export function Composer({
       : "排队";
 
   /** 回车单独输入斜杠命令时只修改本地模式，不发送给供应商。 */
-  function submit() {
-    if (!target || !choice || busy || loading) return;
+  function submit(explicitQueue = false, reverse=false) {
+    if (busy || loading) return;
+    // 主编辑器的回车不能被误当成问题答案或静默排队。主动点击排队仍保留原有能力。
+    if (answering && !explicitQueue) {
+      editor.current?.closest(".chat-compose-wrap")?.parentElement
+        ?.querySelector<HTMLButtonElement>(".chat-inquiry-top")?.focus({ preventScroll: true });
+      return;
+    }
+    if (confettiCommand) return celebrate();
+    if (!target || !choice) return;
     const command = text.trim();
     if (command === "/new") {
       update({ ...draft, text: "" });
@@ -303,7 +360,10 @@ export function Composer({
       });
       return;
     }
-    if (!waiting && (command || files.length)) send();
+    if (!command && !files.length) return;
+    if (waiting) return markUnsent(choice.providerId);
+    markUnsent(undefined);
+    send(reverse);
   }
 
   /** 引用独立于正文，移除时保留问题及其他引用的顺序。 */
@@ -313,8 +373,10 @@ export function Composer({
   }
 
   return (
-    <div className="chat-width chat-compose-wrap">
+    <div className="chat-width chat-compose-wrap" data-answering={answering}
+      data-compact={answering && !text && !files.length && !draft.tool}>
       {queue}
+      {confetti.layer}
       {suggestions.mentions}
       {suggestions.detail}
       {draft.tool && (
@@ -326,6 +388,12 @@ export function Composer({
           >
             移除工具
           </button>
+        </div>
+      )}
+      {unsent === choice?.providerId && unsent && !catalogError && (
+        <div role="status" className="chat-warning">
+          {waiting ? "模型信息还在加载，消息尚未发送。" : "模型已就绪，按 " + sendLabel + " 发送保留的草稿。"}
+          <Icon label="关闭未发送提示" i={X} size={14} onClick={() => markUnsent(undefined)} />
         </div>
       )}
       {catalogError && (
@@ -366,7 +434,8 @@ export function Composer({
           )}
         />
         <MessageInput
-          submit={submit}
+          submit={() => submit()}
+          rows={answering ? 1 : 2}
           stop={running ? stop : undefined}
           aria-label="输入消息"
           aria-autocomplete="list"
@@ -380,20 +449,22 @@ export function Composer({
           autoFocus
           readOnly={loading || busy}
           placeholder={
-            preparing ? "" : preview ??
+            preparing ? "" : answering ? "下一条消息 · 请在上方回答本轮问题" :
+            !running && last?.awaitingReply ? "回复上一轮的待确认问题…" : preview ??
             (files.some((file) => file.slot) && !plan && !running
               ? "想针对这些资料问什么？"
               : plan
                 ? "描述目标，先一起制定计划…"
                 : running
                   ? "输入下一条消息，按 "+sendLabel+" "+nextAction+"…"
-                  : local
+                  : plainText || editorTips === false ? "输入消息" : local
                     ? "输入消息，@ 引用资料，/ 命令，$ 技能"
                     : "输入消息，@ 引用资料，/ 命令")
           }
           value={text}
           maxLength={100000}
           onPaste={(e) => {
+            if (plainText && e.clipboardData.getData("text/plain")) return;
             if (e.clipboardData.files.length) {
               e.preventDefault();
               if (!busy) void attach(e.clipboardData.files);
@@ -408,6 +479,9 @@ export function Composer({
                 removeFile(last);
                 return;
               }
+            }
+            if (running && e.key==="Enter" && e.altKey && !e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.nativeEvent.isComposing){
+              e.preventDefault(); if(!e.repeat)submit(false,true);return;
             }
             if (suggestions.keydown(e) || recallInput(e)) {
               e.preventDefault();
@@ -440,7 +514,8 @@ export function Composer({
           }}
           onChange={(e) => {
             const text = e.target.value;
-            if (target) suggestions.changed(e.currentTarget);
+            markUnsent(undefined);
+            if (target && !plainText) suggestions.changed(e.currentTarget);
             update({
               ...draft,
               text,
@@ -501,12 +576,37 @@ export function Composer({
               });
             }}
           />
-          <InstructionPicker projectId={projectId} {...insertion} />
-          {voiceInput && <DictationButton {...insertion} />}
+          {prefs.appliedPreferences?.persistent&&local&&!plan&&!running&&!projectId&&!draft.codexMode&&!draft.tool&&!draft.skills?.length&&
+            <label title="仅对当前模型的本次计划生效。每轮可能额外消耗额度，计划完成、等待回答、手动停止或发送新消息后结束。">
+              未完成时
+              <NativeSelect aria-label="自动续跑上限"
+                value={choice && draft.continueWith === JSON.stringify(choice) ? draft.extraTurns ?? 1 : 0}
+                onChange={(e) => {
+                  const limit = Number(e.target.value);
+                  update({ ...draft, continueWith: limit && choice ? JSON.stringify(choice) : undefined,
+                    extraTurns: limit === 3 || limit === 5 ? limit : undefined });
+                }}>
+                <option value="0">不续跑</option>
+                {[1, 3, 5].map((n) => <option key={n} value={n}>最多续跑 {n} 轮</option>)}
+              </NativeSelect>
+            </label>}
+          <InstructionPicker
+            projectId={projectId}
+            {...insertion}
+            memoryValue={draft.memory} onMemory={(memory)=>update({...draft,memory})}
+            skip={draft.skipPreference}
+            memory={choice?.protocol === "codex" ? (turns.length ? "started" : "new") : undefined}
+            onSkip={(skip) => update({ ...draft, skipPreference: skip || undefined })}
+          />
+          {voiceInput && <DictationButton {...insertion} effort={voiceEffort} insert={content=>{
+            if(!voiceEffort||!choice)return appendText(content);
+            update({...draft,choice:{...choice,effort:voiceEffort},text:text?text+"\n\n"+content:content});
+            requestAnimationFrame(()=>editor.current?.focus());
+          }}/>}
           {permissions}
           <span className="flex" />
           <ChatModelControls
-            {...{draft, providers, update, turns, history, codexModel, settings, fail}}
+            {...{threadId, draft, providers, update, turns, history, codexModel, settings, fail}}
             busy={busy || loading}
           />
           {running && !preparing && (text.trim() || files.length > 0) && (
@@ -515,7 +615,7 @@ export function Composer({
               onMouseDown={(e) => e.preventDefault()}
               disabled={busy || loading || waiting || !target}
               onClick={() => {
-                if (!suggestions.accept()) submit();
+                if (!suggestions.accept()) submit(true);
               }}
               title={nextAction === "优先引导" ? "当前轮无法引导或已有待发消息时排队" : undefined}
             >
@@ -524,7 +624,7 @@ export function Composer({
           )}
           <SendControl
             stop={running ? stop : undefined}
-            disabled={suspended || busy || loading || waiting || !target || (!text.trim() && !files.length)}
+            disabled={suspended || busy || loading || waiting || (!target && !confettiCommand) || (!text.trim() && !files.length)}
             onMouseDown={(e) => {
               // 点击发送后保留编辑器焦点，准备和生成阶段都能直接按 Esc。
               e.preventDefault();
@@ -566,9 +666,11 @@ export function Composer({
         )}
         {preparing ? (
           <span>Esc 停止</span>
-        ) : (
+        ) : answering ? (
+          <span>在上方回答本轮问题，另发消息请点排队</span>
+        ) : editorTips === false ? null : (
           <span>
-            {sendLabel} {running ? nextAction : "发送"} · Shift Enter 换行
+            {sendLabel} {running ? nextAction : "发送"} · {keyLabel(prefs.desktopKeys?.插入换行 || "Shift+Enter")} 换行
           </span>
         )}
       </div>

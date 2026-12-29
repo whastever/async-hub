@@ -14,6 +14,7 @@ import {
   type ChatOperation,
   type ChatTurn,
 } from "../../../../packages/protocol/src";
+import { issueTitle } from "./chat-issue";
 import { ReplyImage } from "./reply-tools";
 
 const icons = {
@@ -54,7 +55,7 @@ function localSummary(items: ChatOperation[]) {
   return [
     read && "已读取文件 " + read + " 次",
     search && "已搜索文件 " + search + " 次",
-    other && "已运行命令 " + other + " 次",
+    other && "已运行 " + other + " 条命令",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -92,13 +93,13 @@ function OperationRow({
 /** 每组单独折叠。图像预览复用本轮已持有的数据，不访问外部文件或网址。 */
 function OperationGroup({
   turn,
-  start,
-  items,
+  indices,
 }: {
   turn: ChatTurn;
-  start: number;
-  items: ChatOperation[];
+  indices: number[];
 }) {
+  const start = indices[0];
+  const items = indices.map(index => turn.operations![index]);
   const running = turn.status === "生成中";
   const pending = items.filter((item) => item.state === "running");
   const failed = items.filter((item) => item.state === "failed").length;
@@ -114,24 +115,29 @@ function OperationGroup({
         item.kind !== "command" || item.actions?.read || item.actions?.search,
     );
   const Icon = files ? BookOpen : icons[kind];
+  const first = turn.activity![start];
+  // 不同请求编号可能有同一种原因，标题只合并中文概述，原文仍按操作分开保留。
+  const cause = items.find(op => op.state === "failed" && op.error)?.error;
+  const reason = cause && issueTitle(cause);
   let heading = titles.done + " " + items.length + " 次";
   if (active)
-    heading =
-      (kind === "command" ? "正在运行命令" : titles.running) +
-      " · " +
-      items.length +
-      " 项";
-  else if (failed || pending.length)
-    heading =
-      (files ? "文件与命令" : titles.title) + " " + items.length + " 次";
-  else if (local) heading = localSummary(items);
+    heading = (kind === "command" ? "正在运行命令" : titles.running) +
+      (items.length > 1 ? " · " + items.length + " 项" : "");
+  else if (failed || pending.length) {
+    heading = items.length === 1 && failed
+      ? titles.failed
+      : (files ? "文件与命令" : titles.title) + " " + items.length + " 次";
+  } else if (local) {
+    heading = items.length === 1 && kind !== "command" && first.length <= 50
+      ? first : localSummary(items);
+  } else if (kind === "tool" && items.length === 1 && first.length <= 50) heading = first;
   else if (kind === "view")
     heading =
       "已查看 " +
       items.reduce((sum, item) => sum + (item.previewIndexes?.length || 1), 0) +
       " 张图像";
   // 生图时已有独立的预览和进度，避免为每个占位重复显示三遍相同文案。
-  if (active && kind === "draw") return null;
+  if (active && kind === "draw" && !failed) return null;
   // 成图在正文下方单独展示。没有更多明细时，直接显示一行，避免展开后重复同一句。
   const line = turn.activity![start];
   const shortSearch = kind === "search" && items.length === 1 && line.length <= 48;
@@ -146,12 +152,14 @@ function OperationGroup({
   }
   return (
     <li className="chat-operation" data-current={active}>
-      <details open={running && (!turn.reply || active)}>
+      <details>
         <summary>
           <Icon size={15} />
           <span>
             {heading}
-            {!!failed && " · " + failed + " 次失败"}
+            {!!failed && items.length > 1 && " · " + failed + " 次失败"}
+            {reason && items.every(op => op.state !== "failed" || (op.error && issueTitle(op.error) === reason)) &&
+              " · " + reason}
             {!running &&
               !!pending.length &&
               " · " + pending.length + " 次未返回"}
@@ -160,6 +168,7 @@ function OperationGroup({
         </summary>
         <div>
           {items.map((operation, i) => {
+            const position = indices[i];
             const previews = operation.previewIndexes?.flatMap((index) => {
               const src = turn.activityImages?.[index];
               return src
@@ -180,18 +189,16 @@ function OperationGroup({
             if (image?.type.startsWith("image/"))
               return (
                 <ReplyImage
-                  key={start + i + image.name}
+                  key={position + image.name}
                   src={"data:" + image.type + ";base64," + image.data}
                   alt={image.name}
                 />
               );
             return (
-              <OperationRow
-                key={start + i}
-                text={turn.activity![start + i]}
-                operation={operation}
-                running={running}
-              />
+              <div key={position}>
+                <OperationRow text={turn.activity![position]} operation={operation} running={running} />
+                {operation.error && <div className="chat-operation-error">{operation.error}</div>}
+              </div>
             );
           })}
         </div>
@@ -200,29 +207,39 @@ function OperationGroup({
   );
 }
 
+/** 仅合并连续的同类操作。进度、提问和回答都是时间边界，不能把重试结果提前。 */
+function activityGroups(turn: ChatTurn) {
+  const lines = turn.activity ?? [];
+  const groups: number[][] = [];
+  for (let index = 0; index < lines.length;) {
+    const operation = turn.operations?.[index];
+    const indices = [index++];
+    if (operation && operation.kind !== "note") {
+      while (index < lines.length) {
+        const next = turn.operations?.[index];
+        if (!next || category(next.kind) !== category(operation.kind)) break;
+        indices.push(index++);
+      }
+    }
+    groups.push(indices);
+  }
+  return groups;
+}
+
 /** 普通说明保留原顺序，只有引擎标记的公开事件才能获得操作图标和计数。 */
 export function ActivityLines({ turn }: { turn: ChatTurn }) {
   const running = turn.status === "生成中";
   const lines = turn.activity ?? [];
   const rows: ReactNode[] = [];
-  for (let index = 0; index < lines.length;) {
+  for (const indices of activityGroups(turn)) {
+    const index = indices[0];
     const operation = turn.operations?.[index];
     if (operation && operation.kind !== "note") {
-      const start = index;
-      const items = [operation];
-      index++;
-      while (index < lines.length) {
-        const next = turn.operations?.[index];
-        if (!next || category(next.kind) !== category(operation.kind)) break;
-        items.push(next);
-        index++;
-      }
       rows.push(
         <OperationGroup
-          key={operation.kind + start}
+          key={operation.kind + index}
           turn={turn}
-          start={start}
-          items={items}
+          indices={indices}
         />,
       );
       continue;
@@ -244,7 +261,6 @@ export function ActivityLines({ turn }: { turn: ChatTurn }) {
           : operation ? line.trim().replace(/\*\*/g, "") : commentary(line.trim())}
       </li>,
     );
-    index++;
   }
   return <ol>{rows}</ol>;
 }

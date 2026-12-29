@@ -724,6 +724,8 @@ export function ChatHistory({
             <strong className="chat-approval-count">
               待批 {list.pendingApprovals[t.id]}
             </strong>
+          ) : list.pendingQuestions?.[t.id] ? (
+            <strong className="chat-approval-count">待答 {list.pendingQuestions[t.id]}</strong>
           ) : running.includes(t.id) ? (
             <Loading />
           ) : t.parentId ? (
@@ -759,7 +761,8 @@ export function ChatHistory({
     const expanded = !(term ? searchCollapsed : collapsed).includes(p.id);
     const preview = term
       ? children
-      : children.filter((t, i) => i < 3 || list.pendingApprovals?.[t.id]);
+      : children.filter((t, i) => i < 3 || list.pendingApprovals?.[t.id] || list.pendingQuestions?.[t.id]);
+    const waiting = children.reduce((n, t) => n + (list.pendingQuestions?.[t.id] ?? 0), 0);
     const pending = children.reduce(
       (n, t) => n + (list.pendingApprovals?.[t.id] ?? 0),
       0,
@@ -807,6 +810,7 @@ export function ChatHistory({
           >
             <Folder size={15} />
             <span>{p.name}</span>
+            {!expanded && waiting > 0 && <strong className="chat-approval-count">待答 {waiting}</strong>}
             {!expanded && pending > 0 && (
               <strong className="chat-approval-count">待批 {pending}</strong>
             )}

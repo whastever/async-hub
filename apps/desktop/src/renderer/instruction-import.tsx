@@ -14,6 +14,7 @@ import {
 import { Icon, NativeSelect, Option, Sheet } from "./components";
 import { PageLoading } from "./loading";
 import { openReviews } from "./reviews";
+import { ComposerMemory } from "./memory-options";
 
 const { call } = window.hub;
 type Candidate = { name: string; item?: Snippet; reason?: string };
@@ -274,20 +275,28 @@ export function InstructionImport() {
   );
 }
 
-/** 每次打开重新读取项目覆盖与导入项，不把保存过的偏好自动拼入请求。 */
+/** 每次打开重新读取项目覆盖与导入项，手动引用与自动应用独立选择。 */
 export function InstructionPicker({
   projectId,
+  memory,memoryValue,onMemory,
+  skip,
+  onSkip,
   disabled,
   space,
   insert,
 }: {
   projectId?: string;
+  memory?:"new"|"started";
+  memoryValue?:import("./memory-options").MemoryChoice;
+  onMemory?:(value:import("./memory-options").MemoryChoice)=>void;
+  skip?: boolean;
+  onSkip: (value: boolean) => void;
   disabled: boolean;
   space: number;
-  insert: (text: string) => void;
+  insert: (text: string, manualPreference: boolean) => void;
 }) {
   const [open, show] = useState(false),
-    [rows, set] = useState<{ name: string; text: string }[]>(),
+    [rows, set] = useState<{ name: string; text: string; automatic?: boolean }[]>(),
     [index, choose] = useState(0),
     [error, fail] = useState("");
   useEffect(() => {
@@ -306,6 +315,7 @@ export function InstructionPicker({
                 {
                   name: row.scope === "default" ? "个人默认偏好" : "当前项目偏好",
                   text: personalText(row.value),
+                  automatic: row.value.automatic,
                 },
               ]
             : [];
@@ -341,7 +351,7 @@ export function InstructionPicker({
                 disabled={disabled || !selected || selected.text.length > space}
                 onClick={() => {
                   if (selected) {
-                    insert(selected.text);
+                    insert(selected.text, !!selected.automatic);
                     show(false);
                   }
                 }}
@@ -350,6 +360,8 @@ export function InstructionPicker({
               </button>
             }
           >
+            <label className="pref-toolbar"><input type="checkbox" checked={!!skip} onChange={e=>onSkip(e.target.checked)} disabled={disabled}/>本轮跳过自动偏好、主机指令和记忆</label>
+            {memory && <ComposerMemory key={memory} current={memoryValue} save={onMemory} started={memory === "started"} />}
             {error ? (
               <p role="alert">{error}</p>
             ) : !rows ? (
@@ -369,11 +381,18 @@ export function InstructionPicker({
                     </option>
                   ))}
                 </NativeSelect>
+                {selected.automatic && <label className="pref-toolbar">
+                  <input type="checkbox" checked={!skip} disabled={disabled}
+                    onChange={e => onSkip(!e.target.checked)} />
+                  本轮自动附加以下偏好给所选模型
+                </label>}
                 <pre className="pref-text">{selected.text}</pre>
                 {selected.text.length > space ? (
                   <p role="alert">加入后超过输入长度，请先缩短草稿。</p>
                 ) : (
-                  <p>加入后仍可编辑。点击发送才会随本轮消息提交给所选模型。</p>
+                  <p>{selected.automatic && !skip
+                    ? "可直接关闭面板继续输入。手动加入草稿后以编辑内容为准。"
+                    : "加入后仍可编辑。点击发送才会随本轮消息提交给所选模型。"}</p>
                 )}
               </>
             )}

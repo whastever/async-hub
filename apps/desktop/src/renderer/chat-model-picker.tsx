@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { DesktopPrefs } from "./desktop-preferences";
+import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Search, Settings, Zap } from "lucide-react";
 import {
   enabledModels,
@@ -73,15 +74,42 @@ function ModelTuning({
     : choice.protocol === "messages"
       ? []
       : Object.keys(httpEfforts);
-  const efforts =
+  const available =
     options.length && !options.includes("auto") && !codexModel?.defaultEffort
       ? ["auto", ...options]
       : options;
+  const hidden = useContext(DesktopPrefs).hiddenEfforts;
+  const efforts = available.filter((v) => !hidden?.includes(v));
   const index = efforts.indexOf(choice.effort);
   const last = efforts.length - 1;
   const speed = choice.speed ?? codexModel?.defaultSpeed;
   return (
     <>
+      {/* 隐藏已选档不会代替用户改写请求，仍允许显式选择其他可见档。 */}
+      {available.length > 0 && index < 0 && (
+        <div className="model-effort">
+          <div className="model-setting-label">当前推理强度 · {effortName(choice.effort)}</div>
+          {efforts.length ? (
+            <select
+              aria-label="选择可见推理强度"
+              disabled={disabled}
+              value=""
+              onChange={(e) => tune({ ...choice, effort: e.target.value })}
+            >
+              <option disabled value="">
+                选择其他档位
+              </option>
+              {efforts.map((v) => (
+                <option key={v} value={v}>
+                  {effortName(v)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <small>可用档位已隐藏，可在通用设置中恢复。</small>
+          )}
+        </div>
+      )}
       {index >= 0 && (
         <div className="model-effort">
           <div className="model-setting-label">

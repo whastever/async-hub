@@ -136,6 +136,11 @@ try {
   for (const [id, text] of [["one", query], ["two", "键盘操作"]]) {
     const item = { type: "web_search_call", id, action: { type: "search", query: text } };
     emit({ type: "response.output_item.added", item });
+    if (id === "one") {
+      await group.waitFor();
+      assert.equal(await rows.first().isVisible(), false);
+      await group.click();
+    }
     await rows.filter({ hasText: "正在搜索网页：" + text }).waitFor();
     emit({ type: "response.output_item.done", item });
     await rows.filter({ hasText: "已搜索网页：" + text }).waitFor();
@@ -156,6 +161,7 @@ try {
     path: "test-results/chat-progress.png",
     scale: "css",
   });
+  await group.click();
   emit({type:"response.output_text.delta",delta:"已整理"});
   await page.locator(".chat-activity > summary").filter({hasText:"正在生成回复"}).waitFor();
   // 生成结束时统计条替换原进度，正在阅读的首段应保持原位。
@@ -354,15 +360,40 @@ try {
   await box.press("Enter");
   await live.waitFor();
   // 插件失败要在整轮仍运行时可见，后续流式正文照常到达。
-  const imageError = page.locator(".chat-image-error");
+  const imageError = page.locator(".chat-operation summary").filter({ hasText: "内容审核未通过" });
   for (const id of ["first", "second"]) {
     emit({ type: "response.output_item.done", item: {
       type: "image_generation_call", id, status: "failed",
-      error: { message: "Output blocked.", code: "moderation_blocked" },
+      error: { message: "Output blocked. Request " + id, code: "moderation_blocked" },
     }});
   }
   await imageError.waitFor();
-  assert.equal(await imageError.innerText(), "Output blocked. (moderation_blocked)");
+  assert.equal(await imageError.innerText(), "生成图片 2 次 · 2 次失败 · 内容审核未通过");
+  const issues = page.locator(".chat-operation-error");
+  assert.equal(await issues.count(), 2);
+  assert.equal(await issues.first().isVisible(), false);
+  await imageError.click();
+  assert.deepEqual(
+    await issues.allInnerTexts(),
+    ["first", "second"].map(id => "Output blocked. Request " + id + " (moderation_blocked)"),
+  );
+  await imageError.click();
+  // 同一轮还有无关工具的独立错误，收起时不重复展示技术详情。
+  emit({
+    type: "response.mcp_call.failed",
+    item_id: "another-tool",
+    error: { code: "rate_limit_exceeded", message: "Too many requests" },
+  });
+  const toolError = group.filter({ hasText: "请求过于频繁" });
+  await toolError.waitFor();
+  assert.equal(await page.locator(".chat-operation-error:visible").count(), 0);
+  assert.doesNotMatch(await page.locator(".chat-turn").last().innerText(), /Output blocked|Too many requests/);
+  await page.screenshot({ path: "test-results/chat-actions.png", scale: "css" });
+  await toolError.click();
+  assert.deepEqual(await page.locator(".chat-operation-error:visible").allInnerTexts(), [
+    "Too many requests (rate_limit_exceeded)",
+  ]);
+  await toolError.click();
   assert.equal(await button("停止生成").isVisible(), true);
   // 分两次送入同一行。第一格到达就应可读，不依赖下一次换行或回复定稿。
   const table = page.locator(".chat-turn").last().locator(".chat-table");

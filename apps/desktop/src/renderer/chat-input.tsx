@@ -1,5 +1,6 @@
 import { useContext, type ComponentProps } from "react";
 import { ArrowUp, Square } from "lucide-react";
+import { desktopCombo } from "../../../../packages/protocol/src";
 import { Icon } from "./components";
 import "./chat.css";
 import { DesktopPrefs } from "./desktop-preferences";
@@ -19,18 +20,36 @@ export function MessageInput({
   stop,
   onKeyDown,
   ...props
-}: ComponentProps<"textarea"> & { submit: () => void; stop?: () => void }) {
+}: ComponentProps<"textarea"> & { submit?: () => void; stop?: () => void }) {
   const modified = useModifiedSend(props.value);
+  const { plainText,desktopKeys,appliedPreferences } = useContext(DesktopPrefs);
   return (
     <textarea
       rows={2}
+      spellCheck={appliedPreferences?.spelling!==false}
       {...props}
+      {...(plainText && {
+        autoCapitalize: "off",
+        autoCorrect: "off",
+        spellCheck: false,
+        autoComplete: "off",
+        "data-plain": true,
+      })}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
         onKeyDown?.(e);
         if (e.defaultPrevented) return;
+        if(submit&&e.key==="Enter"&&(desktopKeys?.发送消息||desktopKeys?.插入换行)){
+          const key=desktopCombo(e);
+          const send=desktopKeys.发送消息 || (modified?"Mod+Enter":"Enter");
+          const newline=desktopKeys.插入换行||"Shift+Enter";
+          if(key===newline){
+            if(e.ctrlKey||e.metaKey){e.preventDefault();document.execCommand("insertText",false,"\n")}
+          }else if(key===send){e.preventDefault();submit()}
+          return;
+        }
         if (
-          e.key === "Enter" &&
+          submit && e.key === "Enter" &&
           !e.shiftKey &&
           !e.altKey &&
           (!modified || e.metaKey || e.ctrlKey)
