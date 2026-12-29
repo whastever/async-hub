@@ -97,6 +97,7 @@ export function DiscussionQuestion({ text, selected, select, room, turn }: Messa
 
 type MessageProps = {
   text: string;
+  outline?: boolean;
   selected: boolean;
   select: () => void;
   room: string;
@@ -106,6 +107,7 @@ type MessageProps = {
 /** 选中标记放在正文外，保留原话定位，也允许用键盘选中回复。 */
 export function DiscussionReply({
   text,
+  outline,
   selected,
   select,
   room,
@@ -130,7 +132,7 @@ export function DiscussionReply({
         aria-pressed={selected} onClick={select}>
         {selected ? <mark><CircleCheck size={15}/></mark> : <CircleCheck size={15}/>}
       </button>
-      <Answer text={text} />
+      {outline ? <div className="chat-answer dm-outline-reply">{text}</div> : <Answer text={text} />}
     </div>
   );
 }

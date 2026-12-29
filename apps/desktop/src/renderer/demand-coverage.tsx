@@ -1,5 +1,6 @@
 import { NativeSelect } from "./native-select";
 import { useState } from "react";
+import { X } from "lucide-react";
 import type {
   DemandView,
   DemandAction,
@@ -11,8 +12,12 @@ export function CoveragePanel({
   preview,
   locate,
   initial,
+  target,
+  close,
 }: {
   initial: string;
+  target?: DemandView["nodes"][number];
+  close: () => void;
   v: DemandView;
   preview: (a: DemandAction) => void;
   locate: (id: string) => void;
@@ -24,6 +29,7 @@ export function CoveragePanel({
   const current = rows.find((r) => r.id === selected);
   return (
     <section className="dm-coverage" aria-label="原始要求覆盖表">
+      <button className="icon" aria-label="收起要求覆盖" onClick={close}><X size={15}/></button>
       <b>原始目标 · {v.original}</b>
       <p>
         {total
@@ -127,13 +133,13 @@ export function CoveragePanel({
           maxLength={180}
           aria-label="要求内容"
           placeholder="原始要求或新增范围"
-          defaultValue={current?.title}
+          defaultValue={current?.title ?? (target && (target.check.length <= 180 ? target.check : target.name))}
         />
         <label>
           <input
             name="required"
             type="checkbox"
-            defaultChecked={current?.required ?? true}
+            defaultChecked={current?.required ?? target?.required ?? true}
           />
           必需
         </label>
@@ -145,7 +151,7 @@ export function CoveragePanel({
                 type="checkbox"
                 name="nodes"
                 value={n.id}
-                defaultChecked={current?.tasks.some((t) => t.id === n.id)}
+                defaultChecked={current?.tasks.some((t) => t.id === n.id) || target?.id===n.id}
               />
               {n.name} · {n.id.slice(0, 8)}
             </label>
@@ -156,6 +162,7 @@ export function CoveragePanel({
           required
           maxLength={4000}
           aria-label="调整依据"
+          defaultValue={target ? "依据「" + target.name + "」的验收标准 · r" + target.revision : ""}
           placeholder="为何调整范围或分配"
         />
         <button className="btn" type="submit">

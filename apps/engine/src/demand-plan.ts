@@ -177,6 +177,8 @@ export function applySteps(
         b.nodes.splice(before ? b.nodes.indexOf(before) : b.nodes.length, 0, n);
         n.revision = b.revision;
       } else if (step.op === "删除") {
+        if (b.annotations?.some(x => x.node === n.id))
+          throw new Problem("仍有批注，保留原节点以便追溯");
         if (
           b.rooms.some((r) => r.node === n.id && (r.turns.length || r.fork)) ||
           b.marks.some((m) => m.recipients.includes(n.id))

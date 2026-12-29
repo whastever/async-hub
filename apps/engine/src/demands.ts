@@ -16,6 +16,7 @@ import { DemandDelivery } from "./demand-delivery";
 import type { Reviews } from "./reviews";
 import { applySteps } from "./demand-plan";
 import { canvasFormat, canvasInstructions, canvasReply } from "./demand-canvas";
+import { applyOutline, documentEdits, outlineInstructions } from "./demand-document";
 import { seedMessageCenter } from "./demand-sample";
 import { coverageOf, coverageDiff, reviseRequirement } from "./demand-coverage";
 import type { SourceRefKey } from "./demand-sources";
@@ -28,6 +29,7 @@ import {
   type DemandTrace,
   type FormalPattern,
   type DemandBoard,
+  type DemandDocument,
   demandOrdinal,
   type DemandHit,type Rule,formalPattern,
   type DemandChange,
@@ -338,6 +340,62 @@ export class Demands {
       }]:[])
     ))
   }
+  /** 只从当前仍可读的画布回看修订。每次重新校验原话，不把历史快照当作访问许可。 */
+  private document(canvas: string, revision?: number): DemandDocument {
+    const head = this.board(canvas);
+    if (revision && revision > head.revision) throw new Problem("修订不存在");
+    const b = revision && revision !== head.revision ? this.board(canvas, revision) : head;
+    const read = this.reader(), service = this.service(b), facts = service.facts();
+    const event = this.db.record<DemandEvent>("demandEvent", canvas + ":" + b.revision);
+    // 原话只用于显式回看，实时文稿和图上结论不读取或传输整轮正文。
+    const msg = revision && event?.turn && b.rooms.some(r => r.turns.includes(event.turn!)) ? read(event.turn) : undefined;
+    const sources: DemandDocument["sources"] = this.origins(b).map(o => ({
+      ...o, room: b.id, label: "原对话第 " + o.ordinal + " 轮",
+    }));
+    for (const change of b.changes ?? []) {
+      if (!change.source) continue;
+      const {room, turn, part = "提问"} = change.source;
+      for (const node of change.to) sources.push({
+        room, turn, part, node, revision: change.revision, label: change.why,
+      });
+    }
+    // 只引用引擎为该成果版本重新核实的证据。过期或重验后不沿用旧验收。
+    for (const [node, fact] of facts) {
+      if (!fact.output || !fact.evidence?.length) continue;
+      const check = b.work?.checks.findLast(c=>c.node===node && c.version===fact.output);
+      if (!check?.proof || !fact.evidence.includes(check.proof.turn)) continue;
+      sources.push({
+        ...check.proof, room: read(check.proof.turn).room, node, revision:check.revision,
+        label:"成果 v" + fact.output + " 验收依据",
+      });
+    }
+    return {
+      id: b.id, revision: b.revision, original: b.original, phase: b.work?.phase ?? "草稿",
+      event, edits: revision && revision > 1 ? documentEdits(this.board(canvas, revision - 1), b) : [],
+      quote: msg?.question && !msg.archived && !msg.gap ? {question: msg.question, answer: msg.answer} : undefined,
+      nodes: b.nodes.map(({id,parent,name,revision,goal,scope,delivery,check,required,deps}) =>
+        ({id,parent,name,revision,goal,scope,delivery,check,required,deps})),
+      annotations: b.annotations ?? [],
+      sources: sources.filter(s => {
+        const turn = read(s.turn);
+        return !!turn.question && !turn.archived && !turn.gap && (s.part !== "回复" || !!turn.answer);
+      }),
+      decisions: b.marks.filter(m => !m.name && m.room === get(b.rooms,m.room).node).map(m => {
+        const turn = read(m.turn);
+        const replaced = b.work?.replaced.some(x => x.previous === m.id);
+        const visible = !!turn.question && !turn.archived && !turn.gap &&
+          (!m.question || !!read(m.question).question && !read(m.question).archived);
+        const valid = visible && (replaced || service.validMark(m.id));
+        return {
+          id:m.id, node:m.room, room:turn.room, turn:m.turn, part:m.part, revision:m.revision, annotation:m.annotation,
+          reason:valid ? m.reason : undefined,
+          text:valid ? (m.part === "提问" ? turn.question : turn.answer) : "",
+          state:!valid ? "来源失效" : replaced ? "已替代" : "有效",
+        };
+      }),
+      coverage: coverageOf(b, facts), states: service.view(facts).states,
+    };
+  }
   /** 分开读取投递与处理状态，保留已采纳的修订号，失效许可不能再采纳。 */
   private suggestions(canvas:string):DemandSuggestion[]{
     return this.db.records<DemandSuggestion>("demandSuggestion").filter(x=>x.canvas===canvas).map(item=>{
@@ -493,6 +551,11 @@ export class Demands {
         time:check?.proof?read(check.proof.turn).time:0,
         excerpt:check ? check.result+" · "+check.reason.slice(0,100) : "未验收"});
     }
+    for (const note of b.annotations ?? []) {
+      if (!terms(note.text).includes(key)) continue;
+      hits.push({room:note.node, label:get(b.nodes, note.node).name + " · " + note.kind,
+        annotation:note.id, part:"提问", revision:note.revision, time:note.time, excerpt:note.text.slice(0,100)});
+    }
     for (const item of b.requirements ?? []) {
       if (!terms(item.title).includes(key)) continue;
       const last = b.scopeChanges?.findLast((s) => s.id === item.id);
@@ -509,7 +572,7 @@ export class Demands {
     for (const r of b.rooms) {
       const n = get(b.nodes, r.node),
         label = n.name + " / " + (r.fork?.name ?? r.id.slice(0, 8));
-      const fields = (r.fork ? [r.fork.name] : [n.name, n.goal, n.check])
+      const fields = (r.fork ? [r.fork.name] : [n.name, n.goal, n.scope, n.delivery, n.check])
         .filter(Boolean)
         .join(" ");
       if (terms(fields).includes(key))
@@ -597,8 +660,10 @@ export class Demands {
       refs.set(name, sources);
     }
     const editing = a.purpose === "画布";
-    if (editing && r.fork) throw new Problem("探索仅供讨论，请回主线调整画布");
-    const instructions = editing ? canvasInstructions(requestId) : discussionInstructions;
+    const drafting = a.purpose === "梳理文稿";
+    if ((editing || drafting) && r.fork) throw new Problem("探索仅供讨论，请回主线调整画布");
+    const instructions = editing ? canvasInstructions(requestId)
+      : drafting ? outlineInstructions : discussionInstructions;
     add("约束", editing ? canvasFormat : instructions);
     add("任务", {
       原始要求: b.original,
@@ -639,7 +704,7 @@ export class Demands {
         { 版本: result.version, 内容: result.body, 交接: result.fields },
         false,
       );
-    if (editing) {
+    if (editing || drafting) {
       // 尽量为历史留出空间，只暴露本轮的结构编号与任务名，其他房间的问答、资料不随图发送。
       const indices = new Map(b.nodes.map((item, i) => [item.id, i]));
       add("当前节点", { 编号: indices.get(n.id), 名称: n.name });
@@ -748,7 +813,7 @@ export class Demands {
       )
     )
       throw new Problem("省略项无效");
-    const limits = editing || a.purpose === "拆解建议" ? reviewLimits(a.choice) : discussionLimits(a.choice);
+    const limits = editing || drafting || a.purpose === "拆解建议" ? reviewLimits(a.choice) : discussionLimits(a.choice);
     let packed = packReview(rows, goal, limits);
     // 对历史咨询做传递检查。撤下问答、文档或附件时，不得经后续回答或交接副本重新带回。
     const removed = new Set(a.omit.flatMap((k) => refs.get(k) ?? []));
@@ -910,7 +975,7 @@ export class Demands {
       throw new Problem("卡片已过期，请刷新比较当前修订");
     if (
       current?.work &&
-      a.kind !== "推进任务" && a.kind !== "提取路径" &&
+      a.kind !== "推进任务" && a.kind !== "提取路径" && a.kind !== "批注" &&
       !["推进中", "草稿"].includes(current.work.phase)
     )
       throw new Problem("该需求当前只读，请先恢复推进或重新打开");
@@ -927,7 +992,7 @@ export class Demands {
     };
     const before =
       current &&
-      ["改计划", "调整要求", "编辑", "拆解", "子流程", "另建", "撤销"].includes(
+      ["改计划", "调整要求", "编辑", "拆解", "子流程", "另建", "撤销", "整理文稿"].includes(
         a.kind,
       )
         ? coverageOf(current, this.service(current).facts())
@@ -1042,6 +1107,10 @@ export class Demands {
       const root = addNode(b, a.goal.slice(0, 180), undefined, id);
       root.goal = a.goal;
       root.scope = a.scope;
+      if (a.outline !== undefined) {
+        if (a.plan || a.source || a.sample || a.discussion) throw new Problem("文案建图不能同时导入其他来源");
+        applyOutline(b,root,a.outline,time,c.summary);
+      }
       if(a.sample){
         if(a.plan||a.source||a.project)throw new Problem("示例仅使用独立本机数据");
         c.room = seedMessageCenter(b, push);
@@ -1195,6 +1264,42 @@ export class Demands {
         ...b.nodes.slice(start).map((n) => n.name + " · " + n.kind),
       );
     }
+    if (a.kind === "批注" || a.kind === "整理文稿") {
+      const node = get(b.nodes, a.node);
+      c.room = node.id;
+      if (a.source) {
+        const r = get(b.rooms, a.source.room);
+        const msg = this.live(r, a.source.turn, read);
+        if (r.node !== node.id || msg.room !== r.id || msg.gap ||
+            (a.source.part === "回复" && !msg.answer))
+          throw new Problem("请重新选择当前节点的有效原话");
+        if (a.kind === "整理文稿" && (r.fork || r.path && !r.path.active.includes(msg.id) ||
+          !this.delivery.currentSource(b,msg.id) || msg.canvas?.kind === "待确认"))
+          throw new Problem("请回到有效主线，待确认的操作须在原卡片核对");
+        sources.push(msg);
+        c.room = r.id;
+        c.turn = msg.id;
+        c.summary.push("来源 · r" + msg.revision + " " + a.source.part + " · " +
+          (a.source.part === "提问" ? msg.question : msg.answer).slice(0,180));
+      }
+      if (a.kind === "批注") {
+        // 批注独立于正式内容和上下文。即使已交付，也只在当前头追加，不动原验收与交付快照。
+        main = false;
+        if (a.at > revision || a.at < revision && !this.board(id,a.at).nodes.some(n => n.id === node.id))
+          throw new Problem("批注所指修订没有这个节点");
+        const question = b.annotations?.find(x => x.id === a.replyTo);
+        if (a.category === "回应" ? (!question || question.kind !== "待澄清" || question.node !== node.id ||
+          b.annotations?.some(x => x.replyTo === question.id)) : !!a.replyTo)
+          throw new Problem("请选择当前节点尚未回应的问题");
+        (b.annotations ??= []).push({
+          id: m.requestId, revision: next, node: node.id, at: a.at, kind: a.category, time,
+          text: a.text, replyTo: a.replyTo, source: a.source,
+        });
+        c.summary.push(node.name + " · " + a.category + " · r" + a.at, a.text, "仅本机保存，不改变执行和验收。");
+      } else {
+        applyOutline(b,node,a.outline,time,c.summary,a.source);
+      }
+    }
     if (a.kind === "改计划") {
       if (a.source) {
         const r = get(b.rooms, a.source.room);
@@ -1225,10 +1330,24 @@ export class Demands {
       }
       if (n.binding || (n.id === id && !a.details.goal.trim()))
         throw new Problem("已绑定执行或缺少根目标");
-      c.summary.push(
-        "原 " + JSON.stringify(n),
-        "新 " + JSON.stringify(a.details),
-      );
+      c.summary.push("编辑「" + n.name + "」 · r" + n.revision);
+      // 把差异列给用户核对，不展示内部执行绑定或无关的序列化字段。
+      const labels = {
+        name:"名称", goal:"目标", scope:"范围", delivery:"交付", check:"验收", required:"必需",
+        kind:"类型", tool:"工具", agent:"智能体", deps:"前置", when:"条件", inputs:"输入",
+      };
+      for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+        if (isDeepStrictEqual(n[key],a.details[key])) continue;
+        /** 展示前置名称及短编号，同名任务也能区分。 */
+        const describe = (value: typeof n[typeof key]) => {
+          if (value === undefined || value === "") return "未填写";
+          if (typeof value === "boolean") return value ? "是" : "否";
+          if (key === "deps" && Array.isArray(value))
+            return (value as string[]).map(k=>get(b.nodes,k).name+" #"+k.slice(0,6)).join("、") || "无";
+          return typeof value === "string" ? value : JSON.stringify(value);
+        };
+        c.summary.push(labels[key]+" · "+describe(n[key])+" → "+describe(a.details[key]));
+      }
       Object.assign(n, a.details, {
         when: a.details.when,
         tool: a.details.tool,
@@ -1253,6 +1372,18 @@ export class Demands {
             id: randomUUID(), room: r.id, turn: x.id, part: "提问",
             revision: next, time, by: "本人", recipients: [],
           };
+          if (a.decision.reason?.trim()) {
+            mark.reason = a.decision.reason.trim();
+            c.summary.push("决定依据 · " + mark.reason);
+          }
+          if (a.decision.annotation) {
+            const note = get(b.annotations ?? [],a.decision.annotation);
+            if (note.node !== r.node || note.kind === "待澄清" ||
+              b.marks.some(m=>m.annotation === note.id))
+              throw new Problem("请选择本节点尚未转为决定的补充或回应");
+            mark.annotation = note.id;
+            c.summary.push("来自 r" + note.revision + " " + note.kind + "。确认后，以上决定及理由会用于此节点后续讨论和执行。");
+          }
           if (a.decision.previous) {
             const previous = get(b.marks, a.decision.previous);
             if (previous.name || previous.room !== r.id || !this.service(b).validMark(previous.id))
@@ -1594,7 +1725,7 @@ export class Demands {
     }
     if (main) c.board.main++;
     inspectDemand(c.board);
-    if (prior) {
+    if (prior && a.kind !== "批注") {
       if (
         a.kind === "改计划" &&
         a.changes.some(
@@ -1742,10 +1873,15 @@ export class Demands {
       this.db.putRecord("demandVersion", key, b);
       if (c.remove) this.db.dropRecord("demand", b.id);
       else this.db.putRecord("demand", b.id, b);
+      // 批量新增、改动和撤销从上级发起，按稳定身份保留相关节点的修订入口。
+      const affected = m.action.kind === "撤销"
+        ? [...new Set(documentEdits(latest, b).map(change => change.node))]
+        : b.nodes.filter(n => n.revision === b.revision).map(n => n.id);
       this.db.putRecord(
         "demandEvent",
         key,
         demandEvent.parse({
+          nodes: affected.length ? affected : undefined,
           requestId: m.requestId,
           kind: m.action.kind,
           decision:receipt.status==="已采纳"||receipt.status==="已撤销"?receipt.status:undefined,
@@ -1839,7 +1975,10 @@ export class Demands {
         const concurrent = next.board.rooms.some(r => r.id !== a.room && this.pending.has(r.id));
         next.board = canvasReply(next.board, next.messages[0], m.requestId, result.content,
           !!next.hasStructure, concurrent || !!next.input?.materials.length);
-      } else next.messages[0].answer = redact(result.content);
+      } else {
+        next.messages[0].answer = redact(result.content);
+        if (a.purpose === "梳理文稿") next.messages[0].outline = true;
+      }
       return this.commit(next, m, {
         ...receipt,
         nextScopeKey: next.scopeKey?.(account, next.messages[0]),
@@ -1957,6 +2096,7 @@ export class Demands {
       const view=this.read({op:"demandRead",canvas:m.canvas,room:m.room,around:m.around,since:m.since,windowed:true});
       return demandDelta(view,m.known,()=>this.db.record<DemandBoard>("demandVersion",m.canvas+":"+m.since));
     }
+    if (m.op === "demandDocument") return this.document(m.canvas,m.revision);
     if(m.op==="demandHistory"){
       const b=this.board(m.canvas),events:DemandEvent[]=[];
       const last=Math.min(b.revision,m.beforeRevision-1);

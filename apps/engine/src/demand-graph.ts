@@ -57,6 +57,24 @@ function inspectReferences(b: DemandBoard) {
     throw new Problem("根任务或修订无效");
   if (rooms.size !== b.rooms.length || marks.size !== b.marks.length)
     throw new Problem("重复会话或标记");
+  const annotations = new Map(b.annotations?.map(a => [a.id, a]));
+  const answered = new Set<string>();
+  if (annotations.size !== (b.annotations?.length ?? 0)) throw new Problem("批注身份重复");
+  for (const note of annotations.values()) {
+    const origin = note.source && rooms.get(note.source.room);
+    // 从一轮文稿同时建出的子项共用父讨论原话。只有同笔建图记录能证明跨节点来源。
+    const generated = note.source && origin?.node !== note.node && b.changes?.some(change =>
+      change.op === "新增" && change.revision === note.revision && change.to.includes(note.node) &&
+      change.source?.room === origin?.id && change.source?.turn === note.source?.turn);
+    if (!nodes.has(note.node) || note.at > note.revision || note.revision > b.revision ||
+        (note.source && (!origin || (origin.node !== note.node && !generated) || !origin.turns.includes(note.source.turn))))
+      throw new Problem("批注引用失效，请保留原节点与来源");
+    const question = note.replyTo && annotations.get(note.replyTo);
+    if (note.kind === "回应" ? !question || question.node !== note.node ||
+      question.kind !== "待澄清" || question.revision >= note.revision || answered.has(question.id) : !!note.replyTo)
+      throw new Problem("批注回应引用无效");
+    if (note.replyTo) answered.add(note.replyTo);
+  }
   for (const r of b.rooms) {
     if (!nodes.has(r.node) || new Set(r.turns).size !== r.turns.length)
       throw new Problem("会话引用无效");
@@ -90,6 +108,7 @@ function inspectReferences(b: DemandBoard) {
     if (
       !target ||
       !source ||
+      (m.annotation && annotations.get(m.annotation)?.node !== target.node) ||
       source.node !== target.node ||
       !source.turns.includes(m.turn) ||
       (m.question && !source.turns.includes(m.question)) ||

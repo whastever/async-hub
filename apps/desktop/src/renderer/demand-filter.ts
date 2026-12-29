@@ -1,4 +1,5 @@
 import type { DemandView, DemandNode } from "../../../../packages/protocol/src";
+import { openQuestions } from "../../../../packages/protocol/src/demand-manuscript";
 
 /** 当前路径包含所有直接依赖、条件、交接及验证关系，不把兄弟节点自动视为上下游。 */
 function predecessors(n: DemandNode) {
@@ -23,6 +24,7 @@ export function visibleTasks(v: DemandView, filter: string) {
       .flatMap((m) => [roomNodes.get(m.room), ...m.recipients]),
   );
   const current = nodes.get(focus);
+  const questions = new Set(openQuestions(v.annotations).map(q=>q.node));
   const upstream = new Set(current ? predecessors(current) : []);
   const pending = new Set(
     v.progress?.states
@@ -50,6 +52,7 @@ export function visibleTasks(v: DemandView, filter: string) {
           !n.delivery.trim() ||
           branches.has(n.id))) ||
       (filter === "缺验收" && !n.check.trim()) ||
+      (filter === "待澄清" && questions.has(n.id)) ||
       (filter === "有探索" && branches.has(n.id))
     ) {
       let x: DemandNode | undefined = n;

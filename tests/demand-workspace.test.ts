@@ -1,6 +1,8 @@
 import { fingerprint } from "../apps/engine/src/agent-access";
 import { examplePlan, supply } from "./flow-fixture";
 import { demandSuggestions } from "../packages/protocol/src/demand-suggestions";
+import { parseOutline } from "../packages/protocol/src/demand-outline";
+import { documentSections, manuscriptMarkdown, nodeHistory, openQuestions } from "../packages/protocol/src/demand-manuscript";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -355,6 +357,12 @@ test("6A A78 161 节点与多页历史按锚点读取", async (t) => {
   const latest = await f.read(f.canvas, ids[100], all.revision),
     early = await f.read(f.canvas, ids[0], latest.revision);
   assert.equal(early.nodes.length, 161);
+  const document = await f.call({op:"demandDocument",canvas:f.canvas});
+  assert.equal(documentSections(document).length,161);
+  const recent = await f.call({op:"demandRead",canvas:f.canvas,windowed:true});
+  const page = await f.call({op:"demandHistory",canvas:f.canvas,beforeRevision:recent.events[0].revision});
+  assert.equal(nodeHistory(recent,f.canvas,page.events).length,all.revision);
+  assert.deepEqual(nodeHistory(recent,early.nodes[1].id,page.events).map(x=>x.revision),[2]);
   assert.equal(latest.messages.length, 80);
   assert.equal(early.messages[0].question, "P0");
   assert.equal(
@@ -3384,6 +3392,7 @@ test("9B-05 A90 仅讨论接收方不能用于拆解与评审",async t=>{
  assert(!(await f.call({op:"reviewList"})).choices.some(x=>x.host===action.choice.host));
  await f.apply(action);
  await assert.rejects(f.preview({...action,purpose:"拆解建议"}),/容量验证/);
+ await assert.rejects(f.preview({...action,purpose:"梳理文稿"}),/容量验证/);
  await assert.rejects(f.preview({...action,question:"很长".repeat(1900),files:[{name:"大文件.txt",text:"额外".repeat(12000),required:true}]}),/超出上下文/);
  assert.equal(net.received.length,1);
  assert.equal(f.db.records("flow").length,0)
@@ -3963,4 +3972,562 @@ test("联验 A105 同一原话的两份独立引用只删选中项，原文改�
  f.restart();
  assert.equal((await read()).messages[0].question,"");
  assert.equal(f.db.chatTurns(source.thread).at(-1)?.input.text,original.input.text);
+});
+
+test("演进文稿 · 本机多级层次、归属、字段与疑问，非法输入不能部分建图", async (t) => {
+  const f = fixture(t);
+  const outline = [
+    "# 阅读体验",
+    "目标：读完消息后不再提示",
+    "范围：仅网页",
+    "待澄清：是否同步？",
+    "- 列表",
+    "  验收：按时间倒排",
+    "  - 空状态",
+    "    交付：空状态图",
+    "    待澄清：无权限时如何展示？",
+    "- 角标",
+    "  验收：已读后消失",
+  ].join("\n");
+  assert.deepEqual(
+    parseOutline(outline, true).map((x) => x.parent),
+    [-1, 0, 1, 0],
+  );
+  assert.equal(
+    parseOutline(outline, true, "第一期")[0].scope,
+    "第一期\n仅网页",
+  );
+  assert.equal(parseOutline(outline, true, "仅网页")[0].scope, "仅网页");
+  assert.deepEqual(
+    parseOutline("要做消息中心，包括列表、搜索和提醒", true)
+      .slice(1)
+      .map((x) => x.name),
+    ["列表", "搜索", "提醒"],
+  );
+  assert.equal(
+    parseOutline("如果做消息中心，包括列表、搜索和提醒吗？", true).length,
+    1,
+  );
+  assert.deepEqual(
+    parseOutline(
+      "# 目标\n## 第一节\n- 任务 1\n  - 子任务\n## 第二节\n1. 任务 2",
+      true,
+    ).map((n) => n.parent),
+    [-1, 0, 1, 2, 0, 4],
+  );
+  assert.throws(() => parseOutline("- "), /节点名称/);
+  assert.throws(() => parseOutline("- 无根目标", true), /目标/);
+  assert.throws(() => parseOutline("- 重复\n- 重复"), /重复/);
+  assert.throws(() => parseOutline("- " + "字".repeat(181)), /180/);
+  assert.throws(
+    () =>
+      parseOutline(
+        Array.from({ length: 61 }, (_, i) => "- 子项" + i).join("\n"),
+      ),
+    /60/,
+  );
+  await assert.rejects(f.preview({ ...start, outline }), /目标/);
+  const create = { ...start, goal: "读完消息后不再提示", scope: "", outline };
+  const pending = await f.preview(create);
+  assert.match(pending.data.summary.join("\n"), /列表 → 空状态/);
+  assert.equal((await f.call({ op: "demandIndex" })).length, 0);
+  await f.apply(create);
+  const v = await f.read();
+  const [root, list, empty, badge] = v.nodes;
+  assert.equal(root.name, "阅读体验");
+  assert.equal(root.scope, "仅网页");
+  assert.equal(list.check, "按时间倒排");
+  assert.equal(empty.delivery, "空状态图");
+  assert.equal(empty.parent, list.id);
+  assert.equal(badge.check, "已读后消失");
+  assert.equal(v.rooms.length, 4);
+  assert.equal(v.work, undefined);
+  assert.equal(v.messages.length, 0);
+  assert.deepEqual(
+    openQuestions(v.annotations).map((a) => a.node),
+    [f.canvas, empty.id],
+  );
+  await assert.rejects(
+    f.apply({ kind: "整理文稿", node: f.canvas, outline: "- 额外\n- 列表" }),
+    /已有/,
+  );
+  assert.equal((await f.read()).nodes.length, 4);
+  const update = {
+    kind: "整理文稿" as const,
+    node: list.id,
+    outline: "交付：阅读列表\n- 分页",
+  };
+  const stale = await f.preview(update);
+  await f.apply(update);
+  await assert.rejects(f.call(stale.msg), /过期/);
+  f.restart();
+  const current = await f.read();
+  assert.deepEqual(
+    nodeHistory(current, list.id).map((x) => x.revision),
+    [2, 1],
+  );
+  assert.deepEqual(
+    nodeHistory(current, empty.id).map((x) => x.revision),
+    [1],
+  );
+  const doc = await f.call({
+    op: "demandDocument",
+    canvas: f.canvas,
+    revision: current.revision,
+  });
+  assert.equal(doc.nodes[1].check, list.check);
+  assert.equal(doc.nodes[1].delivery, "阅读列表");
+  assert.deepEqual(
+    documentSections(doc).map((x) => x.path),
+    ["", "1", "1.1", "1.2", "2"],
+  );
+  assert.match(manuscriptMarkdown(doc), /1\.2 分页/);
+  assert.doesNotMatch(manuscriptMarkdown(doc), /是否同步/);
+  assert.equal(doc.edits.length, 2);
+  const before = await f.call({
+    op: "demandDocument",
+    canvas: f.canvas,
+    revision: 1,
+  });
+  assert.equal(before.nodes.length, 4);
+  assert.equal(before.nodes[1].delivery, "");
+  await f.apply({ kind: "撤销" });
+  assert.deepEqual((await f.read()).nodes, v.nodes);
+  assert.equal(
+    (await f.call({ op: "demandDocument", canvas: f.canvas, revision: 2 }))
+      .nodes.length,
+    5,
+  );
+  await assert.rejects(
+    f.call({ op: "demandDocument", canvas: f.canvas, revision: 4 }),
+    /修订/,
+  );
+});
+
+test("演进文稿 · 回环模型只生成草案，采用后双向追溯，批注不进上下文", async (t) => {
+  const f = fixture(t),
+    outline =
+      "目标：减少打扰\n待澄清：默认开关？\n- 免打扰\n  验收：夜间无声音\n  待澄清：节假日如何处理？";
+  const net = await endpoint(t, f, "gpt-4o", () => outline);
+  await f.apply(start);
+  await f.apply({
+    kind: "批注",
+    node: f.canvas,
+    category: "补充",
+    text: "PRIVATE_ANNOTATION",
+    at: 1,
+  });
+  const r = await f.apply({
+    ...net.ask(f.canvas, "梳理讨论"),
+    purpose: "梳理文稿",
+  });
+  assert.doesNotMatch(net.received[0], /PRIVATE_ANNOTATION/);
+  const before = await f.read();
+  assert.equal(before.nodes.length, 1);
+  assert.equal(before.messages[0].outline, true);
+  assert.equal(before.messages[0].answer, outline);
+  const source = { room: f.canvas, turn: r.turn!, part: "回复" as const };
+  const update = {
+    kind: "整理文稿" as const,
+    source,
+    node: f.canvas,
+    outline: outline.replace("夜间", "22 点后"),
+  };
+  const pending = await f.preview(update);
+  assert.match(pending.data.summary.join("\n"), /22 点后无声音/);
+  await f.call({ ...pending.msg, accept: false });
+  assert.equal((await f.read()).nodes.length, 1);
+  await f.apply(update);
+  const { nodes, annotations } = await f.read();
+  assert.equal(nodes[1].check, "22 点后无声音");
+  assert.equal(nodes[0].scope, start.scope);
+  await assert.rejects(f.preview({ ...update, node: nodes[1].id }), /原话/);
+  const q = annotations![1];
+  const answer = {
+    kind: "批注" as const,
+    node: f.canvas,
+    category: "回应" as const,
+    at: q.at,
+    replyTo: q.id,
+    text: "默认关闭",
+  };
+  await assert.rejects(f.preview({ ...answer, node: nodes[1].id }), /回应/);
+  await assert.rejects(f.preview({ ...answer, at: 888 }), /修订/);
+  await f.apply(answer);
+  await assert.rejects(f.preview(answer), /回应/);
+  assert.deepEqual(
+    openQuestions((await f.read()).annotations).map((n) => [
+      n.node,
+      n.source?.turn,
+    ]),
+    [[nodes[1].id, r.turn]],
+  );
+  assert.equal(
+    (await f.call({ op: "demandSearch", canvas: f.canvas, query: "默认关闭" }))
+      .hits[0].room,
+    f.canvas,
+  );
+  await f.apply({
+    kind: "决定",
+    ...source,
+    question: r.turn!,
+    reason: "用户明确要求",
+  });
+  const doc = await f.call({ op: "demandDocument", canvas: f.canvas });
+  assert.equal(doc.decisions[0].state, "有效");
+  assert.equal(doc.decisions[0].reason, "用户明确要求");
+  assert.equal(doc.quote, undefined);
+  const snapshot = await f.call({
+    op: "demandDocument",
+    canvas: f.canvas,
+    revision: doc.revision,
+  });
+  assert.equal(snapshot.quote?.answer, outline);
+  assert.equal(doc.sources.find((s) => s.node === nodes[1].id)?.turn, r.turn);
+  assert.equal(doc.sources[0].part, "回复");
+  assert.equal(
+    doc.states.some((s) => s.attempt),
+    false,
+  );
+  assert.match(manuscriptMarkdown(doc), /理由 · 用户明确要求/);
+  await f.apply({ ...net.ask(f.canvas, "接着梳理"), purpose: "梳理文稿" });
+  assert.doesNotMatch(net.received[1], /PRIVATE_ANNOTATION|默认关闭/);
+  assert.match(net.received[1], /减少打扰/);
+});
+
+test("演进文稿 · 已交付与归档可补充，交付快照、签收、执行和主线不变", async (t) => {
+  const { f, root, act, finish } = await deliveryJourney(t, []);
+  await act(root, { op: "验收设置", sign: true, automatic: false });
+  await finish(root);
+  await act(root, { op: "签收" });
+  for (const action of ["准备交付", "交付"] as const)
+    await act(root, { op: "需求状态", action });
+  const before = await f.read();
+  await f.apply({
+    kind: "批注",
+    category: "待澄清",
+    node: root,
+    at: before.revision,
+    text: "下一版增加主题吗",
+  });
+  await assert.rejects(
+    f.preview({ kind: "整理文稿", node: root, outline: "- 新目标" }),
+    /只读/,
+  );
+  const after = await f.read();
+  assert.deepEqual(after.work, before.work);
+  assert.equal(after.main, before.main);
+  assert.deepEqual(after.nodes, before.nodes);
+  assert.equal(after.coverage.releasable, true);
+  await act(root, { op: "需求状态", action: "归档" });
+  await f.apply({
+    kind: "批注",
+    category: "补充",
+    node: root,
+    at: 1,
+    text: "保留最初设想",
+  });
+  f.restart();
+  assert.equal((await f.read()).annotations?.length, 2);
+  const old = await f.call({ op: "demandRead", canvas: root, release: 1 });
+  assert.equal(old.annotations, undefined);
+  assert.equal(old.work!.checks[0].signed, 1);
+  assert.equal(old.revision, before.revision);
+  await f.call({ op: "demandMode", enabled: false });
+  await assert.rejects(
+    f.preview({
+      kind: "批注",
+      node: root,
+      at: 1,
+      text: "禁写",
+      category: "补充",
+    }),
+    /停用/,
+  );
+  assert.equal(
+    (await f.call({ op: "demandDocument", canvas: root })).annotations.length,
+    2,
+  );
+});
+
+test("演进文稿 · 跨窗口增量、撤销、追溯与来源撤销", async (t) => {
+  const f = fixture(t);
+  const canvas = f.canvas;
+  await f.apply(start);
+  const question = await f.note("原始问题", "原始回答");
+  const source = { room: canvas, turn: question.turn!, part: "回复" as const };
+  await f.apply({
+    kind: "决定",
+    ...source,
+    reason: "原始理由",
+    question: question.turn!,
+  });
+  await f.apply({
+    kind: "批注",
+    category: "待澄清",
+    node: canvas,
+    source,
+    at: question.revision,
+    text: "问题",
+  });
+  const prior = await f.call({ op: "demandRead", canvas, withCursor: true });
+  await f.apply({ kind: "撤销" });
+  const patch = await f.call({
+    op: "demandSync",
+    canvas,
+    room: canvas,
+    since: prior.revision,
+    known: prior.cursor!,
+  });
+  assert.deepEqual(mergeDemandDelta(prior, patch).annotations, []);
+  const old = await f.call({ op: "demandDocument", canvas, revision: 3 });
+  assert.equal(old.decisions[0].text, "原始回答");
+  const proposal = await f.preview({
+    kind: "整理文稿",
+    source,
+    node: canvas,
+    outline: "- 不能再用",
+  });
+  f.db.demandSources.detach(question.turn!);
+  await assert.rejects(f.call(proposal.msg), /来源失效/);
+  const lost = await f.call({ op: "demandDocument", canvas, revision: 3 });
+  assert.equal(lost.decisions[0].state, "来源失效");
+  assert.doesNotMatch(JSON.stringify(lost), /原始回答|原始问题|原始理由/);
+});
+
+test("演进文稿 · 补充确认成决定后才进入本节点讨论，跨节点和重复采纳均拒绝", async (t) => {
+  const f = fixture(t),
+    net = await endpoint(t, f);
+  await f.apply(start);
+  await f.apply({
+    kind: "拆解",
+    parent: f.canvas,
+    names: ["阅读", "提醒"],
+    chain: false,
+  });
+  const [, a, b] = (await f.read()).nodes;
+  await f.apply({
+    kind: "批注",
+    category: "补充",
+    node: a.id,
+    at: 2,
+    text: "LOCAL_ONLY",
+  });
+  const note = (await f.read()).annotations![0];
+  const action = {
+    kind: "记录" as const,
+    room: a.id,
+    question: "调整后选用站内通知",
+    answer: "",
+    decision: { reason: "允许用户关闭", annotation: note.id },
+  };
+  const rejected = await f.preview(action);
+  await f.call({ ...rejected.msg, accept: false });
+  assert.equal((await f.read()).marks.length, 0);
+  await assert.rejects(f.preview({ ...action, room: b.id }), /本节点/);
+  await f.apply(action);
+  await assert.rejects(f.preview(action), /本节点/);
+  f.restart();
+  const doc = await f.call({ op: "demandDocument", canvas: f.canvas });
+  assert.equal(doc.decisions[0].annotation, note.id);
+  assert.match(manuscriptMarkdown(doc), /调整后选用站内通知/);
+  assert.doesNotMatch(manuscriptMarkdown(doc), /LOCAL_ONLY/);
+  await f.apply(net.ask(a.id, "继续"));
+  await f.apply(net.ask(b.id, "继续"));
+  assert.match(net.received[0], /允许用户关闭/);
+  assert.doesNotMatch(net.received.join(""), /LOCAL_ONLY/);
+  assert.doesNotMatch(net.received[1], /调整后选用站内通知|允许用户关闭/);
+});
+
+test("演进文稿 · 已验收节点补记不动签收，文稿改变验收前必须先展示影响", async (t) => {
+  const { f, root, act, finish } = await deliveryJourney(t, []);
+  await act(root, { op: "验收设置", sign: true, automatic: false });
+  await finish(root);
+  await act(root, { op: "签收" });
+  const before = await f.read();
+  const signed = await f.call({ op: "demandDocument", canvas: root });
+  assert.equal(
+    signed.sources.find((x) => x.label.includes("验收依据"))?.turn,
+    before.work!.checks[0].proof?.turn,
+  );
+  assert.match(manuscriptMarkdown(signed), /成果 v1 验收依据/);
+  await f.apply({
+    kind: "批注",
+    node: root,
+    category: "补充",
+    text: "以后再讨论",
+    at: before.revision,
+  });
+  assert.deepEqual((await f.read()).work, before.work);
+  const action = {
+    kind: "整理文稿" as const,
+    node: root,
+    outline: "验收：新增组合验证",
+  };
+  const { data, msg } = await f.preview(action);
+  assert.match(data.summary.join("\n"), /直接影响/);
+  await f.call({ ...msg, accept: false });
+  assert.equal((await f.read()).progress.states[0].passed, true);
+  await f.apply(action);
+  assert.equal((await f.read()).progress.states[0].passed, false);
+  const doc = await f.call({
+    op: "demandDocument",
+    canvas: root,
+    revision: (await f.read()).revision,
+  });
+  assert.equal(doc.edits[0].before, before.nodes[0].check);
+  assert.equal(doc.edits[0].after, "新增组合验证");
+  assert.equal(
+    doc.sources.some((x) => x.label.includes("验收依据")),
+    false,
+  );
+});
+
+test("演进文稿 · 一句想法经追问、改图、暂停补记、逐项验收和签收后可按原修订交付", async (t) => {
+  const f = fixture(t),
+    root = f.canvas;
+  const idea = "我总会漏掉重要消息",
+    followup = "在哪个场景最容易漏看？";
+  const outline = [
+    "# 站内提醒",
+    "目标：在工作台看见未读消息",
+    "范围：只做站内通知",
+    "交付：工作台提醒入口",
+    "验收：一条未读时显示提醒，全部读完后隐藏",
+    "- 未读角标",
+    "  目标：识别未读数量",
+    "  交付：数字角标",
+    "  验收：未读数和列表相同",
+  ].join("\n");
+  const net = await endpoint(t, f, "gpt-4o", (system) =>
+    system.includes("中文文稿") ? outline : followup,
+  );
+  /** 按本人可用的主线动作执行，不能由生成文稿代为验收。 */
+  function act(
+    node: string,
+    move: import("../packages/protocol/src").WorkMove,
+  ) {
+    return f.apply({ kind: "推进任务", node, move });
+  }
+  await f.apply({ kind: "新建", goal: idea, scope: "" });
+  await f.apply({ ...net.ask(root, idea), purpose: "画布" });
+  assert.equal((await f.read()).nodes.length, 1);
+  const answer = await f.apply({
+    kind: "记录",
+    room: root,
+    question: "首页只做站内提醒",
+    answer: "",
+    decision: { reason: "避免在其他渠道重复通知" },
+  });
+  const draft = await f.apply({
+    ...net.ask(root, "整理成可以验收的方案"),
+    purpose: "梳理文稿",
+  });
+  assert(net.received[1].includes(followup));
+  assert(net.received[1].includes("避免在其他渠道重复通知"));
+  const message = (await f.read()).messages.find((x) => x.id === draft.turn)!;
+  await f.apply({
+    kind: "整理文稿",
+    node: root,
+    source: { room: root, turn: message.id, part: "回复" },
+    outline: message.answer.replace(
+      "未读数和列表相同",
+      "有 2 条未读时角标显示 2",
+    ),
+  });
+  const [main, child] = (await f.read()).nodes;
+  assert.equal(child.check, "有 2 条未读时角标显示 2");
+  assert.equal(main.goal, "在工作台看见未读消息");
+  await f.apply({
+    kind: "调整要求",
+    required: true,
+    nodes: [root, child.id],
+    title: main.check,
+    reason: "分别核对数量和入口",
+  });
+  await act(root, { op: "验收设置", sign: true, automatic: false });
+  const plan = await f.call({ op: "demandDocument", canvas: root });
+  assert.deepEqual(
+    plan.states.filter((s) => s.ready).map((s) => s.id),
+    [child.id],
+  );
+  assert.equal(plan.coverage.releasable, false);
+  await act(child.id, { op: "开始" });
+  await act(root, { op: "需求状态", action: "暂停" });
+  const paused = await f.read();
+  await f.apply({
+    kind: "批注",
+    category: "补充",
+    node: child.id,
+    at: paused.revision,
+    text: "以后再讨论声音提醒",
+  });
+  assert.deepEqual((await f.read()).work, paused.work);
+  await act(root, { op: "需求状态", action: "恢复" });
+  for (const node of [child, main]) {
+    if (node.id === root) await act(root, { op: "开始" });
+    await act(node.id, {
+      op: "保存成果",
+      name: node.delivery,
+      body: "本次检查结果",
+      fields: [],
+    });
+    await act(node.id, { op: "采纳版本", version: 1 });
+    const evidence = await f.note(
+      "按验收条件核实 · " + node.check,
+      "",
+      node.id,
+    );
+    await act(node.id, {
+      op: "验收",
+      version: 1,
+      reason: "已核对",
+      result: "通过",
+      proof: { turn: evidence.turn!, part: "提问" },
+    });
+  }
+  assert.equal((await f.read()).coverage.releasable, false);
+  await act(root, { op: "签收" });
+  await act(root, { op: "需求状态", action: "准备交付" });
+  const released = await act(root, { op: "需求状态", action: "交付" });
+  await f.apply({
+    kind: "批注",
+    category: "补充",
+    node: root,
+    at: 1,
+    text: "回看最初的想法",
+  });
+  f.restart();
+  const final = await f.call({
+    op: "demandDocument",
+    canvas: root,
+    revision: released.revision,
+  });
+  assert.equal(final.phase, "已交付");
+  assert.equal(final.coverage.releasable, true);
+  assert.equal(final.coverage.completed, 1);
+  assert.equal(final.original, idea);
+  assert.equal(final.annotations.length, 1);
+  assert.equal(final.decisions[0].turn, answer.turn);
+  assert.equal(
+    final.sources.filter((x) => x.label.includes("验收依据")).length,
+    2,
+  );
+  assert.equal(
+    final.sources.find((x) => x.node === child.id)?.turn,
+    draft.turn,
+  );
+  assert(
+    documentSections(final).every((x) => x.state.passed && !x.missing.length),
+  );
+  assert.doesNotMatch(
+    manuscriptMarkdown(final),
+    /以后再讨论声音提醒|回看最初的想法/,
+  );
+  assert.equal(
+    (await f.call({ op: "demandDocument", canvas: root, revision: 1 })).nodes[0]
+      .goal,
+    idea,
+  );
+  assert.equal(net.received.length, 2);
 });

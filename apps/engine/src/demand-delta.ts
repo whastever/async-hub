@@ -1,6 +1,6 @@
 import type {DemandBoard,DemandView,DemandDelta} from "../../../packages/protocol/src/demand";
 import {fingerprint} from "./agent-access";
-const fields=["work","nodes","rooms","marks","progress","coverage","messages","origins","suggestions","deliveries","requirements","scopeChanges","changes"] as const;
+const fields=["work","nodes","rooms","marks","progress","coverage","messages","origins","suggestions","deliveries","requirements","scopeChanges","changes","annotations"] as const;
 /** 摘要仅用于减少传输量，不证明任何读取权限。 */
 export function demandCursor(view:DemandView) {
   const cursor:Record<string,string>={};
@@ -20,6 +20,9 @@ export function demandDelta(view:DemandView,prior:Record<string,string>,previous
   const delta:DemandDelta={known,changes:{...view}};
   const changes=delta.changes;
   for(const field of fields)if(prior[field]===known[field])delete changes[field];
+  // 撤销第一条批注或改图后，旧快照没有对应字段，须显式清空客户端的旧数组。
+  if (prior.annotations !== known.annotations && !view.annotations) changes.annotations = [];
+  if (prior.changes !== known.changes && !view.changes) changes.changes = [];
   if(prior.work && prior.work!==known.work && !view.work)delta.clearWork=true;
   if(changes.messages?.length){
     const prefix=fingerprint(view.messages.slice(0,-1));

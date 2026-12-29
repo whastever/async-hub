@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Circle,
   Clock3,
+  CircleHelp,
   Layers3,
   LockKeyhole,
   MessagesSquare,
@@ -19,6 +20,8 @@ import type {
   DemandAction,
 } from "../../../../packages/protocol/src";
 import { visibleTasks } from "./demand-filter";
+import { openQuestions } from "../../../../packages/protocol/src/demand-manuscript";
+import { useManuscript } from "./demand-document";
 
 type Point = { x: number; y: number; tone: string; width: number };
 const tones = [
@@ -31,7 +34,7 @@ const tones = [
 ];
 
 /** 只按归属排树，给每棵子树留出独立的纵向空间，依赖关系始终单独绘制。 */
-export function positionTree(nodes: DemandNode[], compact: boolean) {
+export function positionTree(nodes: DemandNode[], compact: boolean, expanded = false) {
   const children = new Map<string, DemandNode[]>(),
     points = new Map<string, Point>();
   for (const n of nodes) {
@@ -41,7 +44,7 @@ export function positionTree(nodes: DemandNode[], compact: boolean) {
   }
   let cursor = 0,
     width = 0;
-  const row = compact ? 60 : 72;
+  const row = expanded ? 134 : compact ? 60 : 72;
   /** 父节点与首尾孩子的中点对齐。兄弟节点顺序由引擎快照决定。 */
   function place(
     n: DemandNode,
@@ -49,13 +52,13 @@ export function positionTree(nodes: DemandNode[], compact: boolean) {
     depth: number,
     tone: string,
   ): number {
-    const w = (compact ? 140 : 166) + (depth === 1 ? 12 : 0);
+    const w = expanded ? compact ? 178 : 212 : (compact ? 140 : 166) + (depth === 1 ? 12 : 0);
     width = Math.max(width, x + w);
     const ys = (children.get(n.id) ?? []).map((child, i) => {
       if (!depth && i) cursor += compact ? 6 : 16;
       return place(
         child,
-        x + w + (compact ? 36 : 74),
+        x + w + (compact ? 36 : expanded ? 48 : 74),
         depth + 1,
         depth ? tone : tones[i % tones.length],
       );
@@ -164,19 +167,25 @@ export function DemandMap({
   v,
   filter,
   links,
+  expanded,
   move,
   select,
   change,
   edit,
+  annotate,
+  add,
   disabled,
 }: {
   v: DemandView;
   filter: string;
   links: boolean;
+  expanded: boolean;
   move: (p: Partial<DemandPosition>) => void;
   select: (id: string) => void;
   change: (a: DemandAction) => void;
   edit: (id: string) => void;
+  annotate: (id: string) => void;
+  add: (node: DemandNode) => void;
   disabled: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -186,13 +195,16 @@ export function DemandMap({
   const [rename, label] = useState<{ id: string; text: string }>();
   const { zoom, focus, fold } = v.position;
   const visible = visibleTasks(v, filter);
-  const { points, width, height } = positionTree(visible, area.width < 620);
+  const { points, width, height } = positionTree(visible, area.width < 620, expanded);
   const scale =
     zoom * Math.max(0.8, Math.min(1, area.width / width, area.height / height));
   const path = new Set(trail(v, focus).map((n) => n.id));
   const parents = new Set(v.nodes.map((n) => n.parent));
   const branches = new Set(v.rooms.filter((r) => r.fork).map((r) => r.node));
   const states = new Map(v.progress.states.map((s) => [s.id, s]));
+  const questions = new Map(openQuestions(v.annotations).map(q=>[q.node,q.text]));
+  const {doc} = useManuscript(v.id, expanded && v.marks.some(m=>!m.name) ? v.revision : undefined);
+  const decisions = new Map(doc?.decisions.filter(d=>d.state==="有效").map(d=>[d.node,d.text]));
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([{ contentRect: r }]) =>
       size({ width: r.width, height: r.height }),
@@ -216,6 +228,7 @@ export function DemandMap({
     <div
       ref={box}
       className="orbit-tree"
+      data-expanded={expanded}
       style={{ zoom: scale, width, height }}
     >
       <svg width="100%" height="100%" aria-hidden="true">
@@ -315,6 +328,7 @@ export function DemandMap({
               : s.stage;
         const hint = [
           state,
+          questions.has(n.id) && "有待澄清问题",
           attempt && "第 " + attempt.generation + " 代 · " + attempt.state,
           s.review,
           ...s.blocked,
@@ -328,6 +342,11 @@ export function DemandMap({
         ) : parents.has(n.id) ? (
           <Layers3 size={16} />
         ) : null;
+        const result = decisions.get(n.id);
+        const pendingQuestion = questions.get(n.id);
+        const conclusion = result ? "决定 · " + result : n.goal && n.goal!==n.name ? n.goal :
+          n.delivery ? "交付 · " + n.delivery : n.scope || "目标待明确";
+        const detail = pendingQuestion ? "待澄清 · " + pendingQuestion : n.check ? "验收 · " + n.check : "验收待明确";
         return (
           <div
             key={n.id}
@@ -336,7 +355,7 @@ export function DemandMap({
             data-root={!n.parent}
             data-zone={drop?.id === n.id ? drop.zone : undefined}
             style={{ left: p.x, top: p.y, width: p.width, color: p.tone }}
-            title={n.name + " · " + hint}
+            title={n.name + " · " + hint + (expanded ? "\n"+conclusion+"\n"+detail : "")}
             onContextMenu={(e) => {
               e.preventDefault();
               edit(n.id);
@@ -413,8 +432,15 @@ export function DemandMap({
                   }}
                 />
                 <small className="orbit-access">{hint}</small>
+                {expanded && <div className="dm-tile-conclusion">
+                  <div>{conclusion}</div><div data-open={!!pendingQuestion}>{detail}</div>
+                </div>}
               </button>
             )}
+            {questions.has(n.id) && <button className="dm-tile-note" title="查看待澄清问题"
+              aria-label={"待澄清 · " + n.name} onClick={()=>annotate(n.id)}><CircleHelp size={14}/></button>}
+            {!disabled && !n.binding && <button className="dm-tile-add" title="添加子项"
+              aria-label={"为"+n.name+"添加子项"} onClick={()=>add(n)}><Plus size={14}/></button>}
             {parents.has(n.id) && (
               <button
                 className="orbit-fold"

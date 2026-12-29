@@ -64,6 +64,16 @@ const selected = z.strictObject({
 const anchor = { room: id, turn: id },
   side = z.enum(["提问", "回复"]);
 const why = text.max(1000);
+// 文稿只接收文字，图的身份、权限、执行和验收状态均由引擎确定。
+const outline = z.string().min(1).max(24000);
+const citation = z.strictObject({ ...anchor, part: side });
+const annotation = z.strictObject({
+  id, node: id, revision: rev.positive(), at: rev.positive(), time: rev,
+  kind: z.enum(["补充", "待澄清", "回应"]),
+  text, replyTo: id.optional(), source: citation.optional(),
+});
+export type DemandAnnotation = z.infer<typeof annotation>;
+export type DemandCitation = z.infer<typeof citation>;
 export const demandStep = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("新增"),
@@ -161,6 +171,7 @@ const action = z.discriminatedUnion("kind", [
   workAction,
   z.strictObject({
     kind: z.literal("新建"),
+    outline: outline.optional(),
     sample:z.literal("消息中心").optional(),
     goal: text,
     scope: optional,
@@ -170,6 +181,13 @@ const action = z.discriminatedUnion("kind", [
     plan: flowPlan.optional(),
   }),
   z.strictObject({ kind: z.literal("关联"), discussion, source: selected }),
+  z.strictObject({
+    kind: z.literal("整理文稿"), node: id, outline, source: citation.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("批注"), node: id, at: rev.positive(), text,
+    category: annotation.shape.kind, replyTo: id.optional(), source: citation.optional(),
+  }),
   z.strictObject({
     kind: z.literal("改计划"),
     changes: z.array(demandStep).min(1).max(60),
@@ -204,7 +222,9 @@ const action = z.discriminatedUnion("kind", [
     question: text,
     answer: optional,
     // 明确从方向比较卡提交。普通记录不产生决定。
-    decision: z.strictObject({ previous: id.optional() }).optional(),
+    decision: z.strictObject({
+      previous: id.optional(), annotation: id.optional(), reason: optional.optional(),
+    }).optional(),
   }),
   z.strictObject({
     kind: z.literal("决定"),
@@ -239,7 +259,7 @@ const action = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("撤销") }),
   z.strictObject({
     kind: z.literal("咨询"),
-    purpose: z.enum(["讨论", "拆解建议", "画布"]).optional(),
+    purpose: z.enum(["讨论", "拆解建议", "画布", "梳理文稿"]).optional(),
     room: id,
     question: text,
     choice: chatChoice,
@@ -317,6 +337,7 @@ export const demandRequests = [
   z.strictObject({op:z.literal("demandSuggestion"),canvas:id,id,serial:rev,state:z.enum(["待处理","暂缓","拒绝"])}),
   z.strictObject({op:z.literal("demandSync"),canvas:id,room:id,around:id.optional(),since:rev,known:z.record(z.string().max(40),z.string().max(128))}),
   z.strictObject({op:z.literal("demandHistory"),canvas:id,beforeRevision:rev}),
+  z.strictObject({op:z.literal("demandDocument"),canvas:id,revision:rev.positive().optional()}),
   z.strictObject({
     op: z.literal("demandSearch"),
     canvas: id,
@@ -373,6 +394,7 @@ export type DemandTurn = {
   gap?: string;
   archived?: boolean;
   model?: string;
+  outline?: boolean;
   // 只保留引擎核实后的本轮结果。待确认的修改仍需重新预览和签发票据。
   canvas?:
     | { kind: "已调整" }
@@ -383,6 +405,7 @@ export type DemandTurn = {
 // 消息正文仅存一次。决定和成果以会话、轮次与问答侧定位原文。
 const demandMark = z.strictObject({
   id,
+  annotation: id.optional(),
   ...anchor,
   part: side,
   revision: z.int().positive(),
@@ -431,6 +454,7 @@ export const demandBoard = z.strictObject({
   project: libraryScope.shape.project,
   plan: z.strictObject({ id, version: rev }).optional(),
   requirements: z.array(criterion).optional(),
+  annotations: z.array(annotation).optional(),
   changes: z
     .array(
       z.strictObject({
@@ -439,7 +463,7 @@ export const demandBoard = z.strictObject({
         from: ids,
         to: ids,
         why,
-        source: z.strictObject(anchor).optional(),
+        source: z.strictObject({...anchor, part: side.optional()}).optional(),
       }),
     )
     .optional(),
@@ -462,7 +486,28 @@ export const demandBoard = z.strictObject({
   marks: z.array(demandMark),
 });
 export type DemandBoard = z.infer<typeof demandBoard>;
+/** 只读文稿投影。历史页不下发可执行绑定、模型上下文和其他节点的完整问答。 */
+export type DemandDocument = {
+  id: string;
+  revision: number;
+  original: string;
+  phase: string;
+  event?: DemandEvent;
+  quote?: {question: string; answer: string};
+  edits: {node: string; label: string; before?: string; after?: string}[];
+  nodes: Pick<DemandNode,"id"|"parent"|"revision"|"name"|"goal"|"scope"|"delivery"|"check"|"required"|"deps">[];
+  decisions: (DemandCitation & {
+    id: string; node: string; revision: number; reason?: string; text: string; annotation?: string;
+    state: "有效" | "已替代" | "来源失效";
+  })[];
+  annotations: DemandAnnotation[];
+  sources: (DemandCitation & {node: string; revision: number; label: string})[];
+  coverage: DemandCoverage;
+  states: WorkView["states"];
+};
 export const demandEvent = z.strictObject({
+  // 由上级讨论创建的子项也能回查自己的创建与改动，兼容未保留此字段的旧事件。
+  nodes: z.array(id).optional(),
   decision:z.enum(["已采纳","已撤销"]).optional(),
   operation:z.string().optional(),
   revision: z.int().positive(),
@@ -484,6 +529,7 @@ export function demandOrdinal(room:{id:string;turns:string[]},n:number,read:(id:
   if(content)return {room:room.id,turn:id,part,excerpt:content.slice(0,100)};
 }
 export type DemandHit = {
+  annotation?:string;
   canvas?:string;
   version?:number;
   requirement?: string;
@@ -575,6 +621,7 @@ export type DemandSegment={
 };
 export type DemandTrace={card?:(NonNullable<DemandReceipt["card"]>&{status:DemandReceipt["status"]});canvas:string;node:string;revision:number;attempt:string;generation:number;name:string;room?:string;turn?:string;part?:"提问"|"回复";gap?:string};
 export type DemandReplies = {
+  demandDocument: DemandDocument;
   demandSuggestion: DemandSuggestion;
   demandHistory:{revision:number;events:DemandEvent[]};
   demandSync:DemandDelta;

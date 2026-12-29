@@ -387,6 +387,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "demandSuggestion":
     case "demandSync":
     case "demandHistory":
+    case "demandDocument":
     case "demandSearch":
     case "demandRead":
     case "demandPosition":
