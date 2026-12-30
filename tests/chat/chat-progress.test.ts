@@ -270,3 +270,22 @@ test("进度 · 先预留后确认的说明与异步答题同时存在，答复�
   assert.deepEqual(activityGroups(turn), [[0], [1], [2], [3, 4]]);
   assert.equal(turn.activityEntries?.[1].kind, "answer");
 });
+
+test("进度 · 并行步骤按完整集合切段，不重复记录，回到原组合保留失败位置", () => {
+  const { turn, updates: u } = replay();
+  const list = plan(1);
+  list[0].status = "inProgress";
+  u.plan(list);
+  u.operation("command", "a", false, { exitCode: 1 });
+  const next = plan(2);
+  next[0].status = "inProgress";
+  u.plan(next);
+  u.plan(next);
+  u.operation("command", "b", true, {});
+  u.plan(list);
+  assert.deepEqual(activityGroups(turn), [[0], [1], [2], [3], [4]]);
+  assert.match(activityText(turn, 0), /第 1 步.*第 2 步/);
+  assert.match(activityText(turn, 2), /第 1 步.*第 3 步/);
+  assert.match(activityText(turn, 4), /已回到/);
+  assert.equal(turn.operations![1].state, "failed");
+});

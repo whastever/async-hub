@@ -492,18 +492,30 @@ export class ChatUpdates {
     if (this.turn.plan && previous.length === plan.length && plan.every((p,i) =>
       p.step === previous[i].step && p.status === previous[i].status)) return;
     this.turn.plan = plan;
-    const before = previous.findIndex(item => item.status === "inProgress");
-    const current = plan.findIndex(item => item.status === "inProgress");
-    const step = plan[current]?.step;
-    if (before === current && previous[before]?.step === step) return this.changed();
+    /** 提取完整的有序活动步骤，保留重名步骤各自的位置。 */
+    const active = (list:typeof plan) => list.flatMap(({status,step},index)=>
+      status==="inProgress" ? [{index,step}] : []);
+    const now=active(plan);
+    const before=active(previous);
+    if (before.length===now.length && before.every((s,i)=>s.index===now[i].index && s.step===now[i].step) &&
+        (now.length || (!!previous.length===!!plan.length &&
+         previous.every(s=>s.status==="completed")===plan.every(s=>s.status==="completed"))))
+      return this.changed();
     const key = "plan:" + (this.sequence + 1);
-    if (current < 0) {
+    if (!now.length) {
       const text = !plan.length ? "计划已清空" : plan.every(s => s.status === "completed")
         ? "计划步骤均已完成" : "计划已更新，暂无进行中的步骤";
       this.step(key, text, false, undefined, {kind:"plan"});
       return;
     }
-    const identity = current + ":" + step;
+    const identity = JSON.stringify(now);
+    if(now.length>1){
+      const title=now.map(({index,step})=>"第 "+(index+1)+" 步 · "+step).join("、");
+      this.step(key,(this.visitedSteps.has(identity)?"已回到":"并行进行：")+title,false,undefined,{kind:"plan"});
+      this.visitedSteps.add(identity);
+      return;
+    }
+    const [{index:current,step}]=now;
     const returned = this.visitedSteps.has(identity) ||
       (previous[current]?.step === step && previous[current].status === "completed");
     this.visitedSteps.add(identity);

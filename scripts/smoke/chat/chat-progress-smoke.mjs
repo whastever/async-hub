@@ -490,6 +490,37 @@ try {
     2,
   );
   await capture("late-group");
+  stream = undefined;
+  base = undefined;
+  const parallel = {
+    ...turns.get(id),
+    id: randomUUID(),
+    time: Date.now(),
+    status: "生成中",
+    reply: "",
+    activity: [],
+  };
+  const stages = new ChatUpdates(parallel, () => {});
+  stages.plan([
+    { step: "基础检查", status: "inProgress" },
+    { step: "分支甲", status: "inProgress" },
+    { step: "分支乙", status: "pending" },
+  ]);
+  stages.operation("command", "aa", false, { exitCode: 1 });
+  await publish(parallel, "chat");
+  await trigger.filter({ hasText: "分支甲" }).waitFor();
+  stages.plan([
+    { step: "基础检查", status: "inProgress" },
+    { step: "分支甲", status: "completed" },
+    { step: "分支乙", status: "inProgress" },
+  ]);
+  stages.operation("command", "bb", true, {});
+  await publish(parallel);
+  await trigger.filter({ hasText: "第 3 步" }).waitFor();
+  await row.nth(1).filter({ hasText: "分支乙" }).waitFor();
+  assert.equal(await row.count(), 2);
+  assert.match(await row.first().innerText(), /分支甲.*失败/s);
+  assert.doesNotMatch(await row.nth(1).innerText(), /失败/);
   assert.deepEqual(await app.evaluate(() => globalThis.progressRequests), []);
   assert.deepEqual(errors, []);
   console.log(
