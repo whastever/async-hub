@@ -198,7 +198,7 @@ export class DemandSources {
     this.db.prepare("DELETE FROM discussion_refs WHERE draft IN (SELECT id FROM orbit_records WHERE kind='discussionBinding' AND json_extract(data,'$.canvas')=?)").run(canvas);
     this.db.prepare("DELETE FROM discussion_drafts WHERE id IN (SELECT id FROM orbit_records WHERE kind='discussionBinding' AND json_extract(data,'$.canvas')=?)").run(canvas);
     this.db.prepare("DELETE FROM orbit_records WHERE kind IN ('discussionBinding','demandInputPreview','demandReservation') AND json_extract(data,'$.canvas')=?").run(canvas);
-    this.db.prepare("DELETE FROM orbit_records WHERE kind IN ('demandVersion','demandEvent') AND id LIKE ?").run(canvas+":%");
+    this.db.prepare("DELETE FROM orbit_records WHERE kind IN ('demandVersion','demandEvent','demandCapture') AND id LIKE ?").run(canvas+":%");
     this.db.prepare("DELETE FROM orbit_records WHERE kind IN ('demandPosition','demand') AND id=?").run(canvas);
     this.db.prepare("DELETE FROM orbit_records WHERE kind='archive' AND (json_extract(data,'$.item.key') IN (?,?) OR json_extract(data,'$.item.key') LIKE ? OR json_extract(data,'$.item.key') LIKE ?)").run("canvas/"+canvas,"canvas-safe/"+canvas,"canvas/"+canvas+"/%","canvas-safe/"+canvas+"/%");
   }

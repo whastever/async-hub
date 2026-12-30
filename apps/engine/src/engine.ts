@@ -1247,6 +1247,8 @@ export class Engine {
       case "demandSuggestion":
     case "demandSync":
     case "demandHistory":
+    case "demandCapture":
+    case "demandSourceMatch":
     case "demandDocument":
     case "demandSearch":
       case "demandRead":

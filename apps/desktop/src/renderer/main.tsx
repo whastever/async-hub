@@ -1,5 +1,6 @@
 import {TerminalPanel} from "./app/terminal-panel";
 import {useDesktopCommands} from "./app/desktop-commands";
+import { WebDraft } from "./demand/demand-capture";
 import { useBrowserDraft } from "./settings/browser/browser-draft";
 import { useAppSnapshot } from "./settings/data/app-snapshot";
 import { Loading, PageLoading } from "./shared/loading";
@@ -579,7 +580,7 @@ function Desktop({
       }),
     [],
   );
-  useBrowserDraft(chat.current,()=>go(3,3),say);
+  const webDraft=useBrowserDraft(chat.current,()=>go(3,3),say);
   const snapshot = useAppSnapshot(
     pref,
     chat.current,
@@ -1175,6 +1176,7 @@ function Desktop({
     <BriefContext.Provider value={editing}>
       <ReviewCenter />
       {snapshot.preview}
+      {webDraft.capture&&<WebDraft note={webDraft.capture} close={webDraft.dismiss} say={say}/>}
       <div className="app">
         <Sidebar
           page={canvasOpen ? 17 : page}

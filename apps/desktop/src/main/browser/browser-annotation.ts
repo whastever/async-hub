@@ -5,6 +5,7 @@ import {
   attachmentLimit,
   type BrowserCommand,
   type BrowserNote,
+  type BrowserLocation,
 } from "@orbit/protocol";
 type Receipt = Extract<BrowserCommand, { action: "noteResult" }>["result"];
 /** 消息只在用户点击后有效。窗口退出或超时立即销毁，领取一次后不允许重放。 */
@@ -19,10 +20,12 @@ export class AnnotationTransfer {
     note: string,
     image: NativeImage | undefined,
     emit: (key: string) => void,
+    location?:BrowserLocation,
   ) {
     if (this.pending) throw new Problem("有一份标注正在加入草稿");
     const payload: BrowserNote = {
       note,
+      location,
       png: image?.toPNG().toString("base64"),
     };
     if ((payload.png?.length ?? 0) > attachmentLimit)
@@ -46,7 +49,7 @@ export class AnnotationTransfer {
     if (result === "capacity")
       throw new Problem("超出草稿容量，请缩小选区或先整理未发附件。");
     if (result !== "added")
-      throw new Problem("未收到回执，请先核对独立新对话草稿。");
+      throw new Problem(location?"未收到回执，请先核对主窗口的需求草稿。":"未收到回执，请先核对独立新对话草稿。");
   }
   /** 只允许当前主窗口使用本次随机票据领取，不能从普通状态读取。 */
   take(key: string) {

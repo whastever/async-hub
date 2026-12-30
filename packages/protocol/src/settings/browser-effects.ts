@@ -104,7 +104,32 @@ export type ImportBrowser = Extract<
 export type BrowserRecords = z.infer<typeof browserRecords>;
 export type BrowserRow = z.infer<typeof browserRow>;
 export type LocalBrowsing = z.infer<typeof localBrowsing>;
-export type BrowserNote = { note: string; png?: string };
+const captureRect = z.strictObject({
+  x:z.number().min(0).lt(1), y:z.number().min(0).lt(1),
+  width:z.number().positive().max(1),height:z.number().positive().max(1),
+}).refine(r=>r.x+r.width<=1.000001 && r.y+r.height<=1.000001);
+export type CaptureRect=z.infer<typeof captureRect>;
+// 页面只提供开发标记。此处绝不接受绝对路径、脚本、选择器或可打开的 URI。
+export const browserSource=z.strictObject({
+ file:z.string().max(240).regex(/^(?:[\p{L}\d_@-][\p{L}\d_@.-]*\/)*[\p{L}\d_@-][\p{L}\d_@.-]*\.(?:[cm]?[jt]sx?|html|vue|svelte|astro)$/u)
+   .refine(s=>!s.split("/").some(x=>["node_modules","vendor","dist","build","out","target"].includes(x.toLowerCase()))),
+ line:z.int().min(1).max(1000000),
+ via:z.enum(["data-v-inspector","data-source-file"]),
+});
+export const browserElement=z.strictObject({
+ role:z.enum(["button","link","heading","label","tab","menuitem","option","img","text"]),
+ text:z.string().trim().max(80).regex(/^[^\p{Cc}\p{Cf}]*$/u),
+ source:browserSource.optional(),
+});
+export const browserLocation=z.strictObject({
+ origin:url.refine(s=>URL.parse(s)?.origin===s),
+ rect:captureRect,
+ page:z.enum(["可见区域","长页"]),
+ captured:z.int().nonnegative(),
+ target:browserElement.optional(),
+}).refine(x=>(!x.target||x.page==="可见区域")&&(!x.target?.source||["localhost","127.0.0.1","[::1]"].includes(URL.parse(x.origin)?.hostname??"")));
+export type BrowserLocation=z.infer<typeof browserLocation>;
+export type BrowserNote = { note: string; png?: string; location?:BrowserLocation };
 export type BrowserState = LocalBrowsing & {
   annotation?: BrowserNote;
   connected: boolean;
@@ -193,18 +218,13 @@ export const browserToolbar = z.discriminatedUnion("action", [
     ]),
   }),
   z.strictObject({ action: z.literal("open"), url }),
+  z.strictObject({ action: z.literal("locate"), rect:captureRect }),
   z.strictObject({
     action: z.literal("annotate"),
     draft: z.boolean().optional(),
     note: z.string().trim().min(1).max(1200),
-    rect: z
-      .strictObject({
-        x: z.number().min(0).max(1),
-        y: z.number().min(0).max(1),
-        width: z.number().positive().max(1),
-        height: z.number().positive().max(1),
-      })
-      .optional(),
+    rect: captureRect.optional(),
+    toDemand:z.boolean().optional(),
   }),
 ]);
 export const browserEffectsRequest = z.discriminatedUnion("op", [

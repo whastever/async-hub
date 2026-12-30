@@ -20,6 +20,7 @@ import {
   statSync,
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import {identity} from "../../apps/engine/src/development/project-folders";
 import { Store } from "../../apps/engine/src/store";
 import { Engine, type Host } from "../../apps/engine/src/engine";
 import {
@@ -4944,4 +4945,73 @@ test("画布操作 · 混合密度不重叠，批量排序保序，移动父子�
   );
   await f.apply({ kind: "撤销" });
   assert.deepEqual((await f.read()).nodes, reordered.nodes);
+});
+
+test("网页批注 · 预览、取消、重复确认、单独回读、来源及修订隔离、删除联动",async t=>{
+ const f=fixture(t);
+ await f.apply(start);
+ const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8WYAAAAASUVORK5CYII=";
+ const location={origin:"http://127.0.0.1:4100",page:"可见区域" as const,rect:{x:.1,y:.2,width:.3,height:.4},captured:1,
+   target:{role:"button" as const,text:"WEB_选区",source:{file:"app.tsx",line:2,via:"data-source-file" as const}}};
+ const action={kind:"批注" as const,category:"补充" as const,node:f.canvas,at:1,text:"现象　按钮偏移\n期望　与文字对齐",capture:{location,png}};
+ const cancel=await f.preview(action);
+ assert.equal(f.db.records("demandCapture").length,0);
+ await f.call({...cancel.msg,accept:false});
+ assert.equal(f.db.records("demandCapture").length,0);
+ const {msg}=await f.preview(action);
+ await assert.rejects(f.call({...msg,action:{...action,text:"未确认的修改"}}),/参数变化/);
+ await f.call(msg);
+ await f.call(msg);
+ assert.equal(f.db.records("demandCapture").length,1);
+ const key={canvas:f.canvas,annotation:msg.requestId,revision:2};
+ const read={op:"demandCapture" as const,...key};
+ assert(!JSON.stringify(await f.read()).includes(png));
+ assert(!JSON.stringify(await f.call({op:"demandDocument",canvas:f.canvas})).includes(png));
+ await assert.rejects(f.call({...read,canvas:randomUUID()}));
+ await assert.rejects(f.call({...read,revision:1}));
+ await assert.rejects(f.call({...read,annotation:randomUUID()}));
+ f.restart();
+ assert.equal((await f.call(read)).png,png);
+ assert.deepEqual((await f.read()).annotations?.[0].web,location);
+ const root={id:randomUUID(),path:f.root,identity:identity(f.root)};
+ const project={id:randomUUID(),name:"临时开发",pinned:false,folders:[root]};
+ f.db.putChatProject(project);
+ const match={op:"demandSourceMatch" as const,...key,projectId:project.id,folderId:root.id};
+ const source=join(f.root,"app.tsx");
+ writeFileSync(source,"\n<button>WEB_选区</button>");
+ const found=await f.call(match);
+ assert(found&&!found.text);
+ assert.equal((await f.call({...match,open:found.version}))?.text,"\n<button>WEB_选区</button>");
+ writeFileSync(source,"// 新版本\n<button>WEB_选区</button>");
+ assert.equal(await f.call({...match,open:found.version}),null);
+ writeFileSync(source,"<button>WEB_选区</button>\n");
+ assert.equal(await f.call(match),null);
+ f.db.putChatProject({...project,folders:[]});
+ await assert.rejects(f.call(match),/目录授权/);
+ const {ticket}=await f.call({op:"demandRemoval",canvas:f.canvas,revision:2});
+ await f.call({op:"demandRemove",canvas:f.canvas,revision:2,ticket,confirm:true});
+ assert.equal(f.db.records("demandCapture").length,0);
+ await assert.rejects(f.call(read),/已删除/);
+});
+test("网页批注 · 拒绝页面越权、全地址、畸形选区，正文和图像不进入模型请求",async t=>{
+ const f=fixture(t);
+ const net=await endpoint(t,f,"gpt-4o",()=>"完成");
+ await f.apply(start);
+ const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8WYAAAAASUVORK5CYII=";
+ const location={origin:"http://localhost:8042",page:"可见区域" as const,rect:{x:.1,y:.2,width:.3,height:.4},captured:1,
+   target:{role:"button" as const,text:"INJECTED_FROM_PAGE",source:{file:"app.tsx",line:2,via:"data-source-file" as const}}};
+ const action={kind:"批注" as const,category:"补充" as const,node:f.canvas,at:1,text:"PERSONAL_WEB_NOTE",capture:{location,png}};
+ for(const unsafe of [
+    {...location,origin:"https://a.invalid"},
+    {...location,origin:"http://localhost:8042/private?token=bad"},
+    {...location,rect:{...location.rect,y:.95}},
+    {...location,target:{...location.target,source:{...location.target.source,file:"../src/app.tsx"}}},
+    {...location,target:{...location.target,source:{...location.target.source,file:"/secret.ts"}}},
+ ])await assert.rejects(f.preview({...action,capture:{location:unsafe,png}}));
+ await assert.rejects(f.preview({...action,capture:{location,png:png.slice(0,-4)+"c0de"}}));
+ await f.apply(action);
+ await assert.rejects(f.preview(action),/最新需求节点/);
+ await f.apply(net.ask(f.canvas,"讨论目标"));
+ assert.equal(net.received.length,1);
+ assert.doesNotMatch(net.received[0],/INJECTED_FROM_PAGE|PERSONAL_WEB_NOTE|iVBORw0KGgo|localhost:8042/);
 });

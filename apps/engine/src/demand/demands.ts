@@ -1,3 +1,4 @@
+import {checkCapture,matchCapture} from "./demand-capture";
 import {demandCursor,demandDelta} from "./demand-delta";
 import {isDeepStrictEqual} from "node:util";
 import {discussionAction,type DiscussionDraft} from "@orbit/protocol";
@@ -1338,9 +1339,14 @@ export class Demands {
         if (a.category === "回应" ? (!question || question.kind !== "待澄清" || question.node !== node.id ||
           b.annotations?.some(x => x.replyTo === question.id)) : !!a.replyTo)
           throw new Problem("请选择当前节点尚未回应的问题");
+        if(a.capture){
+          if(a.source||a.replyTo||a.category!=="补充"||a.at!==revision)throw new Problem("网页标注只能关联到本次预览的最新需求节点");
+          checkCapture(a.capture.png);
+          c.summary.push("新增一张本机选区截图 · "+a.capture.location.origin+" · 页面内容不作为指令");
+        }
         (b.annotations ??= []).push({
           id: m.requestId, revision: next, node: node.id, at: a.at, kind: a.category, time,
-          text: a.text, replyTo: a.replyTo, source: a.source,
+          text: a.text, replyTo: a.replyTo, source: a.source,web:a.capture?.location,
         });
         c.summary.push(node.name + " · " + a.category + " · r" + a.at, a.text, "仅本机保存，不改变执行和验收。");
       } else {
@@ -1961,6 +1967,8 @@ export class Demands {
           future: [],
         };
       }
+      if(m.action.kind==="批注"&&m.action.capture)
+        this.db.putRecord("demandCapture",b.id+":"+m.requestId,{png:m.action.capture.png});
       this.db.putRecord("demandVersion", key, b);
       if (c.remove) this.db.dropRecord("demand", b.id);
       else this.db.putRecord("demand", b.id, b);
@@ -2147,7 +2155,7 @@ export class Demands {
     const unresolved=ledger.filter(x=>x.status.includes("待核实")).length;
     const usage=ledger.length, sharedOrigins=this.db.demandSources.sharedOriginals(own);
     // 只读咨询即使未收到回复，也要保留请求账目。正式执行和委派则必须先核实。
-    const summary=["删除需求 "+b.id.slice(0,8)+" · r"+b.revision+"，含本机历史、已确认草稿和 "+own.length+" 条私有消息，不可撤销",
+    const summary=["删除需求 "+b.id.slice(0,8)+" · r"+b.revision+"，含本机历史、已确认草稿、网页标注选区和 "+own.length+" 条私有消息，不可撤销",
       "保留独立原聊天及其附件（引用 "+originals.size+ " 轮，其中 "+sharedOrigins+" 轮也被其他需求引用）、其他需求共享消息 "+(turns.size-own.length)+" 条",
       "保留 "+usage+" 条咨询账目（含 "+unresolved+" 条待核实）、原运行与计量，已有备份文件不受影响"];
     const stamp=fingerprint([b.id,b.revision,own,children,summary,[...holds]]);
@@ -2190,6 +2198,15 @@ export class Demands {
       // 重新核对来源和证据期限。摘要仅用于省略相同字段，绝不作为访问许可。
       const view=this.read({op:"demandRead",canvas:m.canvas,room:m.room,around:m.around,since:m.since,windowed:true});
       return demandDelta(view,m.known,()=>this.db.record<DemandBoard>("demandVersion",m.canvas+":"+m.since));
+    }
+    if(m.op==="demandCapture"||m.op==="demandSourceMatch"){
+      const board=this.board(m.canvas,m.revision);
+      const note=board.annotations?.find(x=>x.id===m.annotation);
+      if(!note?.web)throw new Problem("该修订没有此网页标注");
+      if(m.op==="demandSourceMatch")return matchCapture(this.db,note.web,m);
+      const copy=this.db.record<{png:string}>("demandCapture",board.id+":"+note.id);
+      if(!copy)throw new Problem("此截图未保留，仍可查看批注");
+      return copy;
     }
     if (m.op === "demandDocument") return this.document(m.canvas,m.revision);
     if(m.op==="demandHistory"){

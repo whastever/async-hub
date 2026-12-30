@@ -27,6 +27,7 @@ import {
 } from "./browser-profile";
 import { BrowserSession, blockedDevices, permit } from "./browser-session";
 import { AnnotationTransfer, captureLongPage } from "./browser-annotation";
+import {captureLocation,locateElement,type CaptureSource} from "./browser-location";
 import { browserToolbarUrl } from "./browser-toolbar";
 import {
   agentPolicy,
@@ -49,6 +50,8 @@ type Active = {
   agent: boolean;
   session: BrowserSession;
   capture?: NativeImage;
+  source?: CaptureSource;
+  generation?: number;
   pendingCapture?: boolean;
   // 只表示本次主文档遇到受管拦截，下一次导航重新判定。
   blocked?: boolean;
@@ -390,6 +393,8 @@ export class OrbitBrowser {
     });
     page.on("did-start-navigation", (e) => {
       if (e.isMainFrame) {
+        tab.generation=(tab.generation??0)+1;
+        if(tab.source)tab.source.expired=true;
         if (tab.blocked) {
           tab.blocked = false;
           this.emit();
@@ -417,7 +422,8 @@ export class OrbitBrowser {
         );
       this.notify();
     });
-    page.on("did-navigate-in-page", () => {
+    page.on("did-navigate-in-page", (_event,_url,main) => {
+      if(main&&tab.source)tab.source.expired=true;
       tab.status = "";
       this.notify();
     });
@@ -496,6 +502,29 @@ export class OrbitBrowser {
       await this.open(cmd.url, tab.agent);
       return answer;
     }
+    if(cmd.action==="locate"){
+      const source=tab.source;
+      if(!source||!tab.capture)throw new Problem("请先截图并框选");
+      source.selected=undefined;
+      if(source.page==="长页")return detail("长页仅保留选区和说明。需要定位时请截取可见区域。");
+      /** 定位前后都校验当前文档和视口；同站导航或调整窗口后不使用旧坐标。 */
+      const valid=()=>{
+        const size=view.getBounds();
+        return this.active===tab&&tab.source===source&&!source.expired&&!page.isDestroyed()&&!page.isLoading()&&!tab.blocked&&
+           URL.parse(page.getURL())?.origin===tab.origin&&source.width===size.width&&source.height===size.height&&
+           (!tab.agent||agentPolicy(this.profile.data,this.prefs,tab.origin,"webTools")!=="阻止");
+      };
+      const unavailable="页面或权限已变化，请重新截图。仍可只使用原选区和说明。";
+      if(!valid())return detail(unavailable);
+      const description="只读取选区中心的元素角色、可见短文本和本地开发标记，不读取输入值。";
+      const granted=tab.agent?await tab.session.approve(tab,"webTools",description):await permit(tab,"定位所选页面元素？",tab.origin+"\n"+description);
+      if(!granted||!valid())return detail(unavailable);
+      const target=await locateElement(page,cmd.rect,tab.origin).catch(()=>undefined);
+      if(!valid())return detail(unavailable);
+      if(!target)return detail("无法安全定位此元素，只保留所选截图和说明。");
+      source.selected={rect:cmd.rect,target};
+      return detail("网页内容 · "+target.role+" · "+(target.text||"无可见短文本")+(target.source?" · 开发标记待核对":" · 无源码映射"));
+    }
     if (cmd.action === "capture" || cmd.action === "longPage") {
       if (
         tab.capture ||
@@ -504,6 +533,8 @@ export class OrbitBrowser {
         URL.parse(page.getURL())?.origin !== tab.origin
       )
         throw new Problem("请等待网页载入");
+      const generation=tab.generation;
+      const {width,height}=view.getBounds();
       tab.pendingCapture = true;
       let image: NativeImage;
       try {
@@ -514,12 +545,13 @@ export class OrbitBrowser {
       } finally {
         tab.pendingCapture = false;
       }
-      if (this.active !== tab || image.isEmpty())
+      if (this.active !== tab || image.isEmpty()||generation!==tab.generation||tab.blocked||URL.parse(page.getURL())?.origin!==tab.origin)
         throw new Problem("无法读取当前网页");
       const always = !!(
         this.prefs.appliedPreferences?.attachment === "始终包含"
       );
       tab.capture = image;
+      tab.source={width,height,origin:tab.origin,page:cmd.action==="capture"?"可见区域":"长页",captured:Date.now()};
       tab.include = always;
       view.setVisible(false);
       return {
@@ -556,7 +588,15 @@ export class OrbitBrowser {
             ),
           });
         } else if (tab.include) attached = image;
-        if (cmd.draft) {
+        if(cmd.toDemand){
+          const source=tab.source;
+          if(!source||!r||!attached||cmd.draft)throw new Problem("请先框选需要关联的范围");
+          const location=captureLocation(source,r);
+          const confirmed=await permit(tab,"送到主窗口核对需求批注？",source.origin+"\n仅传递所选区域、标注和站点来源"+(location.target?"，包括已定位的页面元素":"")+"。请检查敏感信息，选择节点并确认后才会保存到本机。");
+          if(!confirmed)throw new Problem("已取消关联");
+          if(this.active!==tab||tab.capture!==image||tab.source!==source||(location.target&&source.expired))throw new Problem("页面已变化，请重新核对");
+          await this.annotation.submit(cmd.note,attached,this.offer,location);
+        }else if (cmd.draft) {
           if (
             !(await permit(
               tab,
@@ -575,10 +615,12 @@ export class OrbitBrowser {
         else await clipboard.writeText(cmd.note);
       }
       tab.capture = undefined;
+      tab.source=undefined;
       view.setVisible(true);
       tab.status =
         cmd.action === "cancel"
           ? "已取消"
+          : cmd.action==="annotate"&&cmd.toDemand?"请在 Orbit 主窗口选择需求和节点，尚未保存。"
           : cmd.action === "annotate" && cmd.draft
             ? "已添加到独立新对话草稿，尚未发送。"
             : "已复制，可粘贴到对话。";

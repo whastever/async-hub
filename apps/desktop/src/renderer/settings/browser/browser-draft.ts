@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   attachmentIssue,
   type BrowserNote,
@@ -38,6 +38,7 @@ export function useBrowserDraft(
   open: () => void,
   say: (message: string) => void,
 ) {
+  const [capture,setCapture]=useState<BrowserNote>();
   const current = useRef({ open, say });
   current.current = { open, say };
   useEffect(() => {
@@ -52,8 +53,9 @@ export function useBrowserDraft(
         if (!annotation || !live) return;
         const result = document.querySelector("dialog[open]")
           ? "busy"
-          : appendBrowserNote(session, annotation, current.current.open);
-        if (result === "added")
+          : annotation.location?"added":appendBrowserNote(session, annotation, current.current.open);
+        if (result==="added"&&annotation.location)setCapture(annotation);
+        else if (result === "added")
           current.current.say(
             "网页标注已加入独立新对话草稿。请核对附件和模型后手动发送。",
           );
@@ -74,4 +76,5 @@ export function useBrowserDraft(
       stop();
     };
   }, [session]);
+  return {capture, dismiss:()=>setCapture(undefined)};
 }

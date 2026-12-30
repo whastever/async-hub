@@ -11,7 +11,7 @@ input,button,textarea{color:inherit;font:inherit;border:1px solid light-dark(#df
 input{flex:1;min-width:90px}button{cursor:pointer}button:hover{border-color:#5265e8}
 #status{font-size:12px;line-height:20px;height:24px;margin:0 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:light-dark(#535f79,#bcc4de)}
 section{padding:12px;text-align:center}section div{display:inline-block;position:relative;line-height:0}
-img{max-width:95vw;max-height:calc(100vh - 250px);touch-action:none;cursor:crosshair;user-select:none}
+img{max-width:95vw;max-height:max(96px,calc(100vh - 275px));touch-action:none;cursor:crosshair;user-select:none}
 #box{position:absolute;pointer-events:none;box-shadow:0 0 0 2px #4a68ff;background:#4a68ff24}textarea{display:block;width:100%;margin:10px 0;resize:vertical}
 dialog{width:min(520px,90vw);max-height:80vh;background:Canvas;color:inherit;border:1px solid #8886;border-radius:10px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
@@ -24,6 +24,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
 </header><p id="status" role="status">正在打开网页</p>
 <section hidden><div><img alt="标注预览" draggable="false"><b hidden id="box"></b></div>
 <textarea aria-label="网页标注" placeholder="输入标注，可拖动选取图像区域" maxlength="1200"></textarea>
+<button id="locate" title="读取可见选区中心的短文本，供需求批注核对">定位元素</button> <button id="demand">关联需求</button>
 <button id="cancel">取消</button> <button id="copy">复制标注</button> <button id="draft">加入独立新对话草稿</button></section>
 <dialog><pre></pre><button id="dismiss">关闭</button></dialog>
 <script>
@@ -63,10 +64,14 @@ picture.onpointermove=e=>{
  status('仅附上所选范围与标注。请检查敏感信息。');
 };
 picture.onlostpointercapture=()=>{start=undefined};
-for(const button of ['copy','draft'])$('#'+button).onclick=async()=>{
- const note=$('textarea').value.trim();if(!note)return status('请输入标注');
- const buttons=[$('#copy'),$('#draft'),$('#cancel')];buttons.forEach(b=>b.disabled=true);
- try{await send('annotate',{note,rect:selection,draft:button==='draft'})}finally{buttons.forEach(b=>b.disabled=false)}
+for(const button of ['copy','draft','locate','demand'])$('#'+button).onclick=async()=>{
+ if((button==='demand'||button==='locate')&&!selection)return status('请在预览图中拖动，框选要核对的区域');
+ const note=$('textarea').value.trim();if(button!=='locate'&&!note)return status('请输入标注');
+ const buttons=frame.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);picture.style.pointerEvents='none';
+ try{
+   if(button==='locate')await send('locate',{rect:selection});
+   else await send('annotate',{note,rect:selection,draft:button==='draft',toDemand:button==='demand'});
+ }finally{buttons.forEach(b=>b.disabled=false);picture.style.pointerEvents=''}
 };
 $('#dismiss').onclick=()=>$('dialog').close();
 $('dialog').onclose=()=>{$('pre').textContent='';send('dismiss')};

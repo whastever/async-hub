@@ -25,6 +25,7 @@ import {
   openQuestions,
 } from "@orbit/protocol/demand/demand-manuscript";
 import type { Writing } from "./demand-writer";
+import { WebEvidence } from "./demand-capture";
 import { CopyButton } from "../chat/reply/reply-tools";
 import { reason } from "../connections/auth";
 
@@ -526,6 +527,7 @@ function DocumentBody({
                       )}
                     </div>
                     <p>{note.text}</p>
+                    {note.web&&<WebEvidence key={doc.id+":"+doc.revision+":"+note.id} doc={doc} note={note}/>}
                     {reply && (
                       <p data-annotation={reply.id}>
                         回应 · {reply.text}{" "}

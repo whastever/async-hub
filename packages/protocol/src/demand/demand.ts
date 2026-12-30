@@ -2,7 +2,8 @@ import { skillRef } from "../skills/skill-types";
 import { workAction, demandWork, type WorkView } from "./demand-work";
 export * from "./demand-work";
 import { z } from "zod";
-import { chatChoice } from "../chat/chat";
+import { browserLocation } from "../settings/browser-effects";
+import { attachmentLimit, chatChoice } from "../chat/chat";
 import { libraryScope, taskFiles } from "../skills/knowledge";
 import { condition, recipeRef, transfer } from "../flow/blocks";
 import { criterion, nodeTypes, flowTools, flowPlan } from "../flow/flow";
@@ -71,6 +72,8 @@ const annotation = z.strictObject({
   id, node: id, revision: rev.positive(), at: rev.positive(), time: rev,
   kind: z.enum(["补充", "待澄清", "回应"]),
   text, replyTo: id.optional(), source: citation.optional(),
+  // 各版文稿只保留位置，裁剪图按批注身份另存，避免修订复制和自动进入上下文。
+  web:browserLocation.optional(),
 });
 export type DemandAnnotation = z.infer<typeof annotation>;
 export type DemandCitation = z.infer<typeof citation>;
@@ -187,6 +190,7 @@ const action = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("批注"), node: id, at: rev.positive(), text,
     category: annotation.shape.kind, replyTo: id.optional(), source: citation.optional(),
+    capture:z.strictObject({location:browserLocation,png:z.string().min(60).max(attachmentLimit).regex(/^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/)}).optional(),
   }),
   z.strictObject({
     kind: z.literal("改计划"),
@@ -356,6 +360,8 @@ export const demandRequests = [
   z.strictObject({op:z.literal("demandSuggestion"),canvas:id,id,serial:rev,state:z.enum(["待处理","暂缓","拒绝"])}),
   z.strictObject({op:z.literal("demandSync"),canvas:id,room:id,around:id.optional(),since:rev,known:z.record(z.string().max(40),z.string().max(128))}),
   z.strictObject({op:z.literal("demandHistory"),canvas:id,beforeRevision:rev}),
+  z.strictObject({op:z.literal("demandSourceMatch"),canvas:id,revision:rev.positive(),annotation:id,projectId:id,folderId:id,open:z.string().max(128).optional()}),
+  z.strictObject({op:z.literal("demandCapture"),canvas:id,revision:rev.positive(),annotation:id}),
   z.strictObject({op:z.literal("demandDocument"),canvas:id,revision:rev.positive().optional()}),
   z.strictObject({
     op: z.literal("demandSearch"),
@@ -647,6 +653,8 @@ export type DemandSegment={
 };
 export type DemandTrace={card?:(NonNullable<DemandReceipt["card"]>&{status:DemandReceipt["status"]});canvas:string;node:string;revision:number;attempt:string;generation:number;name:string;room?:string;turn?:string;part?:"提问"|"回复";gap?:string};
 export type DemandReplies = {
+  demandCapture:{png:string};
+  demandSourceMatch:{file:string;line:number;version:string;text?:string}|null;
   demandDocument: DemandDocument;
   demandSuggestion: DemandSuggestion;
   demandHistory:{revision:number;events:DemandEvent[]};
