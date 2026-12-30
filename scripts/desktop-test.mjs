@@ -127,10 +127,10 @@ function instance({ root, profile, entry, isolatedRenderer, testKey, executableP
   }
 
   /** 真实启动第二个进程，确保它只唤起同一测试目录的已有实例。 */
-  async function secondLaunch(app) {
+  async function secondLaunch(app, daily = false) {
     // Windows 的 Playwright 可能通过命令解释器启动，直接使用实例的 Electron 路径。
     const binary = await app.evaluate(() => process.execPath);
-    const child = spawn(binary, args, {
+    const child = spawn(binary, daily ? [...args, "--orbit-daily-launch"] : args, {
       env,
       stdio: "ignore",
       windowsHide: true,
@@ -139,7 +139,8 @@ function instance({ root, profile, entry, isolatedRenderer, testKey, executableP
       const [code] = await once(child, "exit", {
         signal: AbortSignal.timeout(15000),
       });
-      assert.equal(code, 0);
+      // start:daily 必须能区分旧包仍占用日用锁和新包已正常运行、退出。
+      assert.equal(code, daily ? 75 : 0);
     } finally {
       if (child.exitCode === null && !child.signalCode) child.kill();
     }
@@ -149,6 +150,7 @@ function instance({ root, profile, entry, isolatedRenderer, testKey, executableP
       ),
       1,
     );
+    return child.exitCode;
   }
   return { profile, launch, secondLaunch };
 }

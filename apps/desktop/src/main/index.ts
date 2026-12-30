@@ -1833,8 +1833,11 @@ function launch() {
     (mac && app.getLoginItemSettings().wasOpenedAtLogin);
   if (!hidden) openWindow();
 }
-if (!app.requestSingleInstanceLock()) app.quit();
-else {
+if (!app.requestSingleInstanceLock()) {
+  // 独立启动器需要区分正常退出和仅唤起了旧版，已有启动入口继续使用原退出语义。
+  if (!development && app.commandLine.hasSwitch("orbit-daily-launch")) app.exit(75);
+  else app.quit();
+} else {
   app.on("second-instance", () => openWindow());
   app.on("window-all-closed", () => {});
   app.on("before-quit", (e) => {
