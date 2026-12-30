@@ -17,7 +17,9 @@
 
 | 任务 | 查阅内容 |
 | --- | --- |
+| [TASK_0028 对话执行过程与实时进度](TASK_0028.md) | [操作回放](TASK_0028.md#replay) · [28.1 至 28.8](TASK_0028.md#work-items) · [查看进度和处理等待](operation%20manual/13-chat.md#查看过程和采用下一步建议) |
 | [TASK_0027 按功能整理工程目录](TASK_0027.md) | [功能索引](TASK_0027.md#功能索引) · [迁移与验证](TASK_0027.md#迁移与验证) |
+| [TASK_0026 Orbit 借鉴 Astra 的分阶段实施](TASK_0026.md) | [对话与恢复](TASK_0026.md#phase-01) · [页面与调试](TASK_0026.md#phase-04) · [多仓库交付](TASK_0026.md#phase-08) · [扩展能力](TASK_0026.md#phase-09) · [联合验收与验证范围](TASK_0026.md#acceptance) |
 | [TASK_0025 需求画布操作体验](TASK_0025.md) | [原地编辑、多选讨论与图上预演](operation%20manual/13-chat.md#画布布局和讨论操作) · [验证记录](TASK_0025.md#验证记录) |
 | [TASK_0024 需求讨论、条款核对和真实模型复测](TASK_0024.md) | [跨节点引用与逐项采纳](TASK_0024.md#验收与设计) · [真实模型走查](TASK_0024.md#真实模型走查) |
 | [TASK_0023 对话流程与 Codex 交互](TASK_0023.md) | [实施结果](TASK_0023.md#实施结果) · [提问与答复](operation%20manual/13-chat.md#回答本轮问题) · [第五轮验证](TASK_0023.md#第五轮检查记录) |
