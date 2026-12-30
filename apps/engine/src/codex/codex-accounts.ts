@@ -1,4 +1,5 @@
 import { ModelNetwork } from "../models/model-network";
+import { checkDevelopmentAccount } from "@orbit/protocol/data/development-profile";
 import { usesModelProxy, type ModelOption } from "@orbit/protocol";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
@@ -173,6 +174,10 @@ export class CodexAccounts {
       const stat = lstatSync(join(path, name), { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.nlink !== 1))
         throw new Problem("账号目录中存在异常文件");
+    }
+    if (this.db.development) {
+      try { checkDevelopmentAccount(this.db.development, path); }
+      catch { throw new Problem("独立登录目录中存在异常链接，请检查本地数据"); }
     }
     return path;
   }

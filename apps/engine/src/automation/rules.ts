@@ -80,6 +80,7 @@ export class Rules {
   }
   /** 只返回已启用的配置。 */
   enabled() {
+    if (this.db.development) return [];
     return this.db.records<Rule>("rule").filter((x) => x.enabled);
   }
   /** 日志不写原始响应和外发内容，只记录定位、触发理由与已知结果。 */

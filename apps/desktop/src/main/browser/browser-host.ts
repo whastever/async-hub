@@ -4,13 +4,13 @@ import {
   WebContentsView,
   clipboard,
   ClipboardItem,
-  dialog,
   shell,
   type IpcMainInvokeEvent,
   type NativeImage,
   type WebContents,
 } from "electron";
 import { join } from "node:path";
+import { openDialog } from "../app/profile";
 import {
   Problem,
   type BrowserKey,
@@ -776,7 +776,7 @@ export class OrbitBrowser {
           await this.open(cmd.url, cmd.agent);
           break;
         case "pickFolder": {
-          const result = await dialog.showOpenDialog({
+          const result = await openDialog({
             title: "选择默认下载目录",
             properties: ["openDirectory", "createDirectory"],
           });

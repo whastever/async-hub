@@ -2,6 +2,8 @@ import { net } from "electron";
 import { randomUUID } from "node:crypto";
 import { DatabaseUpgradeError, NewerDatabaseError, Store } from "./store";
 import { Engine } from "./engine";
+import { DevelopmentProfileError } from "./data/development-store";
+import { developmentProfileExit, isolatedDevelopment } from "@orbit/protocol/data/development-mode";
 import {
   jenkins,
   message,
@@ -49,8 +51,9 @@ port.on("message", async ({ data: m }) => {
       return;
     }
     if (m.kind === "init") {
+      if (isolatedDevelopment !== Boolean(m.development)) process.exit(developmentProfileExit);
       engine = new Engine(
-        new Store(m.file),
+        new Store(m.file, m.development),
         {
           seal: (c) => secret("seal", c, c.token),
           unlock: (c) => secret("unlock", c, c.cipher),
@@ -134,6 +137,7 @@ port.on("message", async ({ data: m }) => {
   } catch (e) {
     if (m.kind === "stop") process.exit(1);
     if (m.kind === "init") {
+      if (e instanceof DevelopmentProfileError) process.exit(developmentProfileExit);
       if (e instanceof DatabaseUpgradeError)
         process.exit(e.protectedCopy ? migrationFailedExit : backupFailedExit);
       process.exit(e instanceof NewerDatabaseError ? newerDatabaseExit : 1);

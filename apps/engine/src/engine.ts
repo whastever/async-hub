@@ -7,6 +7,7 @@ import { inspectHost } from "./settings/host-settings";
 import { GitPreparationService } from "./development/git-preparation";
 import { CodeNavigation } from "./development/code-navigation";
 import {DataImport} from "./data/data-import";
+import { checkDevelopmentRequest } from "./data/development-policy";
 import {runtimes} from "./settings/workspace-runtime";
 import {withSettingsClient as verifySettingsLogin} from "./codex/codex";
 import { hostProfile, profileTarget } from "./settings/host-profile";
@@ -273,6 +274,23 @@ export class Engine {
     private dws = new Dws(),
     botFetch: BotFetch = fetch,
   ) {
+    // 外部通知没有可用的开发通道，包括绕过全局提醒开关的待答通知。
+    if (db.development) {
+      const original = host;
+      host = {
+        ...original,
+        notify: () => {},
+        answerNotice: undefined,
+        telegramVault: undefined,
+        buildVault: undefined,
+        // 即使开发调试时手工写入 Jenkins 记录，也不得凭该记录查询或启动构建。
+        unlock: async (auth) => {
+          if (auth.s === jenkins) throw new Problem("隔离开发版已停用 Jenkins");
+          return original.unlock(auth);
+        },
+      };
+      this.host = host;
+    }
     // 使用本引擎的事件通道，不修改可由多个实例共享的宿主对象。
     const eventHost = {
       ...host,
@@ -357,6 +375,7 @@ export class Engine {
   }
   /** 唤醒后立即补查消息，任务调度仍按原有效时段执行。 */
   resume() {
+    if (this.db.development) return;
     this.inbox.resume();
     this.tick();
   }
@@ -369,6 +388,8 @@ export class Engine {
     if (this.timer || this.stopped) return;
     this.db.agentHistory.ledger.recover(this.now());
     this.reviews.recover();
+    // DWS 与 Telegram 的订阅早于普通暂停判断，开发实例只恢复本地账本。
+    if (this.db.development) return;
     void this.telegram.start();
     for (const auth of this.db.dwsAuths()) this.inbox.configure(auth);
     recoverNotices(this.db, this.now());
@@ -378,7 +399,7 @@ export class Engine {
   }
   /** 每次唤醒根据持久化计划至多补查一次。 */
   tick() {
-    if (this.stopped) return;
+    if (this.stopped || this.db.development) return;
     this.reviews.expire();
     this.flows.tick();
     this.builds.tick();
@@ -1110,6 +1131,7 @@ export class Engine {
   async handle(input: Request, selectedPath?: string | string[]): Promise<unknown> {
     if (this.stopped) throw new Problem("引擎已停止");
     const m = request.parse(input);
+    if (this.db.development) checkDevelopmentRequest(this.db.development, m, selectedPath);
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");

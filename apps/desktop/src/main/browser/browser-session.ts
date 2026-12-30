@@ -11,6 +11,8 @@ import {
 import { constants, realpathSync, accessSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isolatedDevelopment } from "@orbit/protocol/data/development-mode";
+import { checkSelection } from "../app/profile";
 import type {
   SiteCategory,
   BrowserAgentAction,
@@ -82,7 +84,8 @@ export class BrowserSession {
     readonly agent: boolean,
     private readonly feedback: (message?: string) => void,
   ) {
-    this.session = session.fromPartition("orbit-web-" + randomUUID(), {
+    const partition = isolatedDevelopment ? "orbit-dev-web-" : "orbit-web-";
+    this.session = session.fromPartition(partition + randomUUID(), {
       cache: false,
     });
     this.installRequests();
@@ -496,10 +499,11 @@ export class BrowserSession {
       }
       const folder = this.profile.data.downloads ?? app.getPath("downloads");
       try {
+        if (isolatedDevelopment) checkSelection(folder);
         if (!statSync(folder).isDirectory() || realpathSync(folder) !== folder)
           throw Error();
         accessSync(folder, constants.W_OK);
-        if (this.prefs().appliedPreferences?.downloadPrompt)
+        if (!isolatedDevelopment && this.prefs().appliedPreferences?.downloadPrompt)
           item.setSaveDialogOptions({ defaultPath: join(folder, clean) });
         else
           item.setSavePath(join(folder, "orbit-" + randomUUID() + "-" + clean));

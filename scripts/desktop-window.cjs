@@ -3,6 +3,16 @@ function installTestWindows(electron, mode = process.env.HUB_TEST_WINDOW) {
   const { app, dialog } = electron;
   if (!app.commandLine.getSwitchValue("user-data-dir"))
     throw Error("桌面测试必须指定独立的用户目录");
+  // 仅测试预加载器为开发构建提供临时 appData，真实入口没有可注入的数据根开关。
+  const root = process.env.HUB_TEST_APP_DATA;
+  if (root) {
+    if (root !== app.commandLine.getSwitchValue("user-data-dir"))
+      throw Error("开发测试与临时用户目录不匹配");
+    app.setPath("appData", root);
+    // Electron 会提前创建 --user-data-dir。只用该开关保护引导过程，接着按真实开发入口首次建库。
+    app.commandLine.removeSwitch("user-data-dir");
+    process.argv = process.argv.filter(arg => arg !== "--user-data-dir=" + root);
+  }
   const mac = process.platform === "darwin";
   if (mac) app.setActivationPolicy("accessory");
   // 设置回归只检查当前隔离进程内的注册与释放，避免占用宿主的真实快捷键。

@@ -10,6 +10,8 @@ import {
   sourceTriggers,
 } from "./demand/demand-sources";
 import { Retention } from "./data/retention";
+import { checkDevelopmentStore } from "./data/development-store";
+import { checkDevelopmentFile, type DevelopmentProfile } from "@orbit/protocol/data/development-profile";
 import { AgentHistory, agentSchema, agentTables } from "./agent/agent-history";
 import { AssetCatalog } from "./data/assets";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -92,6 +94,7 @@ const resolved = sql`SELECT json_set(connections.data,
   FROM connections LEFT JOIN auths ON ${authJoin}`;
 /** 唯一写入点为引擎进程。绑定参数交给 Drizzle，执行使用 Electron 内置 SQLite，避免原生 ABI 重编译。 */
 export class Store {
+  readonly development?: DevelopmentProfile;
   private db: DatabaseSync;
   private sessions?: ChatSessions;
   readonly assets: AssetCatalog;
@@ -102,7 +105,8 @@ export class Store {
   readonly demandSources: DemandSources;
   private dialect = new SQLiteSyncDialect();
   /** 打开独立数据库，迁移前先备份，在事务中初始化新版本。 */
-  constructor(private path: string) {
+  constructor(private path: string, identity?: Pick<DevelopmentProfile, "root" | "id">) {
+    if (identity) this.development = checkDevelopmentStore(path, identity);
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
     this.discussions=new DiscussionStore(this.db);
@@ -263,6 +267,9 @@ export class Store {
             );
           this.db.exec(discussionSchema);
           this.db.exec(sessionSchema);
+          // 和新库结构在同一事务中登记归属，不能为缺标记的既有库补签。
+          if (!prior && this.development)
+            this.putRecord("development", "profile", this.development.id);
           if (upgradeSources) this.demandSources.migrate();
           this.db.exec("PRAGMA user_version=3");
         });
@@ -366,6 +373,8 @@ export class Store {
   /** 仅桌面主进程提供系统选择器的路径，当前设置不参加配置导出。 */
   chatStorage(action: Extract<ChatRequest, { op: "chatStorage" }>["action"], selectedPath?: string) {
     if (!this.sessions) throw new Problem("当前数据库没有本机存储目录");
+    if (this.development && action === "pick" && selectedPath)
+      checkDevelopmentFile(this.development, join(selectedPath, "Orbit Sessions"));
     return this.sessions.storage(action, selectedPath);
   }
   /** 账号目录由本机数据库位置推导，不接受窗口或备份指定的路径。 */
@@ -722,15 +731,16 @@ export class Store {
     });
   }
   /** 加载全局偏好，首次启动不注册自启。 */
-  settings() {
-    return (
-      this.rows<Prefs>(sql`SELECT data FROM prefs WHERE id=1`)[0] ?? {
-        ...prefs,
-      }
-    );
+  settings(): Prefs {
+    const value = this.rows<Prefs>(sql`SELECT data FROM prefs WHERE id=1`)[0] ?? { ...prefs };
+    if (!this.development) return value;
+    // 调度与系统授权不由历史偏好决定。下载必须走已核验目录，不能再经 Chromium 二次选址。
+    return { ...value, pause: true, alerts: false, auto: false,
+      appliedPreferences: { ...value.appliedPreferences, downloadPrompt: false } };
   }
   /** 保存全局偏好。 */
   setPrefs(v: Prefs) {
+    if (this.development) v = { ...v, pause: true, alerts: false, auto: false };
     this.write(
       sql`INSERT OR REPLACE INTO prefs VALUES(1,${JSON.stringify(v)})`,
     );
@@ -967,6 +977,8 @@ export class Store {
   }
   /** 保存配置与持久化的下次触发时间。 */
   putTask(t: Task) {
+    // 普通配置与加密备份共用落库入口，恢复的样例不得继承定时开关或通知授权。
+    if (this.development) t = { ...t, on: false, due: null, notify: false };
     this.write(
       sql`INSERT INTO tasks VALUES(${t.id},${JSON.stringify(t)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
     );

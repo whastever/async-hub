@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 // 和通知模块一样使用本机 Node-API 头文件。构建过程不启动任何项目测试或脚本。
 if (process.platform === "darwin") {
   mkdirSync("resources", { recursive: true });
@@ -16,7 +17,7 @@ if (process.platform === "darwin") {
       "-bundle",
       "-undefined",
       "dynamic_lookup",
-      "apps/engine/src/patches/patch-mac.cc",
+      fileURLToPath(new URL("../apps/engine/src/patches/patch-mac.cc", import.meta.url)),
       "-o",
       "resources/patch.node",
     ],

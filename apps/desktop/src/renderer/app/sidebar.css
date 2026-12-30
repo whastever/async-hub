@@ -79,6 +79,26 @@
   font-weight: 680;
   letter-spacing: -0.55px;
 }
+.brand .development-badge {
+  background: #ffe59d;
+  color: #643200;
+  border: 1px solid #ca8529;
+  border-radius: 4px;
+  padding: 1px 4px;
+  font: 750 10px/13px system-ui, sans-serif;
+  letter-spacing: 0.03em;
+}
+.compact .brand:has(.development-badge) {
+  position: relative;
+}
+.compact .brand .development-badge {
+  position: absolute;
+  bottom: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  line-height: 11px;
+}
 .nav-scroll {
   flex: 1;
   overflow: auto;

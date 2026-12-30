@@ -13,6 +13,7 @@
   "scripts": {
     "prepare": "husky",
     "dev": "node scripts/icons.mjs && node scripts/mac-permission.mjs && electron-vite dev --watch",
+    "dev:isolated": "node scripts/dev-isolated.mjs",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*/*.test.ts",
     "build": "pnpm typecheck && electron-vite build && node scripts/icons.mjs && node scripts/mac-permission.mjs",

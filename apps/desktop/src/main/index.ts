@@ -1,3 +1,7 @@
+import { development, openDialog, safeStorage, saveDialog } from "./app/profile";
+import { developmentEnvironment, restrictDevelopmentDownloads } from "./app/development";
+import { verifyDevelopment } from "@orbit/protocol/data/development-profile";
+import { developmentId, developmentName, developmentProfileExit } from "@orbit/protocol/data/development-mode";
 import {desktopLabels,displayLocale} from "../desktop-language";
 import { applyWindowEffects } from "./app/desktop-appearance";
 import { DesktopCommands } from "./app/desktop-commands";
@@ -29,7 +33,6 @@ import {
   nativeImage,
   Notification,
   powerMonitor,
-  safeStorage,
   screen,
   session,
   shell,
@@ -39,7 +42,7 @@ import {
 import { spawn as launchLocal } from "node:child_process";
 import { describeAction } from "./app/recent";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -62,10 +65,7 @@ import {
 } from "@orbit/protocol";
 
 const mac = process.platform === "darwin";
-// Electron 在 ready 前按应用名初始化凭据服务。开发版与安装包沿用同一身份，避免找不到旧凭据。
-const legacyName = "async-hub";
-app.setName(legacyName);
-const productName = "Orbit";
+const productName = development ? developmentName : "Orbit";
 const iconDir = app.isPackaged
   ? __dirname
   : join(app.getAppPath(), "resources");
@@ -91,16 +91,6 @@ function stopDictation() {
 }
 const mini = new MiniWindow(ui, () => call({ op: "desktopPulse" }), openWindow);
 const bootArg = "--login-start";
-// 开发版和安装包沿用最初的目录名，单实例锁和数据库必须一起定位。显式指定的隔离目录不参与共享。
-const sharedProfile = join(app.getPath("appData"), legacyName);
-if (
-  !app.commandLine.hasSwitch("user-data-dir") &&
-  app.getPath("userData") !== sharedProfile &&
-  !existsSync(join(app.getPath("userData"), "hub.sqlite"))
-) {
-  mkdirSync(sharedProfile, { recursive: true });
-  app.setPath("userData", sharedProfile);
-}
 const database = join(app.getPath("userData"), "hub.sqlite");
 // 窗口尺寸按本机配置目录隔离，任务引擎退出后主进程仍可保存。
 const sizeFile = join(app.getPath("userData"), "window-size.json");
@@ -154,6 +144,7 @@ let acceleratorKey = "关闭",
 /** 保留可用的旧快捷键直到新组合注册成功，禁止接收任意快捷键。 */
 function bindShortcut(raw: string) {
   const key = accelerator.parse(raw);
+  if (development && key !== "关闭") throw new Problem("隔离开发版不占用系统快捷键");
   if (key !== acceleratorKey) {
     if (
       key !== "关闭" &&
@@ -359,6 +350,7 @@ function windowSize() {
 function saveWindowSize(window: BrowserWindow) {
   const { width, height } = window.getNormalBounds();
   try {
+    if (development) verifyDevelopment(development.root, development.id);
     writeFileSync(sizeFile, JSON.stringify({ width, height }));
   } catch {
     // 目录不可写时也允许正常关窗和退出。
@@ -483,7 +475,7 @@ async function vault(
 }
 /** macOS 读取系统实际授权，其他环境明确区分支持通知与已获授权。 */
 async function authorization(): Promise<string> {
-  if (!Notification.isSupported()) return "不支持";
+  if (development || !Notification.isSupported()) return "不支持";
   if (!mac) return "请在系统设置中确认";
   try {
     const path = join(
@@ -510,6 +502,7 @@ function dismissAnswers(id?: string) {
 }
 /** 记录系统是否接收通知。点击后显示对应检查，未读状态由用户操作决定。 */
 async function notify(id: string, text: string, backgroundOnly = false) {
+  if (development) return;
   // 钉钉和构建提醒都没有查询任务执行记录，不写入任务回执。
   const dws = id.startsWith("dws:");
   const build = id.startsWith("ci:");
@@ -593,6 +586,7 @@ function spawn() {
   if (quitting) return;
   const child = utilityProcess.fork(join(__dirname, "engine.cjs"), [], {
     serviceName: productName + " Engine",
+    ...(development ? { env: developmentEnvironment(development) } : {}),
   });
   worker = child;
   let finishStartup!: () => void;
@@ -609,14 +603,14 @@ function spawn() {
       case "ready": {
         online = true;
         finishStartup();
-        void call({ op: "shortcutGet" })
+        if (!development) void call({ op: "shortcutGet" })
           .then((value) => {
             if (!quitting) bindShortcut(value.key);
           })
           .catch(() => {
             shortcutError = "系统快捷键未注册，请检查冲突并重新设置";
           });
-        void call({op:"trayState"}).then(({prefs}) => {
+        if (!development) void call({op:"trayState"}).then(({prefs}) => {
           if (online && !quitting && child === worker) void commands.install(prefs);
         }).catch(() => {});
         emit("online");
@@ -713,6 +707,11 @@ function spawn() {
       return;
     }
     // 有明确恢复步骤时不反复重试，避免多次复制故障库占满磁盘。
+    if (development && code === developmentProfileExit) {
+      dialog.showErrorBox(productName, "开发库、账号或存储目录与当前开发身份不匹配。已停止打开，请保留原目录并核对路径和链接。");
+      app.quit();
+      return;
+    }
     if (code === backupFailedExit || code === migrationFailedExit) {
       dialog.showErrorBox(
         productName + " 数据升级已停止",
@@ -749,6 +748,7 @@ function spawn() {
       "patch.node",
     ),
     file: database,
+    development: development && { root: development.root, id: development.id },
     version: app.getVersion(),
   });
 }
@@ -804,7 +804,7 @@ async function perform(cmd: Request) {
     const a=cmd.action;
     if(a.kind==="install"){
       if(!win)throw new Problem("请打开主窗口");
-      const selected=await dialog.showOpenDialog(win,{title:"选择本机 "+a.runtime+" 可执行文件",properties:["openFile"]});
+      const selected=await openDialog(win,{title:"选择本机 "+a.runtime+" 可执行文件",properties:["openFile"]});
       if(selected.canceled||!selected.filePaths[0])throw new Problem("已取消，原登记未变化");
       const path=await (await import("node:fs/promises")).realpath(selected.filePaths[0]);
       if(!await confirmDesktop("在此主机登记 "+a.runtime+"？",path+"\n将以本机用户身份运行 --version 并替换此主机的原登记。请仅选择可信程序。"))throw new Problem("已取消，原登记未变化");
@@ -849,7 +849,7 @@ async function perform(cmd: Request) {
     if(!item||!current.managed||current.revision!==a.revision)throw new Problem("请先选择并刷新独立登录目录");
     let file: string|undefined;
     if(a.kind==="gcp"&&a.file){
-      const selected=await dialog.showOpenDialog({title:"选择 Google Cloud 凭据文件",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
+      const selected=await openDialog({title:"选择 Google Cloud 凭据文件",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
       if(selected.canceled||!selected.filePaths[0])throw new Problem("已取消选择");
       file=selected.filePaths[0];
     }
@@ -1015,7 +1015,8 @@ async function dispatch(cmd: Request) {
     const next = {...prefs,...cmd.data,appliedPreferences:{...prefs.appliedPreferences,...cmd.data.preferenceDrafts}};
     commands.check(next,acceleratorKey);
     if (cmd.data.voiceInput === false) stopDictation();
-    return {data: await commands.install(next,()=>call(cmd))};
+    if (development && cmd.data.desktopKeys) throw new Problem("隔离开发版不占用系统快捷键");
+    return {data: development ? await call(cmd) : await commands.install(next,()=>call(cmd))};
   }
   if (cmd.op === "localVoices") return { data: await localVoices() };
   if (cmd.op === "voiceExample") return { data: await voiceExample(cmd.id) };
@@ -1058,7 +1059,7 @@ async function dispatch(cmd: Request) {
       mcp: "MCP 工作目录",
       companions: "自定义伙伴目录",
     };
-    const result = await dialog.showOpenDialog(owner, {
+    const result = await openDialog(owner, {
       title: "选择" + titles[cmd.purpose],
       properties: ["openDirectory"],
     });
@@ -1174,7 +1175,7 @@ async function dispatch(cmd: Request) {
     if (Buffer.isBuffer(data) && data.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")
       throw new Problem("图片格式无效");
     const name = { txt: "代码", csv: "表格", png: "图片" }[ext];
-    const save = await dialog.showSaveDialog(owner, {
+    const save = await saveDialog(owner, {
       title: cmd.open ? "另存 PNG 并用默认应用打开" : "保存回复中的" + name,
       defaultPath: "Orbit-" + name + "." + ext,
       filters: [{ name, extensions: [ext] }],
@@ -1198,7 +1199,7 @@ async function dispatch(cmd: Request) {
     const owner = win,
       session = worker;
     if (!owner) throw new Problem("请打开主窗口");
-    const save = await dialog.showSaveDialog(owner, {
+    const save = await saveDialog(owner, {
       title: "另存补丁到项目外的空闲位置",
       defaultPath: "Orbit.patch",
       filters: [{ name: "补丁", extensions: ["patch"] }],
@@ -1269,7 +1270,7 @@ async function dispatch(cmd: Request) {
     const target = win, source = worker;
     if (!target || !source) throw new Problem("请打开主窗口");
     if (cmd.action === "pick") {
-      const result = await dialog.showOpenDialog(target, {
+      const result = await openDialog(target, {
         title: "选择聊天副本的存储位置",
         message: "在所选位置创建 Orbit Sessions，存放已有和新增的聊天、附件与图片副本。",
         properties: ["openDirectory", "createDirectory"],
@@ -1316,7 +1317,7 @@ async function dispatch(cmd: Request) {
     let mode="preview";
     // 原生选择结果和启动凭证均不经过渲染层。每次连接和查询都需核对程序、项目及作用范围。
     if(cmd.action.kind==="bindServer"){
-      const picked=await dialog.showOpenDialog(owner,{title:"选择已安装的 "+cmd.action.language+" 语言服务器",properties:["openFile","showHiddenFiles"]});
+      const picked=await openDialog(owner,{title:"选择已安装的 "+cmd.action.language+" 语言服务器",properties:["openFile","showHiddenFiles"]});
       if(picked.canceled||!picked.filePaths[0]||owner!==win||source!==worker||owner.isDestroyed())throw new Problem("未选择语言服务器");
       mode="preview-lsp:"+picked.filePaths[0];
     }
@@ -1349,7 +1350,7 @@ async function dispatch(cmd: Request) {
     if (profile) {
       path = (await call(cmd, "preview")).preview;
     } else {
-      const result = await dialog.showOpenDialog(owner, {
+      const result = await openDialog(owner, {
         title: action.kind === "scan" ? "选择导出、应用或档案目录" : "选择持续同步的档案目录",
         properties: ["openDirectory"],
       });
@@ -1377,7 +1378,7 @@ async function dispatch(cmd: Request) {
     if(!cmd.action.home)return {data:await call(cmd,"reset")};
     if(!win)throw new Problem("请打开主窗口");
     const target=win,source=worker;
-    const selected=await dialog.showOpenDialog(target,{title:"确认工作树根目录",defaultPath:cmd.action.home,properties:["openDirectory"]});
+    const selected=await openDialog(target,{title:"确认工作树根目录",defaultPath:cmd.action.home,properties:["openDirectory"]});
     if(target!==win||source!==worker||target.isDestroyed()||selected.canceled||!selected.filePaths[0]) throw new Problem("根目录未更改");
     return {data:await call(cmd,selected.filePaths[0])};
   }
@@ -1431,7 +1432,7 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "chatFolderPick") {
     if (!win) throw new Problem("请打开主窗口");
     const target = win, source = worker;
-    const result = await dialog.showOpenDialog(target, {
+    const result = await openDialog(target, {
       title: cmd.single ? "重新选择项目源文件夹" : "添加项目源文件夹",
       properties: cmd.single ? ["openDirectory"] : ["openDirectory", "multiSelections"],
     });
@@ -1468,7 +1469,7 @@ async function dispatch(cmd: Request) {
       if (result.response !== 1) throw new Problem("已取消核验");
       selected = "confirmed:" + cmd.tool.key;
     } else {
-      const result = await dialog.showOpenDialog(target, {
+      const result = await openDialog(target, {
         title:
           cmd.op === "knowledgeBind"
             ? "授权当前项目本次使用 Markdown 与文本目录"
@@ -1492,7 +1493,7 @@ async function dispatch(cmd: Request) {
     if (!win) throw new Problem("请打开主窗口");
     const target = win,
       source = worker;
-    const result = await dialog.showOpenDialog(
+    const result = await openDialog(
       target,
       cmd.op === "portableWrite"
         ? {
@@ -1534,7 +1535,7 @@ async function dispatch(cmd: Request) {
     if (cmd.op === "updateVerify") {
       if (!win) throw new Problem("请打开主窗口");
       const { asset } = releases.get(cmd.ticket, beta);
-      const result = await dialog.showOpenDialog(win, {
+      const result = await openDialog(win, {
         title: "选择已下载的 " + asset.name,
         filters: [{ name: "Orbit 安装包", extensions: [mac ? "dmg" : "exe"] }],
         properties: ["openFile"],
@@ -1569,7 +1570,7 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "diagnosticExport") {
     if (!win) throw new Problem("请打开主窗口");
     diagnostics.read(cmd.ticket, Date.now());
-    const result = await dialog.showSaveDialog(win, {
+    const result = await saveDialog(win, {
       title: "导出脱敏诊断",
       defaultPath: "Orbit-diagnostics-" + Date.now() + ".txt",
       filters: [{ name: "文本", extensions: ["txt"] }],
@@ -1662,7 +1663,7 @@ async function dispatch(cmd: Request) {
   }
   if (cmd.op === "briefExport") {
     if (!win) throw new Problem("请打开主窗口");
-    const save = await dialog.showSaveDialog(win, {
+    const save = await saveDialog(win, {
       title: "导出草稿",
       defaultPath: "Orbit-草稿.md",
       filters: [{ name: "Markdown", extensions: ["md"] }],
@@ -1676,7 +1677,7 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "repoGrant") throw new Problem("请通过目录选择器授权");
   if (cmd.op === "repoSelect") {
     if (!win) throw new Problem("请打开主窗口");
-    const result = await dialog.showOpenDialog(win, {
+    const result = await openDialog(win, {
       title: "选择仓库或包含多个项目的目录",
       properties: ["openDirectory"],
     });
@@ -1770,7 +1771,7 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "permission")
     return {
       data: {
-        system: Notification.isSupported(),
+        system: !development && Notification.isSupported(),
         permission: await authorization(),
         encrypted: await safeStorage.isAsyncEncryptionAvailable(),
         boot:
@@ -1815,7 +1816,8 @@ function launch() {
     iconPath: appIcon,
   });
   if (mac && !app.isPackaged) app.dock?.setIcon(appIcon);
-  app.setAppUserModelId("com.asynchub.desktop");
+  app.setAppUserModelId(development ? developmentId : "com.asynchub.desktop");
+  if (development) restrictDevelopmentDownloads(session.defaultSession, development);
   session.defaultSession.setPermissionRequestHandler((_w, _p, reply) =>
     reply(false),
   );

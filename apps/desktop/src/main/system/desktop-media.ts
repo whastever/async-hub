@@ -1,4 +1,5 @@
-import { dialog, type BrowserWindow } from "electron";
+import type { BrowserWindow } from "electron";
+import { saveDialog } from "../app/profile";
 import { writeFile } from "node:fs/promises";
 import { Problem, type Request } from "@orbit/protocol";
 
@@ -8,7 +9,7 @@ export async function saveRecording(
   cmd: Extract<Request, { op: "saveRecording" }>,
 ) {
   if (!win || win.isDestroyed()) throw new Problem("请重新打开主窗口");
-  const result = await dialog.showSaveDialog(win, {
+  const result = await saveDialog(win, {
     title: "另存录音副本",
     defaultPath: "Orbit-" + Date.now() + "." + cmd.format,
     filters: [{ name: "音频副本", extensions: [cmd.format] }],

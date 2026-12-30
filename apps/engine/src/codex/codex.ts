@@ -1,4 +1,5 @@
 import { generationOptions } from "@orbit/protocol";
+import { isolatedDevelopment } from "@orbit/protocol/data/development-mode";
 import { decisionGuidance, nativeQuestionGuidance, questionConfig, questionTool } from "../chat/chat-interaction";
 import { readImageError } from "./codex-history-stats";
 import { ImageFailure, modelError } from "../models/model-error";
@@ -255,6 +256,9 @@ const inspectHooks = new AsyncLocalStorage<boolean>();
 const awsScope = new AsyncLocalStorage<import("@orbit/protocol").BedrockSource|undefined>();
 /** 每个进程持有自己的解析器与 RPC 序号，跨轮次复用握手。 */
 function connect(file: string, discovery: boolean, extraArgs: string[], env?: NodeJS.ProcessEnv) {
+  // 工具探测也能直接创建进程。开发版所有入口均须经过受管登录，不能回退本机默认凭据。
+  if (isolatedDevelopment && (!env?.CODEX_HOME || env.CODEX_HOME === process.env.CODEX_HOME))
+    throw new Problem("隔离开发版仅支持已绑定的独立 Codex 登录");
   const child = childProcess.spawn(
     file,
     [
@@ -331,6 +335,8 @@ function isolatedConnection(file:string, root: string | undefined, discovery: bo
     delete env.CODEX_SQLITE_HOME;
     args.push("-c", "sqlite_home=" + JSON.stringify(root));
     args.push("-c", 'cli_auth_credentials_store="file"');
+    // MCP 授权有独立的凭据后端，不能落入日用的系统密钥环。
+    if (isolatedDevelopment) args.push("-c", 'mcp_oauth_credentials_store="file"');
     // 受管登录使用官方服务，避免继承调试用的授权、刷新和撤销地址。
     for (const key of Object.keys(env))
       if (/^(?:CODEX_(?:APP_SERVER_.*|REFRESH_TOKEN_URL_OVERRIDE|REVOKE_TOKEN_URL_OVERRIDE|API_KEY|ACCESS_TOKEN|AUTHAPI_BASE_URL)|OPENAI_(?:BASE_URL|API_KEY))$/i.test(key))

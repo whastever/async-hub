@@ -2,6 +2,7 @@ import "./mac-patch.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 // 开发时使用随 Node 安装的 Node-API 头文件。签名时作为 macOS 专用资源，Windows 不带入该二进制。
 if (process.platform === "darwin") {
   const include = resolve(dirname(process.execPath), "../include/node");
@@ -25,7 +26,7 @@ if (process.platform === "darwin") {
       "-bundle",
       "-undefined",
       "dynamic_lookup",
-      "apps/desktop/src/main/system/notifications.mm",
+      fileURLToPath(new URL("../apps/desktop/src/main/system/notifications.mm", import.meta.url)),
       "-o",
       "resources/notifications.node",
     ],
@@ -56,7 +57,7 @@ if (process.platform === "darwin") {
       "-bundle",
       "-undefined",
       "dynamic_lookup",
-      "apps/desktop/src/main/voice/dictation.mm",
+      fileURLToPath(new URL("../apps/desktop/src/main/voice/dictation.mm", import.meta.url)),
       "-o",
       "resources/dictation.node",
     ],

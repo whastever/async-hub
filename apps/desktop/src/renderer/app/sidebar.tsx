@@ -1,4 +1,5 @@
 import {desktopLabels,displayLocale} from "../../desktop-language";
+import { isolatedDevelopment } from "@orbit/protocol/data/development-mode";
 import {DesktopPrefs} from "../settings/desktop-preferences";
 import { useContext,useEffect, useRef, useState } from "react";
 import {
@@ -287,12 +288,13 @@ export function Sidebar({ page, unread, pins, go, openTask }: SidebarProps) {
       <div className="window">
         <button
           className="brand"
-          aria-label="Orbit"
-          title="Orbit · 返回工作台"
+          aria-label={isolatedDevelopment ? "Orbit Dev" : "Orbit"}
+          title={isolatedDevelopment ? "Orbit Dev · 独立开发数据，后台调度与系统通知已停用" : "Orbit · 返回工作台"}
           onClick={() => go(0)}
         >
           <Logo />
           {!thin && <strong>Orbit</strong>}
+          {isolatedDevelopment && <span className="development-badge">DEV</span>}
         </button>
       </div>
       <div className="nav-scroll" onScroll={() => setPopup(undefined)}>

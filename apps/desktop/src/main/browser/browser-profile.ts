@@ -1,4 +1,5 @@
-import { app, safeStorage } from "electron";
+import { app } from "electron";
+import { checkSelection, safeStorage } from "../app/profile";
 import {
   readFile,
   rename,
@@ -66,6 +67,7 @@ export class BrowserProfile {
         const [identity, data] = JSON.parse(result);
         if (identity !== "orbit-browse-v1") throw Error();
         next = localBrowsing.parse(data);
+        if (next.downloads) checkSelection(next.downloads);
       }
     } catch {
       throw new Problem(
