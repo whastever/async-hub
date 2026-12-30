@@ -323,12 +323,15 @@ export class Store {
         sql`UPDATE chat_turns SET data=json_set(data,'$.status','已停止') WHERE json_extract(data,'$.status')='生成中'`,
       );
       // POST 期间意外退出时无法判断远端是否已受理，不能自动重发。
+      for(const row of this.db.prepare("SELECT id FROM ci_runs WHERE json_extract(data,'$.status')='提交中'").iterate())
+        this.interrupted.push({kind:"构建",id:String(row.id),stage:"提交未确认"});
       this.write(
         sql`UPDATE ci_runs SET data=json_set(data,'$.status','提交未确认') WHERE json_extract(data,'$.status')='提交中'`,
       );
       for (const r of this.rows<Run>(
         sql`SELECT data FROM runs WHERE json_extract(data,'$.result') IN ('排队中','执行中')`,
       )) {
+        this.interrupted.push({kind:"监控",id:r.id,target:r.task,stage:"已中断",since:r.started??r.time});
         this.putRun({
           ...r,
           result: "已中断",

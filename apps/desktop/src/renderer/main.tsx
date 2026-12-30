@@ -1,3 +1,4 @@
+import {EngineCard,EngineNotice} from "./app/engine-status";
 import {TerminalPanel} from "./app/terminal-panel";
 import {useDesktopCommands} from "./app/desktop-commands";
 import { WebDraft } from "./demand/demand-capture";
@@ -302,7 +303,7 @@ function App() {
   React.useLayoutEffect(() => {
     const off = window.hub.listen((event) => {
       if (event.kind === "tone") return notificationTone(event.id);
-      if (event.kind === "hook" || event.kind === "chat" || event.kind === "chatProgress") return;
+      if (event.kind === "engineHealth" || event.kind === "hook" || event.kind === "chat" || event.kind === "chatProgress") return;
       if (event.kind === "offline") {
         ++syncVersion.current;
         setOffline("引擎离线，正在尝试恢复");
@@ -325,12 +326,14 @@ function App() {
       return (
         <div className="orbit-start" role="status" aria-label="正在启动 Orbit">
           <Loading size={92} />
+          <EngineNotice/>
         </div>
       );
     return (
       <div className="orbit-start">
         <strong>暂时无法打开工作台</strong>
         <p role="alert">{offline}</p>
+        <EngineNotice/>
         <button
           className="btn primary"
           onClick={() => {
@@ -1218,6 +1221,12 @@ function Desktop({
               </span>
             )}
             <h1>{translate(pages[page].label)}</h1>
+            {page === 3 && (offline ? (
+              <button type="button" className="engine-brief" onClick={() => show("overview")}>
+                <WifiOff size={15} />
+                <span role="alert">{offline}</span>
+              </button>
+            ) : <EngineNotice compact open={() => show("overview")} />)}
             {page < 2 && (
               <div
                 className="actions"
@@ -1339,12 +1348,13 @@ function Desktop({
             </div>
           </header>
           <PageBody className="content" key={page}>
-            {offline && (
+            {offline && page !== 3 && (
               <div className="warn">
                 <WifiOff size={16} />
                 {offline}
               </div>
             )}
+            {page !== 3 && <EngineNotice open={()=>show("overview")}/>}
             {pause && page < 2 && (
               <div className="warn">
                 <PauseCircle size={16} />
@@ -2301,6 +2311,12 @@ function Desktop({
                 </button>
               </div>
             )}
+            <EngineCard snapshot={state} open={row=>{
+              if(row.kind==="监控")show("log",row.id);
+              else if(row.kind==="流程")go(14,undefined,row.id);
+              else if(row.kind==="构建")go(6,undefined,row.id);
+              else if(row.target)go(3,undefined,row.target);
+            }}/>
             <Health
               state={state}
               monitor={monitor}

@@ -689,6 +689,11 @@ test("最多三路并行，队列复核，Cron、事件和 AI 替身复用调度
   await turn();
   assert.equal(db.run(jobs[0]).pages, 3);
   assert.equal(db.run(jobs[3]).result, "排队中");
+  const sample=engine.work();
+  assert.deepEqual(sample.map(r=>r.id),jobs);
+  assert.deepEqual(sample.map(r=>r.target),ids);
+  assert.deepEqual(sample.map(r=>r.stage),["执行中","执行中","执行中","排队中","排队中"]);
+  assert.ok(!JSON.stringify(sample).includes("测试阶段"));
   await engine.handle({ op: "archive", id: ids[4], value: true });
   release();
   const done = await Promise.all(jobs.map((i) => ended(db, i)));
@@ -924,6 +929,7 @@ test("跨重启恢复中断，事务异常不覆盖旧快照，数据库正常�
     db.close();
     const restore = new Store(path);
     assert.equal(restore.run(run.id).result, "已中断");
+    assert.deepEqual(restore.interrupted,[{kind:"监控",id:run.id,target:run.task,stage:"已中断",since:run.time}]);
     assert.deepEqual(restore.list(run.task), [row]);
     restore.close();
   } finally {

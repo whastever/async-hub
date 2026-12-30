@@ -34,7 +34,12 @@ import {
 export class Builds {
   private stop = new AbortController();
   private polling = new Set<string>();
-  private sending = new Set<string>();
+  private sending = new Map<string,string>();
+  /** 键中含有服务信息，只投影构建执行编号。远端排队不表示本机一直在请求。 */
+  work():import("@orbit/protocol").EngineTask[]{
+    return [...Array.from(this.sending.values(),id=>({kind:"构建" as const,id,stage:"准备或提交中"})),
+      ...Array.from(this.polling,id=>({kind:"构建" as const,id,stage:"正在查回执"}))];
+  }
   /** 由引擎共享存储和受保护的凭据服务。 */
   constructor(
     private db: Store,
@@ -274,7 +279,7 @@ export class Builds {
       this.db.buildPresets().find((p) => p.id === m.presetId)?.needsSetup
     )
       throw new Problem("换机预设请先编辑并保存参数");
-    this.sending.add(key);
+    this.sending.set(key,m.id);
     try {
       const { reader, check, host, token } = await this.session(m);
       const spec = await loadDetails(reader, m.job);

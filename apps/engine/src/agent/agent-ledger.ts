@@ -647,13 +647,15 @@ export class AgentLedger {
   }
 
   /** 仅在单实例引擎启动、上一个工作进程已退出后清点，不由普通开库触发。 */
-  recover(now: number) {
+  recover(now: number,observe?:(id:string,unknown:boolean)=>void) {
     for (const row of this.db
       .prepare(
-        "SELECT id FROM agent_dispatch WHERE stage IN ('queued','reserved','running')",
+        "SELECT id,stage FROM agent_dispatch WHERE stage IN ('queued','reserved','running')",
       )
-      .all())
+      .all()){
       this.interrupt(String(row.id), now, "released");
+      observe?.(String(row.id),row.stage==="running");
+    }
     return this.unresolved();
   }
 

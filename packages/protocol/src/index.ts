@@ -617,6 +617,7 @@ export type ImportPlan = {
   unbound: string[];
 };
 export const request = z.discriminatedUnion("op", [
+  z.strictObject({op:z.literal("engineStatus")}),
   ...browserEffectsRequest.options,
   orbitMarketRequest,
   nativeProviderRequest,
@@ -785,6 +786,7 @@ export type Replies = DesktopReplies &
     replyOpen:{text?:string};
     replyBrowse: boolean;
     modelProxyHealth:ProxyReading[];
+    engineStatus:import("./settings/engine-host").EngineStatus;
     state: Snapshot;
     save: string;
     run: string;
@@ -821,7 +823,7 @@ export interface Bridge {
   call<T extends Request>(cmd: T): Promise<Result<T>>;
   listen(
     cb: (event: {
-      kind: "tone" | "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
+      kind: "engineHealth" | "tone" | "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
       id?: string;
     }) => void,
   ): () => void;

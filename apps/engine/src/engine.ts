@@ -387,7 +387,9 @@ export class Engine {
   /** 开始后台轮询并恢复此前尚未投递的摘要。 */
   start() {
     if (this.timer || this.stopped) return;
-    this.db.agentHistory.ledger.recover(this.now());
+    this.db.agentHistory.ledger.recover(this.now(),(id,unknown)=>{
+      this.db.interrupted.push({kind:"智能体",id,stage:unknown?"结果待核实":"已暂停"});
+    });
     this.reviews.recover();
     // DWS 与 Telegram 的订阅早于普通暂停判断，开发实例只恢复本地账本。
     if (this.db.development) return;
@@ -1771,6 +1773,20 @@ export class Engine {
       default:
         throw new Problem("不支持的操作");
     }
+  }
+  /** 汇总现有执行者持有的任务，不读取正文、不触发补查，排队和执行使用同一条运行记录。 */
+  work(){
+    const work:import("@orbit/protocol").EngineTask[]=[];
+    for(const {task,run} of [...this.running.values(),...this.queue])
+      work.push({kind:"监控",id:run.id,target:task.id,stage:run.result,since:run.started??run.time});
+    work.push(...this.chat.work(),...this.builds.work());
+    for(const id of this.rules.activeIds())work.push({kind:"自动化",id,stage:"执行中"});
+    for(const row of this.db.summaries.active())
+      work.push({kind:"流程",id:row.id,stage:row.phase,since:row.started});
+    const agents=this.agents.status();
+    for(const id of agents.active)work.push({kind:"智能体",id,stage:"执行中"});
+    for(const {id} of agents.queued)work.push({kind:"智能体",id,stage:"排队中"});
+    return work;
   }
   /** 显式退出受主进程期限约束，确认账本落库后才关闭数据库。 */
   shutdown(timeoutMs: number) {

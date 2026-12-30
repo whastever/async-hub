@@ -160,6 +160,21 @@ export class Chat {
   // 启动预热和同时进入页面的目录查询共用一个请求，不缓存账号或凭据。
   private catalogs = new Map<string, ReturnType<typeof codexEfforts>>();
 
+  /** 只上传运行身份，私聊不提供会话入口，等待确认的历史队列仍归原会话。 */
+  work(){
+    const result:import("@orbit/protocol").EngineTask[]=[];
+    for(const [id,job] of this.jobs){
+      const target=job.turn.privateChannel?undefined:id;
+      result.push({kind:"对话",id:job.turn.id,target,since:job.turn.time,
+        stage:job.review||job.native?.views().length?"等待处理":job.controller.signal.aborted?"停止中":"执行中"});
+      if(job.steering)result.push({kind:"引导",id:job.steering.id,target,stage:"等待回执"});
+    }
+    for(const [id,queue] of this.queues){
+      if(queue.items.length)result.push({kind:"消息队列",id,target:id,
+        stage:(queue.paused||queue.restored?"暂停待核对":"等待发送")+" · "+queue.items.length+" 条"});
+    }
+    return result;
+  }
   /** 迷你窗只获得计数。主进程根据当前仍在运行的会话定位，不接受路径或任意编号。 */
   pulse() {
     const active = [...this.jobs].filter(([, j]) => !j.onFinish);

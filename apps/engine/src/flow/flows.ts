@@ -183,6 +183,7 @@ export class Flows {
         for (const s of run.steps)
           if(s.state==="执行中")this.interrupted(run,s);
         run.phase = "已暂停";
+        db.interrupted.push({kind:"流程",id:run.id,stage:"已暂停",since:run.started});
         this.audit(run, "恢复", "上次运行中断，未重新发起外部请求");
         this.persist(run, false);
       }

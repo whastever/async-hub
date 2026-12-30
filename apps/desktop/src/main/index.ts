@@ -41,6 +41,7 @@ import {
 } from "electron";
 import { spawn as launchLocal } from "node:child_process";
 import { describeAction } from "./app/recent";
+import { EngineMonitor } from "./app/engine-host";
 import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,6 +54,7 @@ import {
   proxyTargets,
   proxyConsent,
   message,
+  engineWriterExit,
   newerDatabaseExit,
   backupFailedExit,
   migrationFailedExit,
@@ -105,6 +107,7 @@ let quitting = false,
   focusRun: string | undefined;
 // 只让首屏快照等待当前引擎打开本机数据库，其他离线命令仍立即失败。
 let engineReady = Promise.resolve();
+const engineMonitor=new EngineMonitor();
 // 应用缩放只影响主窗口，托盘重开时恢复已校验的本机值。
 let zoomFactor = 1;
 let refreshTimer: NodeJS.Timeout | undefined;
@@ -587,12 +590,22 @@ async function notify(id: string, text: string, backgroundOnly = false) {
 }
 /** 启动单写入进程并限制连续崩溃重启次数。 */
 function spawn() {
-  if (quitting) return;
+  if (quitting||worker) return;
   const child = utilityProcess.fork(join(__dirname, "engine.cjs"), [], {
     serviceName: productName + " Engine",
     ...(development ? { env: developmentEnvironment(development) } : {}),
   });
   worker = child;
+  const instance=engineMonitor.start();
+  let delayed=false;
+  // 只通知警告状态的变化，心跳周期不触发全局快照或打断对话滚动。
+  const watch=setInterval(()=>{
+    if(child!==worker||quitting)return;
+    const next=engineMonitor.status().state==="心跳延迟";
+    if(delayed===next)return;
+    delayed=next;
+    emit("engineHealth");
+  },1000).unref();
   let finishStartup!: () => void;
   engineReady = new Promise<void>((resolve) => {
     finishStartup = resolve;
@@ -604,7 +617,11 @@ function spawn() {
       return;
     }
     switch (m.kind) {
+      case "engineBeat":
+        if(online)engineMonitor.accept(m.beat);
+        break;
       case "ready": {
+        if(online||!engineMonitor.accept(m.beat,m.recovered))return;
         online = true;
         finishStartup();
         if (!development) void call({ op: "shortcutGet" })
@@ -694,7 +711,9 @@ function spawn() {
     }
   });
   child.on("exit", (code) => {
+    clearInterval(watch);
     if (child !== worker) return;
+    engineMonitor.exit(instance,code);
     finishStartup();
     worker = undefined;
     stopDictation();
@@ -711,6 +730,11 @@ function spawn() {
       return;
     }
     // 有明确恢复步骤时不反复重试，避免多次复制故障库占满磁盘。
+    if(code===engineWriterExit){
+      dialog.showErrorBox(productName,"未能独占当前数据目录。请核对原引擎是否仍在运行、目录权限和写入锁文件，勿删除锁文件或重复启动。");
+      app.quit();
+      return;
+    }
     if (development && code === developmentProfileExit) {
       dialog.showErrorBox(productName, "开发库、账号或存储目录与当前开发身份不匹配。已停止打开，请保留原目录并核对路径和链接。");
       app.quit();
@@ -745,6 +769,7 @@ function spawn() {
   });
   child.postMessage({
     kind: "init",
+    instance,
     patchAddon: join(
       app.isPackaged
         ? process.resourcesPath
@@ -831,6 +856,7 @@ let standaloneChoice:{window:BrowserWindow;path:string;stamp:string}|undefined;
 /** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
 async function perform(cmd: Request) {
   if (cmd.op === "modelProxyHealth") return { data: await checkProxy(cmd) };
+  if(cmd.op==="engineStatus")return {data:engineMonitor.status()};
   if (cmd.op === "orbitMarket") {
     const a=cmd.action;
     if(a.kind==="add"||a.kind==="refresh"){
@@ -1924,7 +1950,8 @@ if (!app.requestSingleInstanceLock()) {
     commands.close();
     globalShortcut.unregisterAll();
     services.close();
-    if (!worker) return;
+    engineMonitor.stop();
+    if (!worker) {quitting=true;return}
     e.preventDefault();
     if (quitting) return;
     quitting = true;

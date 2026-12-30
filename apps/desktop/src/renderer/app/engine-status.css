@@ -1,0 +1,106 @@
+.engine-status {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 12px 0;
+  display: grid;
+  gap: 8px;
+  background: var(--paper);
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.engine-status .engine-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--good);
+}
+.engine-status .engine-head span {
+  margin-left: auto;
+  color: var(--sub);
+  font-size: 12px;
+}
+.engine-status:not([data-state="正常"]) .engine-head,
+.engine-status p,
+.engine-status .engine-history summary {
+  color: var(--orange);
+}
+.engine-status p {
+  margin: 0;
+}
+.engine-status > b {
+  color: var(--text);
+}
+.engine-status summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.engine-status details[open] > div {
+  margin-top: 4px;
+}
+.engine-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(30vh, 240px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.engine-rows li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 0;
+  border-top: 1px solid var(--soft);
+  color: var(--text);
+}
+.engine-rows small {
+  display: block;
+  color: var(--sub);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.engine-rows strong {
+  font-weight: 500;
+}
+.engine-rows .link,
+.engine-notice .link {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.orbit-start .engine-status {
+  width: min(480px, 80vw);
+  max-height: 53vh;
+  overflow: auto;
+  -webkit-app-region: no-drag;
+}
+.engine-notice {
+  flex-wrap: wrap;
+}
+.engine-notice span {
+  flex: 1 1 240px;
+}
+
+.engine-brief {
+  display: inline-flex;
+  min-width: 0;
+  gap: 5px;
+  align-items: center;
+  color: var(--orange);
+  font-size: 12px;
+}
+.engine-brief > svg {
+  flex: none;
+}
+.engine-brief > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.engine-brief:hover {
+  text-decoration: underline;
+}
