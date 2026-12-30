@@ -396,8 +396,19 @@ Orbit 通过 [Telegram Bot API 长轮询](https://core.telegram.org/bots/api#get
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec install-electron
-pnpm dev
+pnpm dev:isolated
 ```
+
+**日常调试推荐 `pnpm dev:isolated`。** 确认窗口名为 Orbit Dev，侧栏有黄色 DEV 标记。可以与日用 Orbit 同时运行。首次启动从空配置开始，之后保留自己的模型、对话、附件和设置。每次构建使用独立的临时目录，不覆盖当前工作区的 `out/` 或 `resources/`。两个源码实例监听同一份代码时，改动源码仍会触发各自刷新或重启。
+
+- 开发数据根固定在 macOS 的 `~/Library/Application Support/orbit-development/` 或 Windows 的 `%APPDATA%\orbit-development\`。数据库和迁移副本在 `profile/`，受管登录在 `profile/codex/accounts/`，默认会话在 `profile/sessions/`。自选项目、镜像、下载和写出位置请在开发根的 `files/` 下准备，配置导出落在 `files/Downloads/`。不要传入 `--user-data-dir`、移动目录或链接到日用资料。遇到归属冲突时先保留现场，核对路径和目录身份。
+- 开发版不导入日用账号。本机 Codex 绑定、调度、自动化规则、持续同步、周期备份、DWS、Telegram、Jenkins、系统通知和全局快捷键停用。可用独立登录或手动配置测试供应商。浏览器设置单独加密，网页登录只在当次内存分区有效。手动请求、打开网站或运行本机程序仍可访问真实资源，请使用脱敏样例和测试服务。
+- `pnpm dev` 保持原有日用数据规则。自动化测试继续通过 `desktopTest()` 新建临时目录，默认使用凭据替身，不复用 Orbit Dev 的数据。
+
+**把最新源码用于日用版**　保存修改，在另一个终端运行 `pnpm start:daily`。每次先检查类型，再用当前工作区源码（含未提交修改）独立构建生产版。macOS 和 Windows 会生成本机应用包，使用原有日用库和系统凭据。可以保持 `pnpm dev:isolated` 运行。日用窗口没有 DEV 标记，代码修改后需再次执行此命令才会生效。
+
+- 旧日用版仍在运行时，新包取得单实例锁前不会打开数据库。请先保存草稿、等待任务完成，从托盘选择「退出 Orbit」，再回到终端按回车启动刚构建的版本。输入 `q` 可取消。非交互终端遇到占用会报错退出。
+- 构建失败时旧版继续运行。命令不改写项目 `out/`、`resources/` 和 `release/`。使用期间保持终端打开，正常退出后清理本轮临时应用包，保留日用资料。临时包不适合作为登录自启目标。首次打包可能需要下载平台工具。
 
 安装依赖时 `prepare` 会通过 Husky 注册 Git 钩子。普通提交使用 `type(scope): 中文描述`，例如 `docs(chat): 更新对话使用说明`。模块名必填，描述至少包含一个汉字。Git 提交时自动执行 [Commitlint 规则](./commitlint.config.mjs)，保留默认的合并等自动消息豁免。可用 `echo "feat(chat): 支持对话搜索" | pnpm exec commitlint` 手动验证。每个 worktree 都需要独立安装依赖，跳过安装脚本后可运行 `pnpm run prepare` 恢复钩子。
 
@@ -408,6 +419,9 @@ pnpm dev
 | `pnpm test`         | 使用临时 SQLite 库和替身测试分页、失败保护、变化比较、时段、并发及重试     |
 | `pnpm build`        | 类型检查、构建 Electron 主进程、预加载、前端与任务引擎，生成图标和平台资源 |
 | `pnpm start`        | 启动已构建的本地应用                                                       |
+| `pnpm start:daily`  | 每次独立构建并启动使用日用数据的 Orbit，可与 Orbit Dev 同时运行 |
+| `node scripts/smoke/desktop/daily-start-smoke.mjs` | 隐藏窗口验证独立打包、日用锁冲突、重启后偏好保留及开发进程不受影响 |
+| `node --import tsx scripts/smoke/desktop/development-profile-smoke.mjs` | 在已有普通构建的独立副本中，临时构建开发包，隐藏窗口检验双开、重启、独立凭据、浏览分区、镜像及附件 |
 | `pnpm test:desktop` | 构建后运行 Playwright 桌面测试，使用临时用户目录及本机 HTTP 和 HTTPS 服务  |
 | `node scripts/smoke/chat/reply-smoke.mjs` | 构建后用隐藏窗口检查流式 Markdown、代码、表格、公式、图表和另存操作，使用回环服务与系统对话框替身 |
 | `node --import tsx scripts/smoke/chat/chat-project-smoke.mjs` | macOS 构建后在隐藏窗口复核旧会话、权限切换、工作树和审批，使用临时 Git 项目和审批替身，无需真实登录 |
@@ -445,7 +459,7 @@ pnpm dev
 
 - 若升级前无法创建保护副本，检查空间和目录权限后重启。迁移事务失败时程序停止自动重试。保留整个原数据目录，在独立目录核对最后一份升级前的 `hub.sqlite.backup-时间戳` 及兼容版本，勿在应用运行时替换库文件。副本可能含本机密文与历史资料，不能当作跨设备备份。
 - 从 Async Hub 升级到 Orbit 时，应用会继续使用原来的 `async-hub` 数据目录，无需重命名或搬迁。请先从托盘退出旧版，再打开 Orbit。
-- 同一系统用户下，开发版和 0.1.2 及以上版本的安装包默认共用 `async-hub/hub.sqlite`。保存后重启会自动读取认证、连接、任务、执行历史和偏好。切换启动方式时先从托盘退出当前实例，再打开另一版本，无需导出导入。使用 `--user-data-dir` 指定的独立目录单独存储数据。
+- 同一系统用户下，`pnpm start:daily`、`pnpm dev`、`pnpm start` 和 0.1.2 及以上版本的安装包默认共用 `async-hub/hub.sqlite`。保存后重启会自动读取认证、连接、任务、执行历史和偏好。切换这几种启动方式时先从托盘退出当前实例，再打开另一版本，无需导出导入。`pnpm start:daily` 不接受额外启动参数，原有普通入口可用 `--user-data-dir` 单独指定用户目录。需要同时隔离凭据、登录和后台行为时，请使用[独立开发入口](#本地开发)。
 - macOS 的默认库位于 `~/Library/Application Support/async-hub/hub.sqlite`，Windows 位于 `%APPDATA%\async-hub\hub.sqlite`。0.1.1 安装包无法读取已升级到 v3 的数据库。遇到版本不兼容时请使用与该库兼容的新版，保留原数据目录。
 - GitLab 和禅道连接器只发起 GET 请求，无远程写操作。检查仅比较两次完整结果，轮询间隔内出现又消失的事项可能无法发现。
 - 数据库存放在 Electron 的本机 `userData` 目录。服务令牌使用系统凭据保护。任务标题、项目名、状态和执行历史存于本地数据库，请按其敏感程度保护该目录。
