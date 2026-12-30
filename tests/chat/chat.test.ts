@@ -10351,6 +10351,43 @@ test("对话过程 · Responses 定稿修订、缺帧、错轮与截断不会重
   assert.equal(seen.length, 8);
 });
 
+test("06c · 成功和失败工具滚出过程窗口后，重启及分支仍排除依赖回复", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-handoff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "hub.sqlite");
+  const { call, db, provider, queue, end, engine } = fixture(t, file);
+  const choice = await provider(),
+    next = { ...choice, model: "model-B" };
+  const threads: string[] = [];
+  for (const exitCode of [0, 1]) {
+    queue.push(answer("依赖工具的回复"));
+    const id = await call({ op: "chatSend", choice, input: { text: "公开提问", files: [] } });
+    const turn = await end(id);
+    const u = new ChatUpdates(turn, () => {});
+    u.operation("command", "tool", false, { exitCode });
+    // 失败操作晚于普通说明淘汰。先用并行操作挤出失败行，再结束并滚出其余操作。
+    if (exitCode) {
+      for (let i = 0; i < 120; i++) u.operation("command", "parallel" + i, true, {});
+      for (let i = 0; i < 120; i++) u.operation("command", "parallel" + i, false, {});
+    }
+    for (let i = 0; i < 120; i++) u.step("message:" + i, "公开说明" + i);
+    assert.equal(turn.operations, undefined);
+    assert.equal(turn.omittedActivity?.[exitCode ? "failed" : "done"], 1);
+    db.putChatTurn(id, turn);
+    threads.push(id, await call({ op: "chatFork", id, turnId: turn.id, before: false }));
+  }
+  engine.close();
+  const second = fixture(t, file);
+  for (const id of threads) {
+    const { list } = await reviewedHandoff(second.engine, id, next, "继续");
+    assert.deepEqual(
+      list.items.map((i) => i.kind),
+      ["提问"],
+    );
+  }
+  assert.equal(second.seen.length, 0);
+});
+
 test("对话派发 · 取回中首轮完成不能继续派发，确认前编辑使旧移除失效", async t=>{
   const {call,provider,queue,end,seen}=fixture(t);
   const choice=await provider();

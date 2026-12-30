@@ -125,6 +125,11 @@ function extract(
     if (
       t.input.files.length ||
       t.snapshot ||
+      // 过程列表只是有界窗口，不能因淘汰或旧版缺少分类就把依赖工具的回复视为纯文本。
+      t.stats?.toolCalls ||
+      t.omittedActivity?.running || t.omittedActivity?.done || t.omittedActivity?.failed ||
+      (t.activity?.length && !t.activityEntries) ||
+      t.activityEntries?.some(entry=>entry.kind==="operation") ||
       Object.keys(t.operations ?? {}).length ||
       t.nativeDecisions?.length ||
       t.generatedImages?.length ||
