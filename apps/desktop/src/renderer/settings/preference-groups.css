@@ -9,18 +9,6 @@
 :root[data-ui-size] :is(.settings-heading h2, .modal h2, .drawer h2) {
   font-size: calc(var(--ui-size) + 3px);
 }
-/* 六字入口在字号放大后仍给选中图标和滚动条留出空间。 */
-:root[data-ui-size] .settings {
-  grid-template-columns: clamp(calc(6 * var(--ui-size) + 76px), 14vw, 210px) minmax(0, 1fr);
-}
-:root[data-ui-size] .settings-nav button {
-  height: auto;
-  min-height: var(--row-height, 38px);
-  padding-block: 4px;
-  white-space: normal;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
 .preference-group {
   margin-block: 24px 16px;
   min-width: 0;

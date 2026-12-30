@@ -27,9 +27,6 @@
   --row-pad: 19px;
   --row-height: 46px;
 }
-:root[data-density] .settings-nav button {
-  height: var(--row-height, 38px);
-}
 :root[data-density] .settings-row .option {
   padding-block: var(--row-pad, 15px);
 }
@@ -40,7 +37,7 @@
 :root[data-density="compact"] .chat-history .chat-link {
   padding-block: 3px;
 }
-:root[data-density="compact"] .settings-nav {
+:root[data-density="compact"] .settings-nav-list {
   gap: 2px;
 }
 .settings-nav h3 {
@@ -51,23 +48,6 @@
 }
 .settings-nav h3:first-of-type {
   margin-top: 6px;
-}
-.settings-nav .settings-search {
-  margin-bottom: 6px;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--bg);
-  min-width: 0;
-  width: 100%;
-}
-.settings-nav {
-  align-content: start;
-  grid-template-columns: minmax(0, 1fr);
-  overscroll-behavior: contain;
-}
-.settings-nav button {
-  white-space: nowrap;
 }
 .pref-toolbar {
   display: flex;
@@ -394,18 +374,6 @@
   cursor: crosshair;
   touch-action: none;
   display: block;
-}
-.settings-nav {
-  scroll-padding-top: 52px;
-}
-.settings-nav .settings-search {
-  box-shadow:
-    0 -6px 0 var(--bg),
-    0 3px 0 var(--bg);
-}
-.settings-nav button {
-  padding-inline: 10px;
-  gap: 8px;
 }
 .archive-filters .select {
   width: 100%;

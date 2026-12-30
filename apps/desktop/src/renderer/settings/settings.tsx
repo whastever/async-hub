@@ -36,6 +36,7 @@ import {
   type ChangeEventHandler,
   Fragment,
   type ComponentProps,
+  type ReactNode,
 } from "react";
 import {
   Mic,
@@ -550,6 +551,128 @@ const keywords: Partial<Record<SettingsSection, string>> = {
   about: "版本 检查更新",
 };
 
+// 与工作台侧栏一样，只在本机记住用户主动调整的宽度。
+const navWidthKey = "settings.navWidth";
+
+/** 缓存不可用或无效时让目录按窗口宽度布局。 */
+function readNavWidth() {
+  try {
+    const width = Number(localStorage.getItem(navWidthKey));
+    return Number.isFinite(width) && width > 0 ? width : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 拖动只更新目录与分隔条，避免每次指针移动都重绘右侧设置表单。 */
+function SettingsNav({
+  children,
+  interfaceSize = 14,
+}: {
+  children: ReactNode;
+  interfaceSize?: number;
+}) {
+  const nav = useRef<HTMLElement>(null);
+  const [available, measure] = useState(window.innerWidth);
+  const [saved, setSaved] = useState(readNavWidth);
+  const [preview, setPreview] = useState<number>();
+  // 以按下时的实际宽度为起点，抓住分隔条任意位置都不会跳动。
+  const drag = useRef<{ id: number; x: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    const host = nav.current!.parentElement!;
+    const observer = new ResizeObserver(() => measure(host.clientWidth));
+    measure(host.clientWidth);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
+
+  // 最窄容纳六字入口、两枚图标和滚动条，最宽占设置区域的三分之一。
+  const min = 6 * interfaceSize + 82;
+  const max = Math.max(min, Math.min(340, Math.floor(available / 3)));
+  // 默认宽度留出向左微调的余量，宽屏沿用原有的 194px 上限。
+  const defaultWidth = Math.max(min + 12, Math.min(194, available * 0.18));
+  /** 窗口缩小时只限制显示宽度，不覆盖用户保存的选择。 */
+  function fit(value: number) {
+    return Math.min(max, Math.max(min, Math.round(value)));
+  }
+  const width = fit(preview ?? saved ?? defaultWidth);
+
+  /** 松手或键盘调节后才写入，双击清除选择并恢复自适应。 */
+  function save(next?: number) {
+    setSaved(next);
+    try {
+      if (next === undefined) localStorage.removeItem(navWidthKey);
+      else localStorage.setItem(navWidthKey, String(next));
+    } catch {
+      // 存储不可用时仍保留本次页面内的调整。
+    }
+  }
+
+  /** 取消或丢失指针捕获时撤销尚未确认的预览。 */
+  function cancel() {
+    drag.current = null;
+    setPreview(undefined);
+  }
+
+  return (
+    <>
+      <nav
+        ref={nav}
+        className="settings-nav"
+        id="settings-nav"
+        aria-label="设置目录"
+        style={{ width }}
+      >
+        {children}
+      </nav>
+      <div
+        className="settings-resize"
+        role="separator"
+        tabIndex={0}
+        aria-label="调整设置目录宽度"
+        aria-controls="settings-nav"
+        aria-orientation="vertical"
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={width}
+        aria-valuetext={width + " 像素"}
+        title="拖动调整宽度，双击恢复默认宽度"
+        onDoubleClick={() => save()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") return cancel();
+          const step = e.shiftKey ? 32 : 8;
+          const next = new Map([
+            ["ArrowLeft", width - step],
+            ["ArrowRight", width + step],
+            ["Home", min],
+            ["End", max],
+          ]).get(e.key);
+          if (next === undefined) return;
+          e.preventDefault();
+          save(fit(next));
+        }}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !e.isPrimary) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { id: e.pointerId, x: e.clientX, width };
+        }}
+        onPointerMove={(e) => {
+          const start = drag.current;
+          if (start?.id === e.pointerId) setPreview(fit(start.width + e.clientX - start.x));
+        }}
+        onPointerUp={(e) => {
+          const start = drag.current;
+          if (start?.id !== e.pointerId) return;
+          if (start.x !== e.clientX) save(fit(start.width + e.clientX - start.x));
+          cancel();
+        }}
+        onLostPointerCapture={cancel}
+        onPointerCancel={cancel}
+      />
+    </>
+  );
+}
+
 /** 目录切页和跨模块定位共用主窗口的选中状态与草稿保护。 */
 export function SettingsPage(props: SettingsProps) {
   const t=desktopLabels(displayLocale(props.prefs.appliedPreferences?.language,navigator.language));
@@ -571,14 +694,14 @@ export function SettingsPage(props: SettingsProps) {
       ),
     }))
     .filter((g) => g.items.length);
-  const nav = useRef<HTMLElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   // 跨模块定位不能让当前页被上一页的搜索条件隐藏。
   useLayoutEffect(() => {
     search("");
   }, [props.section]);
   useLayoutEffect(() => {
     if (!term)
-      nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+      list.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
   }, [props.section, term]);
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -605,7 +728,7 @@ export function SettingsPage(props: SettingsProps) {
 
   return (
     <div className="settings">
-      <nav ref={nav} className="settings-nav" aria-label="设置目录">
+      <SettingsNav interfaceSize={props.prefs.interfaceSize}>
         <input
           className="input settings-search"
           type="search"
@@ -624,29 +747,31 @@ export function SettingsPage(props: SettingsProps) {
               open(found[0].items[0]);
           }}
         />
-        {!found.length && <p className="note">未找到相关设置</p>}
-        {found.map(({ label, items }) => (
-          <Fragment key={label}>
-            <h3>{t(label)}</h3>
-            {items.map((key) => {
-              const { title, icon: Icon } = sections[key];
-              const selected = key === props.section;
-              return (
-                <button
-                  key={key}
-                  aria-current={selected ? "page" : undefined}
-                  aria-controls="settings-page"
-                  onClick={() => open(key)}
-                >
-                  <Icon size={17} aria-hidden="true" />
-                  {t(title)}
-                  {selected && <ChevronRight size={15} aria-hidden="true" />}
-                </button>
-              );
-            })}
-          </Fragment>
-        ))}
-      </nav>
+        <div className="settings-nav-list" ref={list}>
+          {!found.length && <p className="note">未找到相关设置</p>}
+          {found.map(({ label, items }) => (
+            <Fragment key={label}>
+              <h3>{t(label)}</h3>
+              {items.map((key) => {
+                const { title, icon: Icon } = sections[key];
+                const selected = key === props.section;
+                return (
+                  <button
+                    key={key}
+                    aria-current={selected ? "page" : undefined}
+                    aria-controls="settings-page"
+                    onClick={() => open(key)}
+                  >
+                    <Icon size={17} aria-hidden="true" />
+                    {t(title)}
+                    {selected && <ChevronRight size={15} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </Fragment>
+          ))}
+        </div>
+      </SettingsNav>
       <article
         id="settings-page"
         className="settings-panel panel"

@@ -1932,23 +1932,46 @@ dialog.wide {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(152px, 14vw, 194px) minmax(0, 1fr);
+  /* 分隔条独占原有栏间距，不拦截目录滚动条和正文的点击。 */
+  grid-template-columns: auto clamp(16px, 2vw, 32px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   align-items: start;
-  gap: clamp(16px, 2vw, 32px);
 }
 .settings-nav {
-  max-height: 100%;
-  overflow: auto;
+  --nav-inset: 8px;
+  align-self: stretch;
+  min-height: 0;
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  padding-top: 4px;
+  gap: 6px;
+}
+.settings-nav .settings-search {
+  /* 目录额外预留 scrollbars.css 中的 5px 滚动条，筛选前后两者右沿对齐。 */
+  width: calc(100% - var(--nav-inset) - 5px);
+  min-width: 0;
+  background: var(--bg);
+}
+.settings-nav-list {
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 4px;
-  padding-block: 4px;
+  /* 给键盘焦点轮廓留出空间，同时保持按钮与搜索框左对齐。 */
+  margin-left: -4px;
+  padding: 4px var(--nav-inset) 4px 4px;
+  scroll-padding-block: 4px;
 }
 .settings-nav button {
-  height: 40px;
+  min-height: var(--row-height, 38px);
   justify-content: flex-start;
-  gap: 10px;
-  padding-inline: 12px;
+  gap: 8px;
+  padding: 4px 10px;
+  overflow-wrap: anywhere;
   border-radius: 9px;
   font-size: 14px;
   font-weight: 500;
@@ -1964,6 +1987,31 @@ dialog.wide {
 }
 .settings-nav button[aria-current] svg:last-child {
   margin-left: auto;
+}
+.settings-resize {
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.settings-resize::after {
+  content: "";
+  width: 3px;
+  height: 32px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.settings-resize:is(:hover, :active, :focus-visible)::after {
+  background: var(--accent);
+}
+.settings-resize:focus-visible {
+  outline: none;
+}
+.settings-resize:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .settings-panel {
   --settings-gutter: clamp(16px, 1.8vw, 24px);

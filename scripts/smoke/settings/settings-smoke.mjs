@@ -59,7 +59,7 @@ async function check(name) {
     ),
   );
   const over = await page
-    .locator(".settings-nav,.settings-content,main")
+    .locator(".settings-nav,.settings-nav-list,.settings-content,main")
     .evaluateAll((nodes) =>
       nodes
         .filter((n) => n.scrollWidth > n.clientWidth + 2)
@@ -76,6 +76,37 @@ async function check(name) {
   assert.deepEqual(over, [], name + " 横向溢出");
   console.log("✓ " + name);
 }
+/** 在有滚动条的完整目录中，验证搜索框固定、选中项留白和独立的拖动区域。 */
+async function checkSettingsNav() {
+  const nav = page.getByRole("navigation", { name: "设置目录" });
+  const list = nav.locator(".settings-nav-list");
+  const handle = page.getByRole("separator", { name: "调整设置目录宽度" });
+  const search = await field("搜索设置").boundingBox();
+  const active = await nav.locator('[aria-current="page"]').boundingBox();
+  const bounds = await list.boundingBox();
+  const edge = bounds.x + (await list.evaluate((el) => el.clientWidth));
+  assert.ok(search.y + search.height < bounds.y);
+  assert.ok(active.x + active.width < edge);
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+  assert.deepEqual(await field("搜索设置").boundingBox(), search);
+  await list.evaluate((el) => (el.scrollTop = 0));
+
+  const initial = await nav.boundingBox();
+  const box = await handle.boundingBox();
+  assert.ok(box.x >= initial.x + initial.width);
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 40, y, { steps: 4 });
+  await page.mouse.up();
+  assert.equal((await nav.boundingBox()).width, initial.width + 40);
+  await handle.press("ArrowLeft");
+  assert.equal((await nav.boundingBox()).width, initial.width + 32);
+  await handle.dblclick();
+  assert.equal((await nav.boundingBox()).width, initial.width);
+  console.log("✓ 设置目录滚动、拖动、键盘微调与复位");
+}
 try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -86,6 +117,7 @@ try {
   page.on("pageerror", (e) => errors.push(e.message.slice(0, 90)));
   await button("设置").click();
   await check("general");
+  await checkSettingsNav();
   await field("发送消息按键").selectOption("modified");
   await button("优先引导").click();
   await open("键盘快捷键");
