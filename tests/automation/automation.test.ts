@@ -8,6 +8,8 @@ import {
   type Run,
   type Task,
   type RuleLog,
+  type NoticeExecution,
+  type RuleReview,
   type SpaceRecord,
   type BuildRun,
   defaultPolicy,
@@ -98,7 +100,7 @@ const relay = {
   fields: ["项目" as const, "编号" as const],
 };
 /** 规则与消息始终使用隔离内存库，传输只统计本机调用。 */
-function fixture(t: TestContext) {
+function fixture(t: TestContext,onRelay?:()=>Promise<void>) {
   let now = time;
   const db = new Store(":memory:"),
     messages: string[] = [],
@@ -125,6 +127,7 @@ function fixture(t: TestContext) {
       space,
       async (_, text) => {
         sent.push(text);
+        await onRelay?.();
       },
       () => now,
     );
@@ -570,4 +573,155 @@ test("T8.2 A17 A62 暂停不积压，跨日恢复不补旧动作，模板改变�
  db.dropRecord("demandPattern",draft.pattern);
  now(time+86400000+61000);rules.tick();rules.tick();await turn();
  assert.equal(db.records("demandPending").length,1);assert.equal(db.records("demand").length,0);
+});
+
+/** 使用与本机时间线相同的按编号查询，重复读取期间不会领取新事件。 */
+async function viewExecution(rules: Rules, id: string) {
+  return await rules.handle({ op: "noticeExecution", id }) as NoticeExecution;
+}
+
+test("07b 手动与定时同一业务键不重复派发，按执行归并两份通知，规则换版不改原始依据", async t => {
+  const f=fixture(t);
+  const {rules,db,sent,messages}=f;
+  const input={...initialRule("新增审核",randomUUID()),task:task.id,relay};
+  await rules.handle({op:"ruleSave",data:input,enabled:true});
+  const auto={...run,id:randomUUID(),way:"定时" as const};
+  db.putRun(run);db.putRun(auto);
+  for(const r of [run,auto])rules.observe(task,conn,r,[],[item]);
+  const [log]=db.records<RuleLog>("ruleLog");
+  assert.equal(db.records("ruleLog").length,1);
+  assert.equal((await viewExecution(rules,log.id)).stage,"排队中");
+  rules.tick();
+  await turn();
+  rules.observe(task,conn,auto,[],[item]);rules.tick();await turn();
+  assert.equal(sent.length,1);assert.equal(messages.length,1);
+  const detail=await viewExecution(rules,log.id);
+  assert.equal(detail.stage,"执行中");
+  assert.equal(detail.source?.way,"手动");
+  assert.equal(detail.origin?.dedup?.length,64);
+  assert(detail.actions.some(x=>x.phase==="服务已确认"));
+  assert.equal(detail.actions.filter(x=>x.phase==="已合并").length,2);
+  assert.equal(noticeReceipt(db,"desk:rule:"+log.id,true,time+1),true);
+  assert.equal(noticeReceipt(db,"desk:rule:"+log.id,false,time+2),false);
+  const settled=await viewExecution(rules,log.id);
+  assert.equal(settled.stage,"完成");
+  const before=db.records("noticeTrail");
+  assert.deepEqual(await viewExecution(rules,log.id),settled);
+  assert.deepEqual(db.records("noticeTrail"),before);
+  assert(!JSON.stringify(settled).includes(conn.host));
+  assert(!JSON.stringify(settled).includes(sent[0]));
+  await rules.handle({op:"ruleSave",data:{...input,notify:false},enabled:true});
+  const changed=await viewExecution(rules,log.id);
+  assert.equal(changed.origin?.local,true);assert.equal(changed.revision,settled.revision);
+  assert.equal(changed.policy,"当前已换版");
+  await rules.handle({op:"ruleRemove",id:input.id});
+  assert.equal((await viewExecution(rules,log.id)).policy,"原规则已移除");
+});
+
+test("07b 发送后断连待核对，未取得回执不能认定完成，停用与重启不恢复旧许可",async t=>{
+  let finish!:()=>void;
+  const {rules,db,sent,create}=fixture(t,async()=>{await new Promise<void>(ok=>finish=ok);throw Error("私聊原始错误不可见")});
+  const draft={...rulePattern(db),until:time+90000};
+  const data={...initialRule("新增审核",randomUUID()),task:task.id,draft,notify:false,relay};
+  const enable={op:"ruleSave" as const,enabled:true,data};
+  /** 从同一模拟范围分别签发两张票据，只有保存用的那一张可生效。 */
+  async function preview(){
+    const [card]=await rules.handle({op:"rulePreview",data,from:time-1,to:time+1}) as RuleReview[];
+    return card.approval;
+  }
+  await rules.handle({...enable,approval:await preview()});
+  const old=await preview();
+  db.putRun(run);
+  rules.observe(task,conn,run,[],[item]);rules.tick();
+  const [log]=db.records<RuleLog>("ruleLog");
+  assert.equal(log.result,"未确认");
+  const waiting=await viewExecution(rules,log.id);
+  assert(waiting.artifacts.some(a=>a.title==="新建需求草稿"));
+  assert(waiting.actions.some(a=>a.channel==="私聊"&&a.phase==="已请求"));
+  finish();await turn();
+  const disconnected=await viewExecution(rules,log.id);
+  assert.equal(disconnected.stage,"待核对");
+  assert(disconnected.actions.some(a=>a.phase==="结果未知"));
+  assert(!JSON.stringify(disconnected).includes("私聊原始错误"));
+  await rules.handle({op:"ruleDisable",id:data.id});
+  await assert.rejects(rules.handle({...enable,approval:old}),/预览/);
+  const later=await preview();
+  rules.close();
+  const restart=create();t.after(()=>restart.close());
+  await assert.rejects(restart.handle({...enable,approval:later}),/预览/);
+  restart.tick();
+  assert.equal((await viewExecution(restart,log.id)).stage,"待核对");
+  assert.equal(sent.length,1);
+});
+
+test("07b 在途退出释放私聊等待，重启不重发，失败通知和来源检查跳过分开",async t=>{
+  let release!:()=>void;
+  const {db,rules,create,sent}=fixture(t,async()=>new Promise<void>(r=>release=r));
+  const input={...initialRule("新增审核",randomUUID()),task:task.id,relay,notify:false};
+  db.putRun(run);
+  await rules.handle({op:"ruleSave",data:input,enabled:true});
+  rules.observe(task,conn,run,[],[item]);rules.tick();
+  const [log]=db.records<RuleLog>("ruleLog");
+  assert.equal((await viewExecution(rules,log.id)).stage,"执行中");
+  rules.close();release();await turn();
+  const next=create();t.after(()=>next.close());
+  next.observe(task,conn,run,[],[item]);next.tick();await turn();
+  assert.equal((await viewExecution(next,log.id)).stage,"待核对");
+  assert.equal(sent.length,1);
+  const local={...initialRule("新增审核",randomUUID()),task:task.id};
+  await next.handle({op:"ruleSave",data:local,enabled:true});
+  next.observe(task,conn,run,[],[item]);next.tick();await turn();
+  const row=db.records<RuleLog>("ruleLog").find(x=>x.rule===local.id)!;
+  noticeReceipt(db,"desk:rule:"+row.id,false,time+1);
+  assert.equal((await viewExecution(next,row.id)).stage,"失败");
+  const failed={...run,id:randomUUID(),result:"失败" as const};
+  db.putRun(failed);
+  next.unavailable(task,failed);
+  const skipped=db.records<RuleLog>("ruleLog").find(x=>x.result==="已跳过")!;
+  const detail=await viewExecution(next,skipped.id);
+  assert.equal(detail.stage,"已跳过");assert.equal(detail.source?.result,"失败");
+  const legacy={...row,id:randomUUID(),origin:undefined};
+  db.putRecord("ruleLog",legacy.id,legacy);
+  assert.equal((await viewExecution(next,legacy.id)).stage,"未采集");
+});
+
+test("07b 基础提醒只列同一上游事件和检查的运行，系统回执未知时保留核对提示",async t=>{
+  const {rules,db}=fixture(t);
+  db.putRun(run);
+  const input={...initialRule("新增审核",randomUUID()),task:task.id};
+  await rules.handle({op:"ruleSave",data:input,enabled:true});
+  const base={...run,delivery:"待投递" as const};
+  rules.observe(task,conn,base,[],[item]);rules.tick();await turn();
+  const [log]=db.records<RuleLog>("ruleLog");
+  const route={channel:"基础通知" as const,run:run.id,event:log.event};
+  requested(db,"local",[route],time);
+  const row=db.traces("run",run.id).find(x=>x.channel==="基础通知")!;
+  const cmd={op:"noticeExecution" as const,base:true as const,id:row.id};
+  const view=await rules.handle(cmd) as NoticeExecution;
+  assert.equal(view.artifacts[0].id,log.id);
+  assert.equal(view.stage,"执行中");
+  noticeReceipt(db,"local",undefined,time+1);
+  assert.equal((await rules.handle(cmd) as NoticeExecution).stage,"待核对");
+  assert.equal((await viewExecution(rules,log.id)).stage,"待核对");
+});
+
+test("07b 大量查重不掩盖丢失回执，校时不颠倒执行，范围冲突标为待核对", async t => {
+  const {rules,db,sent,messages}=fixture(t);
+  const data={...initialRule("新增审核",randomUUID()),task:task.id};
+  db.putRun(run);
+  await rules.handle({op:"ruleSave",data,enabled:true});
+  rules.observe(task,conn,run,[],[item]);rules.tick();await turn();
+  const [log]=db.records<RuleLog>("ruleLog");
+  noticeReceipt(db,"desk:rule:"+log.id,undefined,time-1);
+  db.tx(()=>{for(let i=0;i<310;i++)rules.observe(task,conn,run,[],[item]);});
+  const detail=await viewExecution(rules,log.id);
+  assert.equal(detail.actions.length,300);
+  assert(detail.actions.some(x=>x.phase==="结果未知"));
+  assert.equal(detail.stage,"待核对");
+  assert.equal(messages.length,1);
+  assert.equal(sent.length,0);
+  db.putRecord("ruleLog",log.id,{...log,origin:{...log.origin,range:run.range+1}});
+  const mismatch=await viewExecution(rules,log.id);
+  assert(!mismatch.source);
+  assert(mismatch.notes.some(x=>x.includes("范围")));
 });

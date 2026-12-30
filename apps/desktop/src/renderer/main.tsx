@@ -520,8 +520,20 @@ function Desktop({
       if(mode==="固定工作流")go(14,undefined,id);
       if(mode==="智能体")openReviews({source:"direct",id});
     }
+    /** 时间线只能跳回原编号，不重新发起检查、构建、通知或草稿生成。 */
+    function openNoticeTarget(e:Event){
+      const {mode,id}=(e as CustomEvent<{mode:string;id:string}>).detail;
+      if(mode==="构建")go(6,undefined,id);
+      if(mode==="工作区")go(7,undefined,id);
+      if(mode==="草稿")go(10,undefined,id);
+      if(mode==="检查")show("log",id);
+    }
+    window.addEventListener("orbit-notice-target",openNoticeTarget);
     window.addEventListener("orbit-demand-run",openBoundRun);
-    return () => window.removeEventListener("orbit-demand-run",openBoundRun);
+    return () => {
+      window.removeEventListener("orbit-demand-run",openBoundRun);
+      window.removeEventListener("orbit-notice-target",openNoticeTarget);
+    };
   }, []);
   useEffect(() => {
     if (!destination) return;

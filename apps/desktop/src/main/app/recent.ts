@@ -366,6 +366,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "workDelivery":
     case "flowSearch":
     case "flowAgentRead":
+    case "noticeExecution":
     case "noticeTrail":
     case "assetList":
     case "flowSkillTrial":

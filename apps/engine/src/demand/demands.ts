@@ -1,4 +1,5 @@
 import {checkCapture,matchCapture} from "./demand-capture";
+import {suggestionState} from "./demand-trigger";
 import {demandCursor,demandDelta} from "./demand-delta";
 import {isDeepStrictEqual} from "node:util";
 import {discussionAction,type DiscussionDraft} from "@orbit/protocol";
@@ -35,7 +36,7 @@ import {
   type DemandBoard,
   type DemandDocument,
   demandOrdinal,
-  type DemandHit,type Rule,formalPattern,
+  type DemandHit,
   type DemandChange,
   type DemandRequest,
   type DemandEvent,
@@ -435,17 +436,7 @@ export class Demands {
 
   /** 分开读取投递与处理状态，保留已采纳的修订号，失效许可不能再采纳。 */
   private suggestions(canvas:string):DemandSuggestion[]{
-    return this.db.records<DemandSuggestion>("demandSuggestion").filter(x=>x.canvas===canvas).map(item=>{
-      const status=this.db.record<Pick<DemandSuggestion,"serial"|"state"|"applied">>("demandSuggestionStatus",item.id);
-      const x:DemandSuggestion={...item,state:"待处理",serial:0,...status};
-      if(x.state==="拒绝"||x.state==="已采纳")return x;
-      const rule=this.db.record<Rule>("rule",x.rule);
-      const template=formalPattern.safeParse(this.db.record("demandPattern",x.pattern));
-      if(!rule?.enabled||rule.revision!==x.revision||rule.draft?.pattern!==x.pattern||rule.draft.version!==x.version||
-        (rule.draft.canvas??x.id)!==canvas||!template.success||fingerprint(template.data)!==x.stamp)x.state="已替代";
-      else if(rule.draft.until!==undefined&&rule.draft.until<=this.now())x.state="过期";
-      return x
-    })
+    return this.db.records<DemandSuggestion>("demandSuggestion").filter(x=>x.canvas===canvas).map(item=>suggestionState(this.db,item,this.now()))
   }
   /** 预览和提交分别核实投递对象，不能用原许可采纳新模板。 */
   private pendingSuggestion(canvas:string,a:Extract<DemandChange["action"],{kind:"套用路径"}>){

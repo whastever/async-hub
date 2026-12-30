@@ -1202,17 +1202,21 @@ export class Store {
     return row ? JSON.parse(String(row.data)) : undefined;
   }
   /** 只允许固定的几种追踪维度。时间线按写入顺序倒查，旧事项不受最近操作窗口限制。 */
-  traces(by: "key" | "event" | "rule" | "run", id: string) {
+  traces(by: "key" | "event" | "rule" | "run" | "execution", id: string, source?: { event?: string }) {
     const column = (
-      { key: "key", event: "event", rule: "rule", run: "run" } as const
+      { key: "key", event: "event", rule: "rule", run: "run",execution:"execution" } as const
     )[by];
+    // 只读详情优先保留动作和回执，避免大量手动查重把原始投递挤出窗口。最后按写入顺序还原。
+    const order = by === "execution"
+      ? "(json_extract(data,'$.phase')='已合并'),"
+      : source ? "(json_extract(data,'$.channel')!='基础通知')," : "";
+    const filter = source ? " AND json_extract(data,'$.event') IS ?" : "";
     return this.db
       .prepare(
-        "SELECT data FROM orbit_records WHERE kind='noticeTrail' AND json_extract(data,'$." +
-          column +
-          "')=? ORDER BY rowid DESC LIMIT 300",
+        "SELECT data FROM (SELECT rowid AS seq,data FROM orbit_records WHERE kind='noticeTrail' AND json_extract(data,'$." +
+          column + "')=?" + filter + " ORDER BY " + order + "rowid DESC LIMIT 300) ORDER BY seq DESC",
       )
-      .all(id)
+      .all(id, ...(source ? [source.event ?? null] : []))
       .map(
         (x) =>
           JSON.parse(

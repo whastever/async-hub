@@ -24,7 +24,7 @@ import {identity} from "../../apps/engine/src/development/project-folders";
 import { Store } from "../../apps/engine/src/store";
 import { Engine, type Host } from "../../apps/engine/src/engine";
 import {
-  request,
+  request,initialRule,
   demandIntent,projectedFields,mergeDemandDelta,
   exampleWorkflow,
   freePlan,inspectPlan,builtinAgents,flowPlan,
@@ -5047,4 +5047,65 @@ test("06c · 仅关联需求的有效决定与未决项可交接，修订后旧�
   const fresh=await f.call({op:"chatHandoffList",id:source.thread,choice:target});
   assert(!fresh.items.some(x=>x.kind==="未决项"));
   assert.equal(f.db.chatTurns(source.thread).length,3);
+});
+
+test("07b 规则建议采纳只追新节点，等待本人签收、完成和重启都不带出正文",async t=>{
+  const {f,requireItem,act,finish}=await deliveryJourney(t,["既有任务"]);
+  f.db.setPrefs({...f.db.settings(),pause:false,alerts:false});
+  const pattern=randomUUID(),rule=randomUUID();
+  f.db.putRecord("demandPattern",pattern,{id:pattern,version:1,steps:[{slot:1,kind:"人工",required:true,deps:[],inputs:[],sign:true,automatic:false,skills:[]}]});
+  const data={...initialRule("日报草稿",rule),notify:false,at:"00:00",days:[0,1,2,3,4,5,6],draft:{pattern,version:1,canvas:f.canvas,limit:1}};
+  await f.call({op:"ruleSave",data,enabled:true});
+  f.advance();f.restart();
+  const [log]=(await f.call({op:"ruleIndex"})).logs;
+  const inspect={op:"noticeExecution" as const,id:log.id};
+  assert.equal((await f.call(inspect)).stage,"等待处理");
+  await f.apply({kind:"套用路径",parent:f.canvas,pattern,version:1,suggestion:log.id,bindings:[{slot:1,name:"核实",goal:"核实",check:"逐项",delivery:"报告"}]});
+  const state=await f.read();
+  const node=state.nodes.at(-1)!.id;
+  const after=await f.call(inspect);
+  assert.equal(after.artifacts.filter(a=>a.node).length,1);
+  assert.equal(after.artifacts.find(a=>a.node)?.node,node);
+  assert.equal(after.stage,"等待处理");
+  await requireItem("含新步骤",[node]);
+  await finish(node);
+  const signed=await f.call(inspect);
+  assert.equal(signed.stage,"等待处理");
+  assert(signed.artifacts.some(a=>a.detail.includes("验收通过")));
+  assert.doesNotMatch(JSON.stringify(signed),/版本正文|稳定字段|逐项通过|已按原条件实测|既有任务/);
+  await act(node,{op:"签收"});
+  f.restart();
+  const closed=await f.call(inspect);
+  assert.equal(closed.stage,"完成");
+  assert(closed.artifacts.some(a=>a.detail.includes("已签收")));
+  assert.equal((await f.call({op:"ruleIndex"})).logs.length,1);
+});
+
+test("07b 采纳规则建议后派发正式流程，待本人授权时沿原运行只读回看",async t=>{
+  const {f,requireItem,act,configure}=await deliveryJourney(t,["原步骤"]);
+  f.db.setPrefs({...f.db.settings(),pause:false,alerts:false});
+  const pattern=randomUUID(),rule=randomUUID();
+  f.db.putRecord("demandPattern",pattern,{id:pattern,version:1,steps:[{slot:1,kind:"规则",required:true,deps:[],inputs:[],sign:false,automatic:false,skills:[]}]});
+  const data={...initialRule("日报草稿",rule),notify:false,at:"00:00",days:[0,1,2,3,4,5,6],draft:{pattern,version:1,canvas:f.canvas,limit:1}};
+  await f.call({op:"ruleSave",data,enabled:true});
+  f.advance();f.restart();
+  const [log]=(await f.call({op:"ruleIndex"})).logs;
+  const inspect={op:"noticeExecution" as const,id:log.id};
+  await f.apply({kind:"套用路径",parent:f.canvas,pattern,version:1,suggestion:log.id,bindings:[{slot:1,name:"检查",goal:"检查",check:"逐项",delivery:"报告"}]});
+  const node=(await f.read()).nodes.at(-1)!.id;
+  await configure(node,[],false,"规则");
+  await requireItem("检查",[node]);
+  const {id,version}=await f.call({op:"flowSave",plan:{...exampleWorkflow(),requireSignature:false}});
+  await act(node,{op:"开始",target:{id,version}});
+  await act(node,{op:"派发"});
+  const attempt=(await f.read()).work!.attempts[0];
+  const frozen=await f.call({op:"flowRead",id:attempt.run!});
+  const detail=await f.call(inspect);
+  assert.equal(detail.stage,"等待处理");
+  assert.equal(detail.artifacts.find(x=>x.target==="固定工作流")?.id,attempt.run);
+  assert(detail.notes.some(s=>s.includes("原工作流")));
+  assert(frozen.steps.some(s=>s.state==="待授权"));
+  assert(detail.artifacts.some(a=>a.detail.includes("待授权")));
+  assert.deepEqual(await f.call({op:"flowRead",id:attempt.run!}),frozen);
+  assert.equal(f.db.records("flow").length,1);
 });

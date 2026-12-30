@@ -74,7 +74,22 @@ export type RuleEvent = {
   authId?: string;
   version?: string;
 };
+/** 冻结触发时的最小条件。去重键只保留摘要，不能用修改后的规则重算历史。 */
+export type RuleOrigin={
+  revision:string;
+  kind:Rule["kind"];
+  at:number;
+  dedup?:string;
+  run?:string;
+  range?:number;
+  basis:string;
+  local:boolean;
+  remote:boolean;
+  draft:boolean;
+  merged:boolean;
+};
 export type RuleLog = {
+  origin?:RuleOrigin;
   id: string;
   rule: string;
   name: string;
@@ -87,6 +102,8 @@ export type RuleLog = {
   stage?: string;
 };
 export type NoticeTrace = {
+  // 规则执行身份独立于上游监控检查。同一检查可以同时命中多条规则。
+  execution?:string;
   id: string;
   time: number;
   channel: "基础通知" | "规则" | "到期提醒" | "私聊" | "规则通知";
@@ -99,6 +116,21 @@ export type NoticeTrace = {
   run?: string;
   range?: number;
   code?: string;
+};
+export type NoticeExecution = {
+  id:string;
+  rule?:string;
+  revision?:string;
+  event?:string;
+  origin?:RuleOrigin;
+  time:number;
+  stage:"排队中"|"执行中"|"等待处理"|"已跳过"|"待核对"|"失败"|"完成"|"未采集";
+  result:string;
+  policy?:string;
+  source?:{id:string;way:string;result:string;attempts:number;range:number;time:number};
+  notes:string[];
+  actions:{phase:string;channel:string;time:number;reason:string}[];
+  artifacts:{title:string;detail:string;target?:"需求"|"固定工作流"|"智能体"|"草稿"|"构建"|"工作区"|"规则";id?:string;node?:string}[];
 };
 export type RuleReview = {
   approval?:string;
@@ -147,6 +179,7 @@ export const automationRequests = [
     by: z.enum(["rule", "event", "key", "run"]),
     id: z.string().min(1).max(4096),
   }),
+  z.strictObject({op:z.literal("noticeExecution"),id,base:z.literal(true).optional()}),
   z.strictObject({ op: z.literal("ruleIndex") }),
   z.strictObject({
     op: z.literal("rulePreview"),
@@ -175,6 +208,7 @@ export const automationRequests = [
 export type AutomationRequest = z.infer<(typeof automationRequests)[number]>;
 export type AutomationReplies = {
   noticeTrail: NoticeTrace[];
+  noticeExecution:NoticeExecution;
   ruleIndex: { rules: Rule[]; logs: RuleLog[]; services: ServiceSpec[] };
   rulePreview: RuleReview[];
   shortcutGet: { key: string; error?: string };

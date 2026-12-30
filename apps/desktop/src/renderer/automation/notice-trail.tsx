@@ -1,4 +1,5 @@
 import { PageLoading } from "../shared/loading";
+import { ExecutionButton } from "./notice-execution";
 import { useEffect, useState } from "react";
 import { label, type NoticeTrace } from "@orbit/protocol";
 import { reason } from "../connections/auth";
@@ -110,6 +111,11 @@ function Timeline({
               </small>
               {x.reason}
             </span>
+            {x.execution ? (
+              <ExecutionButton id={x.execution} leave={close} />
+            ) : x.channel === "基础通知" && x.run ? (
+              <ExecutionButton id={x.id} base leave={close} />
+            ) : null}
           </div>
         ))
       )}

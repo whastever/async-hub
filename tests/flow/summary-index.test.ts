@@ -186,3 +186,28 @@ test("0.8 R7 旧库建索引前备份，分批补摘要，缺原文标注待核�
     sql.close();
   }
 });
+
+test("07b 建运行索引前保留完整旧时间线，可由副本重新开库且新索引不重复触发迁移",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"orbit-notice-index-")),file=join(dir,"hub.sqlite");
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const id=randomUUID(),execution=randomUUID();
+  const old=new Store(file);
+  const row={id,execution,time:20,phase:"已请求",channel:"规则通知",reason:"等待回执"};
+  old.putRecord("noticeTrail",id,row);old.close();
+  const db=new DatabaseSync(file);
+  db.exec("DROP INDEX orbit_notice_execution");
+  db.close();
+  for(let i=0;i<2;i++){
+    const upgraded=new Store(file);
+    assert.deepEqual(upgraded.traces("execution",execution),[row]);
+    upgraded.close();
+  }
+  const copies=readdirSync(dir).filter(f=>f.includes(".backup-"));
+  assert.equal(copies.length,1);
+  const backup=new DatabaseSync(join(dir,copies[0]),{readOnly:true});
+  assert.equal(backup.prepare("SELECT 1 FROM sqlite_master WHERE name='orbit_notice_execution'").get(),undefined);
+  backup.close();
+  const restored=new Store(join(dir,copies[0]));
+  assert.deepEqual(restored.traces("execution",execution),[row]);
+  restored.close();
+});

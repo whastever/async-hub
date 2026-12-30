@@ -24,6 +24,7 @@ import {
 } from "@orbit/protocol";
 import { dailyDraft } from "../brief/brief";
 import { forRule, trace, requested, timeline } from "./notice-trail";
+import {noticeExecution, originForRule} from "./notice-execution";
 import { available } from "./notices";
 import { validDirectory, repository } from "../workspace/repositories";
 import type { WorkspaceService } from "../workspace/workspace";
@@ -49,6 +50,8 @@ type Pending = {
   event: RuleEvent;
   deferred?: boolean;
 };
+/** 已调用获准通道但没有收到确定回执，必须与请求前失败分开表示。 */
+class RelayUnknown extends Error {}
 type Relay = (
   target: RuleRelay,
   text: string,
@@ -58,10 +61,10 @@ type Relay = (
 export class Rules {
   private stop = false;
   // 只有外发需要本次预览票据；重启、编辑和超时均使其失效。
-  private approvals=new Map<string,{hash:string,expires:number}>();
+  private approvals=new Map<string,{rule:string,hash:string,expires:number}>();
   private active = new Map<
     string,
-    { rule: string; controller: AbortController }
+    { id:string; rule: string; controller: AbortController }
   >();
   /** 恢复时对已从队列领取的外部动作不做猜测性重发。 */
   constructor(
@@ -71,6 +74,8 @@ export class Rules {
     private relay: Relay,
     private now = Date.now,
   ) {}
+  /** 不暴露去重键和外发参数，只列出本机正在处理的批准记录。 */
+  activeIds(){return [...this.active.values()].map(x=>x.id)}
   /** 所有在途扩展查询都有独立撤销信号。 */
   close() {
     this.stop = true;
@@ -91,11 +96,13 @@ export class Rules {
     e?: RuleEvent,
     id: string = randomUUID(),
     stage?: string,
+    failedRun?:Run,
   ) {
     if (this.stop) return;
     const row: RuleLog = {
       id,
       rule: rule.id,
+      origin:originForRule(rule,e,this.now(),failedRun),
       name: redact(rule.name),
       time: this.now(),
       result,
@@ -116,7 +123,8 @@ export class Rules {
           : result === "已失效"
             ? "队列已撤销或授权、范围、最新状态发生变化"
             : why;
-    trace(this.db, forRule(rule, e), row.time, result, safe);
+    trace(this.db, {...forRule(rule,e,id),run:row.origin?.run,range:row.origin?.range}, row.time, result,
+      result==="未确认"?(why.startsWith("已领取")?"已领取，尚未确认动作结果":"结果未确认，须回到原页面核实"):safe);
   }
   /** 旧队列缺业务键或来源时不参与执行与撤销。保留原记录便于排查，不猜测应当发送的事件。 */
   private validQueue() {
@@ -134,8 +142,13 @@ export class Rules {
           p.key === JSON.stringify([p.rule, p.event.tag]),
       );
   }
+  /** 编辑、暂停或删除规则后，即使恢复同一配置也不能复用上一次授权。 */
+  private revokePreviews(rule:string){
+    for(const [id,preview] of this.approvals)if(preview.rule===rule)this.approvals.delete(id);
+  }
   /** 停用、改范围或暂停时丢弃旧队列并阻断正在核验的动作。 */
   private invalidate(rule: Rule) {
+    this.revokePreviews(rule.id);
     for (const x of this.active.values())
       if (x.rule === rule.id) x.controller.abort();
     for (const p of this.validQueue())
@@ -255,19 +268,26 @@ export class Rules {
             row.rule === rule.id &&
             row.where?.id === event.space &&
             ["已触发", "待提醒"].includes(row.result)
-          )
-            this.db.putRecord("ruleLog", row.id, {
-              ...row,
-              result: "已失效",
-              why: "缺陷重新激活，撤销验收提示",
-            });
+          ) {
+            const why="缺陷重新激活，撤销验收提示";
+            this.db.putRecord("ruleLog", row.id, { ...row, result: "已失效", why });
+            if (row.origin)
+              trace(this.db,{channel:"规则",rule:row.rule,revision:row.origin.revision,
+                event:row.event,run:row.origin.run,range:row.origin.range,execution:row.id},this.now(),"已失效",why);
+          }
         for (const p of this.validQueue())
           if (p.rule === rule.id) this.db.dropRecord("ruleQueue", p.key);
       }
       this.log(rule, "已跳过", event.skip, event);
       return;
     }
-    if (this.db.record("ruleSeen", key) || this.db.record("ruleQueue", key)) {
+    const seen=this.db.record<number|{execution:string;revision:string}>("ruleSeen",key);
+    const queued=this.db.record<Pending>("ruleQueue",key);
+    if (seen || queued) {
+      // 数字表示旧版仅保存时间的已领取记录。旧数据不按时间或同名规则猜测运行。
+      const prior=typeof seen==="object"?seen:undefined;
+      if(queued?.revision===rule.revision)route.execution=queued.id;
+      else if(prior?.revision===rule.revision)route.execution=prior.execution;
       if (event.kind !== "日报草稿")
         trace(
           this.db,
@@ -326,10 +346,10 @@ export class Rules {
     }
   }
   /** 失败的检查不产生成功类通知，并说明为何无法核对。 */
-  unavailable(task: Task) {
+  unavailable(task: Task,run?:Run) {
     for (const r of this.enabled())
       if (r.task === task.id)
-        this.log(r, "已跳过", "数据源检查失败，未使用旧结果触发");
+        this.log(r, "已跳过", "数据源检查失败，未使用旧结果触发",undefined,undefined,undefined,run);
   }
   /** 从唯一的构建状态写入点接收终态。 */
   build(old: BuildRun, next: BuildRun, merged: boolean) {
@@ -405,6 +425,21 @@ export class Rules {
       return false;
     }
   }
+  /** 本机建议与普通提醒共用外发回执。中断后只留下已领取和已请求的证据，不重发。 */
+  private async relayOnce(rule:Rule,p:Pending,signal:AbortSignal){
+    const target=rule.relay!;
+    const body=relayText(target,p.event);
+    const route={...forRule(rule,p.event,p.id),channel:"私聊" as const};
+    trace(this.db,route,this.now(),"已请求","已提交到授权通道，未确认接收");
+    try{
+      await this.relay(target,body,signal);
+      signal.throwIfAborted();
+      trace(this.db,route,this.now(),"服务已确认","未确认本人已读");
+    }catch{
+      if(!this.stop)trace(this.db,route,this.now(),"结果未知","外发未获确认，未自动重发");
+      throw new RelayUnknown("私聊结果未确认");
+    }
+  }
   /** 先记下不可重发的领取状态，再调用通知和可选的独立私聊。 */
   private async deliver(rule: Rule, p: Pending, controller: AbortController) {
     const e = p.event,
@@ -445,12 +480,11 @@ export class Rules {
           verifyTrigger(rule,e,this.now());
           this.db.putRecord("demandGrant",rule.id,{...grant,count:grant.count+1});
           publishSuggestion(this.db,rule,e,p.key,p.id,this.now());
-          this.log(rule,"已触发",triggerTarget(this.db,rule).label,e,p.id);
+          this.log(rule,rule.relay?"未确认":"已触发",rule.relay?"本机建议已建立，私聊结果未确认":"已生成本机建议，待本人复核",e,p.id);
         });
         if(rule.relay){
           verify();
-          await this.relay(rule.relay,relayText(rule.relay,e),signal);
-          signal.throwIfAborted();
+          await this.relayOnce(rule,p,signal);
           this.log(rule,"已触发","已投递建议并发送指定字段，待本人复核",e,p.id);
         }
         return;
@@ -508,7 +542,7 @@ export class Rules {
         this.db.settings().alerts &&
         (!e.task || this.db.task(e.task).notify);
       const merged = e.merged || !!this.db.record("ruleNotice", e.tag);
-      const route = forRule(rule, e);
+      const route = forRule(rule, e,p.id);
       if (notify && !merged) {
         this.db.tx(() => {
           this.db.putRecord("ruleNotice", e.tag, true);
@@ -530,28 +564,7 @@ export class Rules {
         );
       if (rule.relay) {
         verify();
-        const remote = { ...route, channel: "私聊" as const };
-        trace(
-          this.db,
-          remote,
-          this.now(),
-          "已请求",
-          "已提交到授权通道，未确认接收",
-        );
-        try {
-          await this.relay(rule.relay, relayText(rule.relay, e), signal);
-          signal.throwIfAborted();
-          trace(this.db, remote, this.now(), "服务已确认", "未确认本人已读");
-        } catch (err) {
-          trace(
-            this.db,
-            remote,
-            this.now(),
-            "结果未知",
-            "外发未获确认，未自动重发",
-          );
-          throw err;
-        }
+        await this.relayOnce(rule,p,signal);
       }
       this.log(
         rule,
@@ -574,7 +587,7 @@ export class Rules {
       if (!this.stop)
         this.log(
           rule,
-          signal.aborted
+          signal.aborted||err instanceof RelayUnknown
             ? "未确认"
             : err instanceof Problem
               ? "已失效"
@@ -620,7 +633,7 @@ export class Rules {
           this.db.putRecord("ruleQueue", p.key, { ...p, deferred: true });
           trace(
             this.db,
-            forRule(rule, p.event),
+            forRule(rule, p.event,p.id),
             now,
             "免打扰",
             ruleQuiet(rule, now)
@@ -633,16 +646,18 @@ export class Rules {
       const controller = new AbortController();
       this.db.tx(() => {
         this.db.dropRecord("ruleQueue", p.key);
-        this.db.putRecord("ruleSeen", p.key, now);
+        this.db.putRecord("ruleSeen", p.key, {time:now,execution:p.id,revision:p.revision});
         this.log(rule, "未确认", "已领取，若中断请核对实际结果", p.event, p.id);
       });
-      this.active.set(p.key, { rule: rule.id, controller });
+      this.active.set(p.key, { id:p.id,rule: rule.id, controller });
       void this.deliver(rule, p, controller);
     }
   }
   /** 仅注册脚本引用，执行命令与本机快捷键保留在主进程。 */
   async handle(m: AutomationRequest) {
     switch (m.op) {
+      case "noticeExecution":
+        return noticeExecution(this.db,m,this.now(),new Set(this.activeIds()));
       case "noticeTrail":
         return timeline(this.db, m);
       case "ruleIndex":
@@ -656,7 +671,7 @@ export class Rules {
           const target=triggerTarget(this.db,m.data);
           for(const [id,ticket] of this.approvals)if(ticket.expires<=this.now())this.approvals.delete(id);
           const approval=m.data.relay?randomUUID():undefined;
-          if(approval)this.approvals.set(approval,{hash:this.grant(m.data),expires:this.now()+300000});
+          if(approval)this.approvals.set(approval,{rule:m.data.id,hash:this.grant(m.data),expires:this.now()+300000});
           return simulate(this.db,m.data,m.from,m.to).map(x=>({...x,approval,why:target.label+" · 模拟，不创建或派发"+(x.hit?"":" · "+x.why)}));
         }
         return simulate(this.db, m.data, m.from, m.to);
@@ -686,6 +701,7 @@ export class Rules {
           if(grant)this.db.putRecord("demandGrant",id,{hash:grant,count:0});
           if (scope) this.db.putRecord("ruleScope", next.id, scope);
           if (current) this.invalidate(current);
+          else this.revokePreviews(id);
           if (m.op === "ruleRemove") {
             this.db.dropRecord("rule", id);
             this.db.dropRecord("ruleScope", id);

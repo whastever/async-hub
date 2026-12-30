@@ -12,7 +12,7 @@ import { reminderIndex } from "./reminders";
 
 export type Route = Pick<
   NoticeTrace,
-  "key" | "event" | "run" | "range" | "rule" | "revision" | "channel" | "code"
+  "key" | "event" | "run" | "range" | "rule" | "revision" | "channel" | "code" | "execution"
 >;
 /** 写入本机策略分支和编号，不接收通知正文、机器人收件人、服务原始响应。 */
 export function trace(
@@ -32,10 +32,10 @@ export function trace(
   });
 }
 /** 同一事件串起规则版本、排队和结果。原单身份只存不可直接展示的摘要。 */
-export function forRule(r: Rule, e?: RuleEvent): Route {
+export function forRule(r: Rule, e?: RuleEvent,execution?:string): Route {
   const key = e?.where.kind === "构建" ? "ci:" + e.where.id : e?.where.id;
   return {
-    channel: "规则",
+    channel: "规则",execution,
     key: key ? stamp(key) : undefined,
     rule: r.id,
     revision: r.revision,

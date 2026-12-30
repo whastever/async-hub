@@ -223,6 +223,7 @@ export function observed(
           kind: "验收提醒",
           space: space.id,
           tag: JSON.stringify([space.id, run.id]),
+          run:run.id,
           task: t.id,
           range: t.range,
           authId: c.authId,

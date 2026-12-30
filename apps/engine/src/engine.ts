@@ -771,7 +771,7 @@ export class Engine {
       this.db.tx(() => {
         this.db.putRun(r);
         this.db.putTask({ ...current, error: reason, errorRun: r.id });
-        this.rules.unavailable(current);
+        this.rules.unavailable(current,r);
       });
     }
     if (r.delivery === "待投递") this.deliver(r);
@@ -1529,6 +1529,7 @@ export class Engine {
           number: b.number,
         });
       }
+      case "noticeExecution":
       case "noticeTrail":
       case "ruleIndex":
       case "rulePreview":

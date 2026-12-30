@@ -150,3 +150,38 @@ export function verifyTrigger(rule: Rule, e: RuleEvent, now: number) {
       throw new Problem("实际字段超出模板许可");
   }
 }
+
+/** 需求页和规则回看共享处理状态。已采纳或拒绝的决定不受后续停用影响。 */
+export function suggestionState(
+  db: Store,
+  item: DemandSuggestion,
+  now: number,
+) {
+  const status = db.record<
+    Pick<DemandSuggestion, "serial" | "state" | "applied">
+  >("demandSuggestionStatus", item.id);
+  const x: DemandSuggestion = {
+    ...item,
+    state: "待处理",
+    serial: 0,
+    ...status,
+  };
+  if (x.state === "拒绝" || x.state === "已采纳") return x;
+  const rule = db.record<Rule>("rule", x.rule);
+  const template = formalPattern.safeParse(
+    db.record("demandPattern", x.pattern),
+  );
+  if (
+    !rule?.enabled ||
+    rule.revision !== x.revision ||
+    rule.draft?.pattern !== x.pattern ||
+    rule.draft.version !== x.version ||
+    (rule.draft.canvas ?? x.id) !== x.canvas ||
+    !template.success ||
+    fingerprint(template.data) !== x.stamp
+  )
+    x.state = "已替代";
+  else if (rule.draft.until !== undefined && rule.draft.until <= now)
+    x.state = "过期";
+  return x;
+}

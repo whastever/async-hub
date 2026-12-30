@@ -2,6 +2,7 @@ import { useServiceLogs } from "./service-logs";
 import { HookSettings } from "../settings/status-settings";
 import type { PreferenceProps } from "../settings/desktop-preferences";
 import { TraceButton } from "./notice-trail";
+import {ExecutionButton} from "./notice-execution";
 import { useEffect, useState } from "react";
 import {
   accelerator,
@@ -306,6 +307,7 @@ export function AutomationPage(props: DevProps & { changePrefs: PreferenceProps[
                   </small>
                   {x.stage && <small>{x.stage}</small>}
                 </span>
+                <ExecutionButton id={x.id}/>
                 <TraceButton
                   by={x.event ? "event" : "rule"}
                   id={x.event ?? x.rule}
