@@ -35,7 +35,7 @@ const server = createServer(async (req, res) => {
     model: "demo",
     choices: [{ delta: { content: suggestion ? "怎样复查？" : "本轮回答" } }],
     ...(calls === 2
-      ? { usage: { prompt_tokens: 80, completion_tokens: 20 } }
+      ? { usage: { prompt_tokens: 90, completion_tokens: 10 } }
       : {}),
   });
   frame({ model: "demo", choices: [{ delta: {}, finish_reason: "stop" }] });
@@ -128,6 +128,8 @@ try {
   await call({ ...send, retry: failed.id, suggest: true });
   const success = await finished();
   assert.equal(success.status, "已完成");
+  assert.equal(success.stats.inputTokens,80);
+  assert.equal(success.stats.outputTokens,70);
   await page.waitForFunction(
     async (id) =>
       (await window.hub.call({ op: "chatRead", id })).turns.at(-1).prediction,

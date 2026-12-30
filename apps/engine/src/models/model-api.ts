@@ -541,12 +541,6 @@ function responseStats(
     ledger?.http(row,usage.prompt_tokens,usage.completion_tokens,secret);
     return;
   }
-  if (protocol === "responses") {
-    if (row.type && row.type !== "response.completed") {
-      ledger?.http(row, usage.input_tokens, usage.output_tokens,secret);
-      return;
-    }
-  }
   // Messages 的 input_tokens 不含缓存写入和读取。增量报告中的 output_tokens 已是累计值。
   let input = usage.input_tokens;
   if (protocol === "messages" && typeof input === "number") {

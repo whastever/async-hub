@@ -10388,6 +10388,61 @@ test("06c · 成功和失败工具滚出过程窗口后，重启及分支仍排�
   assert.equal(second.seen.length, 0);
 });
 
+test("请求台账 · HTTP 累计更正覆盖旧分项，缺项保留，退序帧不能覆盖新值", async (t) => {
+  const { call, provider, queue, end } = fixture(t);
+  for (const protocol of ["chat", "responses"] as const) {
+    const choice = await provider({ name: protocol, protocol });
+    queue.push(
+      protocol === "chat"
+        ? stream(
+            {
+              choices: [{ delta: { content: "核对" } }],
+              usage: { prompt_tokens: 50, completion_tokens: 50 },
+            },
+            {
+              choices: [{ delta: { content: "更新" }, finish_reason: "stop" }],
+              usage: { prompt_tokens: 40, completion_tokens: 110 },
+            },
+          )
+        : stream(
+            {
+              type: "response.output_text.delta",
+              sequence_number: 1,
+              delta: "答",
+              usage: { input_tokens: 50, output_tokens: 50 },
+            },
+            {
+              type: "response.output_text.delta",
+              sequence_number: 2,
+              delta: "复",
+              usage: { input_tokens: 40 },
+            },
+            {
+              type: "response.output_text.delta",
+              sequence_number: 1,
+              delta: "旧",
+              usage: { input_tokens: 100 },
+            },
+            {
+              type: "response.completed",
+              sequence_number: 3,
+              response: { usage: { output_tokens: 110 } },
+            },
+          ),
+    );
+    const id = await call({ op: "chatSend", choice, input });
+    const last = await end(id);
+    const usage = await call({ op: "chatUsage", range: { thread: id, turn: last.id } });
+    assert.equal(last.status, "已完成");
+    assert.deepEqual(
+      [last.stats?.inputTokens, last.stats?.outputTokens, last.stats?.contextTokens],
+      [40, 110, 150],
+    );
+    assert.equal(usage.count, 1);
+    assert.deepEqual([usage.rows[0].input, usage.rows[0].output, usage.total], [40, 110, 150]);
+  }
+});
+
 test("对话派发 · 取回中首轮完成不能继续派发，确认前编辑使旧移除失效", async t=>{
   const {call,provider,queue,end,seen}=fixture(t);
   const choice=await provider();

@@ -136,7 +136,9 @@ function merge(row: UsageEntry, next: RequestUnits) {
     "reasoning",
     "total",
   ] as const) {
-    if (next[key] !== undefined) row[key] = Math.max(row[key] ?? 0, next[key]);
+    // HTTP 回执可以下调先前的累计值。原生双通道仍按编号和累计游标合并。
+    if (next[key] !== undefined)
+      row[key] = row.source==="HTTP" ? next[key] : Math.max(row[key] ?? 0, next[key]);
   }
   if (row.input !== undefined && row.output !== undefined)
     row.total = tokens(row.input + row.output) ?? row.total;
