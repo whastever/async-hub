@@ -622,6 +622,9 @@ main.chat-page {
 }
 .chat-queue button:hover, .chat-enqueue:hover { color: var(--ink); background: var(--line); }
 .queue-note button, .chat-enqueue { color: var(--accent); }
+.chat-delivery { color:var(--sub); font-size:13px; line-height:1.6; overflow-wrap:anywhere }
+.chat-delivery strong { color:var(--orange) }
+.chat-hint > span[title^="待发消息"] { flex:0 0 auto; color:var(--ink) }
 .chat-composer {
   border: 1px solid color-mix(in srgb, var(--ink) 16%, var(--paper));
   background: var(--paper);

@@ -17,6 +17,7 @@ export * from "./chat/chat-appearance";
 export * from "./settings/updates";
 import { diagnosticRequests, type DiagnosticReplies } from "./data/diagnostic";
 export * from "./data/diagnostic";
+export * from "./settings/engine-host";
 import { maintenanceRequests, type MaintenanceReplies } from "./data/maintenance";
 export * from "./data/maintenance";
 import { assetRequests, type AssetReplies } from "./data/assets";

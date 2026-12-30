@@ -106,7 +106,7 @@ function body(
 }
 
 /** 凭据只用于本次指定端点，禁止跳转、自动重发和回显网关错误页。 */
-async function request(access: Route, signal: AbortSignal, payload?: object, chat = false) {
+async function request(access: Route, signal: AbortSignal, payload?: object, chat = false, delivery?: ChatUpdates["delivery"]) {
   const { protocol, host, token } = access;
   if (protocol === "codex") throw new Problem("本地 Codex 不支持 HTTP 接口");
   const headers: Record<string, string> = {};
@@ -118,12 +118,15 @@ async function request(access: Route, signal: AbortSignal, payload?: object, cha
     else headers.Authorization = "Bearer " + token;
   }
   if (payload) headers["Content-Type"] = "application/json";
+  const body=payload?JSON.stringify(payload):undefined;
+  signal.throwIfAborted();
+  delivery?.("writing");
   const response = await modelFetch(
     host + (payload ? paths[protocol] : (access.catalogPath ?? "/models")),
     {
       method: payload ? "POST" : "GET",
       headers,
-      body: payload ? JSON.stringify(payload) : undefined,
+      body,
       redirect: "manual",
       credentials: "omit",
       signal,
@@ -131,6 +134,8 @@ async function request(access: Route, signal: AbortSignal, payload?: object, cha
   );
   if (!response.ok || !response.body) {
     const code = response.status;
+    // 网关超时、网络断开和上游错误均可能已写出。只认本次明确的请求拒绝。
+    if ([400,401,403,404,405,413,415,422,429].includes(code)) delivery?.("rejected");
     if (chat && code >= 400 && response.body) {
       const detail = await httpError(response.body, token);
       if (detail) throw new Problem("HTTP " + code + " · " + detail);
@@ -558,7 +563,8 @@ async function generateHttp(
     updates && choice.protocol === "chat" ? new AbortController() : undefined;
   updates?.httpRequest();
   updates?.stage("连接服务");
-  const stream = await request(access, signal, payload, true);
+  const stream = await request(access, signal, payload, true,updates?.delivery);
+  let confirmed=false;
   // 收到成功响应头才能确认 HTTP 连接，正文和操作可能还在路上。
   updates?.stage("等待响应");
   let complete = false,
@@ -574,6 +580,15 @@ async function generateHttp(
       break;
     }
     const row = parse(data);
+    // 2xx 网关可能返回登录页或不兼容的 JSON，按匹配当前请求协议的首个回执确认。
+    if(!confirmed && !row.error && (choice.protocol==="chat"?Array.isArray(row.choices)&&row.choices.length:
+        choice.protocol==="responses"?row.type==="response.created"||row.type==="response.in_progress"||
+          row.type==="response.completed"||row.type==="response.incomplete"||row.type==="response.output_text.delta"||
+          (json&&(Array.isArray(row.output)||typeof row.output_text==="string")):
+          row.type==="message_start"||row.type==="content_block_delta"||(json&&Array.isArray(row.content)))){
+      updates?.delivery?.("accepted");
+      confirmed=true;
+    }
     if (choice.protocol === "responses" && typeof row.sequence_number === "number" &&
         Number.isSafeInteger(row.sequence_number) && row.sequence_number >= 0) {
       if (row.sequence_number <= sequence) continue;

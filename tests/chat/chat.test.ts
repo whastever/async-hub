@@ -51,6 +51,8 @@ const base: ProviderInput = {
   models: ["model-A", "model-B"],
 };
 const input = { text: "生成示例", files: [] };
+// 同一次测试重建引擎前先释放旧替身，避免叠套两次后框架只能恢复到第一层。
+const restoreChatFetch = new WeakMap<TestContext, () => void>();
 /** 为内存引擎模拟绑定凭据和供应商，只在测试进程中保留随机值。 */
 function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChanged"]) {
   const vault = new Map<string, { key: string; target: string }>();
@@ -87,7 +89,8 @@ function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChan
     body: Record<string, unknown>;
   }[] = [];
   const queue: Response[] = [];
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+  restoreChatFetch.get(t)?.();
+  const transport = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (init.redirect !== "manual") throw Error();
     seen.push({
       url,
@@ -98,6 +101,7 @@ function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChan
     if (!next) throw Error();
     return next;
   });
+  restoreChatFetch.set(t, () => transport.mock.restore());
   /** 当前轮结束后再断言，避免依赖流式请求的精确计时。 */
   async function end(id: string) {
     for (let i = 0; i < 80; i++) {
@@ -212,6 +216,7 @@ function mockCodex(t: TestContext) {
     isolated: true,
     hold: false,
     rejectSteer: false,
+    holdSteer:false,
     // 用同一个模拟连接校验主输入引导和问题回复的原始传输内容。
     expectedSteer: "补充",
     finishTurn: undefined as undefined | (() => void),
@@ -782,6 +787,7 @@ function mockCodex(t: TestContext) {
           assert.equal(params.expectedTurnId, turnId);
           assert.equal(params.threadId, threadId);
           assert.equal(params.input[0].text, state.expectedSteer);
+          if(state.holdSteer)return;
           if (state.rejectSteer) return write({ id, result: { turnId: "other" } });
           write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId, delta: "接收" } });
           write({ id, result: { turnId } });
@@ -5506,11 +5512,13 @@ test("对话消息队列按会话串行，停止暂停，恢复时保留编辑�
   const read = await call({ op: "chatRead", id });
   const [a, b, c] = read.queue!.items;
   assert(!a.steerable);
-  const command = { op: "chatQueue" as const, id, item: c.id };
+  const command = { op: "chatQueue" as const, id, item: c.id, version:read.queue!.version };
   await assert.rejects(call({ ...command, action: "steer", turnId: queueAfter }));
-  await call({ ...command, action: "remove", item: b.id });
-  await call({ ...command, action: "up" });
-  await call({ ...command, action: "edit", text: "新版" });
+  const removed=await call({ ...command, action: "remove", item: b.id });
+  await assert.rejects(call({...command,action:"up"}),/队列状态已变化/);
+  command.version=removed.version;
+  command.version=(await call({ ...command, action: "up" })).version;
+  command.version=(await call({ ...command, action: "edit", text: "新版" })).version;
   const other = await call(send);
   await end(other);
   assert.equal((await call({ op: "chatRead", id: other })).queue, undefined);
@@ -5518,7 +5526,7 @@ test("对话消息队列按会话串行，停止暂停，恢复时保留编辑�
   assert((await call({ op: "chatRead", id })).queue?.paused);
   assert.equal(seen.length, 2);
   await assert.rejects(call({ ...send, id, queueAfter }));
-  await call({ ...command, action: "resume" });
+  await call({ ...command, version:(await call({op:"chatRead",id})).queue!.version, action: "resume" });
   assert.equal((await end(id)).status, "已完成");
   assert.deepEqual(db.chatTurns(id).map(v => v.input.text), [input.text, "新版", "一"]);
   assert.equal(seen.length, 4);
@@ -5540,8 +5548,8 @@ test("对话本地 Codex 引导只追加到匹配轮次，回执异常暂停，�
   await call({ ...send, id, queueAfter, choice: { ...choice, speed: "fast" }, input: { text: "换速", files: [] } });
   const otherSpeed = (await read()).queue!.items[1];
   assert(!otherSpeed.steerable);
-  await call({ op: "chatQueue", id, item: otherSpeed.id, action: "remove" });
-  const steer = { op: "chatQueue" as const, id, turnId: queueAfter, item: item.id, action: "steer" as const };
+  await call({ op: "chatQueue", id, version:(await read()).queue!.version, item: otherSpeed.id, action: "remove" });
+  const steer = { op: "chatQueue" as const, id, version:(await read()).queue!.version, turnId: queueAfter, item: item.id, action: "steer" as const };
   await assert.rejects(call({ ...steer, turnId: randomUUID() }));
   state.rejectSteer = true;
   await call(steer);
@@ -5549,7 +5557,7 @@ test("对话本地 Codex 引导只追加到匹配轮次，回执异常暂停，�
   assert((await read()).queue?.paused);
   assert.equal((await read()).turns[0].input.text, input.text);
   state.rejectSteer = false;
-  await call(steer);
+  await call({...steer,version:(await read()).queue!.version});
   const turn = await end(id);
   assert.equal(turn.input.text, input.text + "\n\n补充");
   assert.equal(turn.reply, "接收完成");
@@ -6756,9 +6764,9 @@ test(
     assert.ok(view.queue?.paused);
     const before = messages.length;
     const item = view.queue!.items[0].id;
-    await assert.rejects(call({ op: "chatQueue", id, action: "resume", item }), /撤销/);
+    await assert.rejects(call({ op: "chatQueue", id, action: "resume", item, version:view.queue!.version }), /撤销/);
     assert.ok((await call({ op: "chatRead", id })).queue?.paused);
-    const taken = await call({ op: "chatQueueTake", id, item });
+    const taken = await call({ op: "chatQueueTake", id, item,version:view.queue!.version });
     assert.deepEqual(taken.input, { text: "排队", files: [] });
     assert.ok(!("version" in taken));
     assert.ok(!(await call({ op: "chatRead", id })).queue);
@@ -6835,7 +6843,7 @@ test("项目管理 · 项目全文搜索与会话状态隔离，移动只影响�
   await assert.rejects(call({op:"chatArchiveProject",id:a}),/排队/);
   await assert.rejects(call({op:"chatUpdate",id:running,data:{projectId:b}}),/排队/);
   await assert.rejects(call({op:"chatDelete",id:running}),/排队/);
-  await call({op:"chatQueue",id:running,item:queued.id,action:"remove"});
+  await call({op:"chatQueue",id:running,item:queued.id,version:(await call({op:"chatRead",id:running})).queue!.version,action:"remove"});
   await call({op:"chatUpdate",id:first,data:{projectId:b}});
   assert.equal(db.chatThread(branch).projectId,a);
   await call({op:"chatArchiveProject",id:a});
@@ -8003,7 +8011,7 @@ test(
     await assert.rejects(
       call({
         op: "chatQueue",
-        id,
+        id, version:(await read()).queue!.version,
         item: check.id,
         turnId: queueAfter,
         action: "steer",
@@ -8018,7 +8026,7 @@ test(
     });
     assert.equal((await read()).turns[0].status, "已停止");
     await assert.rejects(
-      call({ op: "chatQueue", id, item: check.id, action: "resume" }),
+      call({ op: "chatQueue", id, item: check.id, version:(await read()).queue!.version, action: "resume" }),
       /撤销/,
     );
   },
@@ -9267,7 +9275,7 @@ test("桌面偏好 · 优先引导只发送匹配的本机轮次，兼容队列�
   const first = (await read()).queue!.items[0];
   assert(first.steerable);
   assert.equal((await read()).steerReady, false);
-  await call({ op: "chatQueue", action: "remove", item: first.id, id });
+  await call({ op: "chatQueue", action: "remove", item: first.id, id,version:(await read()).queue!.version });
   assert.equal((await read()).steerReady, true);
   db.setPrefs({ ...db.settings(), followUpMode: "steer" });
   await call({ ...send, id, queueAfter, input: { text: "补充", files: [] } });
@@ -9299,4 +9307,88 @@ test("桌面存储 · 工作树登记、只读检查与忽略文件保护", macW
   await assert.rejects(remove(), /忽略文件/);
   assert(fs.existsSync(f.path));
   assert(!JSON.stringify(await report()).includes("synthetic"));
+});
+
+test("对话派发 · 引导写出后中断，重开保留原文、暂停并不继承引导",async t=>{
+  const first=await accountBindingFixture(t);
+  const {messages,choice,state,file}=first;
+  state.hold=true;
+  state.holdSteer=true;
+  const id=await first.call({op:"chatSend",choice,input});
+  const turnId=first.db.chatTurns(id)[0].id;
+  await first.call({op:"chatSend",id,choice,input:{text:"补充",files:[]},queueAfter:turnId});
+  /** 查询首个引擎尚在生成的轮次和引导状态。 */
+  const read=()=>first.call({op:"chatRead",id});
+  for(let i=0;i<120&&!(await read()).queue!.items[0].steerable;i++)await tick();
+  const queue=(await read()).queue!;
+  await first.call({op:"chatQueue",action:"steer",id,turnId,item:queue.items[0].id,version:queue.version});
+  assert.equal((await read()).queue?.pending,queue.items[0].id);
+  first.engine.close();
+  const second=fixture(t,file);
+  const after=await second.call({op:"chatRead",id});
+  assert.match(after.queue!.paused!,/引导结果待核对/);
+  assert.equal(after.queue!.pending,undefined);
+  assert.equal(after.queue!.items[0].steerable,false);
+  assert.equal(after.turns[0].input.text,input.text);
+  const taken=await second.call({op:"chatQueueTake",id,item:queue.items[0].id,version:after.queue!.version});
+  assert.deepEqual(taken.input,{text:"补充",files:[]});
+  assert.equal(messages.filter(m=>m.method==="turn/steer").length,1);
+  assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
+});
+
+test("对话派发 · 队列持久化失败不清空输入，受控附件不进列表或凭据，损坏时拒发",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"hub-queue-files-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,"hub.sqlite");
+  const first=fixture(t,file);
+  const choice=await first.provider({token:randomUUID()});
+  first.queue.push(new Response(new ReadableStream()));
+  const id=await first.call({op:"chatSend",choice,input});
+  const turn=first.db.chatTurns(id)[0].id;
+  const proof=new DatabaseSync(file);
+  const data=Buffer.from("只在已提交附件中保存").toString("base64");
+  const send={op:"chatSend" as const,id,choice,queueAfter:turn,input:{text:"附件",files:[{type:"image/png" as const,name:"fixture.png",data}]}};
+  proof.exec("CREATE TRIGGER full_disk BEFORE INSERT ON chat_outbox BEGIN SELECT RAISE(ABORT,'full'); END");
+  await assert.rejects(first.call(send));
+  assert.equal((await first.call({op:"chatRead",id})).queue,undefined);
+  proof.exec("DROP TRIGGER full_disk");
+  await first.call(send);
+  await first.call(send);
+  const body=String(proof.prepare("SELECT data FROM chat_outbox").get()?.data);
+  assert(!body.includes(first.db.chatProviders()[0].cipher!));
+  assert(!body.includes(data));
+  first.engine.close();
+  const second=fixture(t,file);
+  /** 重新从启动后的库读取队列，避免误用关闭前的对象。 */
+  const read=()=>second.call({op:"chatRead",id});
+  const queue=(await read()).queue!;
+  assert.equal(JSON.stringify(queue).includes(data),false);
+  const taken=await second.call({op:"chatQueueTake",id,item:queue.items[1].id,version:queue.version});
+  assert.deepEqual(taken.input,send.input);
+  proof.prepare("UPDATE chat_outbox_files SET data='[]'").run();
+  const version=(await read()).queue!.version;
+  await second.call({op:"chatQueue",id,item:queue.items[0].id,version,action:"resume"});
+  assert.match((await read()).queue!.paused!,/附件已变化/);
+  assert.equal(second.seen.length,0);
+  await second.call({op:"chatQueue",id,item:queue.items[0].id,version:(await read()).queue!.version,action:"remove"});
+  assert.equal(proof.prepare("SELECT count(*) n FROM chat_outbox_files").get()?.n,0);
+  proof.close();
+});
+
+test("对话派发 · 密钥换绑不会把暂停队列发给新账号",async t=>{
+  const f=fixture(t);
+  const choice=await f.provider({token:randomUUID()});
+  f.queue.push(new Response(new ReadableStream()));
+  const id=await f.call({op:"chatSend",choice,input});
+  const turnId=f.db.chatTurns(id)[0].id;
+  await f.call({op:"chatSend",id,choice,input,queueAfter:turnId});
+  await f.call({op:"chatStop",id,turnId});
+  const before=f.seen.length;
+  await f.call({op:"chatSaveProvider",data:{...base,id:choice.providerId,token:randomUUID()}});
+  /** 复核更换模型密钥后留在原会话中的暂停原因。 */
+  const read=()=>f.call({op:"chatRead",id});
+  const queue=(await read()).queue!;
+  await f.call({op:"chatQueue",id,item:queue.items[0].id,version:queue.version,action:"resume"});
+  assert.match((await read()).queue!.paused!,/接收方、账号或项目已变化/);
+  assert.equal(f.seen.length,before);
 });

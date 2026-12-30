@@ -17,6 +17,8 @@ export type NativeBinding = {
   projectKey?: string;
   // 原生定位仅在产生它的独立目录有效。临时线程只保留接收方核对信息。
   homeKey?: string;
+  /** 本机原生回执的身份见证，仅对本轮已验证的独立账号目录有效。 */
+  identityKey?: string;
   temporary?: true;
   owner: string;
   account: string;
@@ -149,7 +151,10 @@ export class ChatUpdates {
   ) {}
 
   // 只在本轮原生输入通道就绪期间接受补充消息。
-  steer?: (text: string, done: (accepted: boolean) => void) => void;
+  steer?: (text: string, done: (accepted:boolean,rejected?:boolean)=>void, beforeWrite?:()=>void) => void;
+  // 与聚合后的公开进度分离。只有对应连接和请求的适配器能提交派发证据。
+  delivery?: (stage:import("./chat-delivery").Receipt)=>void;
+  identify?: (account?:string)=>void;
   binding?: NativeBinding;
   // 工作流也会记录过程，但不得附加桌面协作指令或等待用户回答。
   interactive = false;

@@ -331,3 +331,49 @@ export async function historyStats(
   }
   return result;
 }
+
+/** 仅采信原线程原轮次的明确完成回执，不能用过程消息、邻轮内容或推理替代。 */
+export async function readDeliveredReply(root:string,thread:string,turn:string){
+  if(!uuid.safeParse(turn).success)return;
+  return readRollout(root,thread,async lines=>{
+    let verified=false,active=false;
+    for await(const line of lines){
+      if(!line.trim())continue;
+      const {type,payload}=JSON.parse(line);
+      if(!verified){
+        if(type!=="session_meta"||payload?.id!==thread)return;
+        verified=true;
+        continue;
+      }
+      if(type==="session_meta" || (payload?.thread_id && payload.thread_id!==thread))return;
+      if(type!=="event_msg")continue;
+      if(payload.type==="task_started"){
+        if(active)return;
+        active=payload.turn_id===turn;
+      }
+      if(!active||payload.turn_id!==turn)continue;
+      if(payload.type==="turn_aborted")return;
+      if(payload.type==="task_complete"){
+        const text=payload.last_agent_message;
+        if(typeof text==="string" && text.trim() && text.length<=100000)return text;
+        return;
+      }
+    }
+  });
+}
+
+/** 核对原生接收后的孤立末轮。只补充本次阅读视图，不推进队列或重写权限和历史。 */
+export async function recoverDeliveredReply(db:Store,accounts:CodexAccounts,thread:string,turn?:ChatTurn){
+  if(!turn||turn.delivery!=="已送达，答复未完整"||!turn.choice.codexAuthId||turn.input.files.length)return;
+  const binding=db.nativeBinding(thread,turn.id);
+  if(!binding?.pending?.attempt || !binding.identityKey || !binding.homeKey || binding.owner!==thread)return;
+  try{
+    const scope=accounts.resolve(turn.choice.codexAuthId);
+    if(!scope.root||scope.homeKey!==binding.homeKey||scope.identityKey!==binding.identityKey)return;
+    const reply=await readDeliveredReply(scope.root,binding.threadId,binding.pending.attempt);
+    const current=accounts.resolve(turn.choice.codexAuthId);
+    if(reply&&current.identityKey===scope.identityKey && current.homeKey===scope.homeKey)turn.receiptReply=reply;
+  }catch{
+    // 已注销或失效的账号不回退到默认登录目录。
+  }
+}

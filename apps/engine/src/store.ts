@@ -1,3 +1,4 @@
+import { ChatDelivery, deliverySchema, deliveryTables } from "./chat/chat-delivery";
 import { ChatSessions, sessionSchema, sessionTriggers } from "./chat/chat-sessions";
 import { conversationInventory } from "./chat/conversation-inventory";
 import type { NativeBinding } from "./chat/chat-updates";
@@ -24,6 +25,7 @@ import {
   prefs,
   defaultPolicy,
   eventStamp,
+  type EngineTask,
   type DiagnosticFacts,
   symptom,
   type HistoryQuery,
@@ -94,9 +96,12 @@ const resolved = sql`SELECT json_set(connections.data,
   FROM connections LEFT JOIN auths ON ${authJoin}`;
 /** 唯一写入点为引擎进程。绑定参数交给 Drizzle，执行使用 Electron 内置 SQLite，避免原生 ABI 重编译。 */
 export class Store {
+  // 仅报告本次启动实际处理的中断任务，绝不从这些记录二次调度。
+  readonly interrupted:EngineTask[]=[];
   readonly development?: DevelopmentProfile;
   private db: DatabaseSync;
   private sessions?: ChatSessions;
+  readonly delivery: ChatDelivery;
   readonly assets: AssetCatalog;
   readonly retention: Retention;
   readonly summaries: SummaryIndex;
@@ -109,6 +114,7 @@ export class Store {
     if (identity) this.development = checkDevelopmentStore(path, identity);
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
+    this.delivery = new ChatDelivery(this.db);
     this.discussions=new DiscussionStore(this.db);
     this.demandSources = new DemandSources(this.db, (work) => this.tx(work));
     this.summaries = new SummaryIndex(this.db);
@@ -155,6 +161,7 @@ export class Store {
       "chat_storage",
       "chat_storage_cleanup",
       "chat_turns",
+      ...deliveryTables,
       "codex_bindings",
       "codex_accounts",
     ];
@@ -267,6 +274,7 @@ export class Store {
             );
           this.db.exec(discussionSchema);
           this.db.exec(sessionSchema);
+          this.db.exec(deliverySchema);
           // 和新库结构在同一事务中登记归属，不能为缺标记的既有库补签。
           if (!prior && this.development)
             this.putRecord("development", "profile", this.development.id);
@@ -280,6 +288,13 @@ export class Store {
     }
     this.demandSources.resumeCleanup();
     this.tx(() => {
+      const delivery=this.delivery.interrupt();
+      this.interrupted.push(...delivery);
+      // 旧版生成记录可能没有派发账本。让用户核对，不推断已发送或允许自动重试。
+      const handled=new Set(delivery.filter(x=>x.kind==="对话").map(x=>x.id));
+      for(const r of this.db.prepare("SELECT id,thread,json_extract(data,'$.privateChannel') AS privateChannel FROM chat_turns WHERE json_extract(data,'$.status')='生成中'").iterate())
+        if(!handled.has(String(r.id)))this.interrupted.push({kind:"对话",id:String(r.id),
+          target:r.privateChannel?undefined:String(r.thread),stage:"已停止，回执缺失"});
       // 非正常退出时不重发已提交的请求，允许用户在原会话手动重试。
       this.write(
         sql`UPDATE chat_turns SET data=json_set(data,'$.status','已停止') WHERE json_extract(data,'$.status')='生成中'`,

@@ -12,19 +12,19 @@ export function MessageQueue({ id, queue, turnId, recover }: {
   id: string; queue: Queue; turnId?: string; recover?: (item:string)=>Promise<void>;
 }) {
   const [more, show] = useState<string>();
-  const [edit, setEdit] = useState<{ id: string; text: string; resume: boolean }>();
+  const [edit, setEdit] = useState<{ id: string; text: string; resume: boolean; version:number }>();
   const [error, report] = useState("");
   const [busy, wait] = useState(false);
   const locked = busy || !!queue.pending;
 
   /** 发送稳定的消息编号，列表顺序由引擎确认，失败时保留编辑内容。 */
-  async function act(item: string, action: Action, text?: string) {
+  async function act(item: string, action: Action, text?: string, version=queue.version) {
     wait(true);
     report("");
     try {
-      await window.hub.call({ op: "chatQueue", id, item, action, turnId, text });
+      const result=await window.hub.call({ op: "chatQueue", id, item, action, turnId, text,version });
       show(undefined);
-      return true;
+      return result.version;
     } catch (e) {
       report((e as Error).message);
       return false;
@@ -35,20 +35,22 @@ export function MessageQueue({ id, queue, turnId, recover }: {
 
   /** 只恢复本次编辑主动暂停的队列，停止或失败后必须手动继续。 */
   async function finish(save: boolean) {
-    if (!edit || (save && !await act(edit.id, "edit", edit.text))) return;
+    if(!edit)return;
+    const version=save?await act(edit.id,"edit",edit.text,edit.version):edit.version;
+    if(!version)return;
     setEdit(undefined);
     if (edit.resume && (queue.paused === "队列已暂停" || !queue.paused))
-      await act(edit.id, "resume");
+      await act(edit.id, "resume",undefined,version);
   }
 
   return <section className="chat-queue" aria-label="待发消息">
     {error && <div role="alert">{error}</div>}
     {queue.paused && !edit && <div className="queue-note">
       <span>{queue.paused}</span>
-      {!queue.revoked && <button disabled={locked} onClick={() => void act(queue.items[0].id, "resume")}>继续排队</button>}
+      {!queue.revoked && <button disabled={locked} onClick={() => void act(queue.items[0].id, "resume")}>{queue.restored?"核对后继续":"继续排队"}</button>}
     </div>}
     {queue.items.map((item, index) => {
-      const title = [item.verify && "仅验证", item.text, ...item.files].filter(Boolean).join(" · ");
+      const title = [queue.restored && item.model, item.verify && "仅验证", item.text, ...item.files].filter(Boolean).join(" · ");
       if (queue.revoked)
         return (
           <div key={item.id} className="queue-row">
@@ -85,9 +87,13 @@ export function MessageQueue({ id, queue, turnId, recover }: {
         <div key={item.id} className="queue-row">
           <ListEnd size={14} />
           <span title={item.model + " · " + title}>{title}</span>
+          {(queue.paused || more===item.id) && <button disabled={locked || !!edit || !recover}
+            title={recover ? "从队列移出，不继承原授权" : "请先处理当前草稿"}
+            onClick={()=>void recover?.(item.id)}>取回草稿</button>}
           {more === item.id ? <>
             <Icon size={14} label="编辑" i={Pencil} disabled={locked || !!edit} onClick={async () => {
-              if (await act(item.id, "pause")) setEdit({ id: item.id, text: item.text, resume: !queue.paused });
+              const version=await act(item.id,"pause");
+              if(version)setEdit({ id: item.id, text: item.text, resume: !queue.paused,version });
             }}/>
             <Icon size={14} label="上移" i={ArrowUp} disabled={locked || !index}
               onClick={() => void act(item.id, "up")}/>

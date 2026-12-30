@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readCodexStats, readImageError } from "../../apps/engine/src/codex/codex-history-stats";
+import { readCodexStats, readImageError, readDeliveredReply } from "../../apps/engine/src/codex/codex-history-stats";
 import { request } from "../../packages/protocol/src";
 
 const thread = "01941f29-7c00-7000-8000-000000000001";
@@ -225,4 +225,17 @@ test("对话生图历史只读匹配独立线程、失败尝试及生图工具�
   assert.equal(await readImageError(root, thread, two), undefined);
   save([...rows, output], randomUUID());
   assert.equal(await readImageError(root, thread, one), undefined);
+});
+
+test("对话派发 · 原生答复只读同线程同尝试的明确终态，拒绝串轮、停止及错误来源",async t=>{
+  const {root,save}=fixture(t);
+  const done=event(one,"task_complete",{last_agent_message:"原生最终回复"});
+  save([start,answer,done,event(two,"task_started"),event(two,"task_complete",{last_agent_message:"下一轮"})]);
+  assert.equal(await readDeliveredReply(root,thread,one),"原生最终回复");
+  for(const rows of [[start,answer],[start,event(one,"turn_aborted"),done],[start,event(two,"task_started"),done],[done]]){
+    save(rows);
+    assert.equal(await readDeliveredReply(root,thread,one),undefined);
+  }
+  save([start,done],randomUUID());
+  assert.equal(await readDeliveredReply(root,thread,one),undefined);
 });

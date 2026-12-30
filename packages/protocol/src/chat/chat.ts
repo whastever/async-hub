@@ -309,7 +309,7 @@ export const chatChoice = z
     (c) => c.protocol === "codex" || Object.hasOwn(httpEfforts, c.effort),
   );
 // 只有桌面对话可以逐轮选速。省略时沿用原生线程配置，不改变后台任务契约。
-const desktopChatChoice = chatChoice.safeExtend({
+export const desktopChatChoice = chatChoice.safeExtend({
   speed: z.enum(["standard", "fast"]).optional(),
 }).refine(c => c.speed === undefined || c.protocol === "codex");
 export type ChatChoice = z.infer<typeof desktopChatChoice>;
@@ -788,6 +788,7 @@ export type ChatActivityEntry = {
 };
 
 export type ChatTurn = {
+  privateChannel?:true;
   // 计划来自本轮公开通知，旧轮次可能没有步骤。
   plan?: { step: string; status: "pending" | "inProgress" | "completed" }[];
   nativeDecisions?: NativeDecision[];
@@ -828,6 +829,10 @@ export type ChatTurn = {
   activity?: string[];
   // 位置与 activity 一一对应。超出显示预算的操作仅保留分类计数。
   activityEntries?: ChatActivityEntry[];
+  /** 本机派发证据，只在读取需要核对的历史轮次时附加。 */
+  delivery?: "未发送" | "服务拒绝" | "结果待核对" | "已送达，答复未完整";
+  /** 仅在本机复核原生终态时可见，不参与历史重放或迁移。 */
+  receiptReply?: string;
   omittedActivity?: { running: number; done: number; failed: number; lines: number };
   // 未标注的 Codex 增量可能随后改为公开说明。只有正式正文才自动收起过程。
   replyPhase?: "draft" | "final";
@@ -1114,11 +1119,11 @@ export const chatRequests = [
     (m) => m.choice.protocol === "codex" || !attachmentIssue(m.input.files, false),
   ),
   z.strictObject({
-    op: z.literal("chatQueue"), id, item: id,
+    op: z.literal("chatQueue"), id, item: id, version: z.int().positive(),
     action: z.enum(["remove", "up", "down", "edit", "pause", "resume", "steer"]),
     text: z.string().max(100000).optional(), turnId: id.optional(),
   }),
-  z.strictObject({ op: z.literal("chatQueueTake"), id, item: id }),
+  z.strictObject({ op: z.literal("chatQueueTake"), id, item: id, version: z.int().positive() }),
   z.strictObject({
     op: z.literal("chatNativeDecision"), id, turnId: id, nonce: id,
     // 不传文件序号即拒绝。正向答复必须经主进程另行核对。
@@ -1170,6 +1175,8 @@ export type ChatReplies = DataReplies & {
     // 仅表示当前轮已开放引导，不代替发送时的授权和消息校验。
     steerReady?: boolean;
     queue?: {
+      version: number;
+      restored?: boolean;
       revoked?: boolean;
       paused?: string;
       pending?: string;
@@ -1201,6 +1208,7 @@ export type ChatReplies = DataReplies & {
   chatDevelopmentDiff: DevelopmentList | DevelopmentDetail;
   chatDevelopmentPublish: { message: string };
   chatProjectSend: string;
+  chatQueue: { version: number };
   chatQueueTake: { choice: ChatChoice; input: PromptInput };
   chatFork: string;
   chatStorage: {

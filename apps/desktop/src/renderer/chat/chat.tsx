@@ -360,10 +360,10 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
 
   /** 仅取回用户选定的待发内容，不恢复授权，也不自动提交。 */
   async function recover(item: string) {
-    if (!active || busy) return;
+    if (!active || busy || !read?.queue) return;
     submit(true);
     try {
-      const { choice, input } = await call({ op: "chatQueueTake", id: active, item });
+      const { choice, input } = await call({ op: "chatQueueTake", id: active, item, version:read.queue.version });
       update({ ...input, choice });
     } catch (e) {
       report((e as Error).message);

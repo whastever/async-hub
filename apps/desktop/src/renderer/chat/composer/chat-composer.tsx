@@ -617,7 +617,7 @@ export function Composer({
               onClick={() => {
                 if (!suggestions.accept()) submit(true);
               }}
-              title={nextAction === "优先引导" ? "当前轮无法引导或已有待发消息时排队" : undefined}
+              title={(nextAction === "优先引导" ? "当前轮无法引导或已有待发消息时排队。" : "")+"待发消息及附件保存在本机，重启暂停"}
             >
               {nextAction}
             </button>
@@ -664,6 +664,7 @@ export function Composer({
                 : "请先在「设置 → 模型与集成」添加或启用供应商"}
           </span>
         )}
+        {running && !preparing && <span title="待发消息和附件保存在本机，重启后暂停">排队内容和附件存本机</span>}
         {preparing ? (
           <span>Esc 停止</span>
         ) : answering ? (

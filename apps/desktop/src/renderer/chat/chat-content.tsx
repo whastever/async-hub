@@ -641,8 +641,18 @@ export function Timeline({
                       prefix={t.progress ? "最后阶段 · " + t.progress.stage + "　" : ""}
                       detail={Object.values(t.operations ?? {}).some(op => op.error === t.error)
                         ? "本轮未完成，请展开失败的操作查看详情" : t.error} />
-                    : <p role="status">{t.status === "失败" ? "生成失败" : "已停止生成"}</p>
+                    : !t.delivery && <p role="status">{t.status === "失败" ? "生成失败" : "已停止生成"}</p>
                   )}
+                  {t.receiptReply && <details className="chat-recovered-reply" open>
+                    <summary>已从原账号找到本轮最终答复 · 仅供核对，不会续发</summary>
+                    <StreamAnswer text={t.receiptReply} running={false}/>
+                  </details>}
+                  {t.delivery && !t.receiptReply && <p role="status" className="chat-delivery">
+                    <strong>{t.delivery}</strong>
+                    {t.delivery==="未发送" || t.delivery==="服务拒绝"
+                      ? " · 请核对原输入和模型配置后重试"
+                      : " · 请先在原账号核对执行结果。重试会发起新请求，可能重复执行或计费。"}
+                  </p>}
                   <div className="chat-message-tools">
                     {t === last && outside === "above" && pinned && !pinned.active && (
                       <span className="chat-end-status">

@@ -560,7 +560,7 @@ async function withCodex<T>(
   let running: { threadId: string; turnId: string } | undefined;
   let guard: ReadPolicy["notification"] | undefined;
   // 引导和输出共用一条流。只按请求编号分流回执，避免并发读取吞掉正文。
-  let steering: { id: number; turn: string; done: (ok: boolean) => void } | undefined;
+  let steering: { id: number; turn: string; done: (ok: boolean,rejected?:boolean) => void } | undefined;
   /** 任务持有独占连接，取消不会触及其余会话。 */
   function cancel() {
     if (running && !connection.closed && child.stdin.writable) {
@@ -576,7 +576,7 @@ async function withCodex<T>(
       signal.throwIfAborted();
       const { turn, done } = steering;
       steering = undefined;
-      done(!event.value.error && z.object({ turnId: z.literal(turn) }).safeParse(event.value.result).success);
+      done(!event.value.error && z.object({ turnId: z.literal(turn) }).safeParse(event.value.result).success,!!event.value.error);
       event = await stream.next();
     }
     signal.throwIfAborted();
@@ -611,7 +611,7 @@ async function withCodex<T>(
   }
 
   /** 生成开始前或结束后允许等待单独的请求回执。 */
-  async function call(method: string, params: object, completedTurn?: string) {
+  async function call(method: string, params: object, completedTurn?: string, rejected?:()=>void) {
     const id = request(method, params);
     for (;;) {
       const msg = await next();
@@ -627,6 +627,7 @@ async function withCodex<T>(
       if (method === "modelProvider/capabilities/read" && msg.error) return {};
       // 恢复失败不能降级为创建线程。只检查冲突标记，不把服务端消息或线程编号传给窗口。
       if (msg.error) {
+        rejected?.();
         const detail = z.object({ message: z.string() }).safeParse(msg.error).data;
         // 只允许解析器的数字坐标进入设置诊断；原始 TOML 消息可能包含凭据。
         if (method === "config/read" && detail) {
@@ -709,10 +710,11 @@ async function withCodex<T>(
         child.stdin.write(JSON.stringify({ id, result }) + "\n");
       },
       readImage: params => request("thread/images/read", params),
-      steer: (threadId, turn, text, done) => {
+      steer: (threadId, turn, text, done, beforeWrite) => {
         signal.throwIfAborted();
         if (steering || !child.stdin.writable) throw new Problem("暂时无法引导");
         const id = ++connection.sequence;
+        beforeWrite?.();
         steering = { id, turn, done };
         child.stdin.write(JSON.stringify({ method: "turn/steer", id, params: {
           threadId, expectedTurnId: turn, input: [{ type: "text", text, text_elements: [] }],
@@ -793,7 +795,7 @@ export type Client = {
   identity?:string;
   home?:string;
   cliVersion?:string;
-  steer: (threadId: string, turn: string, text: string, done: (ok: boolean) => void) => void;
+  steer: (threadId: string, turn: string, text: string, done: (ok: boolean,rejected?:boolean) => void, beforeWrite?:()=>void) => void;
   track: (running?: { threadId: string; turnId: string }) => void;
   account: string;
   identified: boolean;
@@ -802,6 +804,7 @@ export type Client = {
     method: string,
     params: object,
     completedTurn?: string,
+    rejected?:()=>void,
   ) => Promise<unknown>;
   readImage: (params: {threadId:string;turnId:string;itemId:string;index:0}) => number;
   answer: (id: string | number, result: { answers: Record<string, {answers: string[]}> }) => void;
@@ -1385,6 +1388,7 @@ export async function generateWithCodex(
         (client.identified && (nativeChat || (!scope?.root && automatic))));
       const persist = tracked && !!scope?.root;
       if (updates && client.identified) updates.account = client.account;
+      updates?.identify?.(updates.account);
       const previous = tracked ? updates.restore?.(
         client.account, persist ? scope.homeKey : undefined, scope?.changedHome,
       ) : undefined;
@@ -1407,7 +1411,7 @@ export async function generateWithCodex(
       function checkpoint(threadId: string, attempt?: string, confirmed = previous?.turnId ?? "") {
         if (!persist) return;
         updates?.checkpoint?.({
-          owner: updates.owner!, homeKey: scope?.homeKey, threadId, turnId: confirmed, account: client.account,
+          owner: updates.owner!, homeKey: scope?.homeKey, identityKey:client.identity, threadId, turnId: confirmed, account: client.account,
           attachments: reader, references: previous?.references ?? [], files,
           pending: { through: frontier, choice, attempt },
         });
@@ -1522,6 +1526,7 @@ export async function generateWithCodex(
       }
       // 等待本地会话启动期间，用户可能已经撤销当前轮引用的知识目录。
       access?.recheck?.();
+      updates?.delivery?.("writing");
       const { turn } = z
         .object({ turn: z.object({ id: z.string().min(1) }) })
         .parse(
@@ -1538,17 +1543,18 @@ export async function generateWithCodex(
             effort: choice.effort === "auto" ? undefined : choice.effort,
             // 普通对话跟随 Codex 的摘要设置，公开说明由 agentMessage.phase 标识。
             summary: updates && !automatic ? "detailed" : settings.summary,
-          }),
+          },undefined,()=>updates?.delivery?.("rejected")),
         );
+      updates?.delivery?.("accepted");
       // 无原生能力的旧连接仍需在取消时直接终止，不等待不支持的中断回执。
       if (tracked && (nativeChat || project)) client.track({threadId, turnId: turn.id});
       if (persist) {
         // 含附件的中断轮次不能跳过下次来源复核。
         if (!input.files.length) checkpoint(threadId, turn.id);
       }
-      if ((automatic || (project && choice.mode==="chat")) && updates) updates.steer = (text, done) => {
+      if ((automatic || (project && choice.mode==="chat")) && updates) updates.steer = (text, done, beforeWrite) => {
         access?.recheck?.();
-        client.steer(threadId, turn.id, text, done);
+        client.steer(threadId, turn.id, text, done,beforeWrite);
       };
       updates?.stage("等待响应");
       let streaming = false,
