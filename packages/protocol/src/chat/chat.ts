@@ -947,7 +947,7 @@ export const chatRequests = [
   ...sourceRequests,
   ...usageRequests,
   ...dataRequests,
-  z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional() }),
+  z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional(), expected: modelProxyAddress.optional() }),
   z.strictObject({ op: z.literal("chatProviders") }),
   z.strictObject({ op: z.literal("chatModels"), data: access }),
   z.strictObject({ op: z.literal("chatCodexEfforts"), id, details:z.strictObject({account:id.nullable()}).optional() }),

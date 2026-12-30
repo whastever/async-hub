@@ -9,6 +9,8 @@ import {nativeProviderRequest, type NativeProviderView} from "./codex/native-pro
 export * from "./codex/native-provider";
 import {browserEffectsRequest, type BrowserEffectsReplies} from "./settings/browser-effects";
 export * from "./settings/browser-effects";
+import {proxyHealthRequest, type ProxyReading} from "./chat/proxy-health";
+export * from "./chat/proxy-health";
 import { updateRequests, type UpdateReplies } from "./settings/updates";
 import { desktopPreferences, desktopRequests, type DesktopReplies } from "./settings/desktop-settings";
 export * from "./settings/desktop-settings";
@@ -634,6 +636,7 @@ export const request = z.discriminatedUnion("op", [
   workspaceRuntime,
   hostSettingsRequest,
   hostProfileRequest,
+  proxyHealthRequest,
   ...chatRequests,
   ...codexAccountRequests,
   z.strictObject({
@@ -767,6 +770,7 @@ export type Replies = DesktopReplies &
     terminalRun:string;
     replyOpen:{text?:string};
     replyBrowse: boolean;
+    modelProxyHealth:ProxyReading[];
     state: Snapshot;
     save: string;
     run: string;

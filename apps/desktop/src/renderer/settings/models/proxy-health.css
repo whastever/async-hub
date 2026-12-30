@@ -1,0 +1,42 @@
+.proxy-health {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.proxy-health strong {
+  color: var(--text);
+}
+.proxy-health .select,
+.proxy-health select {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+.proxy-health-actions,
+.proxy-health-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.proxy-health-result {
+  padding: 7px 10px;
+  background: var(--soft);
+  border-radius: 8px;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.proxy-health-result + .proxy-health-result {
+  margin-top: 6px;
+}
+.proxy-health [role="status"]:empty {
+  display: none;
+}

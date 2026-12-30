@@ -52,10 +52,12 @@ const base: ProviderInput = {
   models: ["model-A", "model-B"],
 };
 const input = { text: "生成示例", files: [] };
+// 回环实测需要确认未继承前一条重启用例的 HTTP 替身。
+const originalFetch = globalThis.fetch;
 // 同一次测试重建引擎前先释放旧替身，避免叠套两次后框架只能恢复到第一层。
 const restoreChatFetch = new WeakMap<TestContext, () => void>();
 /** 为内存引擎模拟绑定凭据和供应商，只在测试进程中保留随机值。 */
-function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChanged"]) {
+function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChanged"], waitUnlock?: () => Promise<void>) {
   const vault = new Map<string, { key: string; target: string }>();
   const host: Host = {
     chatChanged,
@@ -71,6 +73,7 @@ function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChan
         vault.set(id, { target, key: value });
         return id;
       }
+      if (waitUnlock) await waitUnlock();
       const row = vault.get(value);
       if (row?.target !== target) throw Error();
       return row.key;
@@ -9865,4 +9868,45 @@ test("05b · 自动档复核下架与图文声明，失败不提交、不改投�
  state.inputModalities=undefined;
  assert.equal((await end(await call(picture))).status,"已完成");
  assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
+});
+
+test("09i 模型代理 · 引擎接受发送后等待凭据期间切换，原请求只走旧代理", async (t) => {
+  // 引擎构造时复制宿主，必须提前注入暂停点，并证明解密确实在等待。
+  let release!: () => void;
+  let unlocks = 0;
+  const delay = new Promise<void>((resolve) => { release = resolve; });
+  const { call, provider, end } = fixture(t, ":memory:", undefined, () => {
+    unlocks++;
+    return delay;
+  });
+  t.mock.restoreAll();
+  assert.equal(globalThis.fetch, originalFetch, "回环请求仍由前一用例拦截");
+  const hits: string[] = [];
+  /** 两个代理和目标都只计本机到达次数，不转发、不保留头或正文。 */
+  async function local(name: string) {
+    const server = createServer((req, res) => {
+      hits.push(name);
+      req.resume();
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: name }, finish_reason: "stop" }] }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    return "http://127.0.0.1:" + address.port;
+  }
+  const target = await local("直连"), first = await local("原代理"), next = await local("新代理");
+  const choice = await provider({ host: target, token: randomUUID() });
+  await call({ op: "chatProxy", address: first });
+  const id = await call({ op: "chatSend", choice, input });
+  assert.equal(unlocks, 1);
+  await call({ op: "chatProxy", address: next });
+  assert.deepEqual(hits, []);
+  release();
+  const firstResult = await end(id);
+  assert.equal(firstResult.reply, "原代理", firstResult.error);
+  assert.equal((await end(await call({ op: "chatSend", choice, input }))).reply, "新代理");
+  assert.deepEqual(hits, ["原代理", "新代理"]);
 });

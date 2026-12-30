@@ -352,6 +352,9 @@ export class Chat {
       this.db.usage.backfill({...config,id,cipher},this.now());
       this.ensureDefault();
     });
+    if (old) {
+      this.accounts.network.health.cancel(undefined, id);
+    }
     if (old) this.projectAccess.invalidate((g) => g.view.providerId === id);
     this.releaseUnused();
     return id;
@@ -1662,6 +1665,7 @@ export class Chat {
           this.db.removeChatProvider(m.id);
           this.ensureDefault();
         });
+        this.accounts.network.health.cancel(undefined, m.id);
         this.projectAccess.invalidate((g) => g.view.providerId === m.id);
         return this.releaseUnused();
       case "chatDefault": {

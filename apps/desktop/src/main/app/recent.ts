@@ -254,6 +254,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "hostSettings":
     case "hostProfile":
     case "state":
+    case "modelProxyHealth":
     case "chatProxy":
     case "chatProviders":
     case "codexAccounts":

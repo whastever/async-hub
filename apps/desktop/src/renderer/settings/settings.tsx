@@ -88,6 +88,7 @@ import {
   Toggle,
   type ExitGuard,
 } from "../shared/components";
+import { ProxyHealthPanel } from "./models/proxy-health";
 import { modelProxyAddress } from "@orbit/protocol";
 import { useModelSettings } from "./models/model-settings";
 import { author, license, version } from "../../../../../package.json";
@@ -222,6 +223,7 @@ function GeneralSettings({ prefs, rights, change, openTray, chatSession }: Setti
 
 /** 模型代理只在本机保存，空地址让新请求重新沿用启动环境。 */
 function ModelProxySettings() {
+  const [probing, setProbing] = useState(false);
   const [address, setAddress] = useState<string>();
   const [draft, edit] = useState<string>();
   const [saving, wait] = useState(false);
@@ -241,7 +243,7 @@ function ModelProxySettings() {
     if (!result.success) return fail("请填写 HTTP 代理地址和端口，不含账号、路径或参数");
     wait(true);
     try {
-      setAddress(await window.hub.call({ op: "chatProxy", address: result.data }));
+      setAddress(await window.hub.call({ op: "chatProxy", address: result.data, expected: address }));
       edit(undefined);
       fail("");
     } catch (e) {
@@ -259,22 +261,23 @@ function ModelProxySettings() {
           onClick={() => { fail(""); edit(address); }}>配置代理</button>
       </SettingRow>
       {draft !== undefined && (
-        <Sheet title="模型代理" center dirty={draft !== address}
+        <Sheet title="模型代理" center wide dirty={draft !== address}
           close={() => { if (!saving) edit(undefined); }}
           foot={(requestClose) => (
             <>
-              {address && <button className="link" disabled={saving} onClick={() => edit("")}>清空地址</button>}
+              {address && <button className="link" disabled={saving || probing} onClick={() => edit("")}>清空地址</button>}
               <span className="flex" />
               <button className="btn" disabled={saving} onClick={requestClose}>取消</button>
-              <button className="btn primary" disabled={saving || address === draft} onClick={save}>保存</button>
+              <button className="btn primary" disabled={saving || probing || address === draft} onClick={save}>保存</button>
             </>
           )}>
           <Field title="HTTP 代理地址">
             <input aria-label="HTTP 代理地址" placeholder="http://127.0.0.1:7890" maxLength={512}
-              disabled={saving} value={draft} autoComplete="off" spellCheck={false}
+              disabled={saving || probing} value={draft} autoComplete="off" spellCheck={false}
               onChange={e => { edit(e.target.value); fail(""); }} />
           </Field>
-          <p className="note">保存后，Codex 和所有模型默认使用此代理。可在供应商或单个模型中关闭。留空恢复原连接方式。</p>
+          <p className="note">保存后，启用代理的模型新请求和新启动的 Codex 使用此地址。在途请求不重发，DWS 与 Jenkins 不受影响。留空保存会恢复启动环境。</p>
+          <ProxyHealthPanel current={address ?? ""} draft={draft} busy={probing} saving={saving} setBusy={setProbing} />
           {error && <p className="danger" role="alert">{error}</p>}
         </Sheet>
       )}

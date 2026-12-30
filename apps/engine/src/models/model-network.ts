@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Agent, ProxyAgent, type Dispatcher } from "undici";
+import { Agent, type Dispatcher } from "undici";
+import { ProxyHealth, proxyDispatcher } from "./proxy-health";
 import { modelProxyAddress, Problem } from "@orbit/protocol";
 import type { Store } from "../store";
 
 // 未配置时沿用启动环境，显式关闭时使用直连。每个并发任务独立选择线路。
-type Route = { address: string; dispatcher: Dispatcher };
+type Route = { address: string; dispatcher: Dispatcher; users: number };
 const network = new AsyncLocalStorage<Route | undefined>();
 
 /** 代理地址属于本机，不随模型配置或换机包导出。 */
@@ -12,9 +13,13 @@ export class ModelNetwork {
   private proxy?: Route;
   private direct?: Route;
   private address: string;
+  readonly health: ProxyHealth;
+  // 已经开始的操作可能还在解密凭据或等上一段响应，等整个操作退出再释放旧池。
+  private readonly retiring = new Set<Route>();
 
   /** 引擎启动时恢复已校验的代理地址。 */
   constructor(private db: Store) {
+    this.health = new ProxyHealth(db, () => this.address);
     this.address = modelProxyAddress.parse(
       db.record("modelNetwork", "proxy") ?? "",
     );
@@ -25,29 +30,54 @@ export class ModelNetwork {
     if (address !== undefined && address !== this.address) {
       const next = modelProxyAddress.parse(address);
       this.db.putRecord("modelNetwork", "proxy", next);
+      this.health.cancel();
       this.address = next;
-      void this.proxy?.dispatcher.close();
-      this.proxy = undefined;
+      if (this.proxy) {
+        this.retiring.add(this.proxy);
+        this.release(this.proxy);
+        this.proxy = undefined;
+      }
     }
     return this.address;
   }
 
   /** 仅模型适配器读取此上下文，不修改全局 fetch、系统代理或进程环境。 */
-  run<T>(enabled: boolean, work: () => T): T {
+  async run<T>(enabled: boolean, work: () => Promise<T>): Promise<T> {
     let route: Route | undefined;
     if (!enabled) {
-      route = this.direct ??= { address: "", dispatcher: new Agent() };
+      route = this.direct ??= {
+        address: "",
+        dispatcher: new Agent(),
+        users: 0,
+      };
     } else if (this.address) {
       route = this.proxy ??= {
         address: this.address,
-        dispatcher: new ProxyAgent({ uri: this.address, proxyTunnel: false }),
+        dispatcher: proxyDispatcher(this.address),
+        users: 0,
       };
     }
-    return network.run(route, work);
+    if (!route) return network.run(undefined, work);
+    route.users++;
+    try {
+      return await network.run(route, work);
+    } finally {
+      route.users--;
+      this.release(route);
+    }
+  }
+
+  /** 已切换的空闲池不再接收新操作，也不能打断仍在读流的连接。 */
+  private release(route: Route) {
+    if (!route.users && this.retiring.delete(route))
+      void route.dispatcher.close().catch(() => {});
   }
 
   /** 引擎退出时回收本实例的模型连接池。 */
   close() {
+    this.health.cancel();
+    for (const route of this.retiring) void route.dispatcher.destroy();
+    this.retiring.clear();
     void this.proxy?.dispatcher.destroy();
     void this.direct?.dispatcher.destroy();
   }

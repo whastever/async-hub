@@ -1125,6 +1125,7 @@ export class Engine {
   }
   /** 主进程私有的窗口销毁消息，不提供可由页面传入的关窗凭据。 */
   releaseProjectAccess(){
+    this.codexAccounts.network.health.cancel();
     this.chat.projectAccess.close();
   }
   /** 只处理约定的业务操作，所有跨进程输入须再次校验。 */
@@ -1135,6 +1136,14 @@ export class Engine {
     if (m.op === "chatFolderPick")
       return this.chat.handle(m, Array.isArray(selectedPath) ? selectedPath : []);
     if (Array.isArray(selectedPath)) throw new Problem("此操作不支持多个目录");
+    if (m.op === "modelProxyHealth") {
+      const { health } = this.codexAccounts.network;
+      if (m.action.kind === "cancel") {
+        health.cancel(m.action.id);
+        return [];
+      }
+      return health.run(m.action, selectedPath);
+    }
     if (m.op==="orbitMarket") return orbitMarket(this.db,m.action,selectedPath==="confirmed-market");
     if (m.op==="nativeProvider") return nativeProvider(this.codexAccounts,m,selectedPath,()=>this.chat.pulse().running);
     if(m.op==="dataImport")return this.imports.handle(m.action,selectedPath);
@@ -1304,6 +1313,8 @@ export class Engine {
       case "reviewControl":
         return this.reviews.handle(m);
       case "chatProxy":
+        if (m.expected !== undefined && m.expected !== this.codexAccounts.configureProxy())
+          throw new Problem("当前代理已更改，请重新打开模型设置");
         return this.codexAccounts.configureProxy(m.address);
       case "codexLogin":
       case "codexAccounts": {

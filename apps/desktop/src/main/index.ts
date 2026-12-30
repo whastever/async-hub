@@ -50,6 +50,8 @@ import {
   request,
   releasePage,
   Problem,
+  proxyTargets,
+  proxyConsent,
   message,
   jenkins,
   detectEnvironment,
@@ -402,6 +404,9 @@ function openWindow(run?: string) {
   w.webContents.on("render-process-gone", () => frontmost.cancel());
   w.on("closed", () => frontmost.cancel());
   w.webContents.on("render-process-gone", stopDictation);
+  w.webContents.on("did-start-navigation", revokeProxyProbe);
+  w.webContents.on("render-process-gone", revokeProxyProbe);
+  w.on("closed", revokeProxyProbe);
   w.once("ready-to-show", () => {
     if (!quitting) w.show();
   });
@@ -785,10 +790,48 @@ const releases = new Releases(
   process.arch,
   (input, init) => fetch(input, init),
 );
-/** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
+// 保存当前窗口发起的唯一检测，以便在原生确认、联网两个阶段都能撤销。
+let probing: { id: string } | undefined;
+/** 关闭或重载后，旧页面的授权不可用于新窗口。 */
+function revokeProxyProbe() {
+  if (!probing) return;
+  const { id } = probing;
+  probing = undefined;
+  void call({ op: "modelProxyHealth", action: { kind: "cancel", id } }).catch(() => {});
+}
+
+/** 原生确认只绑定当前供应商、目标地址和用户选中的本次出口。 */
+async function checkProxy(cmd: Extract<Request, { op: "modelProxyHealth" }>) {
+  const a = cmd.action;
+  if (a.kind === "cancel") {
+    if (a.id === probing?.id) revokeProxyProbe();
+    return [];
+  }
+  if (probing) throw new Problem("请先完成或取消当前检测");
+  const ticket = probing = { id: a.id };
+  const owner = win, source = worker;
+  try {
+    const [providers, current] = await Promise.all([call({ op: "chatProviders" }), call({ op: "chatProxy" })]);
+    const target = proxyTargets(providers).find(t => t.providerId === a.providerId && t.model === a.model);
+    if (!target || a.current !== current || probing !== ticket || owner !== win || source !== worker)
+      throw new Problem("配置已变化，请重新选择代理和模型");
+    const detail = [
+      target.name + " · " + target.model, "HEAD " + target.endpoint,
+      ...a.addresses.map(address => (address === current ? "当前代理 " : "候选代理 ") + address),
+      "每个出口仅匿名检测一次，不发送密钥、模型名或对话。代理可见目标主机及未加密的路径。不会切换代理或重发业务请求。",
+    ].join("\n");
+    if (!await confirmDesktop("仅检测所选模型出口？", detail) || probing !== ticket)
+      throw new Problem("已取消检测");
+    return await call(cmd, proxyConsent(a, target, current));
+  } finally {
+    if (probing === ticket) probing = undefined;
+  }
+}
 // 目录授权只认当前窗口的原生选择结果。
 let standaloneChoice:{window:BrowserWindow;path:string;stamp:string}|undefined;
+/** 统一捕获窗口与托盘提交的操作，任务的实际结果另从引擎日志读取。 */
 async function perform(cmd: Request) {
+  if (cmd.op === "modelProxyHealth") return { data: await checkProxy(cmd) };
   if (cmd.op === "orbitMarket") {
     const a=cmd.action;
     if(a.kind==="add"||a.kind==="refresh"){
