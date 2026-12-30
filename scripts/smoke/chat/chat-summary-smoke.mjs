@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { desktopTest } from "../../desktop-test.mjs";
 
 const { Store } = createRequire(import.meta.url)("../../../apps/engine/src/store.ts");
+const {TurnRestore}=createRequire(import.meta.url)("../../../apps/engine/src/development/turn-restore.ts");
+const {TurnChanges}=createRequire(import.meta.url)("../../../apps/engine/src/development/turn-changes.ts");
 const outer = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-summary-"));
 process.env.HOME = outer;
 process.env.CODEX_HOME = path.join(outer, "empty-codex");
 const desktop = desktopTest({ parent: outer });
-let app;
+let app,observer;
 try {
   const projectId = randomUUID(),
     folderId = randomUUID(),
@@ -147,8 +150,35 @@ try {
     development: { kind: "edit", revision: 3 },
   };
   seed(devId, "副本示例", "chat", dev, {});
+  // 真实落盘的轮次证据在窗口重开后仍只显示数量，未授权时不能泄漏相对路径。
+  const original={id:folderId,path:folder,identity:[stat.dev,stat.ino,stat.birthtimeNs].join("/")};
+  const grant={view:{...snapshot,id:gitId,version:gitId,keepChanges:true,projectId,providerId:choice.providerId,account:"本地测试"},source:original,plan:{base:fs.realpathSync(outer),root:original,account:{key:"test",fallback:[]}}};
+  const turn=db.chatTurns(gitId)[0].id;
+  fs.writeFileSync(path.join(folder,"before.ts"),"原有行\n旧值\n");
+  fs.writeFileSync(path.join(folder,"manual.ts"),"前\n");
+  const sample=db.changes.start(grant,folder,gitId,turn,randomUUID());
+  const signal=new AbortController().signal;
+  await sample.begin(signal);
+  sample.events.receive("item/completed",{item:{id:"a",type:"fileChange",status:"completed",
+    changes:[{path:"before.ts",kind:{type:"update"},diff:"@@ -2 +2 @@\n-旧值\n+新值\n"}]}});
+  fs.writeFileSync(path.join(folder,"before.ts"),"原有行\n新值\n");
+  fs.writeFileSync(path.join(folder,"manual.ts"),"手工修改\n");
+  await sample.seal(signal);
+  db.changes.finish(sample.record,grant);
+  // 取真实引擎生成的历史差异投影交给 IPC 替身。磁盘随后有新修改也不能换掉历史版本。
+  fs.writeFileSync(path.join(folder,"manual.ts"),"后来写入的内容");
+  const query={op:"chatTurnDiff",projectId,id:gitId,version:gitId,turn};
+  const list=await db.changes.review(grant,query,false);
+  const details=await Promise.all(list.files.map((_,index)=>db.changes.review(grant,{...query,detail:{attempt:list.attempt,index,pair:"turn"}},false)));
+  db.changes.start(grant,folder,id,db.chatTurns(id)[3].id,randomUUID());
   db.setPrefs({ ...db.settings(), collapseTestFiles: true, diffMarkers: "color" });
   db.close();
+  // 只读接入测试副本。原生授权与确认由测试桥代替，真实写入器只接触临时文件夹。
+  observer=new DatabaseSync(path.join(desktop.profile,"hub.sqlite"),{readOnly:true});
+  const changes=new TurnChanges(observer);
+  const restore=new TurnRestore(changes,path.resolve("resources/patch.node"));
+  const captured=changes.record(gitId,turn);
+  if(process.platform==="darwin")Object.assign(details[0],restore.availability(grant,captured,0));
   app = await desktop.launch();
   const page = await app.firstWindow();
   page.setDefaultTimeout(6500);
@@ -157,7 +187,7 @@ try {
   await app.evaluate(
     (
       { ipcMain, BrowserWindow },
-      { gitId, devId, snapshot, projectId, segment, dev },
+      { gitId, devId, snapshot, projectId, segment, dev, list, details, turn },
     ) => {
       BrowserWindow.getAllWindows()[0].setSize(1560, 930);
       const original = ipcMain._invokeHandlers.get("hub:call");
@@ -182,6 +212,19 @@ try {
               })),
             },
           };
+        }
+        if(cmd.op==="chatTurnApply"){
+          if(cmd.id!==gitId||cmd.turn!==turn||cmd.attempt!==list.attempt||cmd.index!==0)throw Error("写入范围不符");
+          globalThis.turnRequest=cmd;
+          return new Promise(resolve=>{globalThis.answerTurn=(answer,available)=>{
+             Object.assign(details[0],available);
+             globalThis.turnRequest=undefined;
+             resolve(answer);
+          }});
+        }
+        if(cmd.op==="chatTurnDiff"){
+          if(cmd.id!==gitId||cmd.turn!==turn||cmd.detail&&cmd.detail.attempt!==list.attempt)throw Error("跨轮读取");
+          return {data:cmd.detail?details[cmd.detail.index]:list};
         }
         if (cmd.op === "chatGitSummary") {
           if (cmd.id !== gitId) throw Error("误读其他项目");
@@ -213,7 +256,7 @@ try {
         return result;
       });
     },
-    { gitId, devId, snapshot, projectId, segment, dev },
+    { gitId, devId, snapshot, projectId, segment, dev, list, details, turn },
   );
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -255,9 +298,55 @@ try {
     await rows.first().locator(".chat-segment").getAttribute("title"),
     "直接修改原文件",
   );
-  console.log("6 轮文案检查通过");
+  await rows.nth(3).getByText("变更采集中断 · 请核对实际文件").waitFor();
+  console.log("6 轮文案和证据中断降级检查通过");
   const panel = page.getByRole("complementary", { name: "对话摘要" });
   await open("项目资料");
+  const evidence=page.locator(".chat-changes");
+  await evidence.getByText("本轮改动 1 · 期间观察到 1 · 不完整 0").click();
+  await evidence.getByText(/变化可能来自命令/).waitFor();
+  assert.doesNotMatch(await evidence.innerText(),/原有行|旧值|新值/);
+  await evidence.getByRole("button",{name:"查看 2 个文件"}).click();
+  const history=page.getByRole("dialog").filter({hasText:"本轮文件差异"});
+  await history.getByText("新值",{exact:true}).waitFor();
+  assert.doesNotMatch(await history.innerText(),/后来写入/);
+  if(process.platform==="darwin"){
+    /** 将界面真实提交交给原生交换器，观察确认取消、成功和后续编辑冲突。 */
+    async function operate(label,decision){
+      await history.getByRole("button",{name:label,exact:true}).click();
+      const until=Date.now()+5000;
+      let command;
+      while(Date.now()<until&&!(command=await app.evaluate(()=>globalThis.turnRequest)))await new Promise(done=>setTimeout(done,15));
+      assert(command);
+      let result;
+      try{
+        const {ticket}=await restore.submit(grant,command,"preview",()=>{});
+        result={data:await restore.submit(grant,command,decision+":"+ticket,()=>{})};
+      }catch(e){result={error:e.message}}
+      await app.evaluate((_,[answer,available])=>globalThis.answerTurn(answer,available),[result,restore.availability(grant,captured,0)]);
+      await history.getByText(result.error??result.data.message,{exact:true}).waitFor();
+      return result;
+    }
+    const undo="撤销此文件的本轮修改",redo="重做此文件的本轮修改";
+    const file=path.join(folder,"before.ts");
+    assert.match((await operate(undo,"cancel")).data.message,/取消/);
+    assert.equal(fs.readFileSync(file,"utf8"),"原有行\n新值\n");
+    await operate(undo,"accept");
+    assert.equal(fs.readFileSync(file,"utf8"),"原有行\n旧值\n");
+    await operate(redo,"accept");
+    assert.equal(fs.readFileSync(file,"utf8"),"原有行\n新值\n");
+    fs.appendFileSync(file,"后来编辑");
+    assert.match((await operate(undo,"accept")).error,/变化|冲突/);
+    assert.equal(fs.readFileSync(file,"utf8"),"原有行\n新值\n后来编辑");
+    assert.equal(fs.readFileSync(path.join(folder,"manual.ts"),"utf8"),"后来写入的内容");
+    console.log("实际原生文件交换 · 取消、撤销、重做、后续修改冲突和并发文件不变通过");
+  }
+  await history.getByRole("button",{name:/manual.ts/}).click();
+  await history.getByText("手工修改",{exact:true}).waitFor();
+  assert.doesNotMatch(await history.innerText(),/原有行|新值|后来写入|撤销此文件/);
+  await page.keyboard.press("Escape");
+  await history.waitFor({state:"detached"});
+  console.log("轮次文件对比、并行变化和切换详情通过");
   assert.equal(await app.evaluate(() => globalThis.gitReads), undefined);
   await btn("切换摘要").click();
   await panel.getByText("README.md").waitFor();
@@ -345,6 +434,7 @@ try {
     "计划、来源、结果、Git、附件预览、切换会话、开发副本和窄窗收起通过",
   );
 } finally {
+  observer?.close();
   if (app) await app.close().catch(() => app.process().kill());
   fs.rmSync(outer, { recursive: true, force: true });
 }

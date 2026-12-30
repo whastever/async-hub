@@ -27,6 +27,8 @@ const binding = z.strictObject({
   projectId: z.uuid(),
   revision: z.int().nonnegative(),
   fallback: z.array(z.string()),
+  // 仅轮次操作使用尝试 ID 定位独立日志，权限和正文仍需由原件单独校验。
+  operation:z.strictObject({turn:z.uuid(),attempt:z.uuid(),direction:z.enum(["undo","redo"]),repo:z.string().optional(),entry:z.string().optional()}).optional(),
 });
 export type Binding = z.infer<typeof binding>;
 export const witness = z.strictObject({
@@ -186,4 +188,11 @@ export function witnessPath(dir: string) {
     dirname(dir),
     "orbit-pending-" + basename(dir).slice("orbit-dev-v1-".length) + ".json",
   );
+}
+
+/** 按尝试绑定恢复日志，避免直接开发与同一对话的副本版本相互覆盖。 */
+export function turnJournal(base:string,owner:Pick<Binding,"id"|"projectId"|"root"|"operation">) {
+ const operation=owner.operation!;
+ const scope=fingerprint(["turn-change-v1",owner.projectId,owner.id,owner.root.id,owner.root.identity,operation.turn,operation.attempt]);
+ return {dir:join(base,"orbit-dev-v1-"+scope),token:operation.attempt,scope,revision:0};
 }

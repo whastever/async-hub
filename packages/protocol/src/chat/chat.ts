@@ -541,6 +541,8 @@ export type ChatWorktree = {
 };
 /** 当前窗口的临时授权，草稿在第一次发送时绑定真实会话。 */
 export type ChatReadAccess = ChatSnapshot & {
+  /** 当前项目授权可选择跨窗口保留本地文本，随原轮次删除。 */
+  keepChanges?: true;
   toolchain?: string;
   dependencies?: boolean;
   version: string;
@@ -799,8 +801,21 @@ export type ChatContentRef = {
   bytes: number;
 };
 
+/** 轮次默认只携带数量。文件名、工作目录和前后像不进入历史、导出或重放。 */
+export type TurnDiffFile={
+ path:string;to?:string;kind:"修改"|"新增"|"删除"|"改名"|"待核实";
+ evidence:"本轮改动"|"期间观察到"|"不完整";source:"文件事件"|"轮次摘要"|"前后对比";
+ issue?:string;staged?:string;working?:string;indexChanged?:boolean;
+};
+export type TurnDifference=
+ | {kind:"list";attempt:string;files:TurnDiffFile[];copy:boolean;kept:boolean;git:boolean}
+ | {kind:"detail";before?:DevelopmentFile;after?:DevelopmentFile;issue?:string;restore?:"undo"|"redo";blocked?:string};
+export type TurnChangeSummary = {
+  confirmed:number; observed:number; incomplete:number; limited?:boolean; interrupted?:boolean;
+};
 export type ChatTurn = {
   privateChannel?:true;
+  changes?:TurnChangeSummary;
   /** 仅用于历史展示，重试、分支和复制前须取得所需原文。 */
   content?: ChatContentRef[];
   /** 仅对正在观看的本轮返回一次完整定稿。后续同版本页面刷新无需折叠或重传。 */
@@ -1008,6 +1023,10 @@ export const chatRequests = [
     revision: z.int().nonnegative(),
     detail: z.strictObject({ scan: id, index: z.int().nonnegative() }).optional(),
   }),
+  z.strictObject({op:z.literal("chatTurnApply"),id,projectId:id,version:id,turn:id,attempt:z.uuid(),
+    index:z.int().nonnegative().max(127),direction:z.enum(["undo","redo"])}),
+  z.strictObject({op:z.literal("chatTurnDiff"),id,projectId:id,version:id,turn:id,
+    detail:z.strictObject({attempt:z.uuid(),index:z.int().nonnegative().max(127),pair:z.enum(["turn","staged","existing"])}).optional()}),
   z.strictObject({ op: z.literal("chatGitSummary"), id, projectId: id, version: id, review:z.strictObject({file:z.string().min(1).max(4096).optional()}).optional() }),
   z.strictObject({ op: z.literal("chatWorktrees"), projectId: id, folderId: id }),
   z.strictObject({ op: z.literal("chatWorktreeOpen"), projectId: id, folderId: id, worktree: id }),
@@ -1023,6 +1042,7 @@ export const chatRequests = [
   }),
   z.strictObject({
     op: z.literal("chatAccessSet"),
+    keepChanges: z.literal(true).optional(),
     primaryOnly: z.literal(true).optional(),
     requestId: id.optional(),
     worktree: id.optional(),
@@ -1219,6 +1239,8 @@ export type ChatReplies = DataReplies & {
   chatProgress: ChatProgress | null;
   chatSend: string;
   chatSendPreview: string;
+  chatTurnApply:{message:string};
+  chatTurnDiff:TurnDifference;
   chatGitSummary: { branch: string; total: number; files: { path: string; status: string; staged?:string; unstaged?:string }[];
     comparison?: {file:string;head:string;before:DevelopmentFile;index:DevelopmentFile;after:DevelopmentFile}
   } | null;

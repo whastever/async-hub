@@ -508,7 +508,7 @@ function size(file?: DevelopmentFile) {
 }
 
 /** 单侧被安全规则拦截时不渲染另一侧正文，避免将无法比较误解为全部新增。 */
-function Compare({
+export function Compare({
   before,
   after,
 }: {

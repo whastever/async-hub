@@ -188,7 +188,7 @@ type WorkerResult<T extends Request, P> = T extends { op:"gitPreparation" }
   ? P extends "preview" ? {confirmation:{token:string;detail:string}} : Result<T>
   : T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
-  : T extends { op: "chatWorktree" | "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" }
+  : T extends { op: "chatWorktree" | "chatAccessSet" | "chatNativeDecision" | "chatDevelopmentPublish" | "chatRecoverWrite" | "chatTurnApply" }
     ? P extends "preview"
       ? { ticket: string; detail: string; direct?: boolean; confirmScript?:boolean; confirmFetch?:boolean; confirmSnapshot?:boolean; askCreate?:boolean }
       : Result<T>
@@ -1241,10 +1241,10 @@ async function dispatch(cmd: Request) {
       ),
     };
   }
-  if (cmd.op === "chatDevelopmentPublish" || cmd.op==="chatRecoverWrite") {
+  if (cmd.op === "chatDevelopmentPublish" || cmd.op==="chatRecoverWrite" || cmd.op==="chatTurnApply") {
     const source = worker, target = win;
     if (!source || !target || target.isDestroyed()) throw new Problem("请打开主窗口");
-    const label = cmd.op==="chatRecoverWrite" ? (cmd.action==="archive"?"已人工核对，归档此提醒":cmd.action==="cleanup"?"完成已确认的回写清理":"在本机恢复回写前状态") : cmd.action.kind === "restore" ? "恢复回写前状态" :
+    const label = cmd.op==="chatTurnApply"?(cmd.direction==="undo"?"撤销所选文件的本轮修改":"重做所选文件的本轮修改"):cmd.op==="chatRecoverWrite" ? (cmd.action==="archive"?"已人工核对，归档此提醒":cmd.action==="cleanup"?"完成已确认的回写清理":"在本机恢复回写前状态") : cmd.action.kind === "restore" ? "恢复回写前状态" :
       cmd.action.kind === "continue" ? "继续回写" : "写回原项目";
     const data = await nativeDialogs.publish(label, {
       current: () => worker === source && win === target && !target.isDestroyed() && !quitting,
@@ -1409,7 +1409,7 @@ async function dispatch(cmd: Request) {
       throw new Problem("窗口已变化，请重新授权");
     // 当前工作区的常规审批沿用引擎校验和一次性票据，无需再弹系统确认框。
     const workspace = cmd.op === "chatAccessSet" && cmd.mode === "direct" &&
-      !cmd.worktree && cmd.approval !== "full";
+      !cmd.worktree && !cmd.keepChanges && cmd.approval !== "full";
     const needed=!preview.askCreate||await confirmDesktop("本次需要隔离到工作树吗？",preview.detail);
     let accepted = needed && (workspace || await confirmDesktop(projectConfirmation(cmd), preview.detail));
     // 创建或清理目录的许可不能代替联网或执行用户脚本的许可。

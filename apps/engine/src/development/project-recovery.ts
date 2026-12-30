@@ -11,6 +11,7 @@ import { fingerprint } from "../agent/agent-access";
 import { current, running, developmentDirectory } from "./project-development";
 import {
   readJournal,
+  turnJournal,
   savePrivate,
   readPrivate,
   witness,
@@ -21,6 +22,7 @@ import {
 import { projectRootAvailable } from "./project-folders";
 import { contains, stamp } from "./project-snapshot";
 import { ProjectWrite } from "./project-write";
+import { checkTurnIndex } from "./turn-restore";
 import { writeStep } from "./project-write-files";
 import type { ProjectRoot, Store } from "../store";
 
@@ -162,7 +164,7 @@ export class ProjectRecovery {
       batch: p?.batch ?? mark!.batch,
       root: root?.path,
       count: p?.items.length ?? 0,
-      revision: owner?.revision,
+      revision: owner?.operation?undefined:owner?.revision,
       status:
         blocked || !owner || p?.migrating
           ? "待核实"
@@ -173,7 +175,7 @@ export class ProjectRecovery {
         ? unavailable
         : !owner || p?.migrating
           ? "旧记录尚未完成登记，请从原会话重新授权原目录后核对。"
-          : undefined,
+          : owner?.operation? (owner.operation.direction==="undo"?"撤销":"重做")+"文件修改中断 · 轮次 "+owner.operation.turn.slice(0,8):undefined,
     };
     result.push({
       dir,
@@ -369,7 +371,8 @@ export class ProjectRecovery {
     const o = row.owner;
     if (row.blocked || row.migrating || !o || !projectRootAvailable(o.root))
       throw new Problem(unavailable);
-    const pointer = current(row.dir);
+    const pointer = o.operation?turnJournal(this.base,o):current(row.dir);
+    if(o.operation&&turnJournal(this.base,o).dir!==row.dir)throw new Problem(unavailable);
     if (
       !pointer ||
       pointer.token !== row.token ||
@@ -408,7 +411,7 @@ export class ProjectRecovery {
         }
         if (items.some((i) => i.state === "待核实"))
           return { ...row.view, status: "待核实", items, note: unavailable };
-        return { ...row.view, items, note };
+        return { ...row.view, items, note: [row.view.note,note].filter(Boolean).join(" · ")||undefined };
       } catch {
         return { ...row.view, status: "待核实", note: unavailable };
       }
@@ -515,11 +518,14 @@ export class ProjectRecovery {
     running.add(root.path);
     this.active = m.batch;
     try {
+      const origin=row.owner.operation;
+      const verifyIndex=origin&&m.action==="restore"?await checkTurnIndex(root,write.inspect()[0].path,origin.repo,origin.entry):undefined;
       const guard = () => {
+        verifyIndex?.();
         if (
           epoch !== this.generation ||
           !projectRootAvailable(root) ||
-          current(row.dir)?.token !== row.token
+          (row.owner?.operation?turnJournal(this.base,row.owner):current(row.dir))?.token !== row.token
         )
           throw new Problem(unavailable);
       };

@@ -116,6 +116,7 @@ export function AccessMenu({
   const [approval, setApproval] = useState<DirectApproval>("auto_review");
   const [preparing, prepare] = useState(false);
   const [deps, setDeps] = useState(false);
+  const [keepChanges,setKeepChanges]=useState(false);
   const folder = project?.folders.find((f) => f.available && f.id === selected);
   const active = !!access || !!previous;
   const canPreselect = defaultDirect && !previous;
@@ -170,6 +171,7 @@ export function AccessMenu({
     setSetup("");
     setApproval(preselected);
     setDeps(!!access?.dependencies);
+    setKeepChanges(!!access?.keepChanges && next===currentMode);
     setProject(undefined);
     fail("");
     select("");
@@ -201,6 +203,7 @@ export function AccessMenu({
 
   /** 更换执行目录必须重新选择完全访问，初始化命令不能带到另一个工作树。 */
   function changeTree(id: string) {
+    setKeepChanges(false);
     setTree(id);
     setSetup("");
     setApproval((current) => (current === "full" ? "auto_review" : current));
@@ -216,6 +219,7 @@ export function AccessMenu({
       ...(mode === "direct" &&
         treeMode && { worktree: tree, setup: setup.trim() || undefined }),
       ...(mode === "develop" && deps && { dependencies: true }),
+      ...((mode==="direct"||mode==="develop")&&keepChanges&&{keepChanges:true}),
       folderId: folder.id,
       choice,
     });
@@ -246,6 +250,7 @@ export function AccessMenu({
       folderId: access.folderId,
       worktree: access.worktree,
       approval: next,
+      ...(access.keepChanges&&{keepChanges:true}),
       choice,
     });
   }
@@ -554,6 +559,12 @@ export function AccessMenu({
                   可自动在快照中搜索、读取和运行分析命令。文件片段与命令结果可能发给模型。原目录变化后需手动更新。
                 </p>
               )}
+              {(mode==="direct"||mode==="develop")&&<label>
+                <input type="checkbox" checked={keepChanges} disabled={managing||!!blocked} onChange={e=>setKeepChanges(e.target.checked)}/>
+                <span>保留本轮变更快照
+                  <small>本次授权期间，逐轮在本机保存可审阅的文本，包括你已有的修改。随原消息删除。未勾选时仅临时缓存。</small>
+                </span>
+              </label>}
               <button
                 className="btn primary"
                 disabled={

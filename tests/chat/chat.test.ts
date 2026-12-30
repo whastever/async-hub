@@ -9423,3 +9423,157 @@ test("对话同步 · 31 轮同毫秒问答在搜索、分支、导出、整理�
  assert.equal(seen.length,1);
  for(const i of [1,17,31])assert.ok(JSON.stringify(seen[0].body).includes("回复第"+i+"轮"));
 });
+
+test("轮次采集 · 真实执行锁中分离原有行、并行编辑和错误线程事件",{skip:process.platform!=="darwin"},async t=>{
+ const {state,db,first,send,end,call,enable}=await directFixture(t);
+ const a=join(first,"A.ts"), b=join(first,"B.ts");
+ fs.writeFileSync(a,"已有的修改\n旧值\n");
+ fs.writeFileSync(b,"另一份改动\n");
+ state.developStep=()=>{
+   fs.writeFileSync(a,"已有的修改\n新值\n");
+   fs.appendFileSync(b,"手工追加\n");
+ };
+ const item={id:"changed",type:"fileChange",status:"completed",changes:[{path:a,kind:{type:"update"},diff:"@@ -2 +2 @@\n-旧值\n+新值\n"}]};
+ state.events=[
+   {method:"item/started",params:{item:{...item,status:"inProgress"}}},
+   {method:"item/completed",params:{item}},
+   {method:"item/completed",params:{item}},
+   {method:"item/completed",params:{threadId:randomUUID(),item:{...item,id:"stale",changes:[{...item.changes[0],path:b}]}}},
+ ];
+ const g=await enable();
+ const id=await send(g,"应用修改");
+ const turn=await end(id);
+ assert.equal(turn.status,"已完成",turn.error);
+ const report=db.changes.record(id,turn.id)!;
+ assert.deepEqual(report.files.map(f=>[f.path,f.evidence]),[["A.ts","本轮改动"],["B.ts","期间观察到"]]);
+ assert.notEqual(report.files[0].before.hash,report.files[0].after.hash);
+ assert(!JSON.stringify(report).includes("已有的修改"));
+ assert(!JSON.stringify(report).includes(first));
+ const history=await call({op:"chatRead",id,page:{}});
+ assert.equal(history.turns[0].changes?.confirmed,1);
+ assert.equal(history.turns[0].changes?.observed,1);
+ assert.equal(db.chatTurns(id)[0].changes,undefined);
+ assert.equal(db.changes.record(randomUUID(),turn.id),undefined);
+ const q={op:"chatTurnDiff" as const,id,turn:turn.id,version:g.version,projectId:g.projectId};
+ const list=await call(q);
+ assert.equal(list.kind,"list");
+ assert(!JSON.stringify(list).includes("已有的修改"));
+ const read={...q,detail:{index:0,attempt:report.attempt,pair:"turn" as const}};
+ fs.writeFileSync(a,"现在已被改动");
+ const result=await call(read);
+ assert(result.kind==="detail");
+ assert.equal(result.before?.text,"已有的修改\n旧值\n");
+ assert.equal(result.after?.text,"已有的修改\n新值\n");
+ assert(!request.safeParse({...q,path:a}).success);
+ await assert.rejects(call({...read,detail:{...read.detail,attempt:randomUUID()}}),/变化/);
+ await call({op:"chatAccessRevoke",id,version:g.version,projectId:g.projectId});
+ await assert.rejects(call(read),/失效/);
+});
+
+/** 仅在临时项目生成开发轮次，保留真实的原生写入器和文件身份。 */
+async function turnWriteFixture(t:TestContext,kept=true){
+ const f=await directFixture(t);
+ const {state,db,engine,first,send,end,call,select}=f;
+ const a=join(first,"A.ts"),b=join(first,"B.ts");
+ fs.writeFileSync(a,"已有未提交行\nA0\n");
+ fs.writeFileSync(b,"B 原有修改\n");
+ const m={...select,...(kept&&{keepChanges:true as const})};
+ const {ticket,detail}=await engine.handle(m,"preview") as {ticket:string;detail:string};
+ if(kept)assert.match(detail,/保留.*快照/);
+ const grant=await engine.handle(m,"accept:"+ticket) as ChatReadAccess;
+ state.developStep=()=>{fs.writeFileSync(a,"已有未提交行\nA1\n");fs.appendFileSync(b,"B 手工修改\n")};
+ state.events=[{method:"item/completed",params:{item:{id:"changed",type:"fileChange",status:"completed",changes:[
+   {path:a,kind:{type:"update"},diff:"@@ -2 +2 @@\n-A0\n+A1\n"}
+ ]}}}];
+ const id=await send(grant,"修改测试文件");
+ const turn=await end(id);
+ assert.equal(turn.status,"已完成",turn.error);
+ const report=db.changes.record(id,turn.id)!;
+ assert.equal(report.summary.confirmed,1);
+ const target={id,turn:turn.id,version:grant.version,projectId:f.projectId};
+ const undo={op:"chatTurnApply" as const,...target,direction:"undo" as const,attempt:report.attempt,index:0};
+ /** 模拟主进程确认回执。预览信息必须精确到文件且不包含正文。 */
+ async function preview(command:Extract<ChatRequest,{op:"chatTurnApply"}>=undo){
+   const result=await engine.handle(command,"preview") as {ticket:string;detail:string};
+   assert.match(result.detail,/A.ts/);
+   assert.doesNotMatch(result.detail,/已有未提交行|B.ts/);
+   return result.ticket;
+ }
+ /** 查询当前可选方向，避免根据按钮点击推断操作结果。 */
+ const read=()=>call({op:"chatTurnDiff",...target,detail:{index:0,pair:"turn",attempt:report.attempt}});
+ return {...f,preview,read,undo,a,b};
+}
+test("轮次撤销 · 保留用户原有行与并发改动，取消、重放、重做及后续冲突",{skip:process.platform!=="darwin"},async t=>{
+ const {engine,call,undo,preview,read,a,b}=await turnWriteFixture(t);
+ const detail=await read();
+ assert(detail.kind==="detail"&&detail.restore==="undo");
+ assert(!request.safeParse({...undo,approve:true}).success);
+ await assert.rejects(call(undo),/桌面主窗口/);
+ await assert.rejects(engine.handle({...undo,index:1},"preview"),/完整文件事件/);
+ const cancelled=await preview();
+ await engine.handle(undo,"cancel:"+cancelled);
+ await assert.rejects(engine.handle(undo,"accept:"+cancelled),/失效/);
+ assert.equal(fs.readFileSync(a,"utf8"),"已有未提交行\nA1\n");
+ const ticket=await preview();
+ await engine.handle(undo,"accept:"+ticket);
+ assert.equal(fs.readFileSync(a,"utf8"),"已有未提交行\nA0\n");
+ assert.equal(fs.readFileSync(b,"utf8"),"B 原有修改\nB 手工修改\n");
+ await assert.rejects(engine.handle(undo,"accept:"+ticket),/失效/);
+ await assert.rejects(preview(),/失效/);
+ const after=await read();
+ assert(after.kind==="detail"&&after.restore==="redo");
+ const redo={...undo,direction:"redo" as const};
+ await engine.handle(redo,"accept:"+await preview(redo));
+ assert.equal(fs.readFileSync(a,"utf8"),"已有未提交行\nA1\n");
+ const stale=await preview();
+ fs.appendFileSync(a,"后来编辑\n");
+ await assert.rejects(engine.handle(undo,"accept:"+stale),/冲突|阻止覆盖/);
+ await assert.rejects(preview(),/冲突|阻止覆盖/);
+ assert(fs.readFileSync(a,"utf8").endsWith("后来编辑\n"));
+ assert.equal(fs.readFileSync(b,"utf8"),"B 原有修改\nB 手工修改\n");
+ assert.deepEqual(await call({op:"chatRecoveryList"}),[]);
+});
+for(const mode of ["同内容替换","换成链接","改权限","撤权","未保留快照","正在开发"] as const)
+ test("轮次撤销 · 阻止"+mode,{skip:process.platform!=="darwin"},async t=>{
+  const {engine,call,undo,preview,a,b,first}=await turnWriteFixture(t,mode!=="未保留快照");
+  if(mode==="未保留快照"){await assert.rejects(preview(),/保留快照/);return}
+  const ticket=await preview();
+  if(mode==="撤权")await call({op:"chatAccessRevoke",id:undo.id,projectId:undo.projectId,version:undo.version});
+  if(mode==="改权限")fs.chmodSync(a,0o400);
+  if(mode==="正在开发")activeProjects.add(first);
+  if(mode==="同内容替换"){fs.renameSync(a,a+".bak");fs.writeFileSync(a,fs.readFileSync(a+".bak"))}
+  if(mode==="换成链接"){fs.unlinkSync(a);fs.symlinkSync(b,a)}
+  try{await assert.rejects(engine.handle(undo,"accept:"+ticket),/失效|冲突|使用|阻止覆盖/)}
+  finally{activeProjects.delete(first)}
+  if(mode==="换成链接")assert(fs.lstatSync(a).isSymbolicLink());
+  else assert.equal(fs.readFileSync(a,"utf8"),"已有未提交行\nA1\n");
+  assert.equal(fs.readFileSync(b,"utf8"),"B 原有修改\nB 手工修改\n");
+ });
+test("轮次撤销 · 交换后丢失响应，重启通过原恢复页核验并恢复原件",{skip:process.platform!=="darwin"},async t=>{
+ const {host,engine,root,a,b,undo,preview}=await turnWriteFixture(t);
+ const addon=createRequire(join(process.cwd(),"package.json"))(host.patchAddon!) as {step:import("../../apps/engine/src/development/project-write-files").WriteStep};
+ const step=addon.step;
+ const previous=fs.lstatSync(a).ino;
+ const stub=t.mock.method(addon,"step",(...args:Parameters<typeof step>)=>{
+   const result=step(...args);
+   return args[0]===1?false:result;
+ });
+ await assert.rejects(engine.handle(undo,"accept:"+await preview()),/待恢复回写/);
+ stub.mock.restore();
+ engine.releaseProjectAccess();
+ assert.equal(fs.readFileSync(a,"utf8"),"已有未提交行\nA0\n");
+ const reopened=fixture(t,join(root,"data","temp.sqlite"));
+ const [review]=await reopened.call({op:"chatRecoveryList"});
+ assert.equal(review.status,"待恢复",review.note);
+ assert.match(review.note??"",/撤销/);
+ assert.equal(review.count,1);
+ assert(!JSON.stringify(review).includes("A1"));
+ await assert.rejects(reopened.call({op:"chatDelete",id:undo.id}),/待恢复/);
+ const action={op:"chatRecoverWrite" as const,batch:review.batch,action:"restore" as const};
+ const {ticket}=await reopened.engine.handle(action,"preview") as {ticket:string};
+ await reopened.engine.handle(action,"accept:"+ticket);
+ assert.equal(fs.readFileSync(a,"utf8"),"已有未提交行\nA1\n");
+ assert.equal(fs.lstatSync(a).ino,previous);
+ assert.equal(fs.readFileSync(b,"utf8"),"B 原有修改\nB 手工修改\n");
+ assert.deepEqual(await reopened.call({op:"chatRecoveryList"}),[]);
+});

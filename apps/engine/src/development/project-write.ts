@@ -40,7 +40,8 @@ type LocalRequest = {
   batch: string;
   action: "restore" | "cleanup";
 };
-type Submission = PublishRequest | LocalRequest;
+type Submission = (PublishRequest & {operation?:Binding["operation"]}) | LocalRequest;
+type Selection=Pick<ProjectDiff,"selection"|"accepts">;
 type Recovery = NonNullable<DevelopmentList["recovery"]>;
 type State = Recovery["items"][number]["state"];
 const invalid = "回写记录或现场无法核实，请保留原件、隐藏临时文件和开发副本";
@@ -348,7 +349,7 @@ export class ProjectWrite {
   /** 两次整批核对都从冻结清单取值，用户确认等待期间不能替换原件或选择集合。 */
   private async preflight(
     m: Submission,
-    files: ProjectDiff | undefined,
+    files: Selection | undefined,
     signal: AbortSignal,
   ) {
     if (
@@ -453,16 +454,16 @@ export class ProjectWrite {
             : "修改";
       return verb + "  " + e.path;
     });
+    const operation=local?p!.owner!.operation:m.operation;
     const detail = [
       this.root,
-      "开发版本 v" +
-        (local ? p!.owner!.revision : m.revision) +
+      (operation?(operation.direction==="undo"?"撤销本轮文件修改":"重做本轮文件修改")+" · 轮次 "+operation.turn.slice(0,8):"开发版本 v"+(local?p!.owner!.revision:m.revision)) +
         " · 共 " +
         items.length +
         " 项",
       ...lines,
       p?.finish ? cleanup : p ? resume : "",
-      "会改变原项目工作树，删除也可能涉及未跟踪文件。逐件执行，可能部分完成，不修改 Git 暂存区。",
+      operation?"只处理清单中的文件，保留轮前修改和 Git 暂存区。中断后请在「待恢复回写」核对。":"会改变原项目工作树，删除也可能涉及未跟踪文件。逐件执行，可能部分完成，不修改 Git 暂存区。",
     ]
       .filter(Boolean)
       .join("\n");
@@ -495,7 +496,7 @@ export class ProjectWrite {
   /** 票据仅存活于当前扫描，任何答复均先消费再验证。 */
   async submit(
     m: Submission,
-    files: ProjectDiff | undefined,
+    files: Selection | undefined,
     decision: string,
     guard: () => void,
   ) {
@@ -531,6 +532,7 @@ export class ProjectWrite {
         projectId: m.projectId,
         id: m.id,
         revision: m.revision,
+        ...(m.operation&&{operation:m.operation}),
         fallback: this.plan.account.fallback,
       });
     }

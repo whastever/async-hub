@@ -1,3 +1,4 @@
+import { TurnChanges, changeSchema, snapshotTable } from "./development/turn-changes";
 import { ChatContents, previewSchema, previewTrigger } from "./chat/chat-content";
 import { pageSchema, pageTriggers, migrateChatPages, chatPage, recallTurn } from "./chat/chat-pages";
 import { ChatDelivery, deliverySchema, deliveryTables } from "./chat/chat-delivery";
@@ -104,6 +105,7 @@ export class Store {
   readonly development?: DevelopmentProfile;
   private db: DatabaseSync;
   private sessions?: ChatSessions;
+  readonly changes:TurnChanges;
   readonly delivery: ChatDelivery;
   readonly contents: ChatContents;
   readonly assets: AssetCatalog;
@@ -118,6 +120,7 @@ export class Store {
     if (identity) this.development = checkDevelopmentStore(path, identity);
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
+    this.changes = new TurnChanges(this.db);
     this.delivery = new ChatDelivery(this.db);
     this.contents = new ChatContents(this.db);
     this.discussions=new DiscussionStore(this.db);
@@ -168,6 +171,7 @@ export class Store {
       "chat_turns",
       "chat_turn_index",
       "chat_turn_previews",
+      "chat_turn_changes",snapshotTable,
       ...deliveryTables,
       "codex_bindings",
       "codex_accounts",
@@ -286,6 +290,7 @@ export class Store {
           this.db.exec(deliverySchema);
           this.db.exec(pageSchema);
           this.db.exec(previewSchema);
+          this.db.exec(changeSchema);
           if (upgradePages) migrateChatPages(this.db);
           // 和新库结构在同一事务中登记归属，不能为缺标记的既有库补签。
           if (!prior && this.development)

@@ -1293,3 +1293,103 @@ export class Worktrees {
     }
   }
 }
+
+/** 按当前执行树读取独立索引与工作区状态。子模块只标记边界，不递归扫描。 */
+export async function turnRepository(root:ProjectRoot) {
+  const status=await gitSummary(root,{});
+  if(!status)return;
+  const common=await repository(root);
+  const adminPath=await git(root.path,"rev-parse","--path-format=absolute","--git-dir");
+  const commonPath=await git(root.path,"rev-parse","--path-format=absolute","--git-common-dir");
+  const indexPath=join(adminPath,"index");
+  /** 记录异步 Git 查询两端的元数据版本，交换前还要再次校验。 */
+  const check=()=>fingerprint([indexPath,join(adminPath,"HEAD"),join(root.path,".git"),join(commonPath,"packed-refs"),
+    ...(!status.branch.includes("..")&&!/[\\\p{Cc}\p{Cf}]/u.test(status.branch)?[join(commonPath,"refs","heads",status.branch)]:[])].map(path=>{
+      const meta=lstatSync(path,{bigint:true,throwIfNoEntry:false});
+      return meta?[meta.dev,meta.ino,meta.ctimeNs,meta.mtimeNs,meta.size].map(String):null;
+    }));
+  const mark=check();
+  const [entries,base,branch,untracked]=await Promise.all([
+    git(root.path,"ls-files","--stage","-z"),
+    git(root.path,"rev-parse","--verify","HEAD").catch(()=>git(root.path,"symbolic-ref","HEAD")),
+    git(root.path,"rev-parse","--path-format=absolute","--git-dir"),
+    // 包括忽略路径，只用于判断缺失和阻止读取。不展开未跟踪目录或保存这些名字。
+    git(root.path,"ls-files","--others","--directory","-z")
+  ]);
+  const index=new Map<string,string>();
+  const modules=new Set<string>();
+  for(const line of entries.split("\0")){
+    if(!line)continue;
+    const row=/^(\d{6}) ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/.exec(line);
+    if(!row || row[4].includes("\uFFFD"))throw new Problem(invalid);
+    if(row[1]==="160000")modules.add(row[4]);
+    index.set(row[4],row[3]==="0" ? row[1]+" "+row[2] : "conflict");
+  }
+  if(!projectRootAvailable(root))throw new Problem(invalid);
+  if(check()!==mark||branch!==adminPath)throw new Problem(invalid);
+  return {common,admin:identity(branch),base,branch:status.branch,index,modules,
+    /** 禁止在确认后悄悄使用另一份暂存区。 */
+    assertCurrent(){if(check()!==mark||existsSync(indexPath+".lock"))throw new Problem("Git 暂存区或基准正在变化，请刷新后重试");},
+    untracked:new Set(untracked.split("\0")),
+    dirty:new Map(status.files.map(f=>[f.path,{staged:f.staged??"",working:f.unstaged??""}]))};
+}
+
+/** 缺少独立工作区前像时仅将普通 Git blob 用于审阅，禁止借此推断可写回。 */
+export async function turnBlob(root:string, entry:string) {
+  const match=/^100(?:644|755) ([a-f0-9]{40,64})$/.exec(entry);
+  if(match)return blob(root,match[1]);
+}
+
+/** 历史审阅只使用轮前已记录的提交和索引对象，不拿今天的工作树冒充旧版本。 */
+export async function turnGitPair(root:ProjectRoot,repoId:string,base:string,name:string,entry?:string,staged=false) {
+ const common=await repository(root);
+ const admin=identity(await git(root.path,"rev-parse","--path-format=absolute","--git-dir"));
+ if(fingerprint([common,admin])!==repoId)throw new Problem("原仓库或工作树已被替换");
+ const index=entry?await turnBlob(root.path,entry):undefined;
+ if(entry&&!index)throw new Problem("轮前索引有冲突或不是普通文件");
+ let headFile;
+ if(staged&&record.shape.base.safeParse(base).success) {
+    const line=await git(root.path,"--literal-pathspecs","ls-tree","-z",base,"--",name);
+    if(line){
+     const m=/^100(?:644|755) blob ([a-f0-9]{40,64})\t([^\0]+)\0$/.exec(line);
+     if(!m||m[2]!==name)throw new Problem("轮前基准不是普通文件");
+     headFile=await blob(root.path,m[1]);
+    }
+ }
+ if(index?.reason||headFile?.reason)throw new Problem(index?.reason??headFile?.reason??"无法比较此文件");
+ return {headFile,index};
+}
+
+/** 交付清单复用真实执行树的身份与索引。目标分支仅检查本地引用，不把跟踪引用解释为远端证据。 */
+export async function deliveryGit(root:ProjectRoot,target:string,base?:string) {
+  const repo=await turnRepository(root);
+  if(!repo || !record.shape.base.safeParse(repo.base).success) throw new Problem("需要已有本地提交的 Git 工作树");
+  if(target.startsWith("-")||target==="HEAD"||target.includes("\uFFFD"))
+    throw new Problem("请核对目标分支名");
+  await git(root.path,"check-ref-format","refs/heads/"+target).catch(()=>{throw new Problem("目标分支名无效");});
+  if(base && (!record.shape.base.safeParse(base).success ||
+    await git(root.path,"rev-parse","--verify","--end-of-options",base+"^{commit}").catch(()=>"")!==base))
+    throw new Problem("基线须为本仓已存在的完整提交编号");
+  const targetLocal = await head(root.path,target).catch(()=>undefined);
+  // 父仓已提交的 gitlink 来自指定提交的树。索引另读，覆盖已暂存删除和路径新增。
+  const entries=await git(root.path,"ls-tree","-r","-z","--full-tree",repo.base);
+  const links=new Map<string,string>();
+  for(const line of entries.split("\0")){
+    if(!line.startsWith("160000 "))continue;
+    const row=/^160000 commit ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/.exec(line);
+    if(!row||row[2].includes("\uFFFD"))throw new Problem("无法辨认子模块指针");
+    links.set(row[2],row[1]);
+  }
+  repo.assertCurrent();
+  if(await head(root.path)!==repo.base||!projectRootAvailable(root))throw new Problem(invalid);
+  return {repo,links,targetLocal};
+}
+
+/** 仅取当前检出的本地跟踪引用。即使刚有 FETCH_HEAD 也不推断这个具体引用已经刷新。 */
+export async function deliveryTracking(root:ProjectRoot){
+  if(!projectRootAvailable(root))throw new Problem(invalid);
+  const name=await git(root.path,"rev-parse","--symbolic-full-name","--verify","@{upstream}").catch(()=>"");
+  if(!name.startsWith("refs/remotes/"))return;
+  const cached=await git(root.path,"rev-parse","--verify","--end-of-options",name+"^{commit}").catch(()=>"");
+  return {name:name.slice(13),cached:record.shape.base.safeParse(cached).success?cached:undefined};
+}

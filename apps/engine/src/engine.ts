@@ -1189,6 +1189,10 @@ export class Engine {
       if (!selectedPath) throw new Problem("Worktree 操作仅允许由桌面主窗口确认");
       return this.chat.projectAccess.worktrees.manage(m, selectedPath);
     }
+    if(m.op==="chatTurnApply"){
+      if(!selectedPath)throw new Problem("轮次文件修改仅允许由桌面主窗口确认");
+      return this.chat.projectAccess.applyTurn(m,selectedPath);
+    }
     if (m.op === "chatDevelopmentPublish") {
       if (!selectedPath) throw new Problem("回写仅允许由桌面主窗口确认");
       return this.chat.projectAccess.publish(m, selectedPath);
@@ -1348,6 +1352,7 @@ export class Engine {
       case "chatSend":
       case "chatSendPreview":
       case "chatAccessSet":
+      case "chatTurnDiff":
       case "chatGitSummary":
       case "chatDevelopmentDiff":
       case "chatAccessCancel":

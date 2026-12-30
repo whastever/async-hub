@@ -1212,7 +1212,7 @@ export class Chat {
         ? "我的回答偏好（本次明确要求优先）\n" + preference + "\n\n本次提问\n" + turn.input.text
         : turn.input.text;
       // 验证轮次和开发轮次都使用独立副本，原始基准不能直接交由可写线程。
-      const execute = (copy?: Grant["snapshot"]) => this.accounts.useModel(provider, turn.choice.model, ()=>generate(
+      const request = (copy?: Grant["snapshot"]) => this.accounts.useModel(provider, turn.choice.model, ()=>generate(
         route!,
         turn.choice,
         history,
@@ -1277,6 +1277,29 @@ export class Chat {
         updates,
       ));
       const grant = job.project;
+      /** 在现有执行锁内采集。无关的文件读取失败只降低证据完整度，不能吞掉真实请求异常。 */
+      const execute = async (copy?:Grant["snapshot"])=>{
+        if(!grant||!copy||(!copy.direct&&!copy.execution)||job.verify||!attempt||!updates)return request(copy);
+        const capture=this.db.changes.start(grant,copy.cwd,id,turn.id,attempt.id);
+        if(!capture)return request(copy);
+        await capture.begin(AbortSignal.any([signal,AbortSignal.timeout(5000)])).catch(()=>undefined);
+        signal.throwIfAborted();
+        updates.fileEvent=(method,p)=>capture.events.receive(method,p);
+        try{
+          return await request(copy);
+        }finally{
+          updates.fileEvent=undefined;
+          if(!signal.aborted&&this.jobs.get(id)===job&&this.projectAccess.get(grant.view)===grant){
+            try{
+              await capture.seal(AbortSignal.any([signal,AbortSignal.timeout(5000)]));
+              if(!signal.aborted&&this.jobs.get(id)===job&&this.projectAccess.get(grant.view)===grant)
+                this.db.tx(()=>this.db.changes.finish(capture.record,grant));
+            }catch{
+              // 保留已落盘的中断标记，不能据此判定文件未变化。
+            }
+          }
+        }
+      };
       if (grant?.development && grant.view.development?.kind === "edit") {
         await grant.development.run(id, !!job.verify, signal, execute);
         signal.throwIfAborted();
@@ -1688,6 +1711,7 @@ export class Chat {
           }
         }
         this.db.delivery.annotate(m.id,turns);
+        this.db.changes.annotate(m.id,turns);
         const history = {thread, turns, ...(selected && { page:selected.page })};
         const view = m.page?.before ? history : {
           ...history,
@@ -1806,6 +1830,8 @@ export class Chat {
         }, undefined, undefined, true);
       case "chatSend":
         return this.send(m);
+      case "chatTurnDiff":
+        return this.projectAccess.turnDiff(m);
       case "chatGitSummary":
         return this.projectAccess.gitSummary(m);
       case "chatDevelopmentDiff":

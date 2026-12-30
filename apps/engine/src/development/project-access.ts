@@ -1,3 +1,4 @@
+import {TurnRestore} from "./turn-restore";
 import { gitSummary, Worktrees } from "./project-worktree";
 import { runDirect, directWorkspace, directWarning } from "./project-direct";
 import { writeStep } from "./project-write-files";
@@ -55,6 +56,7 @@ function owner(m: Target) {
 
 /** 只有引擎持有快照与确认票据。主窗口销毁会中止所有进行中的准备并清理快照。 */
 export class ProjectAccess {
+  private readonly restore:TurnRestore;
   readonly recovery: ProjectRecovery;
   readonly worktrees: Worktrees;
   private grants = new Map<string, Grant>();
@@ -75,6 +77,7 @@ export class ProjectAccess {
     private patchAddon?: string,
   ) {
     recoverSnapshots(dirname(dirname(db.codexRoot())));
+    this.restore=new TurnRestore(db.changes,patchAddon);
     this.recovery = new ProjectRecovery(db, patchAddon);
     this.worktrees = new Worktrees(db, this.recovery, (path) =>
       [...this.grants.values()].some(
@@ -121,6 +124,8 @@ export class ProjectAccess {
       m.choice.mode !== "chat"
     )
       throw new Problem("请先退出计划再授权项目开发");
+    if (m.keepChanges && (m.primaryOnly || (m.mode!=="develop" && m.mode!=="direct")))
+      throw new Problem("请在开发设置中手动确认是否保留变更快照");
     if (m.dependencies && m.mode !== "develop")
       throw new Problem("仅开发验证可使用独立依赖");
     if (
@@ -276,6 +281,7 @@ export class ProjectAccess {
               " · ",
             ),
             root.path,
+            ...(m.keepChanges?["本次授权的开发轮次将保留可核对的文本快照，包含原有修改与同期变化。仅存本机，随原轮次删除。无法识别所有敏感内容。"]:[]),
             ...(direct
               ? [
                   directWarning(direct, !!tree),
@@ -413,6 +419,7 @@ export class ProjectAccess {
         thread?.snapshot?.folderId === root.id;
       const segment = resume ? thread!.segment! : randomUUID();
       const view: ChatReadAccess = {
+        ...(m.keepChanges && { keepChanges:true }),
         ...snapshot.info,
         ...(dev &&
           !dev.review && {
@@ -512,6 +519,49 @@ export class ProjectAccess {
     return result;
   }
 
+  /** 原轮次仅对实际执行树及同一授权账号开放。迟到的结果也要重新检查撤权。 */
+  async turnDiff(m:Extract<ChatRequest,{op:"chatTurnDiff"}>){
+    const grant=this.get(m);
+    if (!grant||grant.view.id!==m.id||(!grant.view.direct&&!grant.development))throw new Problem(expired);
+    const target={...m,choice:grant.choice};
+    this.require(target);
+    if(grant.view.direct)await grant.snapshot.verify();
+    const result=await this.db.changes.review(grant,m,!!this.db.settings().appliedPreferences?.gitReview);
+    if(result.kind==="detail"&&m.detail?.pair==="turn")Object.assign(result,this.restore.availability(grant,this.db.changes.bound(grant,m),m.detail.index));
+    if(grant.view.direct)await grant.snapshot.verify();
+    if(this.require(target)!==grant|| (m.detail&&m.detail.pair!=="turn"&&!this.db.settings().appliedPreferences?.gitReview))throw new Problem(expired);
+    return result;
+  }
+  /** 轮次撤销和重做共用直接开发的目录锁、主进程确认、账号及原生信任复核。 */
+  async applyTurn(m:Extract<ChatRequest,{op:"chatTurnApply"}>,decision:string){
+    const grant=this.get(m);
+    if(!grant?.view.direct||grant.view.id!==m.id)throw new Problem(expired);
+    /** 复核具体会话，队列、旧窗口及同名目录都不能继承答复。 */
+    const guard=()=>{
+      this.mutable(m.id);
+      if(this.require({...m,choice:grant.choice})!==grant)throw new Problem(expired);
+    };
+    guard();
+    try{
+      return await runDirect(grant.plan.root,this.recovery,async()=>{
+        await grant.snapshot.verify();
+        if(!decision.startsWith("cancel:")){
+         const p=this.check(grant.choice);
+         await this.accounts.useModel(p,grant.choice.model,()=>verifyProject(grant.snapshot,AbortSignal.timeout(30000)));
+         await grant.snapshot.verify();
+        }
+        guard();
+        return this.restore.submit(grant,m,decision,guard);
+      });
+    }catch(e){
+      if(e instanceof Problem&&/中断/.test(e.message))throw new Problem("写入中断，请在「待恢复回写」核对。保留现场和隐藏临时文件。");
+      if(e instanceof Problem&&/回写清单|原件、临时/.test(e.message))throw new Problem("文件或权限与本轮记录冲突，已阻止覆盖。请核对现有修改。");
+      throw e;
+    }finally{
+      this.recovery.refresh();
+      this.changed(m.id);
+    }
+  }
   /** 仅接受当前授权的会话、项目和版本，读取结束后再次确认没有撤权或换档。 */
   async diff(m: Extract<ChatRequest, { op: "chatDevelopmentDiff" }>) {
     const grant = this.get(m);

@@ -971,6 +971,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
           }}>
             {visibleTurns.length > 0 ? (
               <Timeline
+                access={archive||offline?undefined:access}
                 memory={memory}
                 reading={reading.current}
                 earlier={thread && read?.page?.before ? loadEarlier : undefined}

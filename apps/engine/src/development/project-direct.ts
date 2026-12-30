@@ -75,10 +75,10 @@ export function directWorkspace(
 }
 
 /** 整轮占用真实目录，与副本发布、恢复及研发补丁共享同一执行锁。 */
-export async function runDirect(
+export async function runDirect<T>(
   root: ProjectRoot,
   recovery: ProjectRecovery,
-  execute: () => Promise<unknown>,
+  execute: () => Promise<T>,
 ) {
   if (
     [...running].some((p) => contains(p, root.path) || contains(root.path, p))
@@ -87,7 +87,7 @@ export async function runDirect(
   recovery.check(root);
   running.add(root.path);
   try {
-    await execute();
+    return await execute();
   } finally {
     running.delete(root.path);
   }

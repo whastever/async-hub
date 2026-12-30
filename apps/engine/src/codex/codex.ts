@@ -1818,6 +1818,9 @@ export async function generateWithCodex(
           return { streaming };
         }
         if (p.turnId !== turn.id) continue;
+        if (updates?.fileEvent && (method==="item/started" || method==="item/completed" ||
+          method==="item/fileChange/patchUpdated" || method==="turn/diff/updated"))
+          updates.fileEvent(method,p);
         // 命令输出与推理进度只用于续期，不把原始输出带入历史。
         if (method === "item/started" || method === "item/completed" ||
             (typeof p.delta === "string" && p.delta.length > 0 &&

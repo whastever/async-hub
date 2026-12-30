@@ -154,6 +154,8 @@ export class ChatUpdates {
   steer?: (text: string, done: (accepted:boolean,rejected?:boolean)=>void, beforeWrite?:()=>void) => void;
   // 与聚合后的公开进度分离。只有对应连接和请求的适配器能提交派发证据。
   delivery?: (stage:import("./chat-delivery").Receipt)=>void;
+  // 仅在持有开发目录锁的当前尝试连接，不进入活动日志或模型请求。
+  fileEvent?:(method:string,p:Record<string,unknown>)=>void;
   identify?: (account?:string)=>void;
   binding?: NativeBinding;
   // 工作流也会记录过程，但不得附加桌面协作指令或等待用户回答。

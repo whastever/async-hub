@@ -1,3 +1,4 @@
+import {TurnDiff} from "../development/turn-diff";
 import {ContentButton,ContentImage,ContentThread,expandedTurn} from "./chat-parts";
 import { Loading } from "../shared/loading";
 import { QuestionRecap, type QuestionRecovery } from "./chat-question";
@@ -384,6 +385,7 @@ function DirectSegment({ turn, previous }: { turn: ChatTurn; previous?: ChatTurn
 export type ReadingPosition = { turn: string; offset: number; top: number; loaded:number };
 
 type Props = {
+  access?:import("@orbit/protocol").ChatReadAccess;
   memory: Map<string,boolean>;
   reading: Map<string,ReadingPosition>;
   earlier?: ()=>Promise<void>;
@@ -423,6 +425,7 @@ function useOutsideReceipt(node: HTMLSpanElement | null) {
 
 /** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
 export function Timeline({
+  access,
   memory,
   reading,
   earlier,
@@ -710,6 +713,7 @@ export function Timeline({
                   recovery={t === last ? recovery : undefined} />
               )}
               <TurnImages turn={t} />
+              {t.changes && <TurnDiff key={access?.version??"closed"} turn={t} counts={t.changes} access={access}/>}
               {t.content?.filter(ref=>ref.kind==="image").map(ref=>
                 <ContentImage key={ref.key} part={ref} turn={t.id} label={"生成图片 "+((ref.index??0)+1)}/> )}
               {expandPart(t,"error","展开完整报错")}
