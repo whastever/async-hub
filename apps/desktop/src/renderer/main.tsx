@@ -112,6 +112,7 @@ import { DesktopPrefs, useShortcuts, keyLabel } from "./settings/desktop-prefere
 import { About, SettingsPage, type SettingsSection } from "./settings/settings";
 import { BuildTasks, BuildHistory } from "./builds/builds";
 import "./shared/ui.css";
+import "./shared/select-menu.css";
 import "./shared/scrollbars.css";
 import { Sidebar, pages } from "./app/sidebar";
 import {useStartup,HomeSuggestion} from "./app/startup";

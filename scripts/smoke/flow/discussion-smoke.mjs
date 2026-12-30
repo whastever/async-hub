@@ -1141,10 +1141,13 @@ try {
       const picker = sheet.getByLabel(label, { exact: true });
       const value = await picker.inputValue();
       await picker.click();
-      assert(await picker.evaluate((el) =>
-        el.matches(":open") && getComputedStyle(el).appearance === "base-select" &&
-        getComputedStyle(el, "::picker(select)").appearance === "base-select"
-      ), label);
+      // 构建时可能仅保留 base-select，仍需核对弹层本身的主题和高度限制。
+      assert(await picker.evaluate((el) => {
+        const menu = getComputedStyle(el, "::picker(select)");
+        return el.matches(":open") && getComputedStyle(el).appearance === "base-select" &&
+          menu.appearance === "base-select" && menu.borderRadius === "13px" &&
+          menu.paddingLeft === "6px" && menu.maxHeight !== "none" && menu.boxShadow !== "none";
+      }), label);
       await page.keyboard.press("Escape");
       assert.equal(await picker.inputValue(), value);
       assert.equal(await picker.evaluate((el) => el.matches(":open")), false);

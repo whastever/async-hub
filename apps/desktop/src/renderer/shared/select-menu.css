@@ -1,0 +1,19 @@
+/* 从渲染入口独立加载。Tailwind 优化 ui.css 时会从这组选择器中移除 ::picker(select)。 */
+.select select::picker(select),
+.search-select [role="listbox"] {
+  box-sizing: border-box;
+  margin: 6px 0;
+  padding: 6px;
+  max-height: min(266px, 42vh);
+  scroll-padding-block: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  background: var(--paper);
+  box-shadow:
+    0 12px 32px -8px #0c173532,
+    0 3px 10px -3px #0c17351a;
+  font: 13px/1.45 var(--font);
+}
