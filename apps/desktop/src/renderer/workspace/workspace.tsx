@@ -17,7 +17,8 @@ import {
   type Workspace,
   type LocalTodo,
 } from "@orbit/protocol";
-import { NativeSelect, Sheet } from "../shared/components";
+import { NativeSelect, Sheet, Seg } from "../shared/components";
+import { SchedulePage } from "./schedule";
 import { WorkRow, workView, FollowEditor } from "./desk";
 import { type DevProps } from "./work-data";
 import { WorkEditor, newSpace, draftOf } from "./work-editor";
@@ -759,6 +760,19 @@ function ReminderHistory({ props }: { props: DevProps }) {
 }
 /** 责任和时间筛选不改变任何服务端状态或消息已读标志。 */
 export function TodosPage(props: DevProps) {
+  const [view, setView] = useState(0);
+  useEffect(() => { setView(0); }, [props.target]);
+  return (
+    <div className="dev-page">
+      <div className="desk-actions">
+        <Seg list={["待办清单", "个人周排期", "项目看板"]} v={view} set={setView} />
+      </div>
+      {view ? <SchedulePage dev={props} board={view === 2} /> : <TodoList {...props} />}
+    </div>
+  );
+}
+/** 原待办列表保留责任、日期筛选和跟进入口，切换排期时不重建任务状态。 */
+function TodoList(props: DevProps) {
   const { state, data, go, act, follow } = props;
   const [rel, category] = useState(
       props.target === "@bugs"

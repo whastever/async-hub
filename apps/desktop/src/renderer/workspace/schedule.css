@@ -1,0 +1,293 @@
+.plan-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  container: planner / inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.plan-page .desk-actions .find {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.plan-page .desk-actions .select {
+  max-width: min(220px, 100%);
+}
+.plan-page [data-queue] {
+  --lane: var(--accent);
+}
+.plan-page [data-queue="等别人"] {
+  --lane: var(--orange);
+}
+.plan-page [data-queue="稍后处理"] {
+  --lane: var(--violet);
+}
+.plan-page [data-queue="已通过"] {
+  --lane: var(--good);
+}
+.plan-week {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+}
+.plan-week b {
+  font-size: 16px;
+}
+.plan-timeline {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 14px;
+  min-width: 0;
+  overflow: clip;
+}
+.plan-line {
+  display: grid;
+  grid-template-columns: clamp(174px, 32%, 330px) minmax(0, 1fr);
+  border-top: 1px solid var(--soft);
+}
+.plan-line:first-child {
+  border-top: none;
+}
+.plan-labels {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 2;
+  box-shadow: 0 1px 0 var(--line);
+  background: var(--fill);
+  align-items: center;
+}
+.plan-labels > div:first-child,
+.plan-caption {
+  padding: 10px 14px;
+  min-width: 0;
+}
+.plan-caption .dev-click {
+  width: 100%;
+  text-align: left;
+}
+.plan-caption b,
+.plan-tile b,
+.plan-caption .plan-risk,
+.plan-tile .plan-risk {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.plan-caption .dev-click:hover b {
+  color: var(--accent);
+}
+.plan-track,
+.plan-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: minmax(62px, 1fr);
+  position: relative;
+  min-width: 0;
+}
+.plan-days > div,
+.plan-cell {
+  grid-row: 1;
+  border-left: 1px solid var(--soft);
+  text-align: center;
+  min-width: 0;
+}
+.plan-days > div {
+  display: grid;
+  place-content: center;
+  gap: 2px;
+  padding: 6px 0;
+}
+.plan-days > div b {
+  font-size: 14px;
+}
+.plan-days > div small {
+  margin-top: 0;
+  font-size: 11px;
+}
+.plan-cell {
+  position: relative;
+}
+.plan-cell:nth-child(n + 6) {
+  background: color-mix(in srgb, var(--soft) 28%, transparent);
+}
+.plan-cell[data-today="true"],
+.plan-days [data-today="true"] {
+  background: color-mix(in srgb, var(--tint) 60%, transparent);
+}
+.plan-days [data-today="true"] b {
+  color: var(--accent);
+}
+.plan-cell i {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  margin-left: -3px;
+  width: 6px;
+  height: 6px;
+  background: var(--orange);
+  border-radius: 50%;
+}
+.plan-track {
+  scroll-margin-block-start: calc(var(--header-height) + 86px);
+  user-select: none;
+  touch-action: pan-y;
+  cursor: default;
+}
+.plan-track[data-planned="false"] {
+  cursor: crosshair;
+}
+.plan-track:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: 5px;
+}
+.plan-track .plan-empty {
+  position: absolute;
+  align-self: center;
+  justify-self: center;
+  pointer-events: none;
+  margin: 0;
+  font-size: 11px;
+}
+.plan-track:hover .plan-empty {
+  color: var(--accent);
+}
+.plan-track output {
+  position: absolute;
+  inset-block-end: 0;
+  justify-self: center;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  pointer-events: none;
+}
+.plan-bar {
+  grid-row: 1;
+  align-self: center;
+  z-index: 1;
+  background: color-mix(in srgb, var(--lane) 16%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--lane) 34%, var(--paper));
+  border-left: 3px solid var(--lane);
+  color: var(--ink);
+  border-radius: 6px;
+  margin: 0 3px;
+  line-height: 25px;
+  text-align: center;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: grab;
+  overflow: hidden;
+}
+.plan-bar:hover,
+.plan-bar[data-preview="true"] {
+  background: color-mix(in srgb, var(--lane) 24%, var(--paper));
+  border-color: var(--lane);
+}
+.plan-bar[data-preview="true"] {
+  cursor: grabbing;
+}
+.plan-risk,
+.dev-detail small.plan-risk {
+  color: var(--orange);
+  font-size: 12px;
+  line-height: 1.45;
+  margin-top: 4px;
+}
+.plan-lanes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.plan-lane {
+  border-radius: 14px;
+  padding: 11px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  background: var(--fill);
+}
+.plan-lane h3 {
+  margin: 2px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+}
+.plan-lane h3::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lane);
+}
+.plan-lane h3 span {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--sub);
+}
+.plan-tile {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  padding: 10px;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  gap: 4px;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.plan-tile:hover,
+.plan-tile:focus-visible {
+  border-color: var(--lane);
+  box-shadow: var(--shadow);
+}
+.plan-tile small {
+  margin: 0;
+}
+.plan-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+  gap: 10px;
+}
+.plan-inputs input {
+  min-width: 0;
+  width: 100%;
+}
+@container planner (max-width:840px) {
+  .plan-lanes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .plan-caption,
+  .plan-labels > div:first-child {
+    padding: 10px;
+  }
+}
+@container planner (max-width:520px) {
+  .plan-line {
+    display: block;
+  }
+  .plan-labels > div:first-child {
+    display: none;
+  }
+  .plan-caption {
+    border-bottom: 1px dashed var(--soft);
+  }
+  .plan-track {
+    min-height: 64px;
+  }
+  .plan-lanes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

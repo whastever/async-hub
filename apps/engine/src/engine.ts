@@ -37,6 +37,7 @@ import { Knowledge } from "./skills/knowledge";
 import { Capabilities } from "./skills/capabilities";
 import { Reviews } from "./review/reviews";
 import { extraTodos, WorkspaceService } from "./workspace/workspace";
+import { workSchedule } from "./workspace/schedule";
 import type { JobView } from "@orbit/protocol";
 import {
   requested,
@@ -1493,6 +1494,13 @@ export class Engine {
         saveFollow(this.db, x, m.data, this.now());
         this.host.refresh();
         return;
+      }
+      case "workSchedule":
+      case "workScheduleSave": {
+        const view = workSchedule(this.db, this.workspace.index(), this.demands.scheduleSources(),
+          this.now(), m.op === "workScheduleSave" ? m : undefined);
+        if (m.op === "workScheduleSave") this.host.refresh();
+        return view;
       }
       case "workMatch":
       case "deliveryNodes":

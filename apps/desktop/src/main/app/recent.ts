@@ -191,6 +191,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "noticePolicy":
     case "workMatch":
     case "workIndex":
+    case "workSchedule":
+    case "workScheduleSave":
     case "workSave":
     case "workRemove":
     case "workSync":

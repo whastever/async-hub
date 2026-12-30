@@ -218,7 +218,7 @@ export class DemandWorkService {
     return facts;
   }
   /** 推荐只提供位置和理由，选中和暂缓均不占队列。 */
-  view(facts = this.facts()): WorkView {
+  view(facts = this.facts(), includeTargets = true): WorkView {
     const w = this.w,
       b = this.b,
       s = demandStates(b, facts),
@@ -310,7 +310,8 @@ export class DemandWorkService {
             ].join(" · "),
           }
         : undefined;
-    return { states, recommendation, targets: this.bridge.targets(b) };
+    // 个人排期只需验收状态，跳过执行目标列表及其可用性检查。
+    return { states, recommendation, targets: includeTargets ? this.bridge.targets(b) : [] };
   }
   /** 对照上次冻结记录，明确本次确认将复用和重新核查的内容。 */
   releaseDiff(previous: DemandBoard) {

@@ -1,6 +1,8 @@
 import { supportsServiceOrigin } from "../connections/address";
 import { z } from "zod";
 import { editionRequests, type EditionReplies } from "./delivery-edition";
+import { scheduleRequests, type ScheduleReplies } from "./schedule";
+export * from "./schedule";
 export * from "./delivery-edition";
 import type { Follow } from "./desk";
 import type { BuildTarget } from "../builds/build";
@@ -196,6 +198,7 @@ export type DeliveryView = {
 };
 export const workspaceRequests = [
   ...editionRequests,
+  ...scheduleRequests,
   z.strictObject({ op: z.literal("workDelivery"), id, run: id.optional() }),
   z.strictObject({ op: z.literal("workIndex") }),
   z.strictObject({ op: z.literal("workMatch"), url: reference.shape.url }),
@@ -227,7 +230,7 @@ export const workspaceRequests = [
   }),
 ] as const;
 export type WorkspaceRequest = z.infer<(typeof workspaceRequests)[number]>;
-export type WorkspaceReplies = EditionReplies & {
+export type WorkspaceReplies = EditionReplies & ScheduleReplies & {
   workDelivery: DeliveryView;
   workIndex: WorkIndex;
   workMatch: string[];

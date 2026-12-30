@@ -256,6 +256,27 @@ export class Demands {
       })
     });
   }
+  /** 个人排期只投影可读画布的当前节点，复用正式验收和脱敏，不带对话、成果正文或历史版本。 */
+  scheduleSources() {
+    const rows: import("../workspace/schedule").ScheduleCanvas[] = [];
+    let unavailable = 0;
+    if (this.db.record("settings", "demandOff")) return { rows, unavailable };
+    for (const board of this.db.records<DemandBoard>("demand")) {
+      if (this.db.record("demandDeleted", board.id) || this.db.discussions.blocked(board.id) ||
+          ["归档", "已取消"].includes(board.work?.phase ?? "")) continue;
+      try {
+        this.db.demandSources.mask(board);
+        inspectDemand(board);
+        const service = this.service(board);
+        const states = service.view(service.facts(), false).states;
+        rows.push({ board, states });
+      } catch {
+        // 单份来源不完整时不退回原始内容，也不能阻塞其他需求。
+        unavailable++;
+      }
+    }
+    return { rows, unavailable };
+  }
   /** 对请求使用同一份正式工作状态。 */
   private service(b: DemandBoard) {
     return new DemandWorkService(b, this.delivery, this.now(), this.reader());
