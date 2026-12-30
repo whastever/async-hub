@@ -97,6 +97,11 @@ async function confirm(label, revision) {
 try {
   await launch(true);
   await click("任务推进");
+  // 没有已关联的工作树时只提示登记，退出后仍在原来源。
+  await sheet.getByRole("button",{name:"关联交付清单"}).click();
+  const edition=page.getByRole("dialog",{name:"固定交付版本"});
+  await edition.getByText(/工作树须在「多仓库」登记/).waitFor();
+  await edition.getByRole("button",{name:"关闭",exact:true}).click();
   await confirm("开始任务", 4);
   await sheet.getByLabel("成果正文").fill("已核对采集频率");
   await confirm("保存成果草稿", 5);

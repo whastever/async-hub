@@ -1,0 +1,126 @@
+.edition-list,
+.edition-list fieldset {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  container-type: inline-size;
+}
+.edition-list fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.edition-list fieldset:disabled {
+  opacity: 0.7;
+}
+.edition-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.edition-check span,
+.edition-grid label,
+.edition-grid .select,
+.edition-grid input {
+  min-width: 0;
+  max-width: 100%;
+}
+.edition-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin-top: 12px;
+}
+.edition-grid label {
+  display: grid;
+  gap: 6px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.edition-grid input,
+.edition-grid .select {
+  width: 100%;
+  color: var(--ink);
+  font-size: 13px;
+}
+.edition-grid input {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--paper);
+}
+.edition-full {
+  grid-column: 1/-1;
+}
+.edition-module {
+  border-left: 2px solid var(--line);
+  margin: 12px 0;
+  padding-left: 12px;
+}
+.edition-list small,
+.edition-list code {
+  color: var(--sub);
+  font-size: 12px;
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  white-space: normal;
+}
+.edition-list summary {
+  cursor: pointer;
+  margin-top: 10px;
+  color: var(--text);
+}
+.edition-list .dev-card p {
+  color: var(--text);
+}
+.edition-entry {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+@container (max-width:430px) {
+  .edition-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.edition-state {
+  display: inline-block;
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--sub);
+  background: var(--soft);
+}
+.edition-state[data-state="一致"] {
+  color: var(--good);
+}
+.edition-state[data-state="已变化"],
+.edition-state[data-state="冲突"] {
+  color: var(--orange);
+}
+.edition-finding {
+  padding: 10px 0;
+  line-height: 1.6;
+  border-top: 1px solid var(--line);
+}
+.edition-finding div {
+  margin-top: 4px;
+}
+
+.edition-release {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.edition-release > summary {
+  margin-top: 0;
+  font-weight: 600;
+}
+.edition-list .edition-finding .btn {
+  align-self: end;
+  justify-self: start;
+}

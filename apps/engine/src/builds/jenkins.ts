@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {buildVersion} from "./build-version";
 import { parseFragment } from "parse5";
 import {
   Problem,
@@ -46,6 +47,7 @@ const build = z.object({
       z
         .object({
           parameters: z.array(z.unknown()).optional().catch(undefined),
+          lastBuiltRevision:z.unknown().optional(),
           causes: z
             .array(z.object({ userName: z.string().nullish() }))
             .optional(),
@@ -301,8 +303,8 @@ export async function readBuild(
       jobPath(run.job) + "/" + run.number,
       feedbackFields +
         (includeInputs
-          ? ",actions[causes[userName],parameters[_class,name,value]]"
-          : ",actions[causes[userName]]"),
+          ? ",actions[causes[userName],parameters[_class,name,value],lastBuiltRevision[SHA1]]"
+          : ",actions[causes[userName],lastBuiltRevision[SHA1]]"),
     ),
   );
   if (
@@ -326,6 +328,8 @@ export async function readBuild(
   }
   return {
     feedback: feedback(b),
+    revision:buildVersion(run,b.queueId,b.actions?.map(a=>a?.lastBuiltRevision)??[]),
+    status:b.building || !b.result ? "构建中" as const : statuses[b.result],
     duration: b.duration,
     result: b.result,
     building: b.building,
@@ -381,7 +385,8 @@ export async function progress(
   return {
     ...run,
     feedback: b.feedback,
-    status: b.building || !b.result ? "构建中" : statuses[b.result],
+    status: b.status,
+    revision: b.revision,
     duration: b.duration,
   };
 }

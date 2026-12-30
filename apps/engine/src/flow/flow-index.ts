@@ -118,17 +118,21 @@ export class SummaryIndex {
     );
   }
   /** 沿需求索引选最近的正式提测与上次签收，保留旧式摘要供核对，不加载全部报告。 */
-  release(space: string, signed = false) {
+  release(space: string, signed = false, editionKey?: string) {
     return this.rows<RunSummary>(
       "INDEXED BY orbit_flow_space WHERE " +
         flow +
         " AND json_extract(data,'$.space')=? AND ifnull(json_extract(data,'$.mode'),'提测')='提测'" +
-        " AND json_extract(data,'$.trial') IS NULL AND json_extract(data,'$.archived') IS NULL AND json_extract(data,'$.unavailable') IS NULL AND json_extract(data,'$.phase')!='已取消'" +
+        " AND json_extract(data,'$.trial') IS NULL AND json_extract(data,'$.unavailable') IS NULL AND json_extract(data,'$.phase')!='已取消'" +
+        // 历史清单可回看后来归档的本版签收，工作区总览只取有效运行。
+        (editionKey ? "" : " AND json_extract(data,'$.archived') IS NULL") +
         (signed ? " AND json_extract(data,'$.signedAt') IS NOT NULL" : "") +
+        (editionKey ? " AND json_extract(data,'$.editionKey')=?" : "") +
         " ORDER BY " +
         newest +
         " LIMIT 1",
       space,
+      ...(editionKey ? [editionKey] : []),
     )[0];
   }
   /** 今日行动仅取有明确下一步的运行，首页另设展示上限。 */

@@ -1413,7 +1413,7 @@ export class Engine {
       case "ciRemove":
       case "ciStopTracking":
       case "ciSubmit":
-        return this.builds.handle(m);
+        return this.builds.handle(m, selectedPath);
       case "readScope":
         this.db.readScope(m.source, m.through);
         this.host.refresh();
@@ -1495,6 +1495,12 @@ export class Engine {
         return;
       }
       case "workMatch":
+      case "deliveryNodes":
+      case "deliveryBuilds":
+      case "deliveryCheck":
+      case "deliveryRead":
+      case "deliveryPreview":
+      case "deliveryFreeze":
       case "workDelivery":
       case "workIndex":
       case "workSave":

@@ -1,5 +1,7 @@
 import { supportsServiceOrigin } from "../connections/address";
 import { z } from "zod";
+import { editionRequests, type EditionReplies } from "./delivery-edition";
+export * from "./delivery-edition";
 import type { Follow } from "./desk";
 import type { BuildTarget } from "../builds/build";
 const id = z.string().uuid();
@@ -82,6 +84,8 @@ export type TaskInfo = {
   url: string;
 };
 export type Repository = {
+  // 首次登记时只存目录身份摘要。同路径替换后须由选择器重新确认，旧记录预览时复检。
+  directory?: string;
   id: string;
   name: string;
   path: string;
@@ -147,7 +151,15 @@ export type WorkIndex = {
 /** 只保存交付范围中可展示的业务编号与版本。不保存文件正文、构建参数或服务凭据。 */
 export type DeliveryItem = {
   id: string;
-  kind: "仓库" | "MR" | "Bug" | "构建" | "预设" | "关联项";
+  kind: "仓库" | "MR" | "Bug" | "构建" | "预设" | "关联项" | "交付版本";
+  // 清单整体换版要求重新签收。复用只按绑定的节点、提交和原始证据核对。
+  edition?: {
+    version: number;
+    key?: string;
+    mr?: string;
+    build?: string;
+    children: string[];
+  };
   title: string;
   detail: string;
   version: string;
@@ -155,6 +167,7 @@ export type DeliveryItem = {
   pending?: boolean;
 };
 export type DeliveryView = {
+  edition?: number;
   items: DeliveryItem[];
   reports: {
     id: string;
@@ -182,6 +195,7 @@ export type DeliveryView = {
   current: boolean;
 };
 export const workspaceRequests = [
+  ...editionRequests,
   z.strictObject({ op: z.literal("workDelivery"), id, run: id.optional() }),
   z.strictObject({ op: z.literal("workIndex") }),
   z.strictObject({ op: z.literal("workMatch"), url: reference.shape.url }),
@@ -213,7 +227,7 @@ export const workspaceRequests = [
   }),
 ] as const;
 export type WorkspaceRequest = z.infer<(typeof workspaceRequests)[number]>;
-export type WorkspaceReplies = {
+export type WorkspaceReplies = EditionReplies & {
   workDelivery: DeliveryView;
   workIndex: WorkIndex;
   workMatch: string[];

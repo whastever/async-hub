@@ -5,6 +5,8 @@ import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Problem, type Repository } from "@orbit/protocol";
 import type { Store } from "../store";
+import {identity} from "../development/project-folders";
+import {fingerprint} from "../agent/agent-access";
 const execute = promisify(execFile);
 /** 仅在用户选择的目录运行固定只读 Git 子命令，不刷新索引、不拉取远端。 */
 async function git(path: string, args: string[]) {
@@ -59,6 +61,7 @@ export async function inspectRepository(
   };
   try {
     await validDirectory(path);
+    repo.directory=fingerprint(identity(path));
     if (
       (await realpath(
         (await git(path, ["rev-parse", "--show-toplevel"])).trim(),

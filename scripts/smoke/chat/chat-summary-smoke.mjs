@@ -381,6 +381,11 @@ try {
   await btn("刷新 Git 状态").click();
   await panel.getByText("README.md").waitFor();
   assert.equal(await app.evaluate(() => globalThis.gitReads), 2);
+  // 没有已关联的工作树时只提示登记，退出后仍在原来源。
+  await panel.getByRole("button",{name:"关联交付清单"}).click();
+  const edition=page.getByRole("dialog",{name:"固定交付版本"});
+  await edition.getByText(/工作树须在「多仓库」登记/).waitFor();
+  await edition.getByRole("button",{name:"关闭",exact:true}).click();
   await panel.getByText("目录说明.md").click();
   assert.equal(await page.getByLabel("引用正文").inputValue(), "临时附件正文");
   await page.getByRole("dialog").getByText("关闭", { exact: true }).click();

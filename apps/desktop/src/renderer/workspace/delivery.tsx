@@ -1,3 +1,4 @@
+import { EditionButton } from "./delivery-edition";
 import { PageLoading } from "../shared/loading";
 import { useState, useEffect } from "react";
 import {
@@ -110,6 +111,10 @@ export function DeliveryCard({ space, dev }: { space: string; dev: DevProps }) {
             ))}
           </NativeSelect>
         )}
+      </div>
+      <div className="edition-entry">
+        <EditionButton space={space}/>
+        {!!x.edition&&<EditionButton space={space} version={x.edition}/>}
       </div>
       {entry && (
         <div className="dev-row">

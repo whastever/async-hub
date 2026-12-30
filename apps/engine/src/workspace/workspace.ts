@@ -19,6 +19,8 @@ import {
   type Authentication,
 } from "@orbit/protocol";
 import { deliveryView } from "./delivery";
+import {deliveryCheck} from "./delivery-check";
+import {captureEdition, deliveryEdition, deliveryNodes, deliveryBuilds, forgetEditions} from "./delivery-edition";
 import { Reader, original } from "../connections/reader";
 import type { Host } from "../engine";
 import type { Store } from "../store";
@@ -265,6 +267,20 @@ export class WorkspaceService {
           .checklist(u.origin + u.pathname.replace(/\/$/, ""))
           .map((x) => x.identity);
       }
+      case "deliveryBuilds":
+        return deliveryBuilds(this.db,this.space(m.id));
+      case "deliveryCheck":
+        return deliveryCheck(this.db,this.space(m.id),m.version,this.now);
+      case "deliveryRead":
+        return deliveryEdition(this.db,this.space(m.id).id,m.version);
+      case "deliveryNodes":
+        return deliveryNodes(this.db,m.canvas,m.revision);
+      case "deliveryPreview":
+      case "deliveryFreeze": {
+        const view=await captureEdition(this.db,this.space(m.id),m,this.now);
+        if(m.op==="deliveryFreeze")this.host.refresh();
+        return view;
+      }
       case "workDelivery":
         return deliveryView(this.db, this.space(m.id), m.run);
       case "workIndex":
@@ -275,6 +291,7 @@ export class WorkspaceService {
         this.seq.delete(m.id);
         this.db.tx(() => {
           this.changedScope?.(m.id);
+          forgetEditions(this.db,m.id);
           this.db.dropRecord("workspace", m.id);
           this.db.dropRecord("story", m.id);
         });
@@ -366,8 +383,9 @@ export class WorkspaceService {
           const current = await this.latest(id, () =>
             inspectRepository(repo.path, id),
           );
-          if (repository(this.db, id).path !== current.path)
+          if (repository(this.db, id).path !== current.path || repo.directory && current.directory && repo.directory!==current.directory)
             throw new Problem("仓库已重新关联");
+          current.directory ??= repo.directory;
           this.db.putRecord("repo", id, current);
           list.push(current);
         }

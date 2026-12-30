@@ -14,6 +14,8 @@ import {
   redact,
 } from "@orbit/protocol";
 import type { Store } from "../store";
+import { editionItems, deliveryEdition } from "./delivery-edition";
+import { coverageGaps } from "./delivery-summary";
 import { stamp } from "../flow/flow-read";
 
 /** 关联身份在清单外仍可区分来源，无法识别时明确展示未知。 */
@@ -49,9 +51,9 @@ export function deliveryItems(db: Store, space: Workspace) {
       result.push(missingMember(id));
       continue;
     }
-    const stale = x.sources.every(
-      (k) => tasks.get(k)?.error || !tasks.get(k)?.last,
-    );
+    // 清单字段取自排序后的第一份快照，其他监控的旧成功记录不能证明当前这行已刷新。
+    const origin = tasks.get(x.task);
+    const stale = !!origin?.error || !origin?.last;
     result.push({
       kind: x.s ? "Bug" : "MR",
       id,
@@ -145,6 +147,7 @@ export function deliveryItems(db: Store, space: Workspace) {
         : "",
     });
   }
+  result.push(...editionItems(db, space));
   return result.map((x) => ({
     ...x,
     title: redact(x.title),
@@ -193,6 +196,7 @@ export function deliveryView(
   id?: string,
 ): DeliveryView {
   const items = deliveryItems(db, space);
+  const edition = db.record<number>("deliveryVersion", space.id);
   const last = db.summaries.release(space.id),
     signed = db.summaries.release(space.id, true);
   const reports: DeliveryView["reports"] = [];
@@ -226,6 +230,7 @@ export function deliveryView(
   if (!run)
     return {
       items,
+      edition,
       reports,
       changes: [],
       targets: [],
@@ -233,10 +238,12 @@ export function deliveryView(
       next: "还没有正式提测，先核对目标和缺口",
     };
   const plan = run.plan;
+  const fixed=edition && deliveryEdition(db,space.id,edition);
   const changes = [
     ...new Set([
       ...mrDrift(plan, candidates(space, db.checklist())),
       ...scopeChanges(run.delivery, items),
+      ...(fixed && run.report ? coverageGaps(db,space,fixed,run):[]),
       ...(plan.spaceAuth !== space.authId ||
       plan.story !== space.number ||
       plan.product !== space.product
@@ -298,5 +305,5 @@ export function deliveryView(
         : items.some((x) => x.pending)
           ? "仍有待验证缺陷，请核对修复结果"
           : undefined;
-  return { items, reports, changes, current, targets, next, compared: run.id };
+  return { items, edition, reports, changes, current, targets, next, compared: run.id };
 }

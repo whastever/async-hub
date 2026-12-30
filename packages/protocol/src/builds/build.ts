@@ -87,6 +87,11 @@ export const buildRequests = [
       ...form,
       id,
       presetId: id.optional(),
+      // 仅手动从当前清单发起时携带，实际仓库与预设由引擎重新核对。
+      delivery: z.strictObject({
+        space: id, version: z.int().positive(), repo: id,
+        key: z.string().regex(/^[a-f0-9]{64}$/),
+      }).optional(),
       production: z.boolean(),
     })
     .strict(),
@@ -142,6 +147,12 @@ export type JobDetails = {
   usesDefaultPassword?: boolean;
 };
 export type BuildRun = BuildTarget & {
+  // 仅保存服务在指定编号下报告的 SCM 事实，不从表单的分支参数反推版本。
+  revision?: {
+    binding: string;
+    sha?: string;
+    reason?: "未返回提交" | "多个版本" | "格式未知" | "队列未核实" | "结果不符";
+  };
   environment?: string;
   environmentReason?: string;
   id: string;

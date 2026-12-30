@@ -64,6 +64,7 @@ export function runSummary(run: FlowRun): RunSummary {
     parent,
     trial,
     signedAt: run.signed?.time,
+    editionKey: run.delivery?.find((x) => x.edition)?.edition?.key,
     story: plan.story,
     mode: plan.free ? "自由" : plan.parity ? "双端" : "提测",
     pending: 0,

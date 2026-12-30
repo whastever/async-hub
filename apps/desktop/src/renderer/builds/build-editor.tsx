@@ -19,6 +19,7 @@ import {
   validBuildValue,
   label,
   type BuildPreset,
+  type BuildRequest,
   type BuildFeedback,
   type BuildInputs,
   type BuildRun,
@@ -64,6 +65,8 @@ export type BuildPanel = {
   target: BuildTarget;
   preset?: BuildPreset;
   mode: "run" | "save" | "history";
+  delivery?: Extract<BuildRequest, { op: "ciSubmit" }>["delivery"];
+  deliveryLabel?: string;
 };
 /** 只传递经过校验的服务引用与任务路径，外部链接一律由引擎生成。 */
 export function OpenJob({
@@ -403,6 +406,7 @@ export function BuildEditor({
           ...target,
           id: crypto.randomUUID(),
           presetId: preset?.id,
+          delivery: panel.delivery,
           production: prod && confirmed,
           values,
         });
@@ -458,7 +462,7 @@ export function BuildEditor({
                 ? "返回"
                 : "取消"}
             </button>
-            {!saving && !review && spec && !spec.blocked && (
+            {!panel.delivery && !saving && !review && spec && !spec.blocked && (
               <button
                 className="btn"
                 disabled={busy || !ready}
@@ -521,6 +525,11 @@ export function BuildEditor({
           <OpenJob target={target} />
         </div>
         <p>{target.job.join(" / ")}</p>
+        {panel.deliveryLabel && (
+          <p className="note" style={{ overflowWrap: "anywhere" }}>
+            {panel.deliveryLabel}。请核对参数，实际版本以 Jenkins 回执为准。
+          </p>
+        )}
         <div
           className={
             prod || environment === "其他" || source.includes("冲突")

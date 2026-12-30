@@ -61,6 +61,7 @@ import { exceptionPoints, openChecks } from "@orbit/protocol";
 import { reuseReview } from "./reuse";
 import { findFlows } from "./flow-search";
 import { scopeItems, scopeChanges } from "../workspace/delivery";
+import { deliveryCheck } from "../workspace/delivery-check";
 import { assess, combine, conclusion, reviewed, describeProof } from "./verify";
 import type { Store } from "../store";
 import type { Host } from "../engine";
@@ -1697,7 +1698,21 @@ export class Flows {
         this.drain();
         return run;
       }
-    } else if (m.op === "flowSign") this.sign(run, m);
+    } else if (m.op === "flowSign") {
+      // 有固定清单时在签收当下重新读取本机现场，防止缓存未刷新时误签。异步期间不得覆盖其他回执或撤权。
+      const edition=run.delivery?.find(x=>x.edition)?.edition;
+      if(edition && run.plan.space) {
+        this.signable(run,m.at);
+        const space=this.db.record<import("@orbit/protocol").SpaceRecord>("workspace",run.plan.space);
+        if(!space) throw new Problem("需求已移除");
+        await deliveryCheck(this.db,space,edition.version,this.now,run);
+        if(this.stopped || this.demandAllowed?.(run.id)===false || JSON.stringify(run)!==JSON.stringify(this.read(run.id)))
+          throw new Problem("运行已变化，请重新打开签收");
+        this.checkScope(run.plan);
+        if(this.expireReused(run)) throw new Problem("复用证据已过期，请重新检查相关节点");
+      }
+      this.sign(run, m);
+    }
     else {
       const n = nodeOf(run.plan, m.node),
         s = stepOf(run, n.id);

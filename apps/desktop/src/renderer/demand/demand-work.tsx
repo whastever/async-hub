@@ -1,3 +1,4 @@
+import { EditionButton } from "../workspace/delivery-edition";
 import { NativeSelect } from "../shared/native-select";
 import {TeamPanel} from "./demand-team";
 import { useState, useRef, useLayoutEffect } from "react";
@@ -155,6 +156,7 @@ export function WorkPanel({
             </option>
           ))}
         </NativeSelect>
+        <EditionButton key={id} demand={{canvas:v.id,node:id,revision:v.revision}}/>
         {n.parent && (
           <button className="link" onClick={() => go(n.parent!)}>
             返回父级

@@ -407,6 +407,7 @@ export type RunSummary = Pick<
   pending: number;
   blocked: number;
   signedAt?: number;
+  editionKey?: string;
   mode?: "提测" | "自由" | "双端";
   story?: string;
   unavailable?: string;

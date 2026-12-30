@@ -9,6 +9,15 @@ import { setImmediate as turn } from "node:timers/promises";
 import { Engine, type Host } from "../../apps/engine/src/engine";
 import { Store } from "../../apps/engine/src/store";
 import {
+  sampleCheckouts,
+  deliverySetup,
+  deliveryProofs,
+} from "../workspace/delivery-fixture";
+import type {
+  DeliveryCheck,
+  DeliveryEdition,
+} from "../../packages/protocol/src";
+import {
   jenkins,
   request,
   type BuildPreset,
@@ -123,6 +132,7 @@ function setup(t: import("node:test").TestContext, path = ":memory:") {
     params: definitions as unknown[],
     queueMissing: false,
     offline: false,
+    lostResponse: false,
     status: 201,
     location: host + "/queue/item/24/",
     actor: user,
@@ -170,6 +180,7 @@ function setup(t: import("node:test").TestContext, path = ":memory:") {
     seen.push(route);
     if (init.method === "POST") {
       forms.push(String(init.body));
+      if (simulation.lostResponse) throw new Error("已收件但连接中断");
       return new Response(null, {
         status: simulation.status,
         headers: { Location: simulation.location },
@@ -733,7 +744,10 @@ test("Jenkins 场景预设重名、分组重命名、跨实例归组与临时参
 });
 test("桌面偏好 · 关闭 Jenkins 基础通知仍记录一次失败事件，自动化不误判为已合并", async (t) => {
   const { engine, db, simulation, notifications } = setup(t);
-  await engine.handle({ op: "pref", data: { buildAlerts: false, hooks: { build: "record" } } });
+  await engine.handle({
+    op: "pref",
+    data: { buildAlerts: false, hooks: { build: "record" } },
+  });
   const run = (await engine.handle(submit())) as BuildRun;
   simulation.feedback = { result: "FAILURE" };
   for (let i = 0; i < 3; i++) {
@@ -1067,4 +1081,272 @@ test("Jenkins v3 增量备份与重启恢复，仅按队列号追踪，提交中
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("08b Jenkins 只认可原编号唯一完整提交，分支、短号、多份或队列缺证均不能冒充版本", async (t) => {
+  const { engine, db, simulation, forms } = setup(t);
+  const id = randomUUID();
+  db.putBuild({
+    ...target,
+    id,
+    number: 19,
+    queue: 24,
+    time: 1,
+    status: "成功",
+  });
+  /** 用真实补查入口读取指定编号，禁止自动提交。 */
+  async function version(actions: unknown[], queueId: number | undefined = 24) {
+    simulation.feedback = { actions, queueId };
+    await engine.handle({ op: "ciRunFeedback", id });
+    return db.build(id).revision;
+  }
+  const sha = "bf".repeat(20);
+  assert.equal(
+    (await version([{ lastBuiltRevision: { SHA1: sha } }]))?.sha,
+    sha,
+  );
+  assert.equal(
+    (await version([{ lastBuiltRevision: { branch: [{ name: "feature" }] } }]))
+      ?.reason,
+    "未返回提交",
+  );
+  assert.equal(
+    (await version([{ lastBuiltRevision: { SHA1: "abc" } }]))?.reason,
+    "格式未知",
+  );
+  assert.equal(
+    (
+      await version([
+        { lastBuiltRevision: { SHA1: sha } },
+        { lastBuiltRevision: { SHA1: sha } },
+      ])
+    )?.reason,
+    "多个版本",
+  );
+  simulation.feedback = {
+    queueId: undefined,
+    actions: [{ lastBuiltRevision: { SHA1: sha } }],
+  };
+  await engine.handle({ op: "ciRunFeedback", id });
+  assert.equal(db.build(id).revision?.reason, "队列未核实");
+  assert.deepEqual(forms, []);
+});
+
+/** 测试时所有构建都走同一个传输替身，落盘后再打开原清单检查防重。 */
+async function releaseFixture(t: import("node:test").TestContext) {
+  const sample = sampleCheckouts();
+  t.after(() => sample.close());
+  const file = join(sample.dir, "ci.sqlite");
+  const f = setup(t, file);
+  const { db, engine } = f;
+  const { repos, space, choices, id } = await deliverySetup(db, sample);
+  const { web } = deliveryProofs(db, sample);
+  const p = { ...preset, id: randomUUID() };
+  db.putPreset(p);
+  const data = { ...space, presets: [p.id], runs: [web.id] };
+  await engine.handle({ op: "workSave", data });
+  const repo = repos.find((r) => r.name === "A")!.id;
+  choices.find(
+    (c) => c.repo === repos.find((r) => r.name === "web")!.id,
+  )!.build = web.id;
+  const preview = { op: "deliveryPreview" as const, id, choices };
+  const edition = (await engine.handle(preview)) as DeliveryEdition;
+  await engine.handle({ ...preview, op: "deliveryFreeze", key: edition.key });
+  const link = { space: id, version: 1, repo, key: edition.key };
+  const send = { ...submit(), presetId: p.id, delivery: link };
+  const check = { op: "deliveryCheck" as const, id, version: 1 };
+  return { ...f, send, check, edition, preview, file, sample, data };
+}
+
+test("08c 受理后只按队列和构建号补回 A 的证明，B 未提交、父仓指针与分支缺证不消失", async (t) => {
+  const { db, engine, forms, simulation, send, check, edition, sample } =
+    await releaseFixture(t);
+  await assert.rejects(
+    engine.handle({ ...send, presetId: randomUUID() }),
+    /预设/,
+  );
+  await assert.rejects(
+    engine.handle({
+      ...send,
+      delivery: { ...send.delivery, key: "0".repeat(64) },
+    }),
+    /交付版本/,
+  );
+  assert.equal(forms.length, 0);
+  simulation.feedback = {
+    actions: [{ lastBuiltRevision: { SHA1: sample.a.head } }],
+  };
+  const first = (await engine.handle(request.parse(send))) as BuildRun;
+  assert.equal(first.queue, 24);
+  assert.equal(first.presetId, send.presetId);
+  assert(!forms[0].includes(send.delivery.key));
+  const waiting = (await engine.handle(check)) as DeliveryCheck;
+  assert.match(
+    waiting.rows
+      .find((r) => r.name === "A")!
+      .checks.find((x) => x.name === "构建")!.next!,
+    /等待原任务跟踪/,
+  );
+  assert.equal(forms.length, 1);
+  engine.tick();
+  await turn();
+  engine.tick();
+  await turn();
+  const run = db.build(first.id);
+  assert.equal(run.number, 19);
+  assert.equal(run.status, "成功");
+  assert.equal(run.revision?.sha, sample.a.head);
+  const report = (await engine.handle(check)) as DeliveryCheck;
+  const a = report.rows.find((r) => r.name === "A")!;
+  assert.equal(a.build?.sha, sample.a.head);
+  assert.equal(a.state, "一致");
+  assert.equal(a.canBuild, false);
+  assert.equal(report.summary?.run?.signed, undefined);
+  assert(
+    report.summary?.gaps.some(
+      (g) =>
+        g.includes("web") &&
+        g.includes("子模块 A") &&
+        g.includes("构建 缺少证据"),
+    ),
+  );
+  assert(
+    report.summary?.gaps.some((g) => g.includes("B") && g.includes("未提交")),
+  );
+  assert(
+    report.summary?.evidence.some(
+      (x) => x.includes("队列 24") && x.includes("#19"),
+    ),
+  );
+  assert.equal(
+    (
+      (await engine.handle({
+        op: "deliveryRead",
+        id: check.id,
+      })) as DeliveryEdition
+    ).key,
+    edition.key,
+  );
+  await assert.rejects(
+    engine.handle({ ...send, id: randomUUID() }),
+    /本版已关联/,
+  );
+  simulation.feedback = {
+    actions: [
+      {
+        lastBuiltRevision: {
+          SHA1: sample.a.base,
+          branch: [{ name: "feature" }],
+        },
+      },
+    ],
+  };
+  await engine.handle({ op: "ciRunFeedback", id: first.id });
+  const drift = (await engine.handle(check)) as DeliveryCheck;
+  assert.equal(drift.rows.find((r) => r.name === "A")?.state, "已变化");
+  assert.equal(forms.length, 1);
+});
+test("08c 提交后连接中断、换编号、重启、查原任务历史和换版均不重发", async (t) => {
+  const { engine, forms, simulation, send, check, file, bridge, preview } =
+    await releaseFixture(t);
+  simulation.lostResponse = true;
+  const first = (await engine.handle({
+    ...send,
+    values: { ...values, app_version: "main" },
+  })) as BuildRun;
+  assert.equal(first.status, "提交未确认");
+  assert.equal(first.presetId, undefined);
+  engine.close();
+  const next = new Engine(new Store(file), bridge);
+  try {
+    next.tick();
+    await turn();
+    const report = (await next.handle(check)) as DeliveryCheck;
+    const a = report.rows.find((r) => r.name === "A")!;
+    assert.equal(a.build?.id, first.id);
+    assert.equal(a.build?.status, "提交未确认");
+    assert.match(a.checks.find((x) => x.name === "构建")!.next!, /原任务核实/);
+    assert.equal(a.canBuild, false);
+    await next.handle({ op: "ciHistory", ...a.query! });
+    await assert.rejects(next.handle({ ...send, id: randomUUID() }), /先查询/);
+    const edited = (await next.handle(preview)) as DeliveryEdition;
+    await next.handle({ ...preview, op: "deliveryFreeze", key: edited.key });
+    await assert.rejects(
+      next.handle({ ...send, id: randomUUID() }),
+      /交付版本/,
+    );
+    const active = (await next.handle({
+      ...check,
+      version: 2,
+    })) as DeliveryCheck;
+    assert(!active.rows.find((r) => r.name === "A")!.build);
+    assert.equal(
+      ((await next.handle(check)) as DeliveryCheck).presets,
+      undefined,
+    );
+    assert.equal(forms.length, 1);
+  } finally {
+    next.close();
+  }
+});
+test("08c 凭据保护期间清单失效时禁止 POST，记录与密文入库一同回滚", async (t) => {
+  const { engine, bridge, db, send, forms, data } = await releaseFixture(t);
+  const seal = bridge.buildVault!;
+  bridge.buildVault = async (...args) => {
+    const cipher = await seal(...args);
+    await engine.handle({ op: "workSave", data: { ...data, presets: [] } });
+    return cipher;
+  };
+  await assert.rejects(engine.handle(send), /预设/);
+  assert.equal(db.build(send.id), undefined);
+  assert.equal(db.buildInputCipher(send.id), undefined);
+  assert.equal(db.records("deliveryReceipt").length, 0);
+  assert.equal(forms.length, 0);
+});
+
+test("08c 构建原生确认绑定实际凭据、环境、参数、提交编号和清单，变化时零联网", async (t) => {
+  const { db, engine, seen, forms, send, edition } = await releaseFixture(t);
+  const first = (await engine.handle(send, "preview")) as {
+    prod: boolean;
+    detail: string;
+    stamp: string;
+  };
+  assert.equal(first.prod, false);
+  assert.match(first.detail, /清单 v1/);
+  assert(
+    first.detail.includes(
+      edition.trees.find((x) => x.id === send.delivery.repo)!.head!,
+    ),
+  );
+  assert(!JSON.stringify(first).includes(db.auth(authId).cipher));
+  await assert.rejects(
+    engine.handle({ ...send, id: randomUUID() }, first.stamp),
+    /确认期间/,
+  );
+  await assert.rejects(
+    engine.handle(
+      { ...send, values: { ...send.values, BRANCH: "new" } },
+      first.stamp,
+    ),
+    /确认期间/,
+  );
+  db.putAuth({ ...db.auth(authId), cipher: randomUUID() });
+  await assert.rejects(engine.handle(send, first.stamp), /确认期间/);
+  const approved = (await engine.handle(send, "preview")) as typeof first;
+  const mapping = {
+    op: "ciMapping" as const,
+    data: { ...target, defaultEnv: "UAT" as const, params: [] },
+  };
+  await engine.handle({ ...mapping, remove: false });
+  await assert.rejects(engine.handle(send, approved.stamp), /确认期间/);
+  await engine.handle({ ...mapping, remove: true });
+  assert.deepEqual(seen, []);
+  assert.deepEqual(forms, []);
+  assert.equal(db.build(send.id), undefined);
+  assert.equal(db.buildInputCipher(send.id), undefined);
+  const renewed = (await engine.handle(send, "preview")) as typeof first;
+  await engine.handle(send, renewed.stamp);
+  assert.equal(forms.length, 1);
+  await assert.rejects(engine.handle(send, renewed.stamp), /关联构建|已提交/);
+  assert.equal(forms.length, 1);
 });

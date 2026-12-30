@@ -132,6 +132,9 @@ port.on("message", async ({ data: m }) => {
       return;
     }
     if (m.kind !== "call") return;
+    // 来自主窗口的构建必须先向引擎索取只读确认，再带回同一份核对摘要。
+    if (m.command?.op === "ciSubmit" && typeof m.selectedPath !== "string")
+      throw new Problem("请先核对本次构建");
     const data = await engine.handle(m.command, m.selectedPath);
     port.postMessage({ kind: "reply", id: m.id, data });
   } catch (e) {

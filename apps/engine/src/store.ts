@@ -899,9 +899,19 @@ export class Store {
     return this.rows<BuildRun>(sql`SELECT data FROM ci_runs WHERE id=${id}`)[0];
   }
   /** 提交标记与参数密文同时落库。仅保留历史窗口和仍在跟踪的提交参数。 */
-  beginBuild(r: BuildRun, cipher: string) {
+  beginBuild(
+    r: BuildRun,
+    cipher: string,
+    delivery?: { id: string; build: import("@orbit/protocol").DeliveryBuild },
+  ) {
     this.tx(() => {
       this.putBuild(r);
+      // 在任何外发前一并保存原清单引用。崩溃后即使没有队列号，也不能借新提交编号重复发送。
+      if (delivery) {
+        if (this.record("deliveryReceipt", delivery.id))
+          throw new Problem("本版已关联构建，请先查询原回执");
+        this.putRecord("deliveryReceipt", delivery.id, delivery.build);
+      }
       this.write(sql`INSERT INTO ci_inputs VALUES(${r.id},${cipher})`);
       this.write(sql`DELETE FROM ci_inputs WHERE id NOT IN (
         SELECT id FROM ci_runs ORDER BY rowid DESC LIMIT 100

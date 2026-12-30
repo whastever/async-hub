@@ -56,6 +56,58 @@ function inputs(plan: SavedPlan, n: FlowNode) {
     节点定义变化: [n],
   };
 }
+/** 新规划和原运行接续共用相同的输入比较，名称相同也要核对精确版本、交接与角色。 */
+export function inputChange(before:SavedPlan,old:FlowNode,after:SavedPlan,next:FlowNode){
+  const a=inputs(before,old),b=inputs(after,next);
+  for(const k of Object.keys(a) as (keyof typeof a)[])
+    if(stamp(a[k])!==stamp(b[k]))return k;
+}
+/** 仅当两版均有来源证明时缩小复核范围。按主体、共用构建和直接子仓划分，旧数据仍按原规则整体核对。 */
+export function scopedChanges(
+  before: DeliveryItem[] | undefined,
+  after: DeliveryItem[] | undefined,
+  plan: SavedPlan,
+  n: FlowNode,
+) {
+  const mr = sourceMR(plan, n.subject);
+  if (
+    !mr ||
+    !before ||
+    !after ||
+    !before.some((x) => x.edition?.mr === mr.identity) ||
+    !after.some((x) => x.edition?.mr === mr.identity)
+  )
+    return scopeChanges(before, after);
+  const selected = new Set([mr.identity]);
+  if (n.kind === "构建")
+    for (const subject of plan.subjects.filter(
+      (s) => s.sharedBuild === n.subject,
+    )) {
+      const other = sourceMR(plan, subject.id);
+      if (other) selected.add(other.identity);
+    }
+  const joined = [...before, ...after].filter(
+    (x) => x.edition?.mr && selected.has(x.edition.mr),
+  );
+  const repos = new Set(
+    joined.flatMap((x) => [x.id, ...(x.edition?.children ?? [])]),
+  );
+  const builds = new Set(
+    [n.build, ...joined.map((x) => x.edition?.build)].filter(Boolean),
+  );
+  /** 清单版本号是整体签收边界，同仓证据指纹保持不变时允许沿用该节点。 */
+  function relevant(items: DeliveryItem[]) {
+    return items
+      .filter((x) => {
+        if (x.kind === "MR") return selected.has(x.id);
+        if (x.kind === "仓库" || x.kind === "交付版本") return repos.has(x.id);
+        if (x.kind === "构建") return builds.has(x.id);
+        return true;
+      })
+      .map((x) => (x.edition ? { ...x, detail: "" } : x));
+  }
+  return scopeChanges(relevant(before), relevant(after));
+}
 /** 对比目标、单项凭证及上游状态。新范围始终重算，沿用证据的期限不会因再次规划延长。 */
 export function reuseReview(
   plan: SavedPlan,
@@ -67,7 +119,6 @@ export function reuseReview(
 ) {
   const reasons = new Map<string, string>(),
     dates = new Map<string, number>();
-  const scope = scopeChanges(prior.delivery, delivery);
   /** 只取单个节点不满足复用的首要理由。审批失败等有明确业务结论的证据仍可保留。 */
   function explain(n: FlowNode, index: number) {
     if (n.tool === "本机规则") return "随本次范围和证据重新计算";
@@ -94,10 +145,9 @@ export function reuseReview(
       s.grant.expires,
     );
     if (!Number.isFinite(until) || until <= now) return "证据或原授权已过期";
-    const a = inputs(prior.plan, old),
-      b = inputs(plan, n);
-    for (const k of Object.keys(a) as (keyof typeof a)[])
-      if (stamp(a[k]) !== stamp(b[k])) return k;
+    const change=inputChange(prior.plan,old,plan,n);
+    if(change)return change;
+    const scope = scopedChanges(prior.delivery, delivery, plan, n);
     if (scope.length) return "工作区交付范围变化 · " + scope[0];
     if (access[index].row.error) return access[index].row.error;
     if (s.grant.binding !== access[index].binding)

@@ -53,9 +53,6 @@ import {
   proxyTargets,
   proxyConsent,
   message,
-  jenkins,
-  detectEnvironment,
-  mappingKey,
   newerDatabaseExit,
   backupFailedExit,
   migrationFailedExit,
@@ -186,7 +183,9 @@ function emit(kind: string, id?: string) {
     win.webContents.send("hub:event", { kind, id });
 }
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
-type WorkerResult<T extends Request, P> = T extends {op:"chatSourceIDE"} ? string : T extends { op:"gitPreparation" }
+type WorkerResult<T extends Request, P> = T extends {op:"ciSubmit"}
+  ? P extends "preview" ? {prod:boolean; detail:string; stamp:string} : Result<T>
+  : T extends {op:"chatSourceIDE"} ? string : T extends { op:"gitPreparation" }
   ? P extends "preview" ? {confirmation:{token:string;detail:string}} : Result<T>
   : T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
@@ -1769,44 +1768,35 @@ async function dispatch(cmd: Request) {
     return { data: path };
   }
   if (cmd.op === "ciSubmit") {
-    const state = await call({ op: "state" });
-    const a = state.auths.find(
-      (a) => a.id === cmd.authId && a.s === jenkins && a.user === cmd.user,
-    );
-    if (!a || !win || win.isDestroyed())
-      throw new Problem("请重新选择 Jenkins 服务");
-    const { prod, name, reason } = detectEnvironment(
-      cmd.job,
-      cmd.values,
-      state.buildMappings?.find((x) => mappingKey(x) === mappingKey(cmd)),
-    );
-    if (prod && !cmd.production) throw new Problem("请先确认生产环境");
-    const source = worker;
-    const target = win;
-    const { response } = await dialog.showMessageBox(target, {
-      type: prod ? "warning" : "question",
-      buttons: ["取消", prod ? "确认生产构建" : "确认构建"],
-      defaultId: 0,
-      cancelId: 0,
-      message: prod
-        ? "再次确认向生产环境提交构建？"
-        : "确认提交 Jenkins 构建？",
-      detail: [
-        a.name + " · " + a.user,
-        name + " · " + reason,
-        a.host,
-        cmd.job.join(" / "),
-        ...Object.entries(cmd.values).map(([k, v]) => k + " = " + v),
-      ].join("\n"),
-    });
-    if (
-      response !== 1 ||
-      source !== worker ||
-      target !== win ||
-      target.isDestroyed()
-    )
-      return { data: null };
-    return { data: await call(cmd) };
+    const source = worker, target = win;
+    if (!target || target.isDestroyed()) throw new Problem("主窗口不可用");
+    const contents = target.webContents;
+    // 旧页面的系统弹窗可能晚于重载或退出返回，不能授权新页面提交。
+    let stale = false;
+    /** 操作只绑定发起预览的这一份页面。 */
+    const revoke = () => { stale = true; };
+    /** 即使窗口复用也要核对原引擎与页面生命周期。 */
+    const active = () => !stale && source === worker && target === win &&
+      !target.isDestroyed() && !contents.isDestroyed() && !quitting;
+    contents.once("did-start-navigation", revoke);
+    contents.once("render-process-gone", revoke);
+    try {
+      const { prod, detail, stamp } = await call(cmd, "preview");
+      if (!active()) return { data: null };
+      const { response } = await dialog.showMessageBox(target, {
+        type: prod ? "warning" : "question",
+        buttons: ["取消", prod ? "确认生产构建" : "确认构建"],
+        defaultId: 0,
+        cancelId: 0,
+        message: prod ? "再次确认向生产环境提交构建？" : "确认提交 Jenkins 构建？",
+        detail,
+      });
+      if (response !== 1 || !active()) return { data: null };
+      return { data: await call(cmd, stamp) };
+    } finally {
+      contents.off("did-start-navigation", revoke);
+      contents.off("render-process-gone", revoke);
+    }
   }
   if (cmd.op === "dwsNoticeTest" || cmd.op === "noticeTest") {
     const snapshot = await call({ op: "state" });

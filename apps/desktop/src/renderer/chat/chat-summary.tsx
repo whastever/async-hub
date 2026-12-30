@@ -1,4 +1,5 @@
 import { ContentButton,ContentImage } from "./chat-parts";
+import { EditionButton } from "../workspace/delivery-edition";
 import { GitReview } from "../settings/development/git-review";
 import { DesktopPrefs } from "../settings/desktop-preferences";
 import { useEffect, useState, useContext, type ReactNode } from "react";
@@ -120,6 +121,7 @@ function GitSummary({
           onClick={() => refresh((n) => n + 1)}
         />
       </div>
+      {result&&<EditionButton key={id} thread={id}/>}
       {result&&enabled&&<GitReview key={id+version+revision} id={id} version={version} projectId={projectId}/>}
       {result?.files.map((file) => (
         <div key={file.path} className="cs-row cs-file" title={file.path}>

@@ -15,6 +15,8 @@ import {
 } from "@orbit/protocol";
 import type { Host } from "../engine";
 import type { Store } from "../store";
+import { buildEvidence, deliveryEdition, receiptId } from "../workspace/delivery-edition";
+import { fingerprint } from "../agent/agent-access";
 import { Reader } from "../connections/reader";
 import {
   jobPath,
@@ -69,7 +71,7 @@ export class Builds {
     return { reader, token, check, host: a.host };
   }
   /** 场景跨实例共享分组名，同组显示名唯一。 */
-  async handle(m: BuildRequest) {
+  async handle(m: BuildRequest, confirmation?: string | string[]) {
     switch (m.op) {
       case "ciRunInputs":
         return this.runInfo(m.id, true);
@@ -166,6 +168,9 @@ export class Builds {
         return saved;
       }
       case "ciSubmit":
+        if (confirmation === "preview") return this.confirmation(m);
+        if (confirmation !== undefined && confirmation !== this.confirmation(m).stamp)
+          throw new Problem("构建确认期间账号、环境或参数已变化，请重新核对");
         return this.submit(m);
       default: {
         const { reader, check } = await this.session(m);
@@ -206,21 +211,50 @@ export class Builds {
     const { reader, check } = await this.session(run);
     const data = await readBuild(reader, run, inputs);
     check();
-    // 轮询中的任务由跟踪器更新。补查只补摘要，不能改变本机跟踪状态或触发通知。
+    // 旧记录的同编号补查可补齐版本。状态冲突时不使用返回的提交，也不改变原跟踪结论。
+    const revision = run.status===data.status ? data.revision : {binding:data.revision.binding,reason:"结果不符" as const};
     const current = this.db.build(id);
     if (
       current &&
       !watching(current) &&
       current.number === run.number &&
-      !isDeepStrictEqual(current.feedback, data.feedback)
+      current.queue===run.queue && current.status===run.status &&
+      (!isDeepStrictEqual(current.feedback,data.feedback)||!isDeepStrictEqual(current.revision,revision))
     ) {
-      this.db.putBuild({ ...current, feedback: data.feedback });
+      this.db.putBuild({ ...current, feedback: data.feedback, revision });
       this.host.refresh();
     }
     return data.values ? { source: "Jenkins 回填", values: data.values } : null;
   }
+  /** 只从本机记录生成系统确认，未取得绑定本次请求的确认前不解密或联网。 */
+  private confirmation(m: Extract<BuildRequest, {op:"ciSubmit"}>) {
+    const a = this.db.auth(m.authId);
+    if (a.s !== jenkins || a.user !== m.user) throw new Problem("请重新选择 Jenkins 服务");
+    const mapping = this.db.record<import("@orbit/protocol").EnvironmentMapping>("ciMapping", mappingKey(m));
+    const environment = detectEnvironment(m.job, m.values, mapping);
+    if (environment.prod && !m.production) throw new Problem("请先确认生产环境");
+    const context: string[] = [];
+    if (m.delivery) {
+      receiptId(this.db, m);
+      const link = m.delivery;
+      const tree = deliveryEdition(this.db, link.space)?.trees.find((t) => t.id === link.repo);
+      if (!tree) throw new Problem("交付版本已变化，请重新预检");
+      context.push("清单 v" + link.version + " · " + tree.name + " · " + tree.head);
+    }
+    const detail = [
+      a.name + " · " + a.user,
+      environment.name + " · " + environment.reason,
+      a.host,
+      m.job.join(" / "),
+      ...context,
+      ...Object.entries(m.values).map(([k, v]) => k + " = " + v),
+    ].join("\n");
+    // 摘要仅经受信任的主进程转交。相同显示名下更换凭据或环境映射也须重新核对。
+    return { prod: environment.prod, detail, stamp: fingerprint([m, detail, a.uid, a.cipher, mapping]) };
+  }
   /** 按实例和任务防重，先落本地提交标记，避免中途重启造成重复执行。 */
   private async submit(m: Extract<BuildRequest, { op: "ciSubmit" }>) {
+    receiptId(this.db, m);
     const key = m.authId + jobPath(m.job);
     const environment = detectEnvironment(
       m.job,
@@ -290,7 +324,8 @@ export class Builds {
         time: this.now(),
         status: "提交中",
       };
-      this.db.beginBuild(run, cipher);
+      const id = receiptId(this.db, m);
+      this.db.beginBuild(run, cipher, id ? { id, build: buildEvidence(this.db, run) } : undefined);
       const next = await submitOnce(
         host,
         token,
