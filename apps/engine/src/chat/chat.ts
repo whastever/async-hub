@@ -1,3 +1,4 @@
+import type { UsageLink } from "../models/request-meter";
 import {projectSource} from "../development/project-source";
 import { generationDefaults } from "../settings/host-settings";
 import { personalContext } from "../settings/host-profile";
@@ -53,6 +54,7 @@ import {
   codexSkills,
   codexModes,
   reviewAccount,
+  readQuota,
 } from "../codex/codex";
 
 /** 按来源隔离生图样本，只保留最近九次耗时，不扫描包含图片的对话历史。 */
@@ -344,6 +346,7 @@ export class Chat {
         : undefined;
     this.db.tx(() => {
       this.db.putChatProvider({ ...config, id, cipher, preferred });
+      this.db.usage.backfill({...config,id,cipher},this.now());
       this.ensureDefault();
     });
     if (old) this.projectAccess.invalidate((g) => g.view.providerId === id);
@@ -398,28 +401,23 @@ export class Chat {
           enabled.has(m.model),
         );
       }
-      const access = await this.access(
-        m.data,
-        m.op === "chatTest" && m.auth === "none",
-      );
-      if (m.op === "chatModels") return await this.accounts.useModel(m.data, undefined, ()=>discoverModels(access, signal));
-      const protocol = m.modelProtocol ?? access.protocol;
-      return await this.accounts.useModel(m.data, undefined, ()=>generate(
-        { ...access, protocol, auth: m.auth },
-        {
-          providerId: m.data.id ?? randomUUID(),
-          codexAuthId: m.data.codexAuthId,
-          model: m.model,
-          host: access.host,
-          protocol,
-          mode: "chat",
-          effort: "auto",
-        },
-        [],
-        { text: "请只回复 OK", files: [] },
-        signal,
-        () => {},
-      ));
+      return await this.accounts.useModel(m.data, undefined, async () => {
+        const access = await this.access(
+          m.data,
+          m.op === "chatTest" && m.auth === "none",
+        );
+        if (m.op === "chatModels") return discoverModels(access, signal);
+        const protocol = m.modelProtocol ?? access.protocol;
+        const choice:ChatChoice={providerId:m.data.id??randomUUID(),codexAuthId:m.data.codexAuthId,model:m.model,host:access.host,protocol,mode:"chat",effort:"auto"};
+        // 编辑中的临时密钥不借用原连接的价格和计价身份。
+        const saved=m.data.id?this.db.chatProviders().find(x=>x.id===m.data.id&&x.host===access.host&&x.protocol===access.protocol&&x.codexAuthId===m.data.codexAuthId):undefined;
+        const source=saved && m.data.token===undefined?saved:{id:choice.providerId,host:access.host,protocol,cipher:randomUUID()};
+        const meter=this.db.usage.meter(source,choice,{purpose:"连接测试"},this.now);
+        return meter.track(signal,ledger=>generate(
+          { ...access, protocol, auth: m.auth }, choice,
+          [], {text:"请只回复 OK",files:[]},signal,()=>{},undefined,undefined,undefined,ledger,
+        ));
+      });
     } catch (e) {
       throw new Problem(failure(e, signal));
     }
@@ -589,27 +587,31 @@ export class Chat {
     progress: (size: number) => void,
     recheck: () => void,
     onText?: (content: string) => void,
+    usage:UsageLink={purpose:"智能体"},
   ) {
     const p = this.checkChoice(choice),
       route = modelRoute(p, choice.model);
-    const access = await this.access(p, route.auth === "none");
-    if (this.reviewBinding(choice) !== binding)
-      throw new Problem("模型配置已变化");
-    const result = await this.accounts.useModel(p, choice.model, ()=>reviewModel(
-      { ...access, ...route },
-      choice,
-      account,
-      instructions,
-      text,
-      signal,
-      progress,
-      () => {
-        if (this.reviewBinding(choice) !== binding)
-          throw new Problem("模型配置已变化");
-        recheck();
-      },
-      onText,
-    ));
+    const result = await this.accounts.useModel(p, choice.model, async () => {
+      const access = await this.access(p, route.auth === "none");
+      if (this.reviewBinding(choice) !== binding)
+        throw new Problem("模型配置已变化");
+      const meter=this.db.usage.meter(p,choice,usage,this.now);
+      return meter.track(signal,ledger=>reviewModel(
+        { ...access, ...route },
+        choice,
+        account,
+        instructions,
+        text,
+        signal,
+        progress,
+        () => {
+          if (this.reviewBinding(choice) !== binding)
+            throw new Problem("模型配置已变化");
+          recheck();
+        },
+        onText,ledger,
+      ));
+    });
     if (this.reviewBinding(choice) !== binding)
       throw new Problem("模型配置已变化");
     return result;
@@ -1183,7 +1185,8 @@ export class Chat {
     }
     let route: Parameters<typeof generate>[0] | undefined;
     let invalidScope = false;
-    try {
+    /** 用户确认发送时就固定本轮线路，异步解密、准备副本和生成期间都不能切到另一代理。 */
+    const generateTurn = async () => {
       // 用已保存的供应商绑定解密，逐模型覆盖仅改变该地址下的请求编码与认证头。
       const { protocol, auth } = modelRoute(provider, turn.choice.model);
       const access = await this.access(provider, auth === "none");
@@ -1215,7 +1218,13 @@ export class Chat {
         ? "我的回答偏好（本次明确要求优先）\n" + preference + "\n\n本次提问\n" + turn.input.text
         : turn.input.text;
       // 验证轮次和开发轮次都使用独立副本，原始基准不能直接交由可写线程。
-      const request = (copy?: Grant["snapshot"]) => this.accounts.useModel(provider, turn.choice.model, ()=>generate(
+      const metering:UsageLink={
+        thread:id,turn:turn.id,attempt:attempt?.id,submission:attempt?.submission,project:this.db.chatThread(id).projectId??undefined,
+        purpose:job.onFinish?"消息":attempt?.kind==="retry"?"重试":job.verify?"验证":job.background?"后台对话":"对话"
+      };
+      /** 每次提交独立计量，拒绝和未发出的准备操作不混入已知用量。 */
+      const request = (copy?: Grant["snapshot"]) => this.accounts.use(provider.codexAuthId, ()=>
+        this.db.usage.meter(provider,turn.choice,metering,this.now).track(signal,ledger=>generate(
         route!,
         turn.choice,
         history,
@@ -1277,8 +1286,8 @@ export class Chat {
           approve: (tool, args, signal) =>
             this.approve(id, job, tool, args, signal),
         },
-        updates,
-      ));
+        updates,ledger,
+      )));
       const grant = job.project;
       /** 在现有执行锁内采集。无关的文件读取失败只降低证据完整度，不能吞掉真实请求异常。 */
       const execute = async (copy?:Grant["snapshot"])=>{
@@ -1319,6 +1328,10 @@ export class Chat {
       job.binding = updates?.binding;
       if (job.binding && job.project)
         job.binding.projectKey = job.project.snapshot.key;
+    };
+    try {
+      await this.accounts.network.run(usesModelProxy(provider, turn.choice.model), generateTurn);
+      signal.throwIfAborted();
       turn.status = "已完成";
     } catch (e) {
       turn.status = "失败";
@@ -1337,7 +1350,7 @@ export class Chat {
     this.finish(id, job);
     if (invalidScope && job.project) this.projectAccess.suspend(job.project);
     if (!this.jobs.has(id) && !this.queues.has(id) && suggest && this.db.settings().appliedPreferences?.predictions!==false && route && turn.status === "已完成" && !turn.awaitingReply && !this.unsaved.has(id) && !followUp(turn))
-      void this.suggest(id, turn, route, updates?.account);
+      void this.suggest(id, turn, route,provider,attempt, updates?.account);
   }
 
   /** 正文已保存并通知桌面后，才向本轮同一接收方补取一次建议。失败不改变回答状态。 */
@@ -1345,6 +1358,8 @@ export class Chat {
     id: string,
     turn: ChatTurn,
     route: Parameters<typeof generate>[0],
+    provider:StoredProvider,
+    attempt:Job["dispatch"],
     account?: string,
   ) {
     const controller = new AbortController();
@@ -1352,7 +1367,9 @@ export class Chat {
     // 限制后台等待，晚到结果没有重试价值。
     const signal = AbortSignal.any([controller.signal, this.stopped.signal, AbortSignal.timeout(30000)]);
     try {
-      const text = await this.accounts.useModel({ ...route, codexAuthId: turn.choice.codexAuthId }, turn.choice.model, ()=>generateFollowUp(route, turn, account, signal));
+      const meter=this.db.usage.meter(provider,turn.choice,{purpose:"后台追问",thread:id,turn:turn.id,
+        attempt:attempt?.id,submission:attempt?.submission,project:this.db.chatThread(id).projectId??undefined},this.now);
+      const text = await this.accounts.useModel({ ...route, codexAuthId: turn.choice.codexAuthId }, turn.choice.model, ()=>meter.track(signal,ledger=>generateFollowUp(route, turn, account, signal,ledger)));
       if (signal.aborted) return;
       const prediction = chatSuggestion(text);
       if (prediction && this.db.saveChatSuggestion(id, turn.id, prediction))
@@ -1607,6 +1624,16 @@ export class Chat {
           { prefs: () => this.db.settings() },
           AbortSignal.any([this.stopped.signal, AbortSignal.timeout(120000)]),
         );
+      }
+      case "chatUsage":
+        return this.db.usage.report(m);
+      case "chatQuota": {
+        const p=this.provider(m.id);
+        if (!p.enabled||p.protocol!=="codex")throw new Problem("请选择启用的 Codex 账号");
+        return this.accounts.useModel(p,undefined,()=>readQuota(AbortSignal.any([this.stopped.signal,AbortSignal.timeout(15000)]),this.now)).then(data=>{
+          if(JSON.stringify(this.provider(m.id))!==JSON.stringify(p))throw new Problem("连接已变更，请重新读取额度");
+          return data;
+        });
       }
       case "chatProviders":
         return this.providers();

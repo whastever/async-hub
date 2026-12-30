@@ -2059,6 +2059,7 @@ export class Demands {
           }
         },
         (text) => { partial = text; },
+        {purpose:"需求",attempt:m.requestId,project:this.board(m.canvas).project??m.canvas},
       );
       signal.throwIfAborted();
       this.db.putRecord("demandUsage", m.requestId, {

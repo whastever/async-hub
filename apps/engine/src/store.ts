@@ -1,3 +1,4 @@
+import { RequestUsage, usageSchema } from "./models/request-usage";
 import { TurnChanges, changeSchema, snapshotTable } from "./development/turn-changes";
 import { ChatContents, previewSchema, previewTrigger } from "./chat/chat-content";
 import { pageSchema, pageTriggers, migrateChatPages, chatPage, recallTurn } from "./chat/chat-pages";
@@ -105,6 +106,7 @@ export class Store {
   readonly development?: DevelopmentProfile;
   private db: DatabaseSync;
   private sessions?: ChatSessions;
+  readonly usage:RequestUsage;
   readonly changes:TurnChanges;
   readonly delivery: ChatDelivery;
   readonly contents: ChatContents;
@@ -120,6 +122,7 @@ export class Store {
     if (identity) this.development = checkDevelopmentStore(path, identity);
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
+    this.usage=new RequestUsage(this.db);
     this.changes = new TurnChanges(this.db);
     this.delivery = new ChatDelivery(this.db);
     this.contents = new ChatContents(this.db);
@@ -173,6 +176,7 @@ export class Store {
       "chat_turn_previews",
       "chat_turn_changes",snapshotTable,
       ...deliveryTables,
+      "model_requests",
       "codex_bindings",
       "codex_accounts",
     ];
@@ -288,6 +292,7 @@ export class Store {
           this.db.exec(discussionSchema);
           this.db.exec(sessionSchema);
           this.db.exec(deliverySchema);
+          this.db.exec(usageSchema);
           this.db.exec(pageSchema);
           this.db.exec(previewSchema);
           this.db.exec(changeSchema);
@@ -312,6 +317,7 @@ export class Store {
       for(const r of this.db.prepare("SELECT id,thread,json_extract(data,'$.privateChannel') AS privateChannel FROM chat_turns WHERE json_extract(data,'$.status')='生成中'").iterate())
         if(!handled.has(String(r.id)))this.interrupted.push({kind:"对话",id:String(r.id),
           target:r.privateChannel?undefined:String(r.thread),stage:"已停止，回执缺失"});
+      this.usage.interrupt();
       // 非正常退出时不重发已提交的请求，允许用户在原会话手动重试。
       this.write(
         sql`UPDATE chat_turns SET data=json_set(data,'$.status','已停止') WHERE json_extract(data,'$.status')='生成中'`,

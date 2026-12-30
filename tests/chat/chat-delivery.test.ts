@@ -89,6 +89,15 @@ for (const phase of ["queued", "prepared", "writing", "accepted"])
             : "结果待核对",
       );
       assert.doesNotMatch(JSON.stringify(receipt), /部分正文|首轮/);
+      const usage = await call({
+        op: "chatUsage",
+        range: { from: 0, to: Date.now() + 60000 },
+      });
+      assert.equal(usage.count, written ? 2 : 1);
+      assert.equal(
+        usage.rows.filter((row) => row.state === "中断待核实").length,
+        phase === "queued" || written ? 1 : 0,
+      );
       if (phase === "queued" || phase === "writing")
         assert.equal(last.delivery, "结果待核对");
       if (phase === "accepted") {
@@ -202,7 +211,7 @@ test("对话派发 · 升级前保护副本可打开，旧库的历史和设置�
   original.close();
   const legacy = new DatabaseSync(file);
   legacy.exec(
-    "DROP TABLE chat_outbox_files;DROP TABLE chat_outbox;DROP TABLE chat_delivery",
+    "DROP TABLE chat_outbox_files;DROP TABLE chat_outbox;DROP TABLE chat_delivery;DROP TABLE model_requests",
   );
   legacy.close();
   const upgraded = new Store(file);
@@ -224,6 +233,11 @@ test("对话派发 · 升级前保护副本可打开，旧库的历史和设置�
   const recovered = new Store(join(path, backup));
   assert.equal(recovered.settings().alerts, false);
   assert.equal(recovered.delivery.restore().size, 0);
+  assert.equal(
+    recovered.usage.report({ op: "chatUsage", range: { from: 0, to: 1 } })
+      .count,
+    0,
+  );
   recovered.close();
 });
 

@@ -372,7 +372,8 @@ export class DemandDispatch {
           payload.fields[1].value,
           signal,
           () => {},
-          live,
+          live,undefined,
+          {purpose:"智能体",action:actionId,attempt:round.attemptId,project:spec.project},
         );
       const usage = result.usage,
         ended = this.now();

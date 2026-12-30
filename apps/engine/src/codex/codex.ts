@@ -1,4 +1,5 @@
-import { generationOptions } from "@orbit/protocol";
+import { accountLabel, type RequestMeter } from "../models/request-meter";
+import { generationOptions, type UsageQuota } from "@orbit/protocol";
 import { isolatedDevelopment } from "@orbit/protocol/data/development-mode";
 import { decisionGuidance, nativeQuestionGuidance, questionConfig, questionTool } from "../chat/chat-interaction";
 import { readImageError } from "./codex-history-stats";
@@ -193,6 +194,19 @@ async function activeServers(client: Client) {
     .sort();
 }
 
+// 原始完成通知可能附带整份输入、工具结果和输出。解析后只放行计量标识与数值。
+const unit=z.int().nonnegative().nullish();
+const usageFrame=z.object({
+  threadId:z.string().max(512),turnId:z.string().max(512),responseId:z.string().min(1).max(512),
+  model:z.string().max(256).nullish(),serviceTier:z.string().max(40).nullish(),durationMs:unit,
+  usage:z.object({
+    inputTokens:unit,outputTokens:unit,cachedInputTokens:unit,cacheWriteInputTokens:unit,reasoningOutputTokens:unit,totalTokens:unit,
+    input_tokens:unit,output_tokens:unit,total_tokens:unit,
+    input_tokens_details:z.object({cached_tokens:unit}).nullish(),
+    output_tokens_details:z.object({reasoning_tokens:unit}).nullish(),
+  }).nullish(),
+});
+
 /** 按请求累计响应大小，不能让常驻进程把多轮正常消息累计到上限。 */
 async function* frames(stream: Readable, budget: { bytes: number; rawBytes: number }) {
   let line = "";
@@ -208,7 +222,14 @@ async function* frames(stream: Readable, budget: { bytes: number; rawBytes: numb
       if (!raw.trim()) continue;
       const message = frame.parse(JSON.parse(raw));
       // 原始通知可能重复携带整份输入与输出。单独限额，超出后仅忽略可选预览。
-      if (message.method === "rawResponse/completed" && message.id == null) continue;
+      if (message.method === "rawResponse/completed" && message.id == null) {
+        const safe=usageFrame.safeParse(message.params);
+        if(safe.success){
+          budget.rawBytes+=Buffer.byteLength(JSON.stringify(safe.data));
+          if(budget.rawBytes<=16*1024*1024)yield frame.parse({method:message.method,params:safe.data});
+        }
+        continue;
+      }
       if (message.method === "rawResponseItem/completed" && message.id == null) {
         budget.rawBytes += size;
         if (budget.rawBytes > 16 * 1024 * 1024) continue;
@@ -1308,6 +1329,7 @@ export async function generateWithCodex(
     recheck?: () => void;
   },
   updates?: ChatUpdates,
+  ledger?: RequestMeter,
 ) {
   // 只有桌面普通聊天提供原生搜索和生图。保留计划、技能、指定工具和后台请求的隔离边界。
   const project=access?.project&&readPolicy(access.project);
@@ -1527,6 +1549,7 @@ export async function generateWithCodex(
       // 等待本地会话启动期间，用户可能已经撤销当前轮引用的知识目录。
       access?.recheck?.();
       updates?.delivery?.("writing");
+      ledger?.start(client.identity??(client.identified?client.account:undefined),serviceTierForTurn);
       const { turn } = z
         .object({ turn: z.object({ id: z.string().min(1) }) })
         .parse(
@@ -1715,6 +1738,10 @@ export async function generateWithCodex(
           continue;
         }
         if (!p || p.threadId !== threadId) continue;
+        if(method==="thread/settings/updated" && (p.turnId===undefined||p.turnId===turn.id)){
+          const current=z.record(z.string(),z.unknown()).safeParse(p.threadSettings);
+          ledger?.nativeSettings(current.success?current.data:p);
+        }
         // 预测通知按 sourceTurnId 归属。只接收生成期间的推送，不另发预测请求。
         if (
           method === "thread/prediction/updated" &&
@@ -1879,6 +1906,8 @@ export async function generateWithCodex(
           if (plan.success) updates.plan(plan.data);
           continue;
         }
+        if(method==="rawResponse/completed") ledger?.native(p,true);
+        if(method==="thread/tokenUsage/updated")ledger?.native(p,false);
         if ((review || updates) && method === "thread/tokenUsage/updated") {
           const usage = z
             .object({
@@ -2135,4 +2164,26 @@ export function codexLocation(key: string, policy?: CodexPolicy) {
     (client) => skillLocation(client, key, policy),
     true,
   );
+}
+
+/** 仅在用户主动查看时重读完整额度。稀疏推送、上下文或本机 Token 均不能代替账号额度。 */
+export function readQuota(signal:AbortSignal,now:()=>number) {
+  return withCodex(signal,async client=>{
+    if(!client.identity&&!client.identified)throw new Problem("无法确认当前 Codex 身份");
+    const result=await client.call("account/rateLimits/read",{});
+    const after=await client.call("account/read",{refreshToken:false});
+    if(client.identity?codexIdentity(after)!==client.identity:directoryKey("account",JSON.stringify(after))!==client.account)
+      throw new Problem("登录身份已变化，请重查额度");
+    const limits=z.object({rateLimits:z.object({primary:z.unknown().optional(),secondary:z.unknown().optional()})}).safeParse(result);
+    const snapshot:UsageQuota={account:accountLabel(client.identity??client.account),time:now(),windows:[]};
+    if(!limits.success)return snapshot;
+    for(const name of ["primary","secondary"] as const){
+      const row=z.object({usedPercent:z.number().min(0).max(100),windowDurationMins:z.int().positive().nullish(),resetsAt:z.int().nonnegative().nullish()}).safeParse(limits.data.rateLimits[name]);
+      if(!row.success)continue;
+      const reset=row.data.resetsAt==null?undefined:row.data.resetsAt*1000;
+      if(reset!==undefined&&(!Number.isSafeInteger(reset)||reset<=snapshot.time||reset>8.64e15))continue;
+      snapshot.windows.push({kind:name==="primary"?"主窗口":"次窗口",minutes:row.data.windowDurationMins??undefined,used:row.data.usedPercent,reset});
+    }
+    return snapshot;
+  },true);
 }

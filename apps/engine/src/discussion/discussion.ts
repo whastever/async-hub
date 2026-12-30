@@ -449,7 +449,8 @@ export class Discussions {
             });
             sent = true;
           }
-        },
+        },undefined,
+        {purpose:"讨论",attempt:m.requestId},
       );
       this.db.putRecord("discussionUsage", m.requestId, {
         ...usage,

@@ -1,3 +1,5 @@
+import {usageRequests,type UsageReplies} from "./request-usage";
+export * from "./request-usage";
 import {sourceRequests,type SourceReplies} from "../development/project-source";
 export * from "../development/project-source";
 import { memoryPolicy } from "../settings/host-effects";
@@ -935,6 +937,7 @@ export type ChatProgress = Pick<
 };
 export const chatRequests = [
   ...sourceRequests,
+  ...usageRequests,
   ...dataRequests,
   z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional() }),
   z.strictObject({ op: z.literal("chatProviders") }),
@@ -1189,7 +1192,7 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
-export type ChatReplies = DataReplies & SourceReplies & {
+export type ChatReplies = DataReplies & SourceReplies & UsageReplies & {
   chatMentions: { items: MentionHit[]; note?: string };
   chatMentionRead: ChatFile;
   chatProxy: string;

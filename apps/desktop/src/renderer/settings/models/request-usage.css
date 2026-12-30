@@ -1,0 +1,80 @@
+.usage-inline {
+  color: var(--sub);
+  display: inline-grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+}
+.usage-inline:hover,
+.usage-inline:focus-visible {
+  background: var(--soft);
+  color: var(--accent);
+}
+.usage-center {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.usage-options,
+.usage-entry summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.usage-options .select,
+.usage-options .input {
+  min-width: 0;
+  max-width: min(220px, 100%);
+  width: auto;
+}
+.usage-summary,
+.usage-quota,
+.usage-entry {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.usage-summary {
+  background: var(--soft);
+}
+.usage-center b,
+.usage-center strong {
+  color: var(--ink);
+}
+.usage-center small {
+  display: block;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.65;
+  user-select: text;
+}
+.usage-entry summary {
+  cursor: pointer;
+}
+.usage-entry summary::before {
+  content: "›";
+  color: var(--sub);
+}
+.usage-entry[open] summary::before {
+  transform: rotate(90deg);
+}
+.usage-entry summary strong {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+.usage-entry[open] summary {
+  margin-bottom: 7px;
+}
+.usage-entry:has(.warn) {
+  border-color: var(--accent);
+}

@@ -1,3 +1,4 @@
+import type { RequestMeter } from "./request-meter";
 import { decisionGuidance } from "../chat/chat-interaction";
 import { modelError } from "./model-error";
 import { modelFetch } from "./model-network";
@@ -106,7 +107,7 @@ function body(
 }
 
 /** 凭据只用于本次指定端点，禁止跳转、自动重发和回显网关错误页。 */
-async function request(access: Route, signal: AbortSignal, payload?: object, chat = false, delivery?: ChatUpdates["delivery"]) {
+async function request(access: Route, signal: AbortSignal, payload?: object, chat = false, delivery?: ChatUpdates["delivery"], ledger?:RequestMeter) {
   const { protocol, host, token } = access;
   if (protocol === "codex") throw new Problem("本地 Codex 不支持 HTTP 接口");
   const headers: Record<string, string> = {};
@@ -121,6 +122,7 @@ async function request(access: Route, signal: AbortSignal, payload?: object, cha
   const body=payload?JSON.stringify(payload):undefined;
   signal.throwIfAborted();
   delivery?.("writing");
+  ledger?.start();
   const response = await modelFetch(
     host + (payload ? paths[protocol] : (access.catalogPath ?? "/models")),
     {
@@ -132,6 +134,7 @@ async function request(access: Route, signal: AbortSignal, payload?: object, cha
       signal,
     },
   );
+  ledger?.header(response.headers.get("x-request-id"));
   if (!response.ok || !response.body) {
     const code = response.status;
     // 网关超时、网络断开和上游错误均可能已写出。只认本次明确的请求拒绝。
@@ -462,6 +465,7 @@ export async function generate(
   policy?: CodexPolicy,
   tools?: import("../codex/codex-tools").ToolAccess,
   updates?: ChatUpdates,
+  ledger?:RequestMeter,
 ) {
   if (access.protocol === "codex")
     return generateWithCodex(
@@ -475,9 +479,10 @@ export async function generate(
       tools,
       undefined,
       updates,
+      ledger,
     );
   updates?.stage("准备上下文");
-  return generateHttp(access, choice, body(choice, history, input, !!updates?.interactive), signal, append, updates);
+  return generateHttp(access, choice, body(choice, history, input, !!updates?.interactive), signal, append, updates,ledger);
 }
 
 /** 补充请求只接收本轮文字片段。隔离工具和图片，避免提问引用的文件再次进入模型。 */
@@ -486,6 +491,7 @@ export async function generateFollowUp(
   turn: ChatTurn,
   account: string | undefined,
   signal: AbortSignal,
+  ledger?: RequestMeter,
 ) {
   const instruction =
     "根据这一轮问答，代用户写一句最可能继续发送的具体追问。使用用户的语言，紧扣尚未解决的问题。" +
@@ -508,19 +514,21 @@ export async function generateFollowUp(
   if (access.protocol === "codex") {
     if (!account) return;
     await generateWithCodex(choice, [], input, instruction, signal, append,
-      undefined, undefined, { account, usage: () => {} });
+      undefined, undefined, { account, usage: () => {} },undefined,ledger);
   } else {
     const payload = body(choice, [], input, false, instruction);
-    await generateHttp(access, choice, payload, signal, append);
+    await generateHttp(access, choice, payload, signal, append,undefined,ledger);
   }
   return result;
 }
 
 /** 只取各协议公开的数值字段，不保存响应内容或调用参数。 */
 function responseStats(
-  updates: ChatUpdates,
+  updates: ChatUpdates|undefined,
   protocol: Protocol,
   row: Record<string, unknown>,
+  ledger?:RequestMeter,
+  secret?:string,
 ) {
   const payload = protocol === "messages" ? object(row.message) : object(row.response);
   const usage = object(payload.usage ?? row.usage);
@@ -528,11 +536,15 @@ function responseStats(
   const limit = usage.context_window ?? usage.model_context_window ??
     payload.context_window ?? row.context_window ?? row.model_context_window;
   if (protocol === "chat") {
-    updates.usageSnapshot(usage.prompt_tokens, usage.completion_tokens, limit);
+    updates?.usageSnapshot(usage.prompt_tokens, usage.completion_tokens, limit);
+    ledger?.http(row,usage.prompt_tokens,usage.completion_tokens,secret);
     return;
   }
   if (protocol === "responses") {
-    if (row.type && row.type !== "response.completed") return;
+    if (row.type && row.type !== "response.completed") {
+      ledger?.http(row, usage.input_tokens, usage.output_tokens,secret);
+      return;
+    }
   }
   // Messages 的 input_tokens 不含缓存写入和读取。增量报告中的 output_tokens 已是累计值。
   let input = usage.input_tokens;
@@ -546,7 +558,8 @@ function responseStats(
     )
       input += write + read;
   }
-  updates.usageSnapshot(input, usage.output_tokens, limit);
+  updates?.usageSnapshot(input, usage.output_tokens, limit);
+  ledger?.http(row,input,usage.output_tokens,secret);
 }
 
 /** 普通回答与独立追问共用流式协议校验，断流内容不作为完整结果。 */
@@ -557,13 +570,14 @@ async function generateHttp(
   signal: AbortSignal,
   append: (text: string) => void,
   updates?: ChatUpdates,
+  ledger?:RequestMeter,
 ) {
   // Chat Completions 可能把用量放在 stop 之后。单独限制尾帧等待，不让未关闭的网关拖住终态。
   const tail =
-    updates && choice.protocol === "chat" ? new AbortController() : undefined;
+    (updates||ledger) && choice.protocol === "chat" ? new AbortController() : undefined;
   updates?.httpRequest();
   updates?.stage("连接服务");
-  const stream = await request(access, signal, payload, true,updates?.delivery);
+  const stream = await request(access, signal, payload, true,updates?.delivery, ledger);
   let confirmed=false;
   // 收到成功响应头才能确认 HTTP 连接，正文和操作可能还在路上。
   updates?.stage("等待响应");
@@ -615,7 +629,7 @@ async function generateHttp(
     if (final?.status === "cancelled" ||
         row.type === "response.cancelled" || row.status === "cancelled")
       throw new Problem(incomplete);
-    if (updates) responseStats(updates, choice.protocol, row);
+    if (updates||ledger) responseStats(updates, choice.protocol, row,ledger,access.token);
     let text = "";
     let truncated = false;
     if (choice.protocol === "chat") {
@@ -673,14 +687,14 @@ async function generateHttp(
       throw new Problem("回复已达到输出上限，内容已截断，请缩短提问或分段继续");
     }
     if (!complete) continue;
-    if (tail && updates && !json && !row.usage) {
+    if (tail && !json && !row.usage) {
       const timer = setTimeout(() => tail.abort(), 250);
       try {
         const next = await events.next();
         if (!next.done && next.value.data.trim() !== "[DONE]") {
           const extra = parse(next.value.data);
           if (Array.isArray(extra.choices) && !extra.choices.length)
-            responseStats(updates, "chat", extra);
+            responseStats(updates, "chat", extra, ledger, access.token);
         }
       } catch {
         // 仅忽略已确认 stop 后的可选统计异常，用户停止及总超时仍然生效。
@@ -708,6 +722,7 @@ export async function reviewModel(
   progress: (size: number) => void,
   recheck?: () => void,
   onText?: (content: string) => void,
+  ledger?: RequestMeter,
 ) {
   let content = "",
     usage: { input: number; output: number; costMicros: null } | null = null,
@@ -736,6 +751,7 @@ export async function reviewModel(
       undefined,
       undefined,
       { account, usage: meter, recheck },
+      undefined,ledger,
     );
   } else {
     if (access.protocol !== "chat" || choice.protocol !== "chat")
@@ -750,7 +766,7 @@ export async function reviewModel(
         { role: "system", content: instructions },
         { role: "user", content: text },
       ],
-    });
+    },false,undefined,ledger);
     let stop = false,
       done = false,
       json = false,
@@ -770,6 +786,7 @@ export async function reviewModel(
         !Array.isArray(frame.choices)
       )
         throw invalid;
+      responseStats(undefined,"chat",frame,ledger,access.token);
       const u = object(frame.usage);
       if (
         Number.isSafeInteger(u.prompt_tokens) &&

@@ -1,3 +1,4 @@
+import {UsageButton} from "../settings/models/request-usage";
 import {TurnDiff} from "../development/turn-diff";
 import {ContentButton,ContentImage,ContentThread,expandedTurn} from "./chat-parts";
 import { Loading } from "../shared/loading";
@@ -190,6 +191,7 @@ const Activity = memo(function Activity({
   recovered?: ChatStats;
   more?:ReactNode;
 }) {
+  const thread=useContext(ContentThread);
   const state = turnActivity(turn, waiting);
   const { active: running, writing, label, resting } = state;
   const lines = turn.activity ?? [];
@@ -242,6 +244,7 @@ const Activity = memo(function Activity({
     <div className={running ? "chat-live-receipt" : "chat-receipt"}>
       {activity ?? (running ? <div className="chat-generating">{header}</div> : turn.elapsedMs !== undefined && header)}
       {!running && <TurnStats turn={turn} recovered={recovered} />}
+      {!running && thread && <UsageButton scope={{thread,turn:turn.id}}/>}
       {running && waiting && !waiting.offline && (waiting.approval || waiting.question) && (
         <button type="button" className="link chat-wait-link" onClick={() => {
           const target = document.querySelector<HTMLElement>(

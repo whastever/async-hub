@@ -1314,6 +1314,8 @@ export class Engine {
         }
         return result;
       }
+      case "chatUsage":
+      case "chatQuota":
       case "chatProviders":
       case "chatModels":
       case "chatCodexShortcuts":

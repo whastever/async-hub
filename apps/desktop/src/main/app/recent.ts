@@ -288,6 +288,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatMentionRead":
     case "chatSearch":
     case "chatHistoryStats":
+    case "chatQuota":
+    case "chatUsage":
     case "chatContent":
     case "chatRecall":
     case "chatRead":

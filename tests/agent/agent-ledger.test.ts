@@ -399,3 +399,37 @@ test("智能体 A21/A24 未确认文件写入继续挡住重叠资源，人工�
   l.interrupt(other, 9);
   assert.equal(l.spent(b.task.taskId).actions, 0);
 });
+
+test("请求台账 · 智能体行动与分层预算按关联键去重，预留不作为结算",async t=>{
+  const {db,l}=setup(t);
+  const f=dispatchFixture();
+  Object.assign(f.material,{kind:"model",account:"account",receiver:"receiver",outbound:true,capabilities:f.turn.capabilities});
+  f.spec.workflow={id:randomUUID(),budget:{...f.spec.budget}};
+  f.action.operation={id:"model",version:1};
+  f.outcome.receipt.usage={input:40,output:10,costMicros:3};
+  seedAgent(db,f);
+  const id=approveAgent(db,f);
+  l.reserve(id,testLimits,3);
+  l.start(id,4);
+  const query={op:"chatUsage" as const,range:{from:0,to:100}};
+  assert.equal(db.usage.report(query).count,0);
+  l.settle(id,f.outcome,5);
+  const old=db.usage.report(query);
+  assert.equal(old.count,1);
+  assert.equal(old.total,50);
+  assert.equal(old.rows[0].settledMicros,3);
+  const provider={id:randomUUID(),host:"https://test.invalid",protocol:"chat" as const};
+  const meter=db.usage.meter(provider,{...provider,providerId:provider.id,model:"m",mode:"chat",effort:"auto"},{purpose:"评审",action:id,attempt:f.action.attemptId},()=>7);
+  await meter.track(new AbortController().signal,async observer=>{
+    observer.start();
+    observer.http({usage:{prompt_tokens:40,completion_tokens:10}},40,10);
+  });
+  const report=db.usage.report(query);
+  assert.equal(report.count,1);
+  assert.equal(report.total,50);
+  assert.equal(report.rows[0].purpose,"评审");
+  assert.equal(report.rows[0].settledMicros,3);
+  assert.equal(report.rows[0].budgetMicros,null);
+  assert.equal(report.usd,undefined);
+  assert.equal(l.spent(f.task.taskId).costMicros,3);
+});

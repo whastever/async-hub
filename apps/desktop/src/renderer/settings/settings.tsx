@@ -5,6 +5,7 @@ import { SnapshotPreferences } from "./command-drafts";
 import { VoicePreferences } from "./voice/voice-preferences";
 import { ImportPreferences } from "./data/import-preferences";
 import { BrowserPreferences } from "./browser/browser-preferences";
+import { UsageButton } from "./models/request-usage";
 import { ProviderPreferences } from "./models/provider-preferences";
 import { PreferenceControls } from "./preference-controls";
 import { ComposerPreferences } from "./local-preferences";
@@ -296,6 +297,9 @@ function ModelSettings({ confirmModelExit, openArchive, openSection }: SettingsP
       <SettingRow icon={Cpu} title="模型能力与接收方" hint="查看本机使用记录、目录声明和当前会话的供应商">
         <button className="btn" onClick={() => openSection("capabilities")}>对照模型能力</button>
       </SettingRow>
+      <SettingRow icon={Cpu} title="模型请求与额度" hint="按日期、项目、模型或用途查看本机用量和费用估算">
+        <UsageButton/>
+      </SettingRow>
       <ModelProxySettings />
       <SettingRow
         icon={Archive}
@@ -536,7 +540,7 @@ const keywords: Partial<Record<SettingsSection, string>> = {
   effective: "生效配置 对话 目录 权限 审批 配置文件 配置层 沙箱 主机 自定义选项 域名 网络 网页搜索 诊断 重新安装",
   capabilities: "模型能力 图片 推理 工具 供应商",
   plugins: "MCP 文档 工具 应用 已连接 会话授权 撤销 插件分类 安装 升级 技能 应用 市场 服务器 传输 环境变量 请求头 认证",
-  models: "模型提供商 供应商 代理 归档 原生 切换 认证 API 密钥 AWS Bedrock Azure",
+  models: "模型提供商 供应商 用量中心 费用 额度 请求 代理 归档 原生 切换 认证 API 密钥 AWS Bedrock Azure",
   trees: "独立工作树 Git 清理 本地环境 高级选项 自定义操作 操作名称 图标 初始化脚本 清理脚本 操作脚本 平台 覆盖 继承 根目录 创建规则 远程更新 保留数量 恢复快照 仓库规则 变量",
   disk: "容量 目录 聊天副本 占用 附件 上次更新时间 聊天清理 已归档的聊天",
   resources: "源文件夹 存储位置 知识目录 权限",

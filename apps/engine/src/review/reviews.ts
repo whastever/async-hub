@@ -935,7 +935,8 @@ export class Reviews {
                 { actionId, skills: actual.map(skillKey) },
               ]);
             }
-          },
+          },undefined,
+          {purpose:"评审",attempt:a.attemptId,action:actionId,project:spec.project},
         );
         raw = result.content;
         usage = result.usage;

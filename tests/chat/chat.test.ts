@@ -213,6 +213,7 @@ function mockCodex(t: TestContext) {
     extraServers: [] as string[],
     reviewReply: false,
     reviewAccount: "test-A",
+    quota: {} as Record<string,unknown>,
     isolated: true,
     hold: false,
     rejectSteer: false,
@@ -525,6 +526,7 @@ function mockCodex(t: TestContext) {
             },
           });
         }
+        if (method === "account/rateLimits/read")return write({id,result:state.quota});
         if (method === "account/read" && state.disconnect) {
           state.disconnect = false;
           return stdout.end();
@@ -9649,4 +9651,131 @@ test("只读文件树 · 直接授权、工作树身份、降权后的旧页签�
  await assert.rejects(call(current),/授权/);
  await assert.rejects(call({op:"chatSend",projectId,choice,input:send.input}),/源码片段/);
  assert.equal(fs.readFileSync(join(first,read.file),"utf8"),"选中版本");
+});
+
+test("请求台账 · 同一请求累计 100 再到 150，失败重试、后台追问、未知与目录更新各归其位",async t=>{
+  const {call,provider,queue,end,seen,db}=fixture(t);
+  const choice=await provider({modelOptions:[{id:"model-A",inputPrice:1,outputPrice:2}]});
+  const send={op:"chatSend" as const,choice,input};
+  const range={from:0,to:Date.now()+86400000};
+  const query={op:"chatUsage" as const,range};
+  const identity={id:"opaque-remote-value",model:"model-A"};
+  queue.push(new Response("",{status:429}),stream(
+    {...identity,choices:[{delta:{content:"已收到"}}],usage:{prompt_tokens:80,completion_tokens:20}},
+    {...identity,choices:[{delta:{content:"。"},finish_reason:"stop"}],usage:{prompt_tokens:80,completion_tokens:70,prompt_tokens_details:{cached_tokens:20},completion_tokens_details:{reasoning_tokens:12},ignored:"私密数据"}},
+  ),Response.json({choices:[{message:{content:"怎样验证？"},finish_reason:"stop"}],usage:{prompt_tokens:7,completion_tokens:3}}),answer());
+  const thread=await call(send);
+  const first=await end(thread);
+  assert.equal(first.status,"失败");
+  await call({...send,id:thread,retry:first.id,suggest:true});
+  const retried=await end(thread);
+  await tick();
+  await call({...send,id:thread});
+  await end(thread);
+  assert.equal(seen.length,4);
+  const report=await call(query);
+  assert.equal(report.count,4);
+  assert.equal(report.total,160);
+  assert.equal(report.unknown,2);
+  assert.equal(report.unpriced,2);
+  assert.equal(new Set(report.rows.map(x=>x.id)).size,4);
+  const retry=report.rows.find(x=>x.purpose==="重试")!;
+  assert.equal(retry.total,150);
+  assert.equal(retry.cacheRead,20);
+  assert.equal(retry.reasoning,12);
+  assert.equal(retry.usd,0.00022);
+  assert(retry.remote);
+  assert.equal(report.rows.find(x=>x.purpose==="后台追问")!.attempt,retry.attempt);
+  assert.notEqual(report.rows.find(x=>x.state==="失败")!.attempt,retry.attempt);
+  assert.doesNotMatch(JSON.stringify(report),/opaque-remote-value|私密数据|已收到|生成示例/);
+  assert.equal((await call({...query,range:{thread,turn:retried.id}})).count,3);
+  assert.equal((await call({...query,purpose:"后台追问"})).total,10);
+  assert.equal((await call({...query,model:"model-B"})).count,0);
+  assert.equal((await call({...query,range:{from:0,to:1}})).count,0);
+  await call({op:"chatSaveProvider",data:{...base,id:choice.providerId,modelOptions:[{id:"model-A",inputPrice:500,outputPrice:800}]}});
+  assert.deepEqual((await call(query)).rows.find(x=>x.id===retry.id)?.price,retry.price);
+  assert.equal((await call(query)).usd,report.usd);
+  assert.equal(db.chatTurns(thread).length,2);
+  assert.equal(describeAction(query,report,false),undefined);
+});
+
+test("请求台账 · 只补本连接本凭据缺价，换号和未知价格不算免费",async t=>{
+  const {call,provider,queue,end}=fixture(t);
+  const choice=await provider({token:"test-key-in-memory"});
+  const id=choice.providerId,query={op:"chatUsage" as const,range:{from:0,to:Date.now()+60000}};
+  const modelOptions=[{id:choice.model,inputPrice:3,outputPrice:2}];
+  queue.push(Response.json({model:"model-A",choices:[{message:{content:"完成"}}],usage:{prompt_tokens:1,completion_tokens:1}}));
+  await end(await call({op:"chatSend",choice,input}));
+  assert.equal((await call(query)).usd,undefined);
+  await provider({name:"其他连接",modelOptions});
+  assert.equal((await call(query)).usd,undefined);
+  await call({op:"chatSaveProvider",data:{...base,id,token:"new-test-only",modelOptions}});
+  assert.equal((await call(query)).usd,undefined);
+  const next=await provider({name:"独立",token:"synthetic-new"});
+  queue.push(Response.json({model:"model-B",choices:[{message:{content:"完成"}}],usage:{prompt_tokens:2,completion_tokens:1}}));
+  await end(await call({op:"chatSend",choice:next,input}));
+  await call({op:"chatSaveProvider",data:{...base,name:"独立",id:next.providerId,modelOptions}});
+  assert.equal((await call(query)).usd,undefined);
+  await call({op:"chatSaveProvider",data:{...base,name:"独立",id:next.providerId,modelOptions:[{...modelOptions[0],id:"model-B"}]}});
+  const report=await call(query);
+  assert.equal(report.usd,0.000008);
+  assert.equal(report.unpriced,1);
+  assert(report.rows.find(x=>x.reported==="model-B")?.price?.filled);
+  assert.doesNotMatch(JSON.stringify(report),/new-test-only|synthetic-new|test-key/);
+});
+
+test("请求台账 · Codex 档位降级、原生与累计双路回放、同值不同请求及额度",async t=>{
+  const {call,end,choice,state,providerId,messages}=await accountBindingFixture(t);
+  state.noMcp=true;
+  state.serviceTiers=[{id:"priority"}];
+  const usage={inputTokens:85,outputTokens:15,cachedInputTokens:20,reasoningOutputTokens:6,totalTokens:100};
+  const native={method:"rawResponse/completed",params:{responseId:"request-A",model:"first",serviceTier:"default",usage}};
+  const observation={method:"thread/tokenUsage/updated",params:{tokenUsage:{last:usage,total:{totalTokens:5100}}}};
+  state.events=[observation,native,native,{...native,params:{...native.params,responseId:"request-B"}},observation,
+    {...observation,params:{tokenUsage:{last:usage,total:{totalTokens:5200}}}}];
+  const thread=await call({op:"chatSend",choice:{...choice,speed:"fast"},input});
+  const turn=await end(thread);
+  assert.equal(turn.status,"已完成",turn.error);
+  const result=await call({op:"chatUsage",range:{thread,turn:turn.id}});
+  assert.equal(result.count,2);
+  assert.equal(result.total,200);
+  assert.equal(result.usd,undefined);
+  assert.equal(new Set(result.rows.map(x=>x.remote)).size,2);
+  assert(result.rows.every(x=>x.selectedTier==="快速"&&x.appliedTier==="标准"&&x.tierNote&&x.cacheRead===20&&x.reasoning===6));
+  assert(!messages.some(x=>x.method==="account/rateLimits/read"));
+  const reset=Math.floor(Date.now()/1000)+3600;
+  state.quota={rateLimits:{primary:{usedPercent:83,resetsAt:reset,windowDurationMins:300},secondary:{usedPercent:50,resetsAt:1}}};
+  const quota=await call({op:"chatQuota",id:providerId});
+  assert.equal(quota.account,result.rows[0].account);
+  assert.deepEqual(quota.windows,[{kind:"主窗口",minutes:300,used:83,reset:reset*1000}]);
+  state.quota={};
+  assert.deepEqual((await call({op:"chatQuota",id:providerId})).windows,[]);
+});
+
+test("请求台账 · 旧版单回执补齐编号，按项目分页与删除联动",async t=>{
+  const {provider,call,db}=fixture(t);
+  const choice=await provider(local);
+  const id=randomUUID(),projectId=randomUUID();
+  db.putChatProject({id:projectId,name:"临时项目",pinned:false});
+  db.putChatThread({id,projectId,title:"临时会话",pinned:false,archived:false,updated:1,choice});
+  const p=db.chatProviders()[0];
+  for(let i=0;i<35;i++){
+    const meter=db.usage.meter(p,choice,{purpose:"对话",thread:id,turn:randomUUID(),project:projectId},()=>10+i);
+    await meter.track(new AbortController().signal,async observer=>{
+      observer.start();
+      observer.native({responseId:"request"+i},true);
+      observer.native({tokenUsage:{last:{inputTokens:10,outputTokens:1},total:{totalTokens:100+i}}},false);
+    });
+  }
+  const query={op:"chatUsage" as const,range:{from:0,to:100},project:projectId};
+  const first=await call(query),second=await call({...query,offset:30});
+  assert.equal(first.rows.length,30);
+  assert.equal(second.rows.length,5);
+  assert.equal(first.rows.at(-1)!.start,15);
+  assert.equal(second.rows[0].start,14);
+  assert.equal(second.total,385);
+  assert.equal(first.total,second.total);
+  assert.equal((await call({...query,project:randomUUID()})).count,0);
+  await call({op:"chatDelete",id});
+  assert.equal((await call(query)).count,0);
 });
