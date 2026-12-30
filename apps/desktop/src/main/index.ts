@@ -185,7 +185,7 @@ function emit(kind: string, id?: string) {
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
 type WorkerResult<T extends Request, P> = T extends {op:"ciSubmit"}
   ? P extends "preview" ? {prod:boolean; detail:string; stamp:string} : Result<T>
-  : T extends {op:"chatSourceIDE"} ? string : T extends { op:"gitPreparation" }
+  : T extends {op:"chatSourceIDE"} ? string : T extends { op:"gitPreparation"|"remoteFile" }
   ? P extends "preview" ? {confirmation:{token:string;detail:string}} : Result<T>
   : T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
@@ -1349,6 +1349,15 @@ async function dispatch(cmd: Request) {
     if (!folder?.available) throw new Problem("源文件夹不可用，请检查项目绑定");
     shell.showItemInFolder(folder.path);
     return { data: undefined };
+  }
+  if(cmd.op==="remoteFile"){
+    if(cmd.action.kind==="list")return {data:await call(cmd)};
+    const owner=win,source=worker;
+    const {confirmation}=await call(cmd,"preview");
+    const title=cmd.action.kind==="remove"?"解除该文件的本机引用？":cmd.action.kind==="preview"?"本次重新读取并核对文件？":"只读并固定此文件版本？";
+    if(!owner||!confirmation||!await confirmDesktop(title,confirmation.detail))throw new Problem("已取消，未访问或更改文件");
+    if(owner!==win||owner.isDestroyed()||source!==worker)throw new Problem("窗口或引擎已变化，请重新确认");
+    return {data:await call(cmd,confirmation.token)};
   }
   if(cmd.op==="gitPreparation"){
     const owner=win,source=worker;

@@ -1,0 +1,56 @@
+.remote-files {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.remote-files article,
+.remote-body,
+.remote-files .remote-form {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+.remote-files .remote-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.remote-row strong {
+  margin-right: auto;
+}
+.remote-files article small,
+.remote-files .remote-form small {
+  display: block;
+  margin-top: 6px;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.remote-files article small.warn {
+  color: var(--orange);
+}
+.remote-files .remote-body pre {
+  margin-bottom: 0;
+  padding: 12px;
+  white-space: pre-wrap;
+  max-height: 38vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--fill);
+  border-radius: 8px;
+  user-select: text;
+  line-height: 1.65;
+}
+.remote-files .remote-form input {
+  min-width: 0;
+  width: 100%;
+}
+.remote-files article p,
+.remote-files .remote-body p {
+  user-select: text;
+  margin: 8px 0;
+}

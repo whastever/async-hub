@@ -18,6 +18,7 @@ import {
   type Request,
   type Authentication,
 } from "@orbit/protocol";
+import {RemoteFiles,forgetRemoteFiles} from "./remote-file";
 import { deliveryView } from "./delivery";
 import {deliveryCheck} from "./delivery-check";
 import {captureEdition, deliveryEdition, deliveryNodes, deliveryBuilds, forgetEditions} from "./delivery-edition";
@@ -97,6 +98,7 @@ export function extraTodos(db: Store, identity?: string) {
 export class WorkspaceService {
   private controllers = new Set<AbortController>();
   private seq = new Map<string, string>();
+  readonly remoteFiles:RemoteFiles;
   /** 只共享存储、时钟和主进程能力，读操作不进入后台检查的基准。 */
   constructor(
     private db: Store,
@@ -104,9 +106,10 @@ export class WorkspaceService {
     private now = Date.now,
     // 需求换绑和删除时，在同一事务里作废原范围的编排结论。
     private changedScope?: (id: string) => void,
-  ) {}
+  ) {this.remoteFiles=new RemoteFiles(db,now);}
   /** 结束正在读取的外部资料。 */
   close() {
+    this.remoteFiles.close();
     for (const c of this.controllers) c.abort();
     this.seq.clear();
   }
@@ -239,7 +242,10 @@ export class WorkspaceService {
           JSON.stringify(prior.taskIds) !== JSON.stringify(data.taskIds))
       )
         this.db.dropRecord("story", data.id);
-      if (rebind) this.changedScope?.(data.id);
+      if (rebind) {
+        this.changedScope?.(data.id);
+        forgetRemoteFiles(this.db,data.id);
+      }
       this.db.putRecord("workspace", data.id, { ...data, updated: this.now() });
     });
     this.host.refresh();
@@ -292,6 +298,7 @@ export class WorkspaceService {
         this.db.tx(() => {
           this.changedScope?.(m.id);
           forgetEditions(this.db,m.id);
+          forgetRemoteFiles(this.db,m.id);
           this.db.dropRecord("workspace", m.id);
           this.db.dropRecord("story", m.id);
         });

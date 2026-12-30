@@ -200,7 +200,10 @@ export function WorkEditor({
             />
           </label>
         </div>
+        {data.spaces.some(s=>s.id===x.id&&(s.authId!==x.authId||s.number!==x.number||s.product!==x.product))&&
+          <p className="warn">更换产品、编号或账号会同时解除原需求的远端文件引用，不会删除远端文件。</p>}
         <h3>资料与原单</h3>
+        <p className="note">OSS 临时链接与 WebDAV 文件请在保存需求后使用「远端交付文件」。</p>
         <div className="dev-pair">
           <label>
             分类

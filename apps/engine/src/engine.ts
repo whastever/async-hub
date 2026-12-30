@@ -1507,6 +1507,8 @@ export class Engine {
         if (m.op === "workScheduleSave") this.host.refresh();
         return view;
       }
+      case "remoteFile":
+        return this.workspace.remoteFiles.handle(m,selectedPath);
       case "workMatch":
       case "deliveryNodes":
       case "deliveryBuilds":

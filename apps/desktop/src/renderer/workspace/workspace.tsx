@@ -1,6 +1,7 @@
 import { Loading } from "../shared/loading";
 import { SearchInput } from "../shared/search-input";
 import { openDemands } from "../demand/demands";
+import {RemoteFilesButton} from "./remote-file";
 import { DeliveryCard } from "./delivery";
 import { ActionRow } from "./daily";
 import { usePagination } from "../shared/pagination";
@@ -619,6 +620,7 @@ export function WorkspacePage({
                 onChange={(e) => setFilter({ ...filter, docs: e.target.value })}
               />
             </div>
+            <RemoteFilesButton id={x.id} key={x.id+":"+x.updated}/>
             {links.map((d) => (
               <button
                 className="dev-row dev-click"

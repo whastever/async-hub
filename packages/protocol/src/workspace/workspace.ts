@@ -1,3 +1,5 @@
+import {remoteFileRequest,type RemoteFileList} from "./remote-file";
+export * from "./remote-file";
 import { supportsServiceOrigin } from "../connections/address";
 import { z } from "zod";
 import { editionRequests, type EditionReplies } from "./delivery-edition";
@@ -38,7 +40,7 @@ export const reference = z.strictObject({
           ...url.searchParams.keys(),
           ...new URLSearchParams(url.hash.slice(1).split("?").pop()).keys(),
         ].some((key) =>
-          /^(?:(?:access|private|refresh|id)[-_]?)?token$|^(?:api[-_]?key|password|passwd|secret|authorization|x-amz-signature)$/i.test(
+          /^(?:(?:access|private|refresh|id)[-_]?)?token$|^(?:api[-_]?key|password|passwd|secret|authorization|x-amz-signature|x-oss-(?:signature|credential|security-token)|ossaccesskeyid|security-token|signature)$/i.test(
             key,
           ),
         )
@@ -197,6 +199,7 @@ export type DeliveryView = {
   current: boolean;
 };
 export const workspaceRequests = [
+  remoteFileRequest,
   ...editionRequests,
   ...scheduleRequests,
   z.strictObject({ op: z.literal("workDelivery"), id, run: id.optional() }),
@@ -231,6 +234,7 @@ export const workspaceRequests = [
 ] as const;
 export type WorkspaceRequest = z.infer<(typeof workspaceRequests)[number]>;
 export type WorkspaceReplies = EditionReplies & ScheduleReplies & {
+  remoteFile: RemoteFileList;
   workDelivery: DeliveryView;
   workIndex: WorkIndex;
   workMatch: string[];

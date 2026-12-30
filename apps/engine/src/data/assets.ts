@@ -229,6 +229,9 @@ export class AssetCatalog {
       "workspace",
       "repo",
     );
+    add("远端交付文件",undefined,"来源、版本与核对状态，仅本机保留，不含正文和登录信息",[
+      "(SELECT f.value AS data FROM orbit_records r,json_each(r.data,'$.files') f WHERE r.kind='remoteFile')"
+    ]);
     add(assetNames.build, "build", "收藏与预设。换机不带参数值", [
       "ci_presets",
       "ci_favorites",

@@ -365,6 +365,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "tray":
     case "reminderIndex":
     case "reminderReview":
+    case "remoteFile":
     case "deliveryNodes":
     case "deliveryBuilds":
     case "deliveryCheck":

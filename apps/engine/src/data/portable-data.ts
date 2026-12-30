@@ -10,6 +10,7 @@ import {
   connection,
   draft,
   workspace,
+  reference,
   jobName,
   ruleInput,
   asInput,
@@ -285,6 +286,8 @@ export function configuration(db: Store, selected: Category[]) {
     data.work = db.records<Workspace>("workspace").map((w) => {
       const { id, name, number, product, owner, status, due, taskIds, links } =
         w;
+      // 旧版资料地址可能包含临时签名。禁止将旧权限迁入新环境，同时保留用户原记录供本人处理。
+      if(links.some(item=>!reference.safeParse(item).success))throw new Problem("请先在需求工作区核对含授权参数或已失效的资料链接，再备份工作区");
       return {
         data: { id, name, number, product, owner, status, due, taskIds, links },
         roots: w.roots.map((x) => repos.get(x) ?? "已移除"),
