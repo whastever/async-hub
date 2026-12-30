@@ -1479,7 +1479,9 @@ async function dispatch(cmd: Request) {
       ),
     };
   }
-  if (cmd.op === "chatProjectSend" || cmd.op === "chatHandoffSend") return { data: await call(cmd, "desktop") };
+  if (cmd.op === "chatProjectSend"||cmd.op==="chatHandoffSend"||cmd.op==="dwsHistory"||
+      ((cmd.op==="demandPreview"||cmd.op==="demandDecide")&&"dws" in cmd.action&&cmd.action.dws))
+    return { data: await call(cmd, "desktop") };
   if (cmd.op === "chatFolderPick") {
     if (!win) throw new Problem("请打开主窗口");
     const target = win, source = worker;

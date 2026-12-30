@@ -69,6 +69,16 @@ export class DemandSources {
     }
     for (const id of missing) this.invalidate(id);
   }
+  /** 同一批消息的新建请求即使跨窗口换了顺序，也不会建立第二份草稿。只看仍存在的根节点。 */
+  hasMessageDraft(keys:string[]){
+    return !!this.db.prepare(`
+      SELECT 1 FROM orbit_records r,json_each(r.data,'$.annotations') n
+      WHERE r.kind='demand' AND json_extract(n.value,'$.revision')=1
+      AND json_extract(n.value,'$.node')=r.id AND json_array_length(n.value,'$.dws')=?
+      AND NOT EXISTS (SELECT 1 FROM json_each(n.value,'$.dws') s
+        WHERE json_extract(s.value,'$.key') NOT IN (SELECT value FROM json_each(?)))
+      LIMIT 1`).get(keys.length,JSON.stringify(keys));
+  }
   /** 交接只查本段明确关联的主线来源，不扫描同名项目、私人分支或其他画布。 */
   linkedChat(thread:string,turns:string[]){
     return this.db.prepare(`

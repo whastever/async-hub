@@ -1,8 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Store } from "../store";
+import { Problem, type DwsSelection, type DwsHistory } from "@orbit/protocol";
+import { dwsDenied } from "../connections/dws-history";
 import type { Recovered } from "../connections/unread";
 import { z } from "zod";
-import { Dws, directEvent, mentionEvent, type ReplyTarget } from "../connections/dws";
+import {
+  Dws,
+  directEvent,
+  mentionEvent,
+  type ReplyTarget,
+} from "../connections/dws";
 import type {
   DwsAuth,
   DwsMessage,
@@ -18,6 +25,7 @@ const event = z.object({
   sender: z.string().optional(),
   message_id: z.string().trim().optional(),
   conversation_id: z.string().trim().optional(),
+  conversation_title: z.string().nullish(),
   create_time: z.string().optional(),
   event_id: z.string().optional(),
   content: z.string().optional(),
@@ -38,6 +46,7 @@ type Stream = {
   versions: Map<string, string>;
   since: Record<Recovered["kind"], number>;
   syncFailed?: boolean;
+  history?: DwsHistory;
 };
 
 /** 优先对齐消息创建时间，避免把延迟投递的事件时间当成服务端最新消息时间。 */
@@ -51,6 +60,13 @@ function createdAt(value: string | undefined, fallback: number) {
       : value,
   );
   return Number.isFinite(time) ? time : fallback;
+}
+
+/** 统一实时、未读和手动历史的本机身份，不把外部编号保存在快照或摘录里。 */
+function sourceKey(authId: string, e: Recovered) {
+  return createHash("sha256")
+    .update(JSON.stringify([authId, e.conversation, e.message]))
+    .digest("hex");
 }
 
 /** 仅在引擎内保留有限的近期消息，退出应用或移除账号时丢弃。 */
@@ -81,6 +97,11 @@ export class Inbox {
   snapshot() {
     return {
       dwsMessages: this.messages,
+      dwsHistory: Object.fromEntries(
+        [...this.streams]
+          .filter(([, s]) => s.history)
+          .map(([id, s]) => [id, s.history!]),
+      ) as Record<string, DwsHistory>,
       dwsStatus: Object.fromEntries(
         [...this.streams].map(([id, s]) => [id, s.status]),
       ),
@@ -99,7 +120,10 @@ export class Inbox {
     const digest = this.digests.get(m);
     if (digest) this.db.acknowledgeMessage(m.authId, digest);
     this.onRead(m.id);
-    return { ...m, read: true };
+    // 标为已读会替换预览对象，原消息的摘要仍须能用于去重与用户主动选摘。
+    const next = { ...m, read: true };
+    if (digest) this.digests.set(next, digest);
+    return next;
   }
   /** 手动已读不向钉钉回写。 */
   read(id?: string, ids?: string[]) {
@@ -107,6 +131,119 @@ export class Inbox {
       (ids ? ids.includes(m.id) : !id || m.id === id) ? this.mark(m) : m,
     );
     this.refresh();
+  }
+  /** 仅返回仍在内存中的来源摘要供文稿核对，不反查外部会话。 */
+  available(keys: string[]) {
+    const active = new Set(this.messages.map((m) => this.digests.get(m)));
+    return keys.filter((k) => active.has(k));
+  }
+  /** 只接受可定位消息的连续原文，逐条重建来源摘要。组织与会话名称仅在确认页展示。 */
+  excerpts(choices: DwsSelection) {
+    const seen = new Set<string>();
+    const labels: string[] = [];
+    const refs = choices.map(({ id, text }) => {
+      const m = this.find(id),
+        key = m && this.digests.get(m);
+      if (
+        !m ||
+        !key ||
+        m.nonText ||
+        m.unverified ||
+        !m.preview.includes(text) ||
+        !text.trim() ||
+        seen.has(key)
+      )
+        throw new Problem("原消息不可用、摘录与预览不符或重复，请重新选择");
+      const auth = this.db.dwsAuth(m.authId);
+      if (
+        !auth.inbox?.[m.kind] ||
+        this.streams.get(m.authId)?.profile !== auth.profile
+      )
+        throw new Problem("原账号或接收范围已变化");
+      seen.add(key);
+      labels.push(
+        [
+          auth.org,
+          auth.user,
+          auth.name,
+          m.conversationLabel,
+          m.sender,
+          new Date(m.time).toLocaleString(),
+          m.truncated ? "截断预览" : "消息预览",
+        ].join(" · "),
+      );
+      return { key, kind: m.kind, time: m.time, truncated: !!m.truncated };
+    });
+    const body = choices.map((c) => c.text).join("\n\n");
+    if (body.length > 4000)
+      throw new Problem("摘录合计超过 4000 字符，请分批确认");
+    return { refs, labels, body };
+  }
+  /** 手动回看只恢复有限预览，不推进未读版本、不转发，撤权或退出时丢弃在途结果。 */
+  async history(id: string, until?: number): Promise<DwsHistory> {
+    const stream = this.streams.get(id);
+    if (!stream) throw new Problem("请先开启该账号的私聊或 @我");
+    if (stream.history?.state === "补查中") throw new Problem("该账号正在补查");
+    const now = this.now(),
+      end = Math.floor((until ?? now) / 1000) * 1000,
+      start = end - 1800000;
+    if (start < 0 || end > now) throw new Problem("请指定有效的历史时间");
+    const { signal } = stream.controller;
+    const info: DwsHistory = { start, end, state: "补查中", added: 0 };
+    stream.history = info;
+    this.refresh();
+    try {
+      const result = await this.dws.history(
+        stream.profile,
+        stream.options,
+        start,
+        end,
+        signal,
+      );
+      signal.throwIfAborted();
+      info.state = result.denied
+        ? "待授权"
+        : result.reason
+          ? "存在缺口"
+          : "已查完";
+      info.reason = result.reason;
+      const selected = result.messages
+        .filter(
+          (m) => m.time >= start && m.time < end && stream.options[m.kind],
+        )
+        .sort((a, b) => b.time - a.time);
+      const windowKeys = new Set(selected.map((m) => sourceKey(id, m)));
+      // 手动回看优先保留所有账号的未读和本次已有的预览，不能挤掉未处理消息或改变日常已读回执。
+      const spare = this.messages.filter(
+        (m) => m.read && !windowKeys.has(this.digests.get(m)!),
+      );
+      for (const m of selected) {
+        const key = sourceKey(id, m);
+        if (this.messages.some((row) => this.digests.get(row) === key))
+          continue;
+        if (this.messages.length >= 100) {
+          const old = spare.pop();
+          if (!old) {
+            if (!result.denied) info.state = "存在缺口";
+            info.reason = [info.reason, "预览已满，已保留未读消息"]
+              .filter(Boolean)
+              .join("、");
+            break;
+          }
+          this.messages = this.messages.filter((row) => row !== old);
+        }
+        if (this.accept(id, stream, m, true, true, true)) info.added++;
+      }
+    } catch (e) {
+      if (signal.aborted) throw new Problem("账号监听已改变，补查已取消");
+      info.state = dwsDenied(e) ? "待授权" : "暂时失败";
+      info.reason = dwsDenied(e)
+        ? "请核对登录身份及读取权限"
+        : "请核对网络和 DWS 版本后再试";
+    } finally {
+      if (!signal.aborted) this.refresh();
+    }
+    return { ...info };
   }
   /** 只核对当前账号有会话标识的未读预览。 */
   private pending(id: string) {
@@ -294,6 +431,7 @@ export class Inbox {
         {
           message: e.message_id || e.event_id!,
           conversation: e.conversation_id ?? "",
+          title: e.conversation_title ?? undefined,
           senderId: e.sender_open_dingtalk_id,
           sender: e.sender ?? "",
           text: e.content ?? "",
@@ -313,30 +451,43 @@ export class Inbox {
     e: Recovered,
     recovered: boolean,
     canReply = true,
+    historical = false,
   ) {
     const { kind, conversation, time } = e;
     if (!stream.options[kind] || stream.controller.signal.aborted) return false;
-    const digest = createHash("sha256")
-      .update(JSON.stringify([authId, conversation, e.message]))
-      .digest("hex");
+    const digest = sourceKey(authId, e);
     if (this.messages.some((m) => this.digests.get(m) === digest)) return false;
-    const state = this.db.rememberMessage(authId, digest);
-    if (state === "read" || (state === "seen" && !recovered)) return false;
+    const state = historical ? "seen" : this.db.rememberMessage(authId, digest);
+    if ((state === "read" && !historical) || (state === "seen" && !recovered))
+      return false;
     const sender =
       e.sender.replace(/\s+/g, " ").trim().slice(0, 40) || "钉钉用户";
+    const chars = Array.from(e.text.replace(/\s+/g, " ").trim());
+    const fallback =
+      kind === "direct"
+        ? "私聊 · " + sender
+        : conversation
+          ? "群内 @我 · " +
+            createHash("sha256")
+              .update(JSON.stringify([authId, conversation]))
+              .digest("hex")
+              .slice(0, 8)
+          : "未知群聊";
     const item: DwsMessage = {
+      conversationLabel:
+        e.title?.replace(/\s+/g, " ").trim().slice(0, 80) || fallback,
+      ...(!conversation.trim() || !canReply ? { unverified: true } : {}),
+      ...(!chars.length && { nonText: true }),
+      ...(historical && { historical: true }),
+      ...((e.truncated || chars.length > 160) && { truncated: true }),
       id: randomUUID(),
       authId,
       kind,
       sender,
       source: kind === "direct" ? "私聊" : "@我",
       time,
-      preview: Array.from(
-        e.text.replace(/\s+/g, " ").trim() || "非文本消息，请在钉钉查看",
-      )
-        .slice(0, 160)
-        .join(""),
-      read: false,
+      preview: chars.slice(0, 160).join("") || "非文本消息，请在钉钉查看",
+      read: historical,
     };
     this.digests.set(item, digest);
     if (conversation.trim()) this.origins.set(item, { conversation, time });
@@ -345,7 +496,7 @@ export class Inbox {
       .slice(0, 100);
     if (!this.messages.includes(item)) return false;
     // 启动或首次开启前的未读只恢复预览，晚到的实时副本也不能补发历史正文。
-    if (state === "new" && time >= stream.since[kind]) {
+    if (!historical && state === "new" && time >= stream.since[kind]) {
       this.forward(
         item,
         canReply && conversation

@@ -478,7 +478,19 @@ export type TelegramState = {
   error?: string;
   deliveryError?: string;
 };
+/** 手动历史查询只在本次监听里显示结果，日常未读游标与回执另行维护。 */
+export type DwsHistory = {
+  start:number; end:number; added:number;
+  state:"补查中"|"已查完"|"存在缺口"|"待授权"|"暂时失败";
+  reason?:string;
+};
 export type DwsMessage = {
+  // 展示名称与临时预览一起释放，不把原始会话标识交给页面。
+  conversationLabel?:string;
+  truncated?:boolean;
+  nonText?:boolean;
+  historical?:boolean;
+  unverified?:boolean;
   id: string;
   authId: string;
   kind: "direct" | "mention";
@@ -554,6 +566,7 @@ export type Snapshot = {
   dwsMessages: DwsMessage[];
   dwsStatus: Record<string, DwsStatus>;
   dwsReadFailures: string[];
+  dwsHistory?:Record<string,DwsHistory>;
   tasks: Task[];
   conns: Connection[];
   auths: Authentication[];
@@ -712,6 +725,7 @@ export const request = z.discriminatedUnion("op", [
       ids: z.array(id).max(100).optional(),
     })
     .strict(),
+  z.strictObject({op:z.literal("dwsHistory"),id,end:z.int().positive().optional()}),
   z.object({ op: z.literal("dwsNoticeTest") }).strict(),
   z.object({ op: z.literal("bindDws"), profile: dwsProfile, name }).strict(),
   z.object({ op: z.literal("testDws"), id }).strict(),
@@ -783,6 +797,7 @@ export type Replies = DesktopReplies &
     telegramPrepare: { username: string; code: string };
     telegramBind: { id: string };
     telegramChatChoice: ChatChoice | null;
+    dwsHistory: DwsHistory;
     dwsAccounts: DwsAccount[];
     bindDws: DwsAuth;
     testDws: DwsAuth;

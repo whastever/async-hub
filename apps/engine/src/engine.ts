@@ -349,7 +349,7 @@ export class Engine {
       this.capabilities,
       this.knowledge,
     );
-    this.demands = new Demands(db, now, this.flows, this.knowledge, this.chat, this.reviews,this.agents);
+    this.demands = new Demands(db, now, this.flows, this.knowledge, this.chat, this.reviews,this.agents,()=>this.inbox);
     this.telegram = new Telegram(
       db,
       host,
@@ -1266,6 +1266,8 @@ export class Engine {
       case "demandStop":
       case "demandPreview":
       case "demandDecide":
+        if ((m.op==="demandDecide"||m.op==="demandPreview")&&"dws" in m.action&&m.action.dws&&selectedPath!=="desktop")
+          throw new Problem("钉钉摘录只能在桌面主窗口核对");
         return this.demands.handle(m);
       case "knowledgeIndex":
       case "knowledgeBind":
@@ -1625,6 +1627,9 @@ export class Engine {
         this.host.refresh();
         return;
       }
+      case "dwsHistory":
+        if(selectedPath!=="desktop")throw new Problem("历史消息只能在桌面主窗口手动补查");
+        return this.inbox.history(m.id,m.end);
       case "readDws":
         return this.inbox.read(m.id, m.ids);
       case "save":

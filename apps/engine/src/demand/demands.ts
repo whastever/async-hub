@@ -103,6 +103,7 @@ type Change = {
   turn?: string;
   messages: Turn[];
   summary: string[];
+  excerpts?:{label:string;text:string}[];
   input?: DemandPreview["input"];
   hasStructure?: boolean;
   stamp: string;
@@ -175,6 +176,7 @@ export class Demands {
     private chat: Chat,
     private reviews: Reviews,
     queue:AgentScheduler,
+    private inbox?:()=>Pick<import("../automation/inbox").Inbox,"excerpts"|"available">,
   ) {
     this.dispatch=new DemandDispatch(db,chat,queue,now,b=>({roles:reviews.roles(),service:this.service(b)}));
     this.delivery = new DemandDelivery(db, flows, reviews, now, knowledge,(b,id)=>{
@@ -382,6 +384,7 @@ export class Demands {
       nodes: b.nodes.map(({id,parent,name,revision,goal,scope,delivery,check,required,deps}) =>
         ({id,parent,name,revision,goal,scope,delivery,check,required,deps})),
       annotations: b.annotations ?? [],
+      availableMessages:this.inbox?.().available((b.annotations??[]).flatMap(a=>a.dws?.map(r=>r.key)??[])),
       sources: sources.filter(s => {
         const turn = read(s.turn);
         return !!turn.question && !turn.archived && !turn.gap && (s.part !== "回复" || !!turn.answer);
@@ -1097,6 +1100,7 @@ export class Demands {
     };
     let main = true;
     const sources: unknown[] = [];
+    let inboxReferences:import("@orbit/protocol").DemandAnnotation["dws"];
     /** 统一声明新增消息的归属，历史复制只保存定位引用。 */
     function push(
       r: DemandRoom,
@@ -1354,6 +1358,28 @@ export class Demands {
         ...b.nodes.slice(start).map((n) => n.name + " · " + n.kind),
       );
     }
+    // 仅将明确确认的连续原文作为节点批注。标题由本人给出，不把私聊自动放入正式目标或讨论上下文。
+    if((a.kind==="新建"||a.kind==="批注")&&a.dws){
+      if(!this.inbox)throw new Problem("当前没有可核对的消息来源");
+      const {refs,labels,body}=this.inbox().excerpts(a.dws);
+      const keys=refs.map(x=>x.key);
+      const target=a.kind==="新建"?b.id:a.node;
+      if(a.kind==="新建"){
+        if(a.plan||a.discussion||a.sample||a.source||a.outline!==undefined||a.scope||a.project)
+          throw new Problem("消息草稿只能独立建立，请移除其他来源");
+        if(this.db.demandSources.hasMessageDraft(keys))throw new Problem("已用同一批消息建立过草稿，请打开已有需求");
+        b.annotations=[{id:m.requestId,revision:next,node:target,at:next,kind:"补充",time,text:body,dws:refs}];
+      }else{
+        if(a.category!=="补充"||a.capture||a.source||a.replyTo||a.at!==revision||a.text!==body)
+          throw new Problem("消息摘录只能补充到当前修订，不能混入其他内容");
+        if(b.annotations?.some(n=>n.node===target&&n.dws?.some(x=>keys.includes(x.key))))
+          throw new Problem("所选消息已在该节点摘录，请移除重复项");
+        inboxReferences=refs;
+      }
+      sources.push([refs,labels,body]);
+      c.excerpts=labels.map((label,i)=>({label,text:a.dws![i].text}));
+      c.summary.push("仅保存所选摘录、消息类型、时间、截断标记和本机来源摘要。不会回复、调用模型或启动任务。");
+    }
     if (a.kind === "批注" || a.kind === "整理文稿") {
       const node = get(b.nodes, a.node);
       c.room = node.id;
@@ -1388,7 +1414,7 @@ export class Demands {
         }
         (b.annotations ??= []).push({
           id: m.requestId, revision: next, node: node.id, at: a.at, kind: a.category, time,
-          text: a.text, replyTo: a.replyTo, source: a.source,web:a.capture?.location,
+          text: a.text, replyTo: a.replyTo, source: a.source,web:a.capture?.location,dws:inboxReferences,
         });
         c.summary.push(node.name + " · " + a.category + " · r" + a.at, a.text, "仅本机保存，不改变执行和验收。");
       } else {
@@ -2384,6 +2410,7 @@ export class Demands {
         ticket,
         scopeKey: c.scopeKey?.(account ?? c.binding!),
         summary: c.summary,
+        excerpts:c.excerpts,
         previewOnly: c.previewOnly,
         issues: inspectDemand(c.board),
         input: c.input,

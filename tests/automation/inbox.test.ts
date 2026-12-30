@@ -15,7 +15,16 @@ import {
 } from "../../apps/engine/src/connections/dws";
 import { Engine } from "../../apps/engine/src/engine";
 import { Store } from "../../apps/engine/src/store";
-import { request, type DwsAuth, type Snapshot } from "../../packages/protocol/src";
+import {
+  Problem,
+  request,
+  type DemandChange,
+  type DemandPreview,
+  type DemandDocument,
+  type DwsHistory,
+  type DwsAuth,
+  type Snapshot,
+} from "../../packages/protocol/src";
 
 /** 用可控的事件管道验证不同账号和旧订阅隔离，不访问真实消息。 */
 function context(path = ":memory:", now = () => 100) {
@@ -671,4 +680,317 @@ test("0.2 钉钉按可见分类批量已读，不影响新消息与隐藏的私�
   await engine.handle({ op: "readDws", ids });
   assert.equal((await state()).dwsMessages.filter((m) => !m.read).length, 2);
   engine.close();
+});
+
+/** 只组合桌面提交的临时身份和连续原文，不传任意消息元数据。 */
+function draftFromInbox(dws: { id: string; text: string }[]): DemandChange {
+  return {
+    op: "demandPreview",
+    canvas: randomUUID(),
+    revision: 0,
+    requestId: randomUUID(),
+    action: { kind: "新建", goal: "修复收件箱", scope: "", dws },
+  };
+}
+test("07a 取消、改写或撤权不落正文，跨账号同号、截断提示、连续摘录、并发与重启后的来源状态", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-inbox-excerpts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "engine.sqlite");
+  const f = context(path),
+    a = auth(),
+    b = { ...auth(), name: "组织二" };
+  for (const x of [a, b]) f.db.putDwsAuth(x);
+  f.engine.start();
+  const send = f.streams[0][4];
+  const body = "只保存这里" + "不应出现在任何持久化位置".repeat(46);
+  const line = {
+    ...JSON.parse(sample(directEvent, "source-id-canary")),
+    content: body,
+    conversation_title: "仅核对用的会话名称",
+  };
+  send(JSON.stringify(line), "me");
+  f.streams[1][4](JSON.stringify({ ...line, content: "来自第二个账号" }), "me");
+  const state = await f.state();
+  assert.equal(state.dwsMessages.length, 2);
+  const msg = state.dwsMessages.find((m) => m.authId === a.id)!,
+    other = state.dwsMessages.find((m) => m.authId === b.id)!;
+  assert(msg.truncated);
+  assert.equal(Array.from(msg.preview).length, 160);
+  const picks = [
+    { id: msg.id, text: "只保存这里" },
+    { id: other.id, text: "第二个账号" },
+  ];
+  await f.engine.handle({ op: "readDws", id: msg.id });
+  send(JSON.stringify(line), "me");
+  assert.equal(f.notices.length, 2);
+  assert.equal((await f.state()).dwsMessages.length, 2);
+  const req = draftFromInbox(picks);
+  await assert.rejects(f.engine.handle(req), /桌面/);
+  await assert.rejects(
+    f.engine.handle(
+      draftFromInbox([{ ...picks[0], text: "伪造正文" }]),
+      "desktop",
+    ),
+    /摘录与预览/,
+  );
+  await assert.rejects(
+    f.engine.handle(draftFromInbox([picks[0], picks[0]]), "desktop"),
+    /重复/,
+  );
+  const canceled = (await f.engine.handle(req, "desktop")) as DemandPreview;
+  assert.equal(canceled.excerpts?.[1].text, "第二个账号");
+  assert.match(canceled.excerpts![0].label, /仅核对用的会话名称.*截断/);
+  await f.engine.handle(
+    { ...req, op: "demandDecide", ticket: canceled.ticket, accept: false },
+    "desktop",
+  );
+  assert.deepEqual(await f.engine.handle({ op: "demandIndex" }), []);
+  const fresh = draftFromInbox(picks);
+  const card = (await f.engine.handle(fresh, "desktop")) as DemandPreview;
+  const rival = draftFromInbox([...picks].reverse());
+  const duplicate = (await f.engine.handle(rival, "desktop")) as DemandPreview;
+  const save = {
+    ...fresh,
+    op: "demandDecide" as const,
+    ticket: card.ticket,
+    accept: true,
+  };
+  await assert.rejects(f.engine.handle(save), /桌面/);
+  const [left, right] = await Promise.all([
+    f.engine.handle(save, "desktop"),
+    f.engine.handle(save, "desktop"),
+  ]);
+  assert.deepEqual(left, right);
+  await assert.rejects(
+    f.engine.handle(
+      { ...rival, op: "demandDecide", ticket: duplicate.ticket, accept: true },
+      "desktop",
+    ),
+    /同一批/,
+  );
+  const query = { op: "demandDocument" as const, canvas: fresh.canvas };
+  const doc = (await f.engine.handle(query)) as DemandDocument;
+  assert.equal(doc.phase, "草稿");
+  assert.equal(doc.availableMessages?.length, 2);
+  assert.equal(doc.annotations[0].text, "只保存这里\n\n第二个账号");
+  assert.equal(doc.annotations[0].dws?.[0].truncated, true);
+  const newText = "追加一项说明";
+  send(JSON.stringify({ ...line, message_id: "new", content: newText }), "me");
+  const extra = (await f.state()).dwsMessages.find(
+    (m) => m.preview === newText,
+  )!;
+  const add: DemandChange = {
+    op: "demandPreview",
+    requestId: randomUUID(),
+    canvas: fresh.canvas,
+    revision: 1,
+    action: {
+      kind: "批注",
+      category: "补充",
+      node: fresh.canvas,
+      at: 1,
+      text: newText,
+      dws: [{ id: extra.id, text: newText }],
+    },
+  };
+  const preview = (await f.engine.handle(add, "desktop")) as DemandPreview;
+  await f.engine.handle(
+    { ...add, op: "demandDecide", ticket: preview.ticket, accept: true },
+    "desktop",
+  );
+  const twice = {
+    ...add,
+    revision: 2,
+    requestId: randomUUID(),
+    action: { ...add.action, at: 2 },
+  } as DemandChange;
+  await assert.rejects(f.engine.handle(twice, "desktop"), /已在该节点/);
+  const current = (await f.engine.handle(query)) as DemandDocument;
+  assert.equal(current.annotations.length, 2);
+  const late = draftFromInbox([{ id: extra.id, text: newText }]);
+  const pending = (await f.engine.handle(late, "desktop")) as DemandPreview;
+  await f.engine.handle({
+    op: "dwsOptions",
+    id: a.id,
+    data: { ...a.inbox!, direct: false },
+  });
+  await assert.rejects(
+    f.engine.handle(
+      { ...late, op: "demandDecide", ticket: pending.ticket, accept: true },
+      "desktop",
+    ),
+    /原消息不可用/,
+  );
+  assert.equal(f.db.records("demand").length, 1);
+  assert.equal(f.db.records("demandTurn").length, 0);
+  f.engine.close();
+  const bytes = readFileSync(path);
+  for (const forbidden of [
+    "不应出现在任何持久化位置",
+    "仅核对用的会话名称",
+    "source-id-canary",
+    "来自第二个账号",
+  ])
+    assert(!bytes.includes(forbidden));
+  const again = context(path);
+  t.after(() => again.engine.close());
+  again.engine.start();
+  const copy = (await again.engine.handle(query)) as DemandDocument;
+  assert.deepEqual(copy.availableMessages, []);
+  assert.equal(copy.annotations[1].text, newText);
+});
+test("07a 手动补查分账号、限制半小时，不通知、不转发、不更新日常版本，撤权拒收迟到结果", async (t) => {
+  const now = Date.now();
+  const f = context(":memory:", () => now),
+    a = auth(),
+    b = auth();
+  t.after(() => f.engine.close());
+  for (const x of [a, b]) f.db.putDwsAuth(x);
+  f.engine.start();
+  await turn();
+  const cmd = { op: "dwsHistory" as const, id: a.id };
+  await assert.rejects(f.engine.handle(cmd), /桌面/);
+  await assert.rejects(
+    f.engine.handle({ ...cmd, end: now + 60000 }, "desktop"),
+    /有效/,
+  );
+  f.dws.history = async (profile, _options, start, end) => {
+    assert.equal(profile, a.profile);
+    assert.equal(end - start, 1800000);
+    return {
+      denied: false,
+      reason: "部分搜索页未返回",
+      messages: [recovered("m", end - 1000), recovered("bad", start - 1000)],
+    };
+  };
+  const result = (await f.engine.handle(cmd, "desktop")) as DwsHistory;
+  assert.equal(result.added, 1);
+  assert.equal(result.state, "存在缺口");
+  assert(!(await f.state()).dwsHistory?.[b.id]);
+  assert((await f.state()).dwsMessages[0].read);
+  assert.equal(f.notices.length, 0);
+  assert.equal(
+    ((await f.engine.handle(cmd, "desktop")) as DwsHistory).added,
+    0,
+  );
+  f.streams[0][4](sample(), "me");
+  assert.equal((await f.state()).dwsMessages.length, 1);
+  f.dws.history = async () => {
+    throw new Problem("DWS 权限不足 原始内容");
+  };
+  assert.equal(
+    ((await f.engine.handle(cmd, "desktop")) as DwsHistory).state,
+    "待授权",
+  );
+  assert(!JSON.stringify((await f.state()).dwsHistory).includes("原始内容"));
+  let resolve!: () => void;
+  f.dws.history = async () => {
+    await new Promise<void>((r) => (resolve = r));
+    return { messages: [], denied: false, reason: "" };
+  };
+  const late = f.engine.handle(cmd, "desktop");
+  await assert.rejects(f.engine.handle(cmd, "desktop"), /正在补查/);
+  await f.engine.handle({ op: "removeAuth", id: a.id });
+  resolve();
+  await assert.rejects(late, /已取消/);
+  assert.deepEqual((await f.state()).dwsMessages, []);
+});
+test("07a 历史命令逐个限定私聊，排除本人、群发、串会话和越界结果，未验证身份不查目录", async () => {
+  const start = Date.parse("2026-12-17T10:00:00Z");
+  const rows: string[][] = [];
+  const cli = new Dws(async (args) => {
+    rows.push(args);
+    if (args.includes("get-self"))
+      return {
+        success: true,
+        result: [
+          {
+            orgEmployeeModel: {
+              corpId: "org",
+              userId: "user",
+              openDingTalkId: "self",
+            },
+          },
+        ],
+      };
+    if (args.includes("+recent-conversations"))
+      return {
+        complete: true,
+        conversations: [
+          { type: "direct", conversationId: "one" },
+          { type: "group", conversationId: "many" },
+        ],
+      };
+    const item = {
+      messageId: "m",
+      senderId: "other",
+      conversationId: args.includes("--at-me") ? "many" : "one",
+      text: "历史预览",
+      createTime: "2026-12-17T10:15:00Z",
+    };
+    return {
+      complete: true,
+      messages: [
+        item,
+        { ...item, senderId: "self" },
+        { ...item, senderId: "user" },
+        { ...item, conversationId: "private-other" },
+        { ...item, createTime: "2026-12-17T10:30:00Z" },
+        ...(args.includes("--at-me") ? [{ ...item, atAll: true }] : []),
+      ],
+    };
+  });
+  const signal = new AbortController().signal;
+  await assert.rejects(
+    cli.history("org:wrong", auth().inbox!, start, start + 1800000, signal),
+    /绑定不符/,
+  );
+  assert.equal(rows.length, 1);
+  const result = await cli.history(
+    "org:user",
+    auth().inbox!,
+    start,
+    start + 1800000,
+    signal,
+  );
+  assert.deepEqual(
+    result.messages.map((m) => m.kind),
+    ["mention", "direct"],
+  );
+  assert.match(result.reason, /会话无法核实/);
+  assert(rows.at(-1)?.includes("--chat-id") && rows.at(-1)?.includes("one"));
+  assert(rows.every((a) => a.includes("--profile") && !a.includes("send")));
+});
+
+test("07a 手动历史满额时保留跨账号未读，仅替换已读并明确提示缺口", async (t) => {
+  const now = Date.now();
+  const f = context(":memory:", () => now),
+    a = auth(),
+    b = auth();
+  t.after(() => f.engine.close());
+  for (const x of [a, b]) f.db.putDwsAuth(x);
+  f.engine.start();
+  await turn();
+  for (let i = 0; i < 100; i++)
+    f.streams[1][4](sample(directEvent, "m" + i), "me");
+  const cmd = { op: "dwsHistory" as const, id: a.id };
+  f.dws.history = async (_p, _o, _s, end) => ({
+    messages: [recovered("a", end - 2000), recovered("b", end - 1000)],
+    denied: false,
+    reason: "",
+  });
+  const full = (await f.engine.handle(cmd, "desktop")) as DwsHistory;
+  assert.equal(full.added, 0);
+  assert.match(full.reason!, /预览已满/);
+  await f.engine.handle({
+    op: "readDws",
+    id: (await f.state()).dwsMessages.at(-1)!.id,
+  });
+  const partial = (await f.engine.handle(cmd, "desktop")) as DwsHistory;
+  assert.equal(partial.state, "存在缺口");
+  assert.equal(partial.added, 1);
+  const rows = (await f.state()).dwsMessages;
+  assert.equal(rows.length, 100);
+  assert.equal(rows.filter((m) => !m.read && m.authId === b.id).length, 99);
+  assert.equal(rows.find((m) => m.historical)?.time, partial.end - 1000);
 });

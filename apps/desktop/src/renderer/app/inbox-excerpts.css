@@ -1,0 +1,118 @@
+.inbox-history,
+.inbox-actions {
+  padding: 10px 18px;
+  color: var(--sub);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.inbox-history summary {
+  cursor: pointer;
+}
+.inbox-history p,
+.inbox-excerpts p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inbox-history[open] summary,
+.inbox-history-row {
+  margin-bottom: 8px;
+}
+.inbox-history-row {
+  display: grid;
+  gap: 5px;
+  padding: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+.inbox-history-row strong,
+.inbox-excerpts strong {
+  color: var(--ink);
+}
+.inbox-history-row label,
+.inbox-history-row > div,
+.inbox-actions,
+.inbox-excerpts article > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+.inbox-history-row input,
+.inbox-excerpts input,
+.inbox-excerpts textarea,
+.inbox-excerpts .select select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--fill);
+}
+.inbox-actions span,
+.inbox-excerpts article > div > small {
+  margin-right: auto;
+}
+.inbox-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  padding-left: 17px;
+}
+.inbox-item > input {
+  margin: 21px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.inbox-item > .inbox-row {
+  flex: 1;
+  min-width: 0;
+  padding-left: 12px;
+}
+.inbox-item .rowtitle {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.inbox-item:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+.inbox-excerpts {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.inbox-excerpts small,
+.inbox-history-row small {
+  color: var(--sub);
+  font-size: 12px;
+}
+.inbox-excerpts label,
+.inbox-excerpts article {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.inbox-excerpts .select,
+.inbox-excerpts .select select {
+  width: 100%;
+  min-width: 0;
+}
+.inbox-excerpts article {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.inbox-excerpts textarea {
+  user-select: text;
+  resize: vertical;
+}
+.inbox-excerpts article p {
+  color: var(--ink);
+  user-select: text;
+}

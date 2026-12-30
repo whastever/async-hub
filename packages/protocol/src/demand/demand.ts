@@ -68,7 +68,11 @@ const why = text.max(1000);
 // 文稿只接收文字，图的身份、权限、执行和验收状态均由引擎确定。
 const outline = z.string().min(1).max(24000);
 const citation = z.strictObject({ ...anchor, part: side });
+// 桌面只能提交临时预览编号及选中的连续原文。永久身份、时间和截断状态均由引擎重建。
+const dwsSelection=z.array(z.strictObject({id,text:text.max(320)})).min(1).max(20);
+export type DwsSelection=z.infer<typeof dwsSelection>;
 const annotation = z.strictObject({
+  dws:z.array(z.strictObject({key:z.string().regex(/^[a-f0-9]{64}$/),time:rev,kind:z.enum(["direct","mention"]),truncated:z.boolean()})).min(1).max(20).optional(),
   id, node: id, revision: rev.positive(), at: rev.positive(), time: rev,
   kind: z.enum(["补充", "待澄清", "回应"]),
   text, replyTo: id.optional(), source: citation.optional(),
@@ -174,6 +178,7 @@ const action = z.discriminatedUnion("kind", [
   workAction,
   z.strictObject({
     kind: z.literal("新建"),
+    dws:dwsSelection.optional(),
     outline: outline.optional(),
     sample:z.literal("消息中心").optional(),
     goal: text,
@@ -189,6 +194,7 @@ const action = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("批注"), node: id, at: rev.positive(), text,
+    dws:dwsSelection.optional(),
     category: annotation.shape.kind, replyTo: id.optional(), source: citation.optional(),
     capture:z.strictObject({location:browserLocation,png:z.string().min(60).max(attachmentLimit).regex(/^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/)}).optional(),
   }),
@@ -533,6 +539,8 @@ export type DemandDocument = {
     state: "有效" | "已替代" | "来源失效";
   })[];
   annotations: DemandAnnotation[];
+  // 仅在读取文稿时与当前收件箱核对，已确认的摘录不随原临时预览消失。
+  availableMessages?:string[];
   sources: (DemandCitation & {node: string; revision: number; label: string})[];
   coverage: DemandCoverage;
   states: WorkView["states"];
@@ -620,6 +628,7 @@ export type DemandView = DemandBoard & {
   lastSeen: number;
 };
 export type DemandPreview = {
+  excerpts?:{label:string;text:string}[];
   // 仅供当前窗口判断是否需要再次展示材料，不代替本轮一次性票据。
   scopeKey?: string;
   ticket: string;

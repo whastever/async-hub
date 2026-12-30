@@ -1,5 +1,6 @@
 import { usePagination, useRowFocus } from "../shared/pagination";
 import { useState } from "react";
+import { InboxExcerpts, InboxHistory } from "./inbox-excerpts";
 import { AtSign, CheckCheck, MessageCircle } from "lucide-react";
 import { Badge, Seg } from "../shared/components";
 import { label, type Snapshot } from "@orbit/protocol";
@@ -17,6 +18,8 @@ export function Messages({
   read: (id?: string, ids?: string[]) => void;
 }) {
   const [kind, filter] = useState(0);
+  const [picks, select] = useState<string[]>([]);
+  const [dialog, show] = useState<{ selected: string[]; existing: boolean }>();
   const { dwsAuths, dwsStatus, dwsMessages } = state;
   const accounts = new Map(dwsAuths.map((a) => [a.id, a]));
   const rows = dwsMessages.filter(
@@ -27,6 +30,7 @@ export function Messages({
   useRowFocus(target >= 0 ? "message-" + focus : undefined);
   const listening = dwsAuths.filter((a) => dwsStatus[a.id]);
   const online = listening.filter((a) => dwsStatus[a.id] === "监听中").length;
+  const selected = picks.filter((id) => dwsMessages.some((m) => m.id === id));
   return (
     <section aria-label="钉钉消息">
       <div className="between bar">
@@ -102,35 +106,122 @@ export function Messages({
           <p>启动时静默恢复未读，运行期间自动补查漏收的消息。</p>
         </div>
       )}
+      {!!listening.length && (
+        <details className="inbox-history">
+          <summary>
+            手动补查历史
+            {listening.some((a) =>
+              ["存在缺口", "暂时失败", "待授权"].includes(
+                state.dwsHistory?.[a.id]?.state ?? "",
+              ),
+            )
+              ? " · 有未完成查询"
+              : ""}
+          </summary>
+          <p>
+            只查已开启的范围。截止时间留空表示现在。历史预览不计入未读，不提醒、不转发。
+          </p>
+          {listening.map((a) => (
+            <InboxHistory key={a.id} auth={a} state={state} />
+          ))}
+        </details>
+      )}
+      {!!dwsMessages.length && (
+        <div className="inbox-actions">
+          <span>
+            {selected.length
+              ? "已选 " + selected.length + " 条"
+              : "勾选消息摘录到需求"}
+          </span>
+          {selected.length > 0 && (
+            <button className="link muted" onClick={() => select([])}>
+              清空选择
+            </button>
+          )}
+          <button
+            disabled={!selected.length}
+            className="link"
+            onClick={() => show({ selected, existing: false })}
+          >
+            建立需求草稿
+          </button>
+          <button
+            disabled={!selected.length}
+            className="link"
+            onClick={() => show({ selected, existing: true })}
+          >
+            补充到已有节点
+          </button>
+        </div>
+      )}
       {messages.bar}
+      {dialog && (
+        <InboxExcerpts
+          {...dialog}
+          state={state}
+          close={(saved) => {
+            show(undefined);
+            if (saved) select([]);
+          }}
+        />
+      )}
       {messages.slice(rows).map((m) => (
-        <button
-          key={m.id}
-          id={"message-" + m.id}
-          className={"pending-row inbox-row" + (m.read ? "" : " fresh")}
-          aria-label={
-            m.sender + " · " + m.source + (m.read ? " · 已读" : " · 标为已读")
-          }
-          onClick={() => !m.read && read(m.id)}
-        >
-          <span className="tile">
-            {m.kind === "direct" ? (
-              <MessageCircle size={18} />
-            ) : (
-              <AtSign size={18} />
-            )}
-          </span>
-          <span className="flex">
-            <span className="rowtitle">
-              <b>{m.sender}</b> <Badge>{m.source}</Badge>
+        <div className="inbox-item" key={m.id}>
+          <input
+            type="checkbox"
+            checked={selected.includes(m.id)}
+            aria-label={"选择消息 " + m.sender + " · " + label(m.time)}
+            title={
+              m.nonText
+                ? "非文字消息"
+                : m.unverified
+                  ? "缺少消息或会话身份"
+                  : selected.length >= 20
+                    ? "每次最多选 20 条"
+                    : "勾选后可摘录到需求"
+            }
+            disabled={
+              m.nonText ||
+              m.unverified ||
+              (!selected.includes(m.id) && selected.length >= 20)
+            }
+            onChange={(e) =>
+              select(
+                e.target.checked
+                  ? [...selected, m.id]
+                  : selected.filter((id) => id !== m.id),
+              )
+            }
+          />
+          <button
+            id={"message-" + m.id}
+            className={"pending-row inbox-row" + (m.read ? "" : " fresh")}
+            aria-label={
+              m.sender + " · " + m.source + (m.read ? " · 已读" : " · 标为已读")
+            }
+            onClick={() => !m.read && read(m.id)}
+          >
+            <span className="tile">
+              {m.kind === "direct" ? (
+                <MessageCircle size={18} />
+              ) : (
+                <AtSign size={18} />
+              )}
             </span>
-            <span className="inbox-preview">{m.preview}</span>
-            <span className="meta">
-              {accounts.get(m.authId)?.name} · {label(m.time)} ·{" "}
-              {m.read ? "已读" : "未读"}
+            <span className="flex">
+              <span className="rowtitle">
+                <b>{m.sender}</b> <Badge>{m.source}</Badge>
+                {m.truncated && <Badge>截断预览</Badge>}
+                {m.historical && <Badge>历史补查</Badge>}
+              </span>
+              <span className="inbox-preview">{m.preview}</span>
+              <span className="meta">
+                {accounts.get(m.authId)?.name} · {label(m.time)} ·{" "}
+                {m.read ? "已读" : "未读"}
+              </span>
             </span>
-          </span>
-        </button>
+          </button>
+        </div>
       ))}
     </section>
   );

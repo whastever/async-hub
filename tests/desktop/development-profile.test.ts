@@ -516,6 +516,7 @@ test("独立开发 · 启动、唤醒、过期任务与样例导入不恢复订�
     assert.ok(db.settings().pause && !db.settings().alerts);
     const denied: Request[] = [
       { op: "dwsAccounts" },
+      { op: "dwsHistory", id },
       { op: "telegramTest", id },
       {
         op: "authenticate",

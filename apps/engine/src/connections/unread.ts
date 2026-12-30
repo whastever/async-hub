@@ -30,6 +30,7 @@ const tail = z.object({
       senderOpenDingTalkId: id,
       sender: z.string().nullish(),
       text: z.string().nullish(),
+      truncated: z.boolean().optional(),
     }),
   ),
 });
@@ -37,6 +38,8 @@ export type Recovered = {
   conversation: string;
   message: string;
   senderId: string;
+  title?: string;
+  truncated?: boolean;
   sender: string;
   text: string;
   time: number;
@@ -88,7 +91,7 @@ async function readTail(
         "--jq",
         "{success,messages:[.messages[]" +
           filter +
-          '|{openConversationId,messageId,senderOpenDingTalkId,createTime,sender,text:((.text // "")[:160])}]}',
+          '|{openConversationId,messageId,senderOpenDingTalkId,createTime,sender,text:((.text // "")[:160]),truncated:(((.text // "")|length)>160)}]}',
       ],
       signal,
     ),
@@ -103,6 +106,7 @@ async function readTail(
       senderId: m.senderOpenDingTalkId,
       sender: m.sender ?? "",
       text: m.text ?? "",
+      ...(m.truncated && { truncated: true }),
       time: messageTime(m.createTime),
       kind: singleChat ? "direct" : "mention",
     });

@@ -56,6 +56,8 @@ import "./demand-document.css";
 import "./demand-studio.css";
 const { call } = window.hub;
 type Entry = {
+  room?:string;
+  note?: {node:string;annotation:string};
   canvas?: string;
   fromChat?: {
     room: string; question: string; choice?: ChatChoice; projectId?: string;
@@ -524,7 +526,8 @@ function Studio({
       const catalog = discussionCatalog(providers, l.discussions);
       setCatalog(catalog);
       selectInitialModel(catalog.preferred);
-      if(entry.canvas) await open(entry.canvas, entry.fromChat?.room);
+      if(entry.canvas) await open(entry.canvas, entry.fromChat?.room??entry.note?.node??entry.room);
+      if(entry.canvas&&current.current?.id===entry.canvas&&entry.note)documentPage(entry.note);
       if (entry.canvas && entry.fromChat) {
         const { room, question, choice, projectId, mention } = entry.fromChat;
         const ref = await call({ op: "chatMentionRead", projectId, source: mention.source });

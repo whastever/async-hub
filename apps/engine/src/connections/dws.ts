@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { recoverUnread } from "./unread";
+import {historyWindow} from "./dws-history";
 import {
   dwsProfile,
   Problem,
@@ -39,6 +40,9 @@ async function readLocal(
       return JSON.parse(stdout);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+      // 只识别明确的授权错误。原始诊断可能含账号或消息，不能带入日志、提示或收件箱。
+      if(/access_denied|insufficient_scope|unauthorized|forbidden|token_expired|权限不足|未登录/i.test(String((e as {stderr?:unknown}).stderr??"")))
+        throw new Problem("DWS 权限不足或需重新登录");
       throw new Problem("读取本机 DWS 失败，请检查 CLI 版本和本机登录状态");
     }
   }
@@ -267,6 +271,11 @@ export class Dws {
     if (account.corpId + ":" + account.userId !== profile)
       throw new Problem("DWS 账号与绑定不符");
     return account.openDingTalkId;
+  }
+  /** 手动历史补查独立重验当前登录。沿用已选择的范围，不沿用可能过期的实时连接身份。 */
+  async history(profile:string,options:DwsOptions,start:number,end:number,signal:AbortSignal){
+    const selfId=await this.identity(profile,signal);
+    return historyWindow(this.read,profile,selfId,options,start,end,signal);
   }
   /** 仅在账号身份已核实后读取未读，优先复用本次监听确认的本人标识。 */
   async unread(

@@ -167,6 +167,8 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
       );
     case "read":
       return row("change", cmd.value ? "动态标为已读" : "动态标为未读", cmd.id);
+    case "dwsHistory":
+      return;
     case "readDws":
       return row(
         "messages",

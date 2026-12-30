@@ -526,6 +526,10 @@ function DocumentBody({
                         </button>
                       )}
                     </div>
+                    {note.dws?.map((item,i)=><div className="meta" key={item.key}>
+                      钉钉摘录 {i+1} · {item.kind==="direct"?"私聊":"@我"} · {new Date(item.time).toLocaleString()}
+                      {item.truncated?" · 截断预览":""} · {doc.availableMessages?.includes(item.key)?"原预览可核对":"原预览已不可用"}
+                    </div>)}
                     <p>{note.text}</p>
                     {note.web&&<WebEvidence key={doc.id+":"+doc.revision+":"+note.id} doc={doc} note={note}/>}
                     {reply && (
