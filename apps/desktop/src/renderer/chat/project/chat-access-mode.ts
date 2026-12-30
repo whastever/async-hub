@@ -36,6 +36,7 @@ export function catalogKey(provider?: ModelProvider) {
       provider.id,
       provider.codexAuthId,
       provider.codexEffort,
+      provider.host,provider.useProxy,provider.allowProjects,
       enabledModels(provider),
     ])
   );

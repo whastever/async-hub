@@ -1,5 +1,5 @@
 import { accountLabel, type RequestMeter } from "../models/request-meter";
-import { generationOptions, type UsageQuota } from "@orbit/protocol";
+import { modelRequestIssue, generationOptions, type UsageQuota } from "@orbit/protocol";
 import { isolatedDevelopment } from "@orbit/protocol/data/development-mode";
 import { decisionGuidance, nativeQuestionGuidance, questionConfig, questionTool } from "../chat/chat-interaction";
 import { readImageError } from "./codex-history-stats";
@@ -126,6 +126,8 @@ const page = z.object({
         .array(z.object({ reasoningEffort: effortId }))
         .default([]),
       defaultReasoningEffort: effortId.nullish(),
+      // 只有明确声明文字且没有其他未知类型时，才认定图片不可用。
+      inputModalities: z.array(z.string()).optional().catch(undefined),
       // 速度与推理强度独立。旧版或未知目录结构继续沿用原生默认值。
       serviceTiers: z.array(z.object({ id: z.string() })).catch([]),
     }),
@@ -971,6 +973,13 @@ async function readCatalog(client: Client) {
       models.set(m.model, {
         model: m.model,
         efforts,
+        runtime:{
+          version: client.cliVersion && /^[\w.-]{1,64}$/.test(client.cliVersion)?client.cliVersion:undefined,
+          managed: !!codexLoginScope.getStore()?.root,
+          identified:client.identified,
+          projectReady: process.platform==="darwin"&&client.cliVersion===supportedCLI&&!!client.home,
+          image: m.inputModalities?.includes("image")?true:m.inputModalities?.length&&m.inputModalities.every(t=>t==="text")?false:undefined,
+        },
         ...(fastTier === "priority" || fastTier === "fast" ? { fastTier } : {}),
         defaultEffort:
           recommended && efforts.includes(recommended)
@@ -1368,19 +1377,18 @@ export async function generateWithCodex(
       // 只覆盖这一次 turn/start，避免将加速额度偏好带入后续线程、追问建议或后台任务。
       let serviceTierForTurn: string | undefined;
       const speed = updates && !review ? choice.speed : undefined;
-      if (choice.effort !== "auto" || speed) {
-        const { models } = await readCatalog(client);
-        const selected = models.get(choice.model);
-        if (choice.effort !== "auto" && !selected?.efforts.includes(choice.effort))
-          throw new Problem(
-            "本机 Codex 不支持该模型的所选推理强度，请重新进入对话并选择",
-          );
-        if (speed) {
-          if (!selected?.fastTier)
-            throw new Problem("当前模型不再支持切换速度，请恢复默认速率或重新选择模型");
-          serviceTierForTurn = speed === "fast" ? selected.fastTier : "default";
-        }
+      const selected = (await readCatalog(client)).models.get(choice.model);
+      const issue = modelRequestIssue({...choice,speed},{
+        model:selected, catalogRead:true,
+        project:!project?undefined:access?.project?.direct||access?.project?.execution?"write":"read"
+      },input.files.some(f=>f.type.startsWith("image/")));
+      if (issue){
+        // 账号和版本漂移必须沿用项目撤权流程，模型下架等错误允许在原授权内重选。
+        if(project&&selected?.runtime&&!selected.runtime.projectReady)
+          throw new ReadScopeError("Codex 账号、版本或目录已变化，请重新授权");
+        throw new Problem(issue);
       }
+      if(speed) serviceTierForTurn = speed==="fast"?selected?.fastTier:"default";
       const native = await nativeOptions(client, input, choice);
       let tool: CodexTool | undefined;
       if (input.tool) {
@@ -1530,6 +1538,8 @@ export async function generateWithCodex(
         }
       }
       if (items.length) {
+        if(selected?.runtime?.image===false&&items.some(i=>i.content.some(c=>c.type==="input_image")))
+          throw new Problem("当前模型仅接收文字，历史中含图片，请切换模型或新建对话");
         access?.recheck?.();
         await client.call("thread/inject_items", { threadId, items });
         frontier = missing.at(-1)?.id ?? frontier;

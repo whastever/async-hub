@@ -228,6 +228,14 @@ export const codexEffortLabels = new Map(
   }),
 );
 export type CodexModel = {
+  /** 仅在调用方请求能力时投影当前握手，不传登录目录或账号标识。 */
+  runtime?: {
+    version?: string;
+    managed: boolean;
+    identified: boolean;
+    projectReady: boolean;
+    image?: boolean;
+  };
   model: string;
   efforts: string[];
   defaultEffort?: string;
@@ -942,7 +950,7 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional() }),
   z.strictObject({ op: z.literal("chatProviders") }),
   z.strictObject({ op: z.literal("chatModels"), data: access }),
-  z.strictObject({ op: z.literal("chatCodexEfforts"), id }),
+  z.strictObject({ op: z.literal("chatCodexEfforts"), id, details:z.strictObject({account:id.nullable()}).optional() }),
   z.strictObject({ op: z.literal("chatCodexSkills"), id }),
   z.strictObject({ op: z.literal("chatCodexDirectory") }),
   z.strictObject({

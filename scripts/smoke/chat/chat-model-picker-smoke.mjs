@@ -95,6 +95,13 @@ try {
     const handler = ipcMain._invokeHandlers.get("hub:call");
     ipcMain.removeHandler("hub:call");
     ipcMain.handle("hub:call", (e, c) => {
+      if (c.op === "chatCodexModes")
+        return {
+          data: [
+            { name: "计划", mode: "plan" },
+            { name: "普通对话", mode: "default" },
+          ],
+        };
       if (c.op === "chatCodexEfforts")
         return {
           data: models.map((model) =>
@@ -111,6 +118,13 @@ try {
                     "ultra",
                     "persistent",
                   ],
+                  runtime: {
+                    version: "0.180.0-test",
+                    managed: false,
+                    identified: true,
+                    projectReady: false,
+                    image: true,
+                  },
                   defaultEffort: "high",
                   fastTier: "priority",
                   defaultSpeed: "fast",
@@ -177,7 +191,19 @@ try {
     ["0px", "0px", "none"],
   );
   assert.ok(await rows.evaluate((el) => el.scrollHeight > el.clientHeight));
+  const details = picker.locator(".model-capabilities");
+  /** 检查可见状态、证据和说明，无需原生账号。 */
+  async function capability(scope, label, status, reason) {
+    const row = scope.locator("dl>div").filter({ hasText: label });
+    assert.equal(await row.locator("dt b").innerText(), status);
+    assert.match(await row.locator("dd").innerText(), reason);
+  }
   await capture("fast");
+  await details.locator("summary").click();
+  await capability(details, "图片输入", "支持", /输入类型/);
+  await capability(details, "原生提问", "支持", /Codex/);
+  await capability(details, "原生续聊", "不可用", /临时线程/);
+  await details.locator("summary").click();
   await button("定位供应商 网关").click();
   await picker
     .locator(
@@ -205,6 +231,11 @@ try {
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   assert.match(await trigger.innerText(), /研发网关/);
+  await details.locator("summary").click();
+  await capability(details, "原生提问", "不可用", /responses/);
+  await capability(details, "原生续聊", "不可用", /原生操作/);
+  await capability(details, "图片输入", "未验证", /未明确声明/);
+  assert.equal(await button("快速").count(), 0);
   await button("Codex · gpt-6.3-astra").click();
   await trigger.locator(".lucide-zap").waitFor();
   await button("定位供应商 设计工作室").click();
@@ -250,6 +281,12 @@ try {
   await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
   await page.waitForFunction(() => innerWidth <= 920);
   await capture("compact");
+  await details.locator("summary").click();
+  await details.locator("dl>div").last().scrollIntoViewIfNeeded();
+  assert.ok(
+    await details.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await capture("capabilities");
   await page.keyboard.press("Escape");
   const controls = page.locator(".chat-controls").last();
   assert.ok(
@@ -266,6 +303,13 @@ try {
   assert.ok(await page.locator(".picture-view").isVisible());
   await page.keyboard.press("Escape");
   await page.locator(".picture-view").waitFor({ state: "hidden" });
+  await page.locator(".chat-composer textarea").fill("/plan");
+  await page.getByRole("option", { name: /\/plan/ }).click();
+  await trigger.click();
+  await details.locator("summary").click();
+  await capability(details, "开发审批", "不可用", /计划模式/);
+  await capability(details, "即时引导", "不可用", /计划模式/);
+  await page.keyboard.press("Escape");
   await trigger.press("Enter");
   await picker.locator(".chat-model-row:focus").waitFor();
   await page.keyboard.press("ArrowDown");
@@ -276,6 +320,24 @@ try {
   await button("模型设置").click();
   await picker.waitFor({ state: "hidden" });
   await button("编辑 Codex").waitFor();
+  await page
+    .getByRole("navigation", { name: "设置目录" })
+    .getByRole("button", { name: "模型能力", exact: true })
+    .click();
+  await button("读取 Codex 目录").click();
+  const matrix = page
+    .locator(".model-evidence section")
+    .filter({ hasText: models[0] });
+  const local = matrix.filter({ hasText: "Codex · gpt-" });
+  await local.locator("summary").click();
+  await capability(local, "原生提问", "支持", /Codex/);
+  const http = matrix.filter({ hasText: "研发网关" });
+  await http.locator("summary").click();
+  await capability(http, "原生提问", "不可用", /responses/);
+  await page.screenshot({
+    path: "test-results/picker-matrix.png",
+    scale: "css",
+  });
   assert.deepEqual(errors, []);
   console.log(
     "通过 · 连续分组、锚点定位、跨组键盘和同名模型、速率继承与恢复、推理滑杆、搜索、供应商、窄窗和图片预览",

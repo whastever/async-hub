@@ -212,6 +212,14 @@ try {
   assert.equal(await input.inputValue(), "准备开发");
   await btn("直接开发").click();
   assert.equal(await page.getByText(/只使用对话和主动添加的资料/).count(), 0);
+  await page.getByRole("menuitemradio",{name:"直接开发",exact:true}).click();
+  const keep=page.getByRole("checkbox",{name:/保留本轮变更快照/});
+  assert.equal(await keep.isChecked(),false);
+  await keep.check();
+  await btn("返回工作方式").click();
+  await page.getByRole("menuitemradio",{name:"直接开发",exact:true}).click();
+  assert.equal(await keep.isChecked(),false);
+  await btn("返回工作方式").click();
   await page.getByRole("menuitem", { name: "切换到普通对话" }).click();
   await btn("普通对话").waitFor();
   await page.locator(".chat-send:enabled").waitFor();

@@ -5,6 +5,7 @@ import {
   approvalLabels,
   enabledModels,
   modelRoute,
+  modelCapabilities,projectCondition,
   modelDestination,
   usesModelProxy,
   type ModelProvider,
@@ -26,7 +27,8 @@ import {
   resolvedChoice,
   suggestedDirect,
 } from "../chat/project/chat-access-mode";
-import { defaultModel, loadModelProviders, usable } from "./models/model-settings";
+import {CapabilityDetails} from "./models/model-capabilities";
+import { defaultModel, loadModelProviders, usable, modelChoice } from "./models/model-settings";
 import type { ChatSession } from "../chat/chat";
 import type { SettingsSection } from "./settings";
 
@@ -335,7 +337,7 @@ export function ModelMatrix({ openSection, chatSession, services: { state } }: S
   }>();
   const [error, fail] = useState("");
   const [query, filter] = useState("");
-  const [catalogs, save] = useState<Record<string, ChatReplies["chatCodexEfforts"]>>({});
+  const [catalogs, save] = useState<Record<string, ChatReplies["chatCodexEfforts"]|null>>({});
   const [busy, wait] = useState(false);
   useEffect(() => {
     let live = true;
@@ -356,13 +358,17 @@ export function ModelMatrix({ openSection, chatSession, services: { state } }: S
     };
   }, []);
   /** 只有主动检查才请求本机模型目录，不发送探测提问或业务内容。 */
-  async function catalog(id: string) {
+  async function catalog(p:ModelProvider) {
+    const key=catalogKey(p)!;
     wait(true);
     fail("");
     try {
-      const models = await call({ op: "chatCodexEfforts", id });
-      save((v) => ({ ...v, [id]: models }));
+      const models = await call({ op: "chatCodexEfforts", id:p.id,details:{account:p.codexAuthId??null} });
+      save((v) => ({ ...v, [key]: models }));
+      chatSession.catalog={key,models};
     } catch (e) {
+      save(v=>({...v,[key]:null}));
+      if(chatSession.catalog?.key===key)delete chatSession.catalog;
       fail((e as Error).message);
     } finally {
       wait(false);
@@ -423,12 +429,12 @@ export function ModelMatrix({ openSection, chatSession, services: { state } }: S
         </Option>
       )}
       <p className="note">
-        “已验证”表示同一供应商、接口和账号绑定下，已完成的轮次中出现过相应能力。项目列只核对当时授予的工作方式，不证明读写过具体文件。目录声明与历史证据均不保证当前授权或服务状态。
+        “已验证”仅表示同一供应商、接口和账号绑定下，已完成的轮次中出现过相应能力。项目列只核对当时授予的工作方式，不证明读写过具体文件。目录声明与历史证据均不保证当前授权或服务状态。
       </p>
       {data?.providers
         .filter((p) => p.protocol === "codex" && p.enabled)
         .map((p) => (
-          <button className="btn" key={p.id} onClick={() => void catalog(p.id)} disabled={busy}>
+          <button className="btn" key={p.id} onClick={() => void catalog(p)} disabled={busy}>
             读取 {p.name} 目录
           </button>
         ))}
@@ -454,18 +460,21 @@ export function ModelMatrix({ openSection, chatSession, services: { state } }: S
                 r.protocol === route.protocol,
             );
             const local = p.protocol === "codex";
-            const catalog =
-              catalogs[p.id] ??
-              (local && catalogKey(p) === chatSession.catalog?.key
-                ? chatSession.catalog?.models
-                : undefined);
+            const key=catalogKey(p)!;
+            const catalog=Object.hasOwn(catalogs,key)?catalogs[key]:local&&key===chatSession.catalog?.key?chatSession.catalog?.models:undefined;
             const declared = catalog?.find((m) => m.model === id);
-            const allowed =
-              p.allowProjects !== false &&
-              local &&
-              state.codexAccounts?.some(
-                (a) => a.id === p.codexAuthId && a.source === "managed" && a.status === "已登录",
-              );
+            const account=p.codexAuthId?state.codexAccounts?.find(a=>a.id===p.codexAuthId):undefined;
+            const target=choice&&selected===p&&choice.model===id?choice:modelChoice(p,id,choice);
+            const grant=data?.list.readAccess?.find(g=>g.id===thread?.id&&g.projectId===projectId);
+            const issue=!p.enabled||!enabledModels(p).includes(id)?"模型或供应商已停用":
+              p.codexAuthId&&state.codexAccounts&&account?.status!=="已登录"?"认证"+(account?.status??"已移除"):
+              catalog===null?"目录刷新失败，请重新读取":undefined;
+            const caps=modelCapabilities(target,{
+              model:declared,catalogRead:!!catalog,allowProjects:p.allowProjects,accountIssue:issue,
+              project:projectCondition(target,grant,!!thread?.snapshot&&!grant),
+              scoped:!active&&!!(draft?.skills?.length||draft?.codexMode),tool:!active&&!!draft?.tool,
+              questions:state.prefs.appliedPreferences?.questions!==false,plugins:state.prefs.appliedPreferences?.plugins!==false
+            });
             return (
               <section key={p.id + ":" + id} className="pref-detail">
                 <div className="between">
@@ -486,56 +495,14 @@ export function ModelMatrix({ openSection, chatSession, services: { state } }: S
                     ? "最近完成 " + new Date(recorded.time).toLocaleString()
                     : "无已完成记录"}
                 </small>
+                <CapabilityDetails caps={caps} local={local}/>
+                {recorded&&<>
+                <small>历史记录 · 不代表当前权限</small>
                 <div className="capability-list">
-                  <span>
-                    图片输入<b>{recorded?.image ? "已验证" : "未知"}</b>
-                  </span>
-                  <span>
-                    推理
-                    <b>
-                      {recorded?.reasoning
-                        ? "已验证"
-                        : declared?.efforts.length
-                          ? "目录声明"
-                          : "未知"}
-                    </b>
-                  </span>
-                  <span>
-                    工具调用<b>{recorded?.tool ? "已验证" : "未知"}</b>
-                  </span>
-                  <span>
-                    项目访问
-                    <b>
-                      {recorded?.read
-                        ? "已验证"
-                        : allowed
-                          ? "待授权"
-                          : p.allowProjects === false || !local
-                            ? "未开放"
-                            : "未知"}
-                    </b>
-                  </span>
-                  <span>
-                    开发模式
-                    <b>
-                      {recorded?.edit
-                        ? "已验证"
-                        : allowed
-                          ? "待授权"
-                          : p.allowProjects === false || !local
-                            ? "未开放"
-                            : "未知"}
-                    </b>
-                  </span>
-                </div>
-                {declared ? (
-                  <small>
-                    目录档位 · {declared.efforts.join(" / ") || "未声明"}
-                    {declared.fastTier && " · 支持快速模式"}
-                  </small>
-                ) : (
-                  catalogs[p.id] && <small>本次目录未返回此模型</small>
-                )}
+                  {(["image","reasoning","tool","read","edit"] as const).map((field,i)=>
+                    <span key={field}>{["图片输入","推理","工具调用","项目授权","开发模式"][i]}
+                      <b>{recorded[field]?"已验证":"无记录"}</b></span>)}
+                </div></>}
               </section>
             );
           })}

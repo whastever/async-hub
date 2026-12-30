@@ -5,6 +5,7 @@ import {
   enabledModels,
   modelDestination,
   modelRoute,
+  matchesConnection,
   type ChatChoice,
   type ModelProvider,
 } from "@orbit/protocol";
@@ -55,15 +56,7 @@ export function defaultModel(
 
 /** 只匹配仍处于启用状态且与用户选择的地址一致的模型。 */
 export function usable(providers: ModelProvider[], choice?: ChatChoice) {
-  return providers.find(
-    (p) =>
-      p.enabled &&
-      p.id === choice?.providerId &&
-      p.codexAuthId === choice.codexAuthId &&
-      p.host === choice.host &&
-      modelRoute(p, choice.model).protocol === choice.protocol &&
-      enabledModels(p).includes(choice.model),
-  );
+  return choice?providers.find(p=>matchesConnection(p,choice)):undefined;
 }
 
 /** 仅保留新目标仍适用的请求参数，切换模型后速度重新跟随配置。 */

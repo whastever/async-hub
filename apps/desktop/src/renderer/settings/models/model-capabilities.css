@@ -1,0 +1,46 @@
+.model-capabilities {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.model-capabilities summary {
+  color: var(--text);
+  cursor: pointer;
+}
+.model-capabilities dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 10px 16px;
+  margin: 10px 0 0;
+}
+.model-capabilities dl > div {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.model-capabilities dt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px;
+  color: var(--ink);
+}
+.model-capabilities dt b {
+  font-weight: 500;
+}
+.model-capabilities [data-state="支持"] dt b {
+  color: var(--accent);
+}
+.model-capabilities dd {
+  margin: 3px 0;
+}
+.model-capabilities dd small {
+  display: block;
+  color: var(--sub);
+  font-size: 11px;
+}
+.model-capabilities[data-compact="true"] dl {
+  grid-template-columns: minmax(0, 1fr);
+}

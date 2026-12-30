@@ -16,6 +16,9 @@ import {
   type ToolReview,
   type CodexTool,
   enabledModels,
+  matchesConnection,
+  canReceiveQuestions,
+  modelRequestIssue,
   codexEnabled,
   modelRoute,
   incompatibleHistory,
@@ -396,10 +399,22 @@ export class Chat {
         if (m.op === "chatCodexSkills")
           return await this.accounts.useModel(provider, undefined, ()=>codexSkills(signal, this.db.settings().codexItems));
         if (m.op === "chatCodexModes") return await this.accounts.useModel(provider, undefined, ()=>codexModes(signal));
+        if(m.details&&m.details.account!==(provider.codexAuthId??null))
+          throw new Problem("供应商认证已变化，请重新选择模型");
         const enabled = new Set(enabledModels(provider));
-        return (await this.efforts(provider)).filter((m) =>
-          enabled.has(m.model),
-        );
+        const models = await this.efforts(provider);
+        // 目录异步完成时，原供应商可能已换绑或认证已撤销，不能向窗口发布旧能力。
+        const current=this.provider(m.id);
+        if(!current.enabled||current.protocol!=="codex"||current.codexAuthId!==provider.codexAuthId||
+           current.codexEffort!==provider.codexEffort||current.useProxy!==provider.useProxy||
+           JSON.stringify(enabledModels(current))!==JSON.stringify([...enabled]))
+          throw new Problem("模型配置已变化，请重新读取目录");
+        if(current.codexAuthId)this.accounts.resolve(current.codexAuthId);
+        return models.filter(row=>enabled.has(row.model)).map(row=>{
+          if(m.details)return row;
+          const {runtime,...legacy}=row;
+          return legacy;
+        });
       }
       return await this.accounts.useModel(m.data, undefined, async () => {
         const access = await this.access(
@@ -548,17 +563,10 @@ export class Chat {
   /** 绑定与每次实际发送都校验目标。已失效的模型不能自动回退到其他供应商。 */
   checkChoice(choice: ChatChoice) {
     const p = this.provider(choice.providerId);
-    if (
-      !p.enabled ||
-      p.host !== choice.host ||
-      p.codexAuthId !== choice.codexAuthId ||
-      modelRoute(p, choice.model).protocol !== choice.protocol ||
-      !enabledModels(p).includes(choice.model)
-    )
-      throw new Problem("模型配置已变化，请重新选择可用模型");
+    if (!matchesConnection(p,choice)) throw new Problem("模型配置已变化，请重新选择可用模型");
     if(p.codexAuthId)this.accounts.resolve(p.codexAuthId);
-    if (choice.protocol === "messages" && choice.effort !== "auto")
-      throw new Problem("该接口只支持自动推理强度");
+    const issue=modelRequestIssue(choice,{allowProjects:p.allowProjects});
+    if(issue) throw new Problem(issue);
     return p;
   }
 
@@ -1175,7 +1183,7 @@ export class Chat {
       };
     }
     if (updates?.interactive) updates.touch = () => idle.touch();
-    if (updates?.interactive && turn.choice.protocol === "codex" && (turn.choice.mode==="plan" || this.db.settings().appliedPreferences?.questions!==false)) {
+    if (updates && canReceiveQuestions(turn.choice,{interactive:updates.interactive,questions:this.db.settings().appliedPreferences?.questions!==false})) {
       updates.questions = new ChatQuestions(turn.id, pending => {
         idle.wait(pending);
         this.host.answerNotice?.(id, pending);

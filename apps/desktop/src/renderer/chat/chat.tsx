@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  modelCapabilities,modelRequestIssue,projectCondition,
   sameDestination,
   followUp,
   attachmentIssue,
@@ -104,7 +105,7 @@ function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
   useEffect(() => {
     if (!id || !key) return;
     let current = true;
-    void call({ op: "chatCodexEfforts", id })
+    void call({ op: "chatCodexEfforts", id, details:{account:provider?.codexAuthId??null} })
       .then((models) => {
         if (!current) return;
         session.catalog = { key, models };
@@ -127,7 +128,6 @@ function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
           ? session.catalog
           : undefined,
     reload: () => {
-      setResult(undefined);
       retry((n) => n + 1);
     },
   };
@@ -287,6 +287,18 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
     !!access || !!plainChat || !local || running || !!read?.queue,
   );
   const suspended = !!previous && !access && !defaultDirect;
+  // 只在当前选中的真实授权段计算能力，默认开发仍须经过发送时的授权流程。
+  const conditions={
+    model:codexModel, catalogRead:!!catalog?.models,accountIssue:catalogError,
+    allowProjects:usable(providers,choice)?.allowProjects,
+    project:choice?projectCondition(choice,access,suspended):undefined,
+    scoped:!!(draft.skills?.length||draft.codexMode),tool:!!draft.tool,
+    questions:livePreferences?.questions!==false,plugins:livePreferences?.plugins!==false
+  };
+  const capabilities=choice?modelCapabilities(choice,conditions):undefined;
+  // 撤权后仍可再次确认，只以连接与平台条件限制发起授权的入口。
+  const eligibility=choice&&inProject?modelCapabilities(choice,{...conditions,project:undefined}).project:undefined;
+  const projectIssue=eligibility?.state==="不可用"?eligibility.reason:"";
 
   /** 即使尚未发送项目首轮，也允许主动保留普通对话。 */
   function choosePlain() {
@@ -746,6 +758,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
   function send(retry?: ChatTurn, outgoing = draft) {
     if (busy || (running && retry)) return;
     if (suspended) return report("请重新确认项目权限或切回普通对话");
+    if(defaultDirect&&projectIssue)return report(projectIssue);
     if (retry && (retry.segment !== segment || ((access || previous) && retry.status==="已完成")))
       return void fork(retry,true);
     if(!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
@@ -776,7 +789,8 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
           context.findIndex((t) => t.id === retry.id),
         )
       : context;
-    const issue = attachmentIssue(files, !!local) || (!local && incompatibleHistory(history));
+    const issue = modelRequestIssue(choice,conditions,files.some(f=>f.type.startsWith("image/"))) ||
+      attachmentIssue(files, !!local) || (!local && incompatibleHistory(history));
     if (issue) return report(issue);
     if (skills?.length && !local)
       return report("请切回本地 Codex，或编辑提问并移除本机技能");
@@ -963,7 +977,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
         ) : (
           <ImageDraft.Provider value={archive || busy ? undefined : {
             files: draft.files,
-            controls: (fail) => <ChatModelControls threadId={active} draft={{...draft, choice}} turns={context} {...{providers, update, codexModel, busy, fail}} history={historyStats} />,
+            controls: (fail) => <ChatModelControls threadId={active} draft={{...draft, choice}} turns={context} {...{providers, update, codexModel, capabilities, busy, fail}} reloadCatalog={reload} history={historyStats} />,
             stop: running ? stop : undefined,
             // 有其他未显示的草稿材料时，先回填主输入框，避免用户在预览中误发。
             canSend: (original) => !!usable(providers, choice) && (!local || !!codexModel) &&
@@ -1111,7 +1125,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                                 draft.skills?.length ||
                                 (draft.codexMode && draft.codexMode !== "plan")
                               ? "请先移除指定技能、外部工具或其他协作模式"
-                              : ""
+                              : projectIssue
                       }
                       {...{ refresh, submit, report }}
                       manage={() => openProject(inProject, "源文件夹")}
@@ -1170,6 +1184,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                 turnId={context.at(-1)?.id}
                 codexModel={codexModel}
                 models={catalog?.models}
+                capabilities={capabilities}
                 catalogError={catalogError}
                 reloadCatalog={reload}
                 providers={providers}

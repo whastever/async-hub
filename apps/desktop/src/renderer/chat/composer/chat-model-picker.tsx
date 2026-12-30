@@ -1,3 +1,4 @@
+import { CapabilityDetails } from "../../settings/models/model-capabilities";
 import { DesktopPrefs } from "../../settings/desktop-preferences";
 import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Search, Settings, Zap } from "lucide-react";
@@ -19,6 +20,8 @@ type Props = {
   providers: ModelProvider[];
   choice?: ChatChoice;
   codexModel?: CodexModel;
+  capabilities?:import("@orbit/protocol").ModelCapabilities;
+  refresh:()=>void;
   hint?: string;
   disabled: boolean;
   settings?: () => void;
@@ -206,6 +209,8 @@ export function ChatModelPicker({
   providers,
   choice,
   codexModel,
+  capabilities,
+  refresh,
   hint,
   disabled,
   settings,
@@ -255,7 +260,7 @@ export function ChatModelPicker({
     : groups[0]?.provider.id;
   const fast =
     current &&
-    choice?.protocol === "codex" &&
+    choice?.protocol === "codex" && capabilities?.speed.state==="支持" &&
     (choice.speed ?? codexModel?.defaultSpeed) === "fast";
   const title =
     current && choice
@@ -394,9 +399,14 @@ export function ChatModelPicker({
         className="chat-model-picker"
         role="dialog"
         aria-label="模型与推理设置"
+        onBeforeToggle={(e)=>{
+          // Escape 后迅速用键盘重开时，浏览器会合并 toggle 事件。先卸载旧列表，保证新列表重新定位焦点。
+          if(e.newState==="closed")setOpen(false);
+        }}
         onToggle={(e) => {
           const visible = e.currentTarget.matches(":popover-open");
           setOpen(visible);
+          if(visible&&current?.protocol==="codex")refresh();
           if (!visible) {
             setBrowse(undefined);
             setJump(undefined);
@@ -534,9 +544,11 @@ export function ChatModelPicker({
               {active && (
                 <ModelTuning
                   choice={active}
-                  {...{ codexModel, disabled, tune }}
+                  codexModel={capabilities?.session.state==="支持"?codexModel:undefined} {...{ disabled, tune }}
                 />
               )}
+              {active?.speed&&capabilities?.speed.state==="不可用"&&<small role="alert">{capabilities.speed.reason}</small>}
+              {active&&capabilities&&<CapabilityDetails key={JSON.stringify([active.providerId,active.model])} caps={capabilities} local={active.protocol==="codex"} compact/>}
             </div>
           </>
         )}

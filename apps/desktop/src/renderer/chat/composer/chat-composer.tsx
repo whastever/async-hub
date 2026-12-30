@@ -62,6 +62,7 @@ type Props = {
   suggestion?: string;
   turnId?: string;
   codexModel?: CodexModel;
+  capabilities?: import("@orbit/protocol").ModelCapabilities;
   models?: CodexModel[];
   catalogError?: string;
   reloadCatalog: () => void;
@@ -87,8 +88,8 @@ type Props = {
 
 /** 主输入框与图片预览复用目标、上下文用量、推理档位和切换校验。 */
 export function ChatModelControls({
-  threadId, draft, providers, update, turns, history, codexModel, busy, settings, fail,
-}: Pick<Props,"threadId" | "draft" | "providers" | "update" | "turns" | "history" | "codexModel" | "busy"> & {
+  threadId, draft, providers, update, turns, history, codexModel, capabilities, reloadCatalog, busy, settings, fail,
+}: Pick<Props,"threadId" | "draft" | "providers" | "update" | "turns" | "history" | "codexModel" | "capabilities" | "reloadCatalog" | "busy"> & {
   settings?: () => void;
   fail: (message:string) => void;
 }) {
@@ -107,10 +108,10 @@ export function ChatModelControls({
             <ChatModelPicker
               choice={choice}
               codexModel={codexModel}
+              capabilities={capabilities} refresh={reloadCatalog}
               settings={settings}
               tune={(choice) => update({ ...draft, choice })}
-              hint={local && choice?.mode === "chat" && !draft.codexMode && !draft.tool && !draft.skills?.length
-                ? "按需联网、生图" : undefined}
+              hint={local ? capabilities?.session.reason : undefined}
               providers={providers}
               disabled={busy}
               select={(choice) => {
@@ -154,6 +155,7 @@ export function Composer({
   turnId,
   codexModel,
   models,
+  capabilities,
   catalogError,
   reloadCatalog,
   providers,
@@ -634,7 +636,7 @@ export function Composer({
           {permissions}
           <span className="flex" />
           <ChatModelControls
-            {...{threadId, draft, providers, update, turns, history, codexModel, settings, fail}}
+            {...{threadId, draft, providers, update, turns, history, codexModel, capabilities, reloadCatalog, settings, fail}}
             busy={busy || loading}
           />
           {running && !preparing && (text.trim() || files.length > 0) && (

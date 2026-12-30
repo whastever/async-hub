@@ -26,6 +26,7 @@ import { describeAction } from "../../apps/desktop/src/main/app/recent";
 import { codexIdentity } from "../../apps/engine/src/codex/codex";
 import {
   followUp,
+  modelCapabilities,modelRequestIssue,matchesConnection,
   listsAllChoices,
   publicChatReply,
   questionChoiceText,
@@ -166,6 +167,8 @@ function mockCodex(t: TestContext) {
     // 只记录合成测试代理的匹配结果，不保留启动环境或真实代理地址。
     proxyRoutes: [] as string[],
     cliVersion: "0.180.0-alpha.5.1",
+    inputModalities:undefined as string[]|undefined,
+    retired:false,
     userAgent: "",
     // 模拟初始化提交后连接中断，核对同一次确认不会重复执行脚本。
     disconnectSetup: false,
@@ -657,7 +660,8 @@ function mockCodex(t: TestContext) {
                     {
                       model: "first",
                       isDefault: true,
-                      hidden: false,
+                      inputModalities:state.inputModalities,
+                      hidden:state.retired,
                       serviceTiers: state.serviceTiers,
                       defaultReasoningEffort: "high",
                       supportedReasoningEfforts: state.efforts.map(
@@ -679,6 +683,10 @@ function mockCodex(t: TestContext) {
                       defaultReasoningEffort: "low",
                       supportedReasoningEfforts: [{ reasoningEffort: "low" }],
                     },
+                    // 自动档也复核目录，常用测试连接的两个模型须真实出现在模拟目录中。
+                    { model: "model-A", isDefault: false, hidden: false },
+                    { model: "model-B", isDefault: false, hidden: false },
+                    { model: "gpt-6.3-astra", isDefault:false, hidden:false },
                     { model: "hide", isDefault: false, hidden: true },
                   ],
                   nextCursor: "next",
@@ -1810,6 +1818,9 @@ test("对话本地 Codex 隔离目录、验证与流式生成，只重放已完�
   assert.deepEqual(await call({ op: "chatModels", data: local }), [
     "first",
     "second",
+    "model-A",
+    "model-B",
+    "gpt-6.3-astra",
   ]);
   assert(!messages.some((m) => m.method === "turn/start"));
   assert.deepEqual(
@@ -9778,4 +9789,80 @@ test("请求台账 · 旧版单回执补齐编号，按项目分页与删除联�
   assert.equal((await call({...query,project:randomUUID()})).count,0);
   await call({op:"chatDelete",id});
   assert.equal((await call(query)).count,0);
+});
+
+test("05b · 同名模型隔离原生能力，工作模式、账号和 CLI 变化后重读，历史不作为授权",async t=>{
+  const {db,call,state,choice,providerId,data,a,b,provider}=await accountBindingFixture(t);
+  state.inputModalities=["image","text"];
+  state.serviceTiers=[{id:"priority"}];
+  const query={op:"chatCodexEfforts" as const,id:providerId,details:{account:a.id}};
+  const model=(await call(query)).find(m=>m.model===choice.model)!;
+  assert.equal(model.runtime?.version,state.cliVersion);
+  assert.equal(model.runtime?.managed,true);
+  assert.equal(model.runtime?.image,true);
+  assert(!JSON.stringify(model).includes(a.id));
+  assert(!JSON.stringify(model).includes(a.root));
+  const condition={model,catalogRead:true};
+  const caps=modelCapabilities(choice,condition);
+  assert.equal(caps.image.state,"支持");
+  assert.equal(caps.speed.state,"支持");
+  assert.equal(caps.question.state,"支持");
+  assert.equal(caps.resume.state,"有条件");
+  assert.equal(modelCapabilities(choice,{...condition,questions:false}).question.state,"不可用");
+  const plan=modelCapabilities({...choice,mode:"plan"},{...condition,questions:false});
+  assert.equal(plan.question.state,"支持");
+  for(const ability of [plan.steer,plan.approval,plan.resume,plan.tools]) assert.equal(ability.state,"不可用");
+  const gateway=await provider({name:"同名接口",models:[choice.model],protocol:"messages"});
+  const http=modelCapabilities(gateway,condition);
+  for(const ability of [http.speed,http.question,http.approval,http.resume,http.tools,http.steer]){
+    assert.equal(ability.state,"不可用");
+    assert.equal(ability.source,"messages");
+  }
+  assert.equal(http.image.state,"未验证");
+  assert.match(modelRequestIssue({...gateway,effort:"high"},{})!,/自动/);
+  assert.equal(modelCapabilities(choice,{...condition,project:"revoked"}).project.state,"不可用");
+  if(process.platform==="darwin"){
+    assert.equal(modelCapabilities(choice,{...condition,project:"write"}).project.state,"支持");
+    assert.equal(modelCapabilities(choice,{...condition,project:"read"}).approval.state,"不可用");
+  }
+  state.cliVersion="0.181.0";
+  state.serviceTiers=[];
+  fs.writeFileSync(join(a.root,"config.toml"),"# new service");
+  const next=(await call(query)).find(m=>m.model===choice.model)!;
+  const changed=modelCapabilities(choice,{model:next});
+  assert.equal(changed.project.state,"不可用");
+  assert.equal(changed.speed.state,"不可用");
+  assert.equal(next.runtime?.version,state.cliVersion);
+  await call({op:"chatSaveProvider",data:{...data,id:providerId,codexAuthId:b.id}});
+  const saved=(await call({op:"chatProviders"})).find(p=>p.id===providerId)!;
+  assert(!matchesConnection(saved,choice));
+  await assert.rejects(call({op:"chatSend",choice,input}),/重新选择/);
+  await assert.rejects(call(query),/认证已变化/);
+  query.details.account=b.id;
+  await call(query);
+  assert.equal(state.roots.at(-1),b.root);
+  const auth=db.codexAccounts().find(row=>row.id===b.id)!;
+  db.putCodexAccount({...auth,status:"未登录"});
+  await assert.rejects(call(query),/认证不可用/);
+  await assert.rejects(call({op:"chatSend",choice:{...choice,codexAuthId:b.id},input}),/认证不可用/);
+});
+
+test("05b · 自动档复核下架与图文声明，失败不提交、不改投，旧版无声明可恢复",async t=>{
+ const {call,choice,state,messages,end,seen}=await accountBindingFixture(t);
+ const send={op:"chatSend" as const,choice,input};
+ state.retired=true;
+ const first=await end(await call(send));
+ assert.equal(first.status,"失败");
+ assert.match(first.error!,/目录/);
+ state.retired=false;
+ state.inputModalities=["text"];
+ const picture={...send,input:{...input,files:[{name:"样本.png",type:"image/png" as const,data:"YWJj"}]}};
+ const failed=await end(await call(picture));
+ assert.equal(failed.status,"失败");
+ assert.match(failed.error!,/仅接收文字/);
+ assert(!messages.some(m=>m.method==="turn/start"||m.method.startsWith("thread/")));
+ assert.equal(seen.length,0);
+ state.inputModalities=undefined;
+ assert.equal((await end(await call(picture))).status,"已完成");
+ assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
 });

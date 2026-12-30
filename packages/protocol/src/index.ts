@@ -90,6 +90,7 @@ import {
 export * from "./builds/build";
 export * from "./connections/address";
 export * from "./chat/chat";
+export * from "./chat/capabilities";
 export * from "./chat/chat-followup";
 
 // 引擎用专用退出码通知主进程停止重试，避免把数据库版本不兼容误报为进程崩溃。
