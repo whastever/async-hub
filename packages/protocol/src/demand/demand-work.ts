@@ -171,6 +171,8 @@ export function adoptedOutput(w: DemandWork, a: WorkAttempt) {
     .sort((x, y) => y.adopted! - x.adopted!)[0];
 }
 export type WorkView = {
+  /** 只在恢复位置按本代事实计算，非持久化许可。 */
+  resume?: import("../flow/flow").ResumeRow[];
   states: {
     id: string;
     stage: string;

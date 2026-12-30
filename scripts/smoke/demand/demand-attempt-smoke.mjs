@@ -131,7 +131,10 @@ try {
   await click("采纳");
   await sheet.locator("nav strong").filter({ hasText: "r4" }).waitFor();
   assert.equal((await attempts())[0].state, "暂停");
+  const resume=sheet.getByRole("region",{name:"继续前核对"});
+  await resume.getByText(/原尝试仍在 · 暂停/).first().waitFor();
   await click("恢复任务");
+  await sheet.locator(".dm-card").getByText(/继续前核对/).first().waitFor();
   await click("采纳");
   await sheet.locator("nav strong").filter({ hasText: "r5" }).waitFor();
   assert.deepEqual(await attempts(), before);

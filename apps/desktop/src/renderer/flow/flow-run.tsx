@@ -1,6 +1,7 @@
 import {TraceLink} from "../demand/demand-trace";
 import { TraceSheet } from "./flow-trace";
 import { RunVersions } from "./flow-replay";
+import {PausedFlow} from "./resume-check";
 import { ParityView } from "./flow-parity";
 import type { Recipe } from "@orbit/protocol";
 import { useEffect, useState, useRef } from "react";
@@ -221,7 +222,7 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
     }
   }
   /** 统一处理暂停、恢复与取消后的页面状态。 */
-  const control = (action: "暂停" | "继续" | "取消" | "归档" | "取消归档") =>
+  const control = (action: "暂停" | "取消" | "归档" | "取消归档") =>
     perform(async () => {
       updated(await call({ op: "flowControl", id, action }));
       ask(false);
@@ -255,15 +256,6 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
                 onClick={() => control("暂停")}
               >
                 暂停
-              </button>
-            )}
-            {!cancelled && phase === "已暂停" && (
-              <button
-                className="btn"
-                disabled={busy || expired}
-                onClick={() => control("继续")}
-              >
-                继续
               </button>
             )}
             {!cancelled && (active || phase === "已暂停") && (
@@ -350,6 +342,9 @@ export function RunView({ dev, run, updated, recipes, initialFocus }: Props) {
           {run.calls ? "费用以服务商账单为准" : "无模型调用"} · 单项限{" "}
           {plan.limits.attempts} 次
         </p>
+        {!cancelled && phase==="已暂停"&&<PausedFlow key={run.id} run={run} updated={updated}
+          locate={node=>{select(node);requestAnimationFrame(()=>canvas.current?.querySelector<HTMLElement>("section.dev-card")?.scrollIntoView({block:"nearest"}));}}
+          thread={key=>dev.go(3,undefined,key)}/>}
         {!!problems.length && (
           <div className="flow-summary" role="status">
             <b>

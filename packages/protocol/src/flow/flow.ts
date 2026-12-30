@@ -295,6 +295,8 @@ export type Step = {
   skip?: "等价" | "条件" | "试跑范围外" | "取消";
   grant?: Grant;
   attempts: Finding[];
+  /** 中断时的真实派发代号。旧尝试与迟到的会话只供核实，不能当成可执行授权。 */
+  outstanding?:{id:string;start:number;kind:"模型"|"只读检查";thread?:string};
   current?: Finding;
   received?: Handoff[];
   token?: string;
@@ -384,6 +386,20 @@ export type FlowRun = {
     exceptions: string[];
   };
   stale?: string;
+};
+/** 纯读取的接续判断，固定流程和需求任务共用显示词汇，不存储第二份执行状态。 */
+export type ResumeRow={
+  node:string; title:string; attempts:number;
+  /** 协作子项有独立尝试，定位仍回所属画布任务。 */
+  child?:string;
+  state:"可沿用"|"可继续"|"核对回执"|"需复核"|"待本人"|"等待前置"|"已跳过";
+  reason:string;next:string;
+  evidence?:string;
+  thread?:string;
+};
+export type FlowResume={
+  id:string; version:number; latest:number; fingerprint:string;
+  rows:ResumeRow[]; blockers:string[]; notes:string[];
 };
 export type FlowIssue = { node?: string; reason: string };
 export type RunSummary = Pick<
@@ -591,13 +607,16 @@ export const flowRequests = [
   }),
   z.strictObject({ op: z.literal("flowStart"), token: id, grants: approvals }),
   z.strictObject({ op: z.literal("flowRead"), ...run }),
+  z.strictObject({op:z.literal("flowResumeView"),...run}),
   z.strictObject({
     op: z.literal("flowControl"),
+    fingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),
     ...run,
     action: z.enum(["暂停", "继续", "取消", "归档", "取消归档"]),
   }),
   z.strictObject({
     op: z.literal("flowStep"),
+    receipt:id.optional(),
     epoch: id,
     ...step,
     action: z.enum(["撤销", "重跑", "人工接管", "驳回"]),
@@ -668,6 +687,7 @@ export type FlowReplies = {
   flowPreview: Preview;
   flowStart: FlowRun;
   flowRead: FlowRun;
+  flowResumeView:FlowResume;
   flowControl: FlowRun;
   flowStep: FlowRun;
   flowProof: FlowRun;

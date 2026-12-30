@@ -7,6 +7,7 @@ import {
   type DemandNode,
   type DemandWork,
   type WorkView,
+  type ResumeRow,type ChildDelivery,
   type WorkAttempt,
   type WorkMove,
   type DemandTurn,
@@ -216,6 +217,66 @@ export class DemandWorkService {
       if (check.signed === this.w.version) f.signed = o.version;
     }
     return facts;
+  }
+  /** 需求恢复与固定流程均不产生派发。检查原尝试的字段摘要、准确子动作及人工验收版本。 */
+  resumeRows(facts:Map<string,NodeFacts>,deliveries:ChildDelivery[]):ResumeRow[]{
+    const states=demandStates(this.b,facts),w=this.w;
+    const actions=new Map(deliveries.map(x=>[x.action,x.state]));
+    const children:ResumeRow[]=[];
+    const rows=this.b.nodes.map((n):ResumeRow=>{
+      const a=this.latest(n.id),s=states.get(n.id)!,f=facts.get(n.id)!;
+      const attempts=w.attempts.filter(x=>x.node===n.id);
+      const base={node:n.id,title:n.name,attempts:attempts.length,
+        evidence:f.output?"成果 v"+f.output+" · "+s.review:a?"第 "+a.generation+" 代 · "+a.mode:undefined};
+      const pending=attempts.filter(x=>x.sent&&!x.settled);
+      const teams=w.teams?.filter(t=>t.node===n.id)??[];
+      const inputDrift=a&&(a.invalid||(!a.inputs||fingerprint(a.inputs)!==fingerprint(this.inputs(n))?"实际输入变化或缺失":""));
+      const changed=inputDrift||(f.result==="需重验"?"来源、期限或证据变化":"");
+      const waiting:string[]=[];
+      for(const team of teams){
+        // 改派后的旧请求只保留未决回执，不能给同名的新子项提供证据。
+        for(const c of [...team.children,...team.retired??[]]){
+          const state=c.action?(actions.get(c.action)??"未派发"):undefined;
+          const unknown=!!state&&["待核实","派发中","未派发"].includes(state);
+          if(unknown)waiting.push(c.goal+" · "+state);
+          const active=team.attempt===a?.id&&team.children.includes(c);
+          if(!active&&!unknown)continue;
+          const v=active?this.adopted(n.id)?.version:undefined;
+          const check=v&&team.checks?.findLast(r=>r.child===c.id&&r.version===v);
+          const row:ResumeRow={node:n.id,child:c.id,title:n.name+" / "+c.goal,attempts:c.action?1:0,
+            state:"待本人",reason:state??(c.manual?"已转本人":"尚未派发"),
+            next:c.manual?"本人核对并举证":c.action?"按父级成果版本独立复核":"需要时单独确认派发"};
+          if(unknown){
+            row.state="核对回执";row.next="核实原动作，不重复派发";
+          }else if(inputDrift||state==="来源已撤权"){
+            row.state="需复核";row.reason=inputDrift||"来源已撤权";row.next="先检查授权与原始输入";
+          }else if(check){
+            row.evidence="父成果 v"+v+" · "+check.result;
+            if(check.result==="通过"&&check.proof&&this.live(check.proof)&&(check.until===undefined||check.until>this.now)){
+              row.state="可沿用";row.reason="本人已核实该版本";row.next="仍需父级独立验收";
+            }else{
+              row.state="需复核";row.reason="核实未通过或证据已失效";row.next="核对冲突或补证";
+            }
+          }else if(team.checks?.some(r=>r.child===c.id)){
+            row.state="需复核";row.reason="父成果版本变化";row.next="按新版本逐项核实";
+          }else if(state&&state!=="待复核"){
+            row.state="需复核";row.next="查看未采纳或中止原因";
+          }
+          children.push(row);
+        }
+      }
+      if(pending.length||waiting.length)return {...base,state:"核对回执",
+        reason:[...pending.map(x=>"第 "+x.generation+" 代 · "+(x.run?"核对原运行":"尚无确认结果")),...waiting,changed].filter(Boolean).join("，"),
+        next:"恢复后核实原尝试，不重复派发"};
+      if(changed||s.stage==="需调整")return {...base,state:"需复核",reason:changed||s.review,next:"检查输入与验收依据"};
+      if(s.passed&&f.output)return {...base,state:"可沿用",reason:"有效验收仍指向本版成果",next:"保留原期限"};
+      if(s.blocked.length)return {...base,state:"等待前置",reason:s.blocked.join("，"),next:"先处理上游"};
+      if(w.deferred.includes(n.id))return {...base,state:"待本人",reason:"已暂缓",next:"按需重新选择"};
+      if(a?.state==="结束")return {...base,state:"待本人",reason:s.review,next:"核对成果、子项和签收"};
+      if(a?.target&&!a.sent&&!this.bridge.reserved(a,this.b))return {...base,state:"需复核",reason:"未派发的目标失效",next:"取消后重新选择"};
+      return {...base,state:a?"可继续":"待本人",reason:a?"原尝试仍在 · "+a.state:"尚未开始",next:a?.state==="暂停"?"明确恢复本项":"本人选择下一步"};
+    });
+    return [...rows,...children];
   }
   /** 推荐只提供位置和理由，选中和暂缓均不占队列。 */
   view(facts = this.facts(), includeTargets = true): WorkView {

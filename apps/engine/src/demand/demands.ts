@@ -515,6 +515,10 @@ export class Demands {
       facts = service.facts();
     for (const check of b.work?.checks ?? [])
       if (check.proof && (!m.windowed||check.node===room.node||check.node===position.focus)) keys.add(check.proof.turn);
+    const deliveries=b.work?.teams?.flatMap(t=>[...t.children,...t.retired??[]].flatMap(c=>c.action?[this.dispatch.result(c.action)]:[]));
+    const progress=service.view(facts);
+    if(!frozen&&b.work&&(["暂停","归档"].includes(b.work.phase)||b.work.attempts.some(a=>a.state==="暂停"||a.state==="待核实"||!!a.sent&&!a.settled&&(!a.run||a.state!=="运行"))||deliveries?.some(x=>x.state==="待核实")))
+      progress.resume=service.resumeRows(facts,deliveries??[]);
     const events: DemandEvent[] = [];
     const last=Math.min(b.revision,(m.beforeRevision??(b.revision+1))-1);
     const first=Math.max((m.since??0)+1,m.windowed?last-79:1);
@@ -525,9 +529,9 @@ export class Demands {
       events,
       origins:this.origins(b),
       suggestions:frozen?[]:this.suggestions(b.id),
-      deliveries:b.work?.teams?.flatMap(t=>[...t.children,...t.retired??[]].flatMap(c=>c.action?[this.dispatch.result(c.action)]:[])),
+      deliveries,
       position,
-      progress: service.view(facts),
+      progress,
       coverage: coverageOf(b, facts),
       lastSeen: saved?.seen ?? 0,
       serial: saved?.serial ?? 0,
@@ -1139,6 +1143,12 @@ export class Demands {
     }
     if (a.kind === "推进任务") {
       const service = this.service(b);
+      if(a.move.op==="恢复任务"||a.move.op==="需求状态"&&a.move.action==="恢复"){
+        const receipts=service.w.teams?.flatMap(t=>[...t.children,...t.retired??[]].flatMap(x=>x.action?[this.dispatch.result(x.action)]:[]))??[];
+        const rows=service.resumeRows(service.facts(),receipts);
+        c.summary.push("继续前核对 · 恢复不派发或增加授权",...rows.map(x=>[x.state,x.title,x.evidence,x.reason,x.next].filter(Boolean).join(" · ")));
+        sources.push(receipts.map(x=>[x.action,x.state]),service.w.attempts.map(a=>[a.id,a.seal,a.inputs,a.receipt]));
+      }
       if(a.move.op==="复核子项"||a.move.op==="改派子项"||a.move.op==="派发协作"){
         const current=service.w.attempts.findLast(x=>x.node===a.node);
         const team=service.w.teams?.find(t=>t.attempt===current?.id);

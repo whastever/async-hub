@@ -1514,7 +1514,11 @@ test("T6.3 A06 人工暂停跨重启保留，恢复不换代，取消后重试�
   const original = (await f.read()).work!.attempts[0];
   await move("暂停任务");
   f.restart();
-  assert.equal((await f.read()).work?.attempts[0].state, "暂停");
+  const stopped=await f.read();
+  assert.equal(stopped.work?.attempts[0].state, "暂停");
+  assert.equal(stopped.progress.resume?.[0].state,"可继续");
+  const resume=await f.preview({kind:"推进任务",node:f.canvas,move:{op:"恢复任务"}});
+  assert.match(resume.data.summary.join(),/继续前核对.*可继续/);
   await move("恢复任务");
   assert.equal((await f.read()).work?.attempts[0].id, original.id);
   await move("取消任务");
@@ -2393,6 +2397,7 @@ test("6B A21 A73 已占派发代次但流服务未落库，重启不重放，核
   const v = await f.read(),
     attempt = v.work!.attempts[0];
   assert.equal(v.work!.attempts.length, 1);
+  assert.equal(v.progress.resume?.find(r=>r.node===root)?.state,"核对回执");
   await f.call(p.msg);
   assert.equal(f.db.records("flow").length, 0);
   const common = {
@@ -3142,6 +3147,18 @@ test("T7.3 A16 A38 A61 单项退回补证、冲突、本人接管、父级独立
  await act(root,{...pass,child:ids[1],result:"不通过"});
  await assert.rejects(act(root,verify),/冲突/);
  await act(root,{...pass,child:ids[1],result:"缺证"});
+ await act(root,{op:"需求状态",action:"暂停"});
+ f.restart();
+ const stopped=await f.read();
+ const rows=stopped.progress.resume!.filter(r=>r.child);
+ assert.equal(rows.length,3);
+ assert.equal(rows.find(r=>r.child===ids[0])?.state,"可沿用");
+ assert.equal(rows.find(r=>r.child===ids[1])?.state,"需复核");
+ assert.equal(rows.find(r=>r.child===ids[2])?.state,"待本人");
+ const resume=await f.preview({kind:"推进任务",node:root,move:{op:"需求状态",action:"恢复"}});
+ assert.match(resume.data.summary.join(),/可沿用.*第一项/);
+ await act(root,{op:"需求状态",action:"恢复"});
+ assert.equal(received.length,2);
  await assert.rejects(act(root,verify),/必需子项/);
  await assert.rejects(act(root,{...pass,child:ids[1],proof}),/单独/);
  await act(root,{...pass,child:ids[1],proof:(await f.note("第二项补验")).turn!});

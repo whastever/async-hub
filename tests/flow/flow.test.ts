@@ -1309,3 +1309,102 @@ test("0.9 B5 逐项列出角色、依赖、技能与读取范围的变化", asyn
   assert.ok(!view.reuse.includes("B.web"));
   assert.ok(view.reuse.includes("D"));
 });
+
+test("09d 两支并行只有缺回执的分支待核实，迟到结果和改版均不能覆盖冻结证据",async t=>{
+ const f=flowFixture(t),{plan}=useRemote(f);
+ // 保留 GitLab 及禅道两个独立读取，中途只挂起后者。构建改为人工，使下游不会主动联网。
+ Object.assign(plan.nodes[2],{tool:"人工举证",build:undefined,logs:false});
+ let release!:()=>void, pending=0;
+ const barrier=new Promise<void>(ok=>release=ok);
+ t.mock.method(globalThis,"fetch",async (url:string)=>{
+   const path=new URL(url).pathname;
+   if(path.endsWith("/products/1/bugs")){pending++;await barrier;}
+   return response(path);
+ });
+ const p=await f.preview(plan);
+ assert.deepEqual(p.issues,[]);
+ const {id}=await f.start(p);
+ await f.wait(id,r=>pending===1&&stepOf(r,"B.web").state==="已完成");
+ const paused=await f.call({op:"flowControl",action:"暂停",id});
+ const proof=stepOf(paused,"B.web").current;
+ const d=stepOf(paused,"D");
+ assert.ok(d.outstanding);
+ release();
+ await next();
+ /** 读取同一运行恢复前的节点证据和待办。 */
+ const read=()=>f.call({op:"flowResumeView",id});
+ const view=await read();
+ assert.deepEqual(view.rows.filter(x=>x.state==="核对回执").map(r=>r.node),["D"]);
+ assert.equal(view.rows.find(x=>x.node==="B.web")?.state,"可沿用");
+ assert.equal(view.rows.find(x=>x.node==="E")?.state,"等待前置");
+ assert.deepEqual(await read(),view);
+ assert.equal(stepOf(await f.read(id),"D").current,undefined);
+ await assert.rejects(f.call({op:"flowControl",action:"继续",id,fingerprint:view.fingerprint}),/回执/);
+ await assert.rejects(f.retry(id,"D"),/回执/);
+ const attempt={op:"flowStep",id,node:"D",action:"人工接管",epoch:d.epoch,reason:"核实服务记录，保留人工举证"} as const;
+ await assert.rejects(f.call({...attempt,receipt:randomUUID()}),/变化/);
+ const reviewed=await f.call({...attempt,receipt:d.outstanding.id});
+ assert.equal(reviewed.phase,"已暂停");
+ assert.equal(stepOf(reviewed,"D").attempts.length,1);
+ assert.deepEqual(stepOf(reviewed,"B.web").current,proof);
+ const checked=await read();
+ assert.deepEqual(checked.blockers,[]);
+ const newer=await f.call({op:"flowSave",plan:{...editable(paused.plan),goal:"更新两个分支共用目标"}});
+ assert.equal(newer.version,2);
+ const updated=await read();
+ for(const key of ["B.web","D"])assert.match(updated.rows.find(x=>x.node===key)!.reason,/目标、范围、输入或约束变化/);
+ await assert.rejects(f.call({op:"flowControl",action:"继续",id,fingerprint:checked.fingerprint}),/已变化/);
+ const continued=await f.call({op:"flowControl",action:"继续",id,fingerprint:updated.fingerprint});
+ assert.equal(continued.plan.version,1);
+ assert.equal(stepOf(continued,"D").state,"待举证");
+ assert.deepEqual(stepOf(continued,"B.web").current,proof);
+ assert.equal(pending,1);
+});
+test("09d 模型派发后未写回线程即崩溃，重开保留额度和未知尝试，继续不能自动授权",async t=>{
+ const f=flowFixture(t),plan=extraStep(examplePlan(["web"]),"分析");
+ const agent=builtinAgents.find(x=>x.id==="analyst")!,n=plan.nodes.find(n=>n.kind==="分析")!;
+ const host="http://127.0.0.1:13377/v1";
+ await f.engine.handle({op:"chatSaveProvider",data:{name:"测试",host,models:["demo"],protocol:"chat",enabled:true}});
+ const choice={protocol:"chat" as const,host,model:"demo",providerId:f.db.chatProviders()[0].id,mode:"chat" as const,effort:"auto"};
+ await f.call({op:"flowAgent",agent:{...agent,choice}});
+ let calls=0;
+ t.mock.method(globalThis,"fetch",async()=>{calls++;throw Error("禁止自动调用");});
+ const run=await f.start(await f.preview(plan)),s=stepOf(run,n.id);
+ assert.equal(s.state,"待发送");
+ const permit=await f.call({op:"flowModelPreview",id:run.id,node:n.id});
+ // 模拟持久化派发令牌后、会话号回写前的断电窗口。
+ s.state="执行中";s.token=randomUUID();s.start=run.updated;run.calls=1;
+ f.db.putRecord("flow",run.id,run);
+ const workspace=new WorkspaceService(f.db,f.host),chat=new Chat(f.db,f.host,Date.now),flows=new Flows(f.db,f.host,workspace,chat);
+ flows.close();chat.close();workspace.close();
+ const read=await f.read(run.id);
+ const pending=stepOf(read,n.id);
+ assert.equal(read.phase,"已暂停");assert.equal(read.calls,1);
+ assert.equal(pending.outstanding?.kind,"模型");
+ assert.equal(pending.outstanding?.id,s.token);
+ assert.equal(pending.attempts.length,1);
+ await assert.rejects(f.call({op:"flowControl",action:"继续",id:run.id}),/回执/);
+ await f.call({op:"flowStep",id:run.id,node:n.id,epoch:s.epoch,action:"重跑",reason:"已查原请求，重新准备",receipt:s.token});
+ const view=await f.call({op:"flowResumeView",id:run.id});
+ const fresh=await f.call({op:"flowControl",action:"继续",id:run.id,fingerprint:view.fingerprint});
+ assert.equal(stepOf(fresh,n.id).state,"待发送");
+ await assert.rejects(f.call({op:"flowModel",id:run.id,node:n.id,...permit}),/失效/);
+ assert.equal(fresh.calls,1);assert.equal(calls,0);
+});
+
+test("09d 手动暂停后补授权和局部重查仍需继续，旧核对失效但原有尝试不增加",async t=>{
+ const {call,start,preview,retry}=flowFixture(t);
+ const run=await start(await preview(examplePlan(["web"])),["B.web"]);
+ const {id}=run;
+ await call({op:"flowControl",id,action:"暂停"});
+ const view=await call({op:"flowResumeView",id});
+ const permit=await call({op:"flowPreview",id:run.plan.id,version:run.plan.version,run:id});
+ const updated=await call({op:"flowStart",token:permit.token,grants:[{id:"B.web",logs:false}]});
+ assert.equal(updated.phase,"已暂停");
+ assert.equal((await retry(id,"B.web")).phase,"已暂停");
+ await assert.rejects(call({op:"flowControl",id,action:"继续",fingerprint:view.fingerprint}),/变化/);
+ const current=await call({op:"flowResumeView",id});
+ const ready=await call({op:"flowControl",id,action:"继续",fingerprint:current.fingerprint});
+ assert.equal(stepOf(ready,"B.web").state,"待举证");
+ assert.deepEqual(stepOf(ready,"B.web").attempts,[]);
+});

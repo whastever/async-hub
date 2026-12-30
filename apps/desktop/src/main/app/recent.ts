@@ -381,6 +381,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "flowSkillImpact":
     case "flowSkillUpgrade":
     case "flowSignView":
+    case "flowResumeView":
     case "flowRecheck":
     case "portableStatus":
     case "portableWrite":

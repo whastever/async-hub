@@ -1590,6 +1590,7 @@ export class Engine {
       case "flowPreview":
       case "flowStart":
       case "flowRead":
+      case "flowResumeView":
       case "flowControl":
       case "flowStep":
       case "flowProof":

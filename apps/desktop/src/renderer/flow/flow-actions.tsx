@@ -354,6 +354,9 @@ export function Decision({
   const sign = action === "签收",
     review = action === "复核",
     current = stepOf(run, n.id).current;
+  const receipt=action==="重跑"||action==="人工接管"?stepOf(run,n.id).outstanding:undefined;
+  const [checkedEpoch,acknowledge]=useState<string>();
+  const verified=!!receipt&&checkedEpoch===stepOf(run,n.id).epoch;
   const failed = sign ? exceptionPoints(run) : [];
   const affected = rerunImpact(run, [n.id]);
   /** 仅对当前展示的版本处理，签收另行绑定报告生成时间。 */
@@ -392,6 +395,7 @@ export function Decision({
             })
           : await call({
               op: "flowStep",
+              ...(receipt&&verified?{receipt:receipt.id}:{}),
               epoch: stepOf(run, n.id).epoch,
               ...base,
               node: n.id,
@@ -428,6 +432,7 @@ export function Decision({
             !note.trim() ||
             ((sign || review) && !by.trim()) ||
             (sign && !ready) ||
+            (!!receipt&&!verified)||
             failed.some((x) => !exceptions.includes(x.key))
           }
           onClick={save}
@@ -438,6 +443,10 @@ export function Decision({
     >
       <div className="desk-form dev-form flow-fields">
         {!sign && <SavedGuides plan={run.plan} node={n} open />}
+        {receipt&&<>
+          <p className="warn">上次{receipt.kind}未取得可用回执。请先查看原会话或服务记录，处理说明中写明核对结果。原消耗不退回。{run.phase==="已暂停"?"处置后仍需点继续。":""}</p>
+          <label><input type="checkbox" checked={verified} onChange={e=>acknowledge(e.target.checked?stepOf(run,n.id).epoch:undefined)}/>我已核实上次请求，确认可以{action}</label>
+        </>}
         {sign ? (
           <>
             <b>

@@ -1,6 +1,7 @@
 import { EditionButton } from "../workspace/delivery-edition";
 import { NativeSelect } from "../shared/native-select";
 import {TeamPanel} from "./demand-team";
+import {ResumeRows} from "../flow/resume-check";
 import { useState, useRef, useLayoutEffect } from "react";
 import {
   deliveryLabel,projectedFields,
@@ -166,6 +167,9 @@ export function WorkPanel({
       <p>
         交付 · {n.delivery || "待补充"}　验收 · {n.check || "待补充"}
       </p>
+      {v.progress.resume&&<ResumeRows rows={v.progress.resume} locate={key=>go(key)}>
+        <p>恢复需求不会自动恢复暂停的任务，也不会重发外部请求。请逐项核对原回执。</p>
+      </ResumeRows>}
       {s.blocked.length > 0 && <p>{s.blocked.join(" / ")}</p>}
       {n.deps.map((k) => (
         <button key={k} className="link" onClick={() => go(k)}>

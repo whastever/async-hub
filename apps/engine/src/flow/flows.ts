@@ -59,6 +59,7 @@ import { consentChanges, readGroups } from "./consent";
 import { SignChecks } from "./sign-check";
 import { exceptionPoints, openChecks } from "@orbit/protocol";
 import { reuseReview } from "./reuse";
+import {flowResume} from "./flow-resume";
 import { findFlows } from "./flow-search";
 import { scopeItems, scopeChanges } from "../workspace/delivery";
 import { deliveryCheck } from "../workspace/delivery-check";
@@ -180,18 +181,35 @@ export class Flows {
       if (row.phase === "运行中") {
         const run = this.read(row.id);
         for (const s of run.steps)
-          if (s.state === "执行中") {
-            s.state = "受阻";
-            s.error = s.thread
-              ? "模型请求已发出，结果未确认，请先核对对话"
-              : "进程退出，结果未确认，需手动重查";
-            delete s.token;
-          }
+          if(s.state==="执行中")this.interrupted(run,s);
         run.phase = "已暂停";
         this.audit(run, "恢复", "上次运行中断，未重新发起外部请求");
         this.persist(run, false);
       }
     }
+  }
+  /** 故障窗口可能还未写回会话号。用实际派发令牌保留本次尝试，不能据空编号推断为未发送。 */
+  private interrupted(run:FlowRun,s:Step,token=s.token){
+    const n=nodeOf(run.plan,s.id);
+    s.outstanding={id:token??randomUUID(),start:s.start??this.now(),kind:n.tool==="模型"?"模型":"只读检查",thread:s.thread};
+    this.blocked(run,n,s,n.tool==="模型"?"模型请求已开始，结果未确认，请先核对原会话":"读取中断，结果未确认，需本人核对");
+  }
+  /** 本人暂停与重启中断都要求显式继续。沿用原审计事件，避免补授权或局部重查代替继续操作。 */
+  private held(run:FlowRun){
+    if(run.phase!=="已暂停")return false;
+    const last=run.audit.findLast(a=>!a.node&&["已暂停","恢复","继续"].includes(a.action));
+    return !!last&&last.action!=="继续";
+  }
+  /** 恢复只读取冻结计划及当前范围。无法核对时仍返回可解释的阻塞信息。 */
+  private resumeView(run:FlowRun){
+    let latest=run.plan,delivery:FlowRun["delivery"],scopeError:string|undefined,drift:string[]=[];
+    try{
+      latest=this.plan(run.plan.id);
+      this.checkScope(run.plan);
+      drift=this.mrChanges(run.plan);
+      delivery=scopeItems(this.db,run.plan);
+    }catch(e){scopeError=e instanceof Problem?e.message:"无法核对计划和执行范围";}
+    return flowResume({db:this.db,run,latest,scopeError,delivery,drift,now:this.now(),frozen:this.demandAllowed?.(run.id)===false});
   }
   /** 内置角色可覆盖配置，不影响此前保存的计划版本。 */
   agents() {
@@ -650,7 +668,7 @@ export class Flows {
     if (request.run) {
       if (!changed.length) throw new Problem("请选择需要补充的授权");
       this.invalidate(run, changed, "授权已更新", true);
-      run.phase = "运行中";
+      if (!this.held(run)) run.phase="运行中";
     } else
       this.audit(
         run,
@@ -772,6 +790,7 @@ export class Flows {
   }
   /** 每次派发前检查完整依赖。汇合允许收集失败或缺证，普通节点不消费无效产物。 */
   private schedule(run: FlowRun, n: FlowNode, s: Step) {
+    if(s.outstanding)return false;
     if (["等待依赖", "待授权", "待举证"].includes(s.state)) {
       const group = run.plan.alternatives?.find((g) => g.nodes.includes(n.id));
       const chosen = group?.nodes.find(
@@ -955,6 +974,10 @@ export class Flows {
           continue;
         }
         this.expireReused(run);
+        if(run.steps.some(s=>s.outstanding)){
+          this.freeze(run,"已暂停","仍有外部回执待核实，未重放");
+          continue;
+        }
         let changed = true;
         while (changed) {
           changed = false;
@@ -1057,7 +1080,10 @@ export class Flows {
     run.stale = why;
     for (const id of rerunImpact(run, ids)) {
       const s = stepOf(run, id);
+      const active=s.state==="执行中"?s.token:undefined;
       this.abort(run, s);
+      // 已主动取消的 GET 无写入副作用，失效后不再接收旧响应。模型可能已计费，仍需查明回执。
+      if(active&&nodeOf(run.plan,s.id).tool==="模型")this.interrupted(run,s,active);
       this.sends.delete(s.epoch);
       s.epoch = randomUUID();
       delete s.current;
@@ -1068,8 +1094,8 @@ export class Flows {
       delete s.skip;
       delete s.start;
       delete s.waitingAt;
-      s.state = retry ? (s.grant ? "等待依赖" : "待授权") : "已失效";
-      s.error = retry ? undefined : why;
+      s.state = s.outstanding?"受阻":retry ? (s.grant ? "等待依赖" : "待授权") : "已失效";
+      s.error =s.outstanding?"原尝试结果未知，输入已改变，请先核对":retry ? undefined : why;
     }
     this.audit(
       run,
@@ -1087,9 +1113,9 @@ export class Flows {
     for (const s of run.steps) {
       this.sends.delete(s.epoch);
       if (s.state === "执行中") {
+        const token=s.token;
         this.abort(run, s);
-        s.state = s.thread ? "受阻" : "等待依赖";
-        s.error = s.thread ? "模型已发送，结果未确认" : "尚未完成";
+        this.interrupted(run,s,token);
       }
       if (phase === "已取消" && !terminal.includes(s.state)) {
         s.state = "已跳过";
@@ -1162,16 +1188,25 @@ export class Flows {
         choice,
         text,
       })) as string;
-      const latest = this.read(run.id),
+      let latest = this.read(run.id),
         step = stepOf(latest, n.id);
       if (step.token !== token) {
         const turn = this.db.chatTurns(thread)[0];
-        if (turn?.status === "生成中")
-          await this.chat.handle({
+        if (turn?.status === "生成中"){
+          await Promise.resolve(this.chat.handle({
             op: "chatStop",
             id: thread,
             turnId: turn.id,
-          });
+          })).catch(()=>{});
+          // 停止期间仍可从其他窗口处置原尝试。不把停止前的快照写回。
+          latest=this.read(run.id);
+          step=stepOf(latest,n.id);
+        }
+        // 迟到的同代编号只链接到核实入口。已经由本人处理过的旧代不得覆盖后续尝试。
+        if(step.outstanding&&step.outstanding.id===token){
+          step.outstanding.thread=thread;
+          step.epoch=randomUUID();
+        }
         this.audit(
           latest,
           "外发中断",
@@ -1184,7 +1219,7 @@ export class Flows {
       const latest = this.read(run.id),
         step = stepOf(latest, n.id);
       if (step.token === token) {
-        this.blocked(latest, n, step, "模型调用失败，请先核对发送状态");
+        this.interrupted(latest,step);
         this.persist(latest);
         this.pump(run.id);
       }
@@ -1639,6 +1674,8 @@ export class Flows {
         return this.save(m.plan);
       case "flowRead":
         return this.read(m.id);
+      case "flowResumeView":
+        return this.resumeView(this.read(m.id));
       case "flowPreview":
         return this.preview(m);
       case "flowStart":
@@ -1687,8 +1724,10 @@ export class Flows {
       if (m.action === "继续") {
         if (run.phase !== "已暂停" || run.deadline <= this.now())
           throw new Problem("当前不可继续，请核对授权与期限");
-        if (run.steps.some((s) => s.state === "已失效"))
-          throw new Problem("请先处置待复核的节点");
+        const check=this.resumeView(run);
+        if(check.blockers.length)throw new Problem(check.blockers[0]);
+        if(m.fingerprint!==check.fingerprint&&(m.fingerprint||check.latest!==check.version))
+          throw new Problem("计划、执行或回执已变化，请刷新继续前核对");
         run.phase = "运行中";
         this.audit(run, "继续", "继续已授权且未执行的工作");
       } else {
@@ -1735,7 +1774,18 @@ export class Flows {
         return this.send(run, n, s, m.choice, m.text);
       }
       if (m.op === "flowProof") this.manual(run, n, s, m.proof);
-      if (m.op === "flowStep") this.changeStep(run, n, s, m.action, m.reason);
+      if (m.op === "flowStep") {
+        const original=s.outstanding;
+        if(m.receipt&&m.receipt!==original?.id)throw new Problem("外部回执已变化，请重新核实");
+        if(original&&(m.action==="人工接管"||m.action==="重跑")){
+          if(m.receipt!==original.id)throw new Problem("请核对原回执后再处理该次尝试");
+          this.audit(run,"回执核对",original.kind+" · "+m.reason,s.id);
+          delete s.outstanding;
+        }
+        const paused=this.held(run)||!!original&&run.phase==="已暂停";
+        this.changeStep(run,n,s,m.action,m.reason);
+        if(paused)run.phase="已暂停";
+      }
       if (m.op === "flowReview") {
         if (
           run.phase !== "运行中" ||
