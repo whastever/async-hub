@@ -358,21 +358,19 @@ export class ChatDelivery {
   /** 仅缓存有限的公开文本与最近阶段。跳过审批、临时票据、图片、路径和工具输出。 */
   checkpoint(attempt: Attempt, turn: ChatTurn) {
     if (attempt.turn !== turn.id) return;
-    const checkpoint = JSON.stringify({
-      progress: turn.progress,
-      plan: turn.plan,
-      replyPhase: turn.replyPhase,
-    });
-    this.db
+    // 长计划不截成看似完整的清单，超限时至少保留真实阶段。
+    const phase={progress:turn.progress,replyPhase:turn.replyPhase};
+    const checkpoint=JSON.stringify({...phase,plan:turn.plan});
+    return !!this.db
       .prepare(
         "UPDATE chat_delivery SET partial=?,checkpoint=? WHERE id=? AND turn=? AND closed IS NULL AND stage IN ('writing','accepted')",
       )
       .run(
         turn.reply.slice(0, 32768),
-        checkpoint.length <= 16384 ? checkpoint : "{}",
+        checkpoint.length <= 16384 ? checkpoint : JSON.stringify(phase),
         attempt.id,
         turn.id,
-      );
+      ).changes;
   }
 
   /** 完整终态与本地气泡同批落库，未收到接收证据的写出始终保留未知。 */

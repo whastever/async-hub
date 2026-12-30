@@ -100,6 +100,7 @@ for (const phase of ["queued", "prepared", "writing", "accepted"])
       );
       if (phase === "queued" || phase === "writing")
         assert.equal(last.delivery, "结果待核对");
+      if (phase === "writing") assert.equal(last.progress?.stage,"连接服务");
       if (phase === "accepted") {
         assert.equal(last.delivery, "已送达，答复未完整");
         assert.equal(last.reply, "中断前收到的部分正文");
@@ -361,4 +362,73 @@ test("对话派发 · 领取后队尾附件缺失仍可恢复其余消息，损�
     ["三"],
   );
   assert.deepEqual(calls, []);
+});
+
+test("对话派发 · 首段正文前进程退出，保留最新公开阶段，不保存搜索内容或重放", (t) => {
+  const file = location(t);
+  assert.deepEqual(crash(file, "progress"), ["首轮"]);
+  const raw = new DatabaseSync(file);
+  const row = raw
+    .prepare("SELECT stage,partial,checkpoint FROM chat_delivery WHERE closed IS NULL")
+    .get()!;
+  raw.close();
+  assert.equal(row.stage, "accepted");
+  assert.equal(row.partial, "");
+  assert.doesNotMatch(String(row.checkpoint), /不应进入检查点|web_search_call/);
+  const { db, calls } = open(t, file);
+  const turn = db.chatTurns(db.chatThreads()[0].id)[0];
+  assert.equal(turn.progress?.stage, "联网搜索");
+  assert.equal(turn.reply, "");
+  assert.deepEqual(calls, []);
+});
+
+test("对话派发 · 超长计划不挤掉阶段，未写出和已结束的尝试不能保存检查点", (t) => {
+  const file = location(t);
+  const { db } = open(t, file);
+  const thread = randomUUID(),
+    id = randomUUID();
+  const choice = {
+    providerId: randomUUID(),
+    mode: "chat" as const,
+    effort: "auto",
+    protocol: "responses" as const,
+    host: "https://example.test",
+    model: "demo",
+  };
+  const turn = {
+    id,
+    choice,
+    providerName: "测试",
+    status: "生成中" as const,
+    input: { text: "", files: [] },
+    time: 0,
+    reply: "",
+    progress: { stage: "等待响应" as const, since: 1, reasoningMs: 0 },
+    plan: Array.from({ length: 12 }, () => ({
+      step: "文".repeat(1600),
+      status: "inProgress" as const,
+    })),
+  };
+  db.putChatThread({
+    id: thread,
+    choice,
+    title: "检查点",
+    pinned: false,
+    archived: false,
+    updated: 1,
+  });
+  db.putChatTurn(thread, turn);
+  const attempt = db.delivery.start(thread, id, "临时", "send");
+  assert.equal(db.delivery.checkpoint(attempt, turn), false);
+  db.delivery.record(attempt, "writing");
+  assert.equal(db.delivery.checkpoint(attempt, turn), true);
+  const raw = new DatabaseSync(file, { readOnly: true });
+  try {
+    const row = raw.prepare("SELECT checkpoint FROM chat_delivery WHERE id=?").get(attempt.id)!;
+    assert.deepEqual(JSON.parse(String(row.checkpoint)), { progress: turn.progress });
+  } finally {
+    raw.close();
+  }
+  db.delivery.finish(attempt, false);
+  assert.equal(db.delivery.checkpoint(attempt, turn), false);
 });

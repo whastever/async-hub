@@ -19,11 +19,12 @@ const engine = new Engine(db, {
   },
 });
 const host = "http://127.0.0.1:49332/v1";
+const protocol=phase==="progress"?"responses":"chat";
 const providerId = await engine.handle({
   op: "chatSaveProvider",
   data: {
     host,
-    protocol: "chat",
+    protocol,
     models: ["demo"],
     name: "离线回放",
     enabled: true,
@@ -31,7 +32,7 @@ const providerId = await engine.handle({
 });
 const choice = {
   host,
-  protocol: "chat",
+  protocol,
   providerId,
   model: "demo",
   effort: "auto",
@@ -40,7 +41,7 @@ const choice = {
 let first;
 let count = 0;
 globalThis.fetch = async (url, init) => {
-  const last = JSON.parse(init.body).messages.at(-1).content;
+  const last = phase==="progress"?"首轮":JSON.parse(init.body).messages.at(-1).content;
   appendFileSync(path + ".calls", String(last) + "\n");
   if (++count === 1)
     return new Response(
@@ -98,6 +99,13 @@ for (const text of ["一", "二", "三"])
 for (let i = 0; i < 500 && !first; i++) await tick();
 if (!first) throw Error("首轮未提交");
 if (phase === "queued") process.exit(0);
+if(phase==="progress"){
+  for(const event of [{type:"response.created"},{type:"response.output_item.added",item:{
+    id:"demo",type:"web_search_call",status:"in_progress",action:{type:"search",query:"不应进入检查点"}}}])
+    first.enqueue(Buffer.from("data: "+JSON.stringify(event)+"\n\n"));
+  await new Promise(resolve=>setTimeout(resolve,1300));
+  process.exit(0);
+}
 first.enqueue(
   Buffer.from(
     'data: {"choices":[{"delta":{"content":"首轮答复"},"finish_reason":"stop"}]}\n\n',

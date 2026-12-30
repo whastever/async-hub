@@ -106,7 +106,7 @@ type Job = {
   expectedAccount?:string;
   reviewedPreference?:string;
   checkHandoff?:()=>void;
-  checkpointAt?:number;
+  checkpointTimer?:ReturnType<typeof setTimeout>;
   // 新会话收到正式轮次编号之前，停止操作只关联这次发送，不写入历史。
   requestId?: string;
   verify?: boolean;
@@ -1138,14 +1138,31 @@ export class Chat {
     // 桌面对话按实际活动续期。后台消息保持固定时限，不能在无人值守时长期占用连接。
     const idle = job.idle = new ChatIdle();
     const signal = AbortSignal.any([controller.signal, idle.signal]);
+    // 首个公开阶段和首段正文分别立即保存。其余变化在窗口末尾补写，即使之后再无事件。
+    let checkpointAt=0, savedText=false, writing=false;
+    /** 仅在本次派发已写出且仍然有效时缓存公开进度。 */
+    const checkpoint=()=>{
+      clearTimeout(job.checkpointTimer);
+      job.checkpointTimer=undefined;
+      if(!job.dispatch || signal.aborted || this.jobs.get(id)!==job)return;
+      if(this.db.delivery.checkpoint(job.dispatch,turn)){
+        checkpointAt=Date.now();
+        savedText=!!turn.reply;
+      }
+    };
     /** 摘要可能早于第一段回答到达，按同一序号合并通知，停止后不再唤醒窗口。 */
     const changed = (activity = true) => {
       if (signal.aborted) return;
       if (activity && !job.background) idle.touch();
-      // 流式长文本只定期保存有限片段，避免逐字重写历史和附件。
-      if (job.dispatch && turn.reply && (job.checkpointAt===undefined || Date.now()-job.checkpointAt>=1000)){
-        job.checkpointAt=Date.now();
-        this.db.delivery.checkpoint(job.dispatch,turn);
+      if(writing && (turn.reply || turn.progress || turn.plan)){
+        const wait=checkpointAt+1000-Date.now();
+        if(wait<=0 || (!savedText && turn.reply))checkpoint();
+        else job.checkpointTimer??=setTimeout(()=>{
+          try{ checkpoint(); }catch{
+            // 临时写入失败时下一次变化重试，不能由异步定时器终止引擎。
+            checkpointAt=0;
+          }
+        },wait);
       }
       job.revision++;
       // 首次打开引导通道后刷新已排队条目的按钮，不随正文增量传输队列。
@@ -1230,7 +1247,11 @@ export class Chat {
         }
         if(stage==="writing" && this.target(id,turn.choice,this.checkChoice(turn.choice))!==attempt.target)
           throw new Problem("接收方或模型已变化，请重新确认");
-        this.db.delivery.record(attempt,stage);
+        if(this.db.delivery.record(attempt,stage) && stage==="writing"){
+          writing=true;
+          // 连接阶段早于写出回调。即使等待响应头期间中断，也能找回该阶段。
+          if(turn.progress || turn.plan)checkpoint();
+        }
       };
       updates.identify=account=>{
         const identity=account?fingerprint(account):undefined;
@@ -1444,6 +1465,7 @@ export class Chat {
     job.updates?.questions?.close();
     job.idle?.close();
     clearTimeout(job.timer);
+    clearTimeout(job.checkpointTimer);
     // 过程截图与操作索引同轮提交，未完成的生图占位和中间帧不写入历史。
     delete job.turn.imageGeneration;
     delete job.turn.imageSlots;
