@@ -158,3 +158,51 @@ test("13.01.05、13.09.02 · 创建、卸载、目录安装保存来源和文本
   await run({ kind: "local", directory: "sample", revision: 2, plugin });
   assert.match((await run({ kind: "read" })).installed[0].origin, /sample/);
 });
+
+test("09c 下架再上架和版本往返都不能替换同名同版的工具，拒绝执行入口与重复声明", async (t) => {
+  const { run, set } = fixture(t);
+  const tool = {
+    name: "audit",
+    access: "read",
+    inputs: ["file"],
+    description: "检查单个文件",
+  };
+  const pack = {
+    ...plugin,
+    toolDeclarations: [tool],
+    dependencies: [{ name: "rules", version: "1.0.0" }],
+  };
+  set({ plugins: [pack] });
+  const source = (await run({ kind: "add", revision: 0, location })).catalogs[0]
+    .id;
+  set({ plugins: [] });
+  const prior = await run({ kind: "refresh", source, revision: 1 });
+  for (const tools of [
+    [{ ...tool, access: "write" }],
+    [{ ...tool, command: "launch" }],
+    [tool, tool],
+  ]) {
+    set({ plugins: [{ ...pack, toolDeclarations: tools }] });
+    await assert.rejects(
+      run({ kind: "refresh", source, revision: 2 }),
+      /同版本|无法读取/,
+    );
+    assert.deepEqual(await run({ kind: "read" }), prior);
+  }
+  set({ plugins: [{ ...pack, version: "2.0.0" }] });
+  await run({ kind: "refresh", source, revision: 2 });
+  set({ plugins: [{ ...pack, dependencies: [] }] });
+  await assert.rejects(run({ kind: "refresh", source, revision: 3 }), /同版本/);
+  set({ plugins: [pack] });
+  await run({ kind: "refresh", source, revision: 3 });
+  const view = await run({
+    kind: "install",
+    source,
+    revision: 4,
+    name: pack.name,
+  });
+  assert.deepEqual(
+    view.installed.map((x) => x.plugin),
+    [pack],
+  );
+});

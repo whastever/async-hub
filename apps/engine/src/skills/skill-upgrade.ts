@@ -1,6 +1,8 @@
 import {
   Problem,
   agentConfig,
+  builtinSkills,
+  type FlowSkill,
   agentSkillIssues,
   editable,
   flowPlan,
@@ -54,7 +56,51 @@ export function skillImpact(input: Inputs, source: SkillRef) {
     old = book.find((x) => skillKey(x) === skillKey(source)),
     target = latestSkills(book).find((x) => x.id === source.id);
   if (!old || !target) throw new Problem("技能版本已移除");
+  /** 工具适用性取所有前置版本的交集。新版本不能替角色或节点增加任何授权。 */
+  function scope(skill: FlowSkill) {
+    const resolved = resolveSkills(book, [refOf(skill)]);
+    const tools = skill.tools.filter((t) =>
+      resolved.items.every((s) => s.tools.includes(t)),
+    );
+    const dependencies = resolved.items
+      .filter((s) => s.id !== skill.id)
+      .map((s) => s.name + " · " + skillKey(s));
+    return {
+      ...resolved,
+      tools,
+      dependencies,
+      label:
+        (builtinSkills.some((b) => skillKey(b) === skillKey(skill))
+          ? "内置"
+          : "本机") +
+        " · " +
+        skill.name +
+        " · " +
+        skillKey(skill),
+    };
+  }
+  const before = scope(old),
+    after = scope(target);
+  if (!after.tools.length && !after.errors.length)
+    after.errors.push("与前置技能没有共同适用的工具");
   const result: SkillImpact = {
+    comparison: {
+      before: before.label,
+      after: after.label,
+      textChanged:
+        old.instructions !== target.instructions ||
+        old.description !== target.description,
+      added: after.tools.filter((t) => !before.tools.includes(t)),
+      removed: before.tools.filter((t) => !after.tools.includes(t)),
+      dependencies: after.dependencies,
+      addedNeeds: after.dependencies.filter(
+        (t) => !before.dependencies.includes(t),
+      ),
+      removedNeeds: before.dependencies.filter(
+        (t) => !after.dependencies.includes(t),
+      ),
+      errors: after.errors,
+    },
     source: refOf(source),
     target: refOf(target),
     roles: [],
@@ -71,7 +117,7 @@ export function skillImpact(input: Inputs, source: SkillRef) {
     ? "技能已停用"
     : match(target)
       ? "已是最新版"
-      : undefined;
+      : after.errors[0];
   /** 反向沿精确编号查到源版本，逐条标明该来源直接或间接使用的路径。 */
   function paths(roots: SkillRef[] = []) {
     const seen = new Set<string>(),
@@ -186,7 +232,8 @@ export function skillImpact(input: Inputs, source: SkillRef) {
   }
   result.fingerprint = stamp([
     result,
-    target,
+    before.items,
+    after.items,
     [...changes.values()],
     [...plans.values()],
   ]);

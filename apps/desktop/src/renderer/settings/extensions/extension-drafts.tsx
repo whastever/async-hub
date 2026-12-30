@@ -13,8 +13,14 @@ import { NativeSelect, Option, Sheet } from "../../shared/components";
 import { Group, ScopeCheck, usePreset } from "../preference-controls";
 import { emptySkill, SkillEditor } from "../../flow/flow-skills";
 import { McpDrafts } from "./mcp-drafts";
+import { UpgradeSheet } from "../../skills/skill-upgrade";
 import { ImportedReviews } from "../data/import-destinations";
-import { useMarket, MarketCatalog, type Market } from "./orbit-market";
+import {
+  useMarket,
+  MarketCatalog,
+  PluginChanges,
+  type Market,
+} from "./orbit-market";
 import { previewAddress } from "./connection-preview";
 
 /** 复用 Orbit 已有的本机技能版本编辑器，关闭后保留之前的插件分类与检索。 */
@@ -22,6 +28,7 @@ function SkillLinks() {
   const [book, set] = useState<FlowSkill[]>(),
     [target, pick] = useState(""),
     [draft, edit] = useState<SkillSpec>(),
+    [impact, showImpact] = useState(false),
     [error, fail] = useState("");
   const [rev, reload] = useState(0);
   useEffect(() => {
@@ -43,6 +50,9 @@ function SkillLinks() {
   }, [rev]);
   const skills = latestSkills(book ?? []),
     skill = skills.find((s) => s.id === target) ?? skills[0];
+  const versions = (book ?? [])
+    .filter((s) => s.id === skill?.id)
+    .sort((a, b) => b.version - a.version);
   return (
     <Group
       title="Orbit 本机技能"
@@ -84,6 +94,18 @@ function SkillLinks() {
           编辑技能
         </button>
       </Option>
+      {!!versions.length && (
+        <button className="link" onClick={() => showImpact(true)}>
+          引用与升级
+        </button>
+      )}
+      {impact && !!versions.length && (
+        <UpgradeSheet
+          versions={versions}
+          version={(versions[1] ?? versions[0]).version}
+          close={() => showImpact(false)}
+        />
+      )}
       {draft && book && (
         <SkillEditor
           book={book}
@@ -540,6 +562,7 @@ function InstallPreview({ market }: { market: Market }) {
                 {target.plugin.description}
               </p>
               <p>权限声明 · {target.plugin.permissions.join("、") || "无"}</p>
+              <PluginChanges plugin={target.plugin} />
               <p>{target.plugin.instructions}</p>
             </>
           )}

@@ -3,6 +3,7 @@ import { NativeSelect } from "../shared/native-select";
 import { useState } from "react";
 import {
   extraKinds,
+  reviewSkillScope,
   skillKey,
   refOf,
   type CapabilityReplies,
@@ -78,6 +79,8 @@ function Upgrade({ catalog, refresh, run, card }: Props & { card: SkillCard }) {
   const next = catalog.skills
     .filter((s) => s.id === card.id && s.version > card.version)
     .sort((a, b) => b.version - a.version)[0];
+  const before = reviewSkillScope(catalog.skills, [card]);
+  const after = reviewSkillScope(catalog.skills, next ? [next] : []);
   const dependent = catalog.skills.filter((c) =>
     c.needs.some((n) => skillKey(n) === skillKey(card)),
   );
@@ -97,7 +100,7 @@ function Upgrade({ catalog, refresh, run, card }: Props & { card: SkillCard }) {
         <label key={r.id}>
           <input
             type="checkbox"
-            disabled={!next}
+            disabled={!next || !!after.errors.length}
             checked={checked.includes(r.id)}
             onChange={(e) =>
               set(
@@ -115,10 +118,41 @@ function Upgrade({ catalog, refresh, run, card }: Props & { card: SkillCard }) {
           <p>
             v{card.version} → {title(next)} · 仅新增勾选角色的修订，旧任务保留
           </p>
+          <p className="pref-text">
+            来源 · {card.origin} → {next.origin}　内容 ·{" "}
+            {card.hash.slice(0, 12)} → {next.hash.slice(0, 12)}
+          </p>
+          <p>
+            新增所需材料 ·{" "}
+            {after.requires
+              .filter((k) => !before.requires.includes(k))
+              .join("、") || "无"}
+            　移除 ·{" "}
+            {before.requires
+              .filter((k) => !after.requires.includes(k))
+              .join("、") || "无"}
+          </p>
+          <p>
+            前置修订 ·{" "}
+            {before.items
+              .filter((s) => s.id !== card.id)
+              .map(skillKey)
+              .join("、") || "无"}{" "}
+            →{" "}
+            {after.items
+              .filter((s) => s.id !== card.id)
+              .map(skillKey)
+              .join("、") || "无"}
+          </p>
+          {after.errors.map((e, i) => (
+            <p key={i} role="alert">
+              {e}
+            </p>
+          ))}
           <Summary card={next} />
           <button
             className="btn"
-            disabled={!checked.length}
+            disabled={!checked.length || !!after.errors.length}
             onClick={() =>
               void run(async () => {
                 await call({

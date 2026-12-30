@@ -83,6 +83,25 @@ try {
   await sheet.getByText("样例资源正文").waitFor();
   await click("保存只读快照");
   await sheet.getByRole("button", { name: /目录样本 · 外部导入/ }).waitFor();
+  // 同一来源更新资源，验证旧版卡片上的来源、摘要和前置约束对照。
+  writeFileSync(join(pack, "references/test.md"), "样例资源正文 · 更新版");
+  await app.evaluate(({ dialog }, path) => {
+    const original = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => {
+      dialog.showOpenDialog = original;
+      return { canceled: false, filePaths: [path] };
+    };
+  }, pack);
+  await click("预览技能目录");
+  await click("保存只读快照");
+  await sheet.getByRole("button", { name: /目录样本 · 外部导入 v2/ }).waitFor();
+  await sheet.getByRole("button", { name: /目录样本 · 外部导入 v1/ }).click();
+  await sheet.getByText(/来源 · .*synthetic.*内容 ·/).waitFor();
+  await sheet.getByText(/新增所需材料/).waitFor();
+  assert.ok(
+    await sheet.getByRole("button", { name: "升级勾选引用" }).isDisabled(),
+  );
+  console.log("✓ 09c 能力中心同源技能两版升级预览，未勾选角色不执行");
   await sheet.getByLabel("搜索技能").fill("证据核对");
   await sheet.getByRole("button", { name: /证据核对 · 内置/ }).click();
   await sheet.getByLabel("副本名称").fill("合成技能");
@@ -189,7 +208,7 @@ try {
   await sheet.getByText(/接收方.*chat\/completions/).waitFor();
   await sheet.locator("pre").filter({ hasText: "合成项目偏好" }).waitFor();
   await sheet.locator("pre").filter({ hasText: "合成附件" }).waitFor();
-  await sheet.locator("pre").filter({ hasText: "样例资源正文" }).waitFor();
+  await sheet.locator("pre").filter({ hasText: "样例资源正文 · 更新版" }).waitFor();
   await sheet.getByLabel(/kb.*文档.*test.md/).uncheck();
   await click("预览本次操作");
   await sheet.locator("pre").filter({ hasText: "合成项目偏好" }).waitFor();

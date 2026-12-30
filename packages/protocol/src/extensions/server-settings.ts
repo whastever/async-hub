@@ -204,6 +204,14 @@ export const serverCommand = z.strictObject({
   ]),
 });
 export type ServerCommand = z.infer<typeof serverCommand>;
+// 持久化比较仅需摘要和安全的参数名。第三方描述、元数据及原始结构不写进配置。
+export type LocalTool = {
+  name: string;
+  digest: string;
+  readOnly: boolean;
+  inputs: string[];
+  more: boolean;
+};
 export type LocalServer = {
   id: string;
   version: string;
@@ -214,6 +222,8 @@ export type LocalServer = {
   headers: string[];
   tools: string[];
   checked?: number;
+  definitions?: LocalTool[];
+  changes?: string[];
 };
 // 仅传递宿主允许的结构。外部属性、脚本、样式、地址不进入渲染进程。
 export type McpSection =
@@ -243,6 +253,8 @@ export type McpSection =
 export type ServerResult = {
   servers: LocalServer[];
   detail?: string;
+  // 仅主进程确认前与引擎交换，不交给渲染层。
+  ticket?: string;
   output?: string;
   rows?: [string, string][];
   sections?: McpSection[];

@@ -8,13 +8,18 @@ import {
   type Prefs,
 } from "@orbit/protocol";
 import { directoryKey } from "./codex-directory";
+import {
+  argumentSnapshot,
+  toolDigest,
+  toolProof,
+} from "../extensions/tool-identity";
 import type { Client } from "./codex";
 
 /** 只有明确收到工具的失败回执才允许模型在原轮继续说明。断线和权限变化仍须中止。 */
 export class ToolReportedFailure extends Problem {}
 
 export type ToolAccess = {
-  recipient?:string;
+  recipient?: string;
   // 独立观察工具事件，不依赖进度面板是否支持该工具。
   observedTool?: () => void;
   generation?: import("@orbit/protocol").GenerationSettings;
@@ -51,7 +56,7 @@ const inventory = z.object({
       toolsError: z.string().nullish(),
       tools: z.record(
         z.string(),
-        z.object({
+        z.looseObject({
           name: z.string(),
           description: z.string().nullish(),
           inputSchema: object,
@@ -71,7 +76,8 @@ export function authorize(
   tool?: CodexTool,
 ) {
   const prefs = access.prefs();
-  if(prefs.appliedPreferences?.plugins===false)throw new Problem("插件已停用");
+  if (prefs.appliedPreferences?.plugins === false)
+    throw new Problem("插件已停用");
   if (prefs.codexItems?.[source] !== "on")
     throw new Problem("请先在设置 → 插件中启用此来源");
   if (tool && prefs.codexToolRules?.[source]?.[tool.ruleKey] === "deny")
@@ -113,11 +119,7 @@ export async function toolSource(
       label: "MCP · " + server,
       disabled,
       config: settings,
-      identity: directoryKey(
-        "binding",
-        client.account,
-        JSON.stringify(settings),
-      ),
+      identity: directoryKey("binding", client.account, toolDigest(settings)),
     };
   }
   const { apps } = z
@@ -155,7 +157,7 @@ export async function toolSource(
       "binding",
       client.account,
       app.id,
-      JSON.stringify(settings),
+      toolDigest(settings),
     ),
   };
 }
@@ -281,10 +283,8 @@ export async function toolsFor(
           source.identity,
           item.name,
           row.environmentId ?? "",
-          schema,
-          item.description ?? "",
-          JSON.stringify(item.annotations),
-          String(meta.link_id ?? meta.linkId ?? ""),
+          // 认证连接、输出结构、权限提示及新增扩展字段变化均需重新选择。
+          toolDigest(item),
         );
 
         tools.set(key, {
@@ -323,12 +323,24 @@ export function matchTool<T extends CodexTool>(tools: T[], ref: CodexToolRef) {
 
 /** 只接收 JSON 对象。审批预览与实际投递使用同一份参数，拒绝携带可识别的密钥。 */
 export function toolArguments(value: unknown) {
-  const args = object.safeParse(value);
-  if (!args.success) throw new Problem("工具参数必须是 JSON 对象");
-  const text = JSON.stringify(args.data, null, 2);
-  if (text.length > 100000 || redact(text) !== text)
-    throw new Problem("参数过长或含敏感字段，已阻止调用");
-  return { args: args.data, text };
+  return argumentSnapshot(value);
+}
+
+/** 绑定准许时的最终参数和有效规则。规则调整后允许重新发起预览，但不得沿用旧批准。 */
+export function invocationProof(
+  ref: CodexToolRef,
+  args: unknown,
+  access: ToolAccess,
+) {
+  const prefs = access.prefs();
+  const rule = directoryKey("rule", ref.source, ref.name);
+  return toolDigest([
+    toolProof(ref, args),
+    prefs.codexItems?.[ref.source],
+    !!prefs.codexReadOnly?.[ref.source],
+    prefs.codexToolRules?.[ref.source]?.[rule] ?? "default",
+    prefs.appliedPreferences?.plugins !== false,
+  ]);
 }
 
 /** 专用临时线程只调用明确选择的单个工具，不创建模型轮次，也不复用对话历史。 */
@@ -338,6 +350,8 @@ export async function invoke(
   args: Record<string, unknown>,
   access: ToolAccess,
   identity: string,
+  approved: string,
+  signal: AbortSignal,
 ) {
   const source = await toolSource(client, ref.source, access);
   if (source.identity !== identity)
@@ -365,9 +379,15 @@ export async function invoke(
       }),
     );
   const threadId = result.thread.id;
-  const tool = matchTool(await toolsFor(client, source, access, threadId), ref);
-  authorize(access, ref.source, tool);
+  const latest = await toolSource(client, ref.source, access);
+  if (latest.identity !== identity)
+    throw new Problem("来源配置已变化，请重新选择");
+  const tool = matchTool(await toolsFor(client, latest, access, threadId), ref);
   access.recheck?.();
+  signal.throwIfAborted();
+  authorize(access, ref.source, tool);
+  if (invocationProof(tool, args, access) !== approved)
+    throw new Problem("工具参数或授权已变化，请重新确认");
   const response = await client
     .call("mcpServer/tool/call", {
       threadId,
@@ -387,7 +407,9 @@ export async function invoke(
     })
     .safeParse(response);
   if (reply.success && reply.data.isError)
-    throw new ToolReportedFailure("工具返回失败，请先核对目标服务，避免重复执行");
+    throw new ToolReportedFailure(
+      "工具返回失败，请先核对目标服务，避免重复执行",
+    );
   if (!reply.success)
     throw new Problem(
       "工具返回错误或结果无法核实，请先核对目标服务，避免重复执行",

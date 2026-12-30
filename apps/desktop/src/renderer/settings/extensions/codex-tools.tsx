@@ -31,6 +31,7 @@ function Preview({
       <span className={readOnly ? "" : "warn"}>
         {readOnly ? "服务标注为只读" : "可能修改外部数据或产生费用"}
       </span>
+      <small>来源与定义 · {tool.key.slice(0, 12)}　最终参数</small>
       <pre>{args}</pre>
     </>
   );
@@ -52,6 +53,7 @@ export function ToolPanel({
   const [tools, list] = useState<CodexTool[]>(),
     [busy, wait] = useState(false),
     [message, show] = useState(""),
+    [changes, compare] = useState<string[]>([]),
     [key, pick] = useState(""),
     [args, edit] = useState("{}"),
     [preview, review] = useState(""),
@@ -72,13 +74,32 @@ export function ToolPanel({
     list(undefined);
     pick("");
     try {
-      list(
-        await window.hub.call({
-          op: "chatCodexTools",
-          source,
-          manage: !!setRule,
-        }),
-      );
+      const fresh = await window.hub.call({
+        op: "chatCodexTools",
+        source,
+        manage: !!setRule,
+      });
+      if (tools) {
+        const diff: string[] = [];
+        for (const t of fresh) {
+          const prior = tools.find((x) => x.name === t.name);
+          if (!prior) diff.push("新增 · " + t.name);
+          else if (prior.key !== t.key || prior.reusable !== t.reusable)
+            diff.push(
+              "来源、定义或授权变化 · " +
+                t.name +
+                " · " +
+                (prior.readOnly ? "只读" : "可能写入") +
+                " → " +
+                (t.readOnly ? "只读" : "可能写入"),
+            );
+        }
+        for (const t of tools)
+          if (!fresh.some((x) => x.name === t.name))
+            diff.push("已不可用 · " + t.name);
+        compare(diff);
+      } else compare([]);
+      list(fresh);
     } catch (e) {
       show((e as Error).message);
     } finally {
@@ -125,7 +146,13 @@ export function ToolPanel({
       </small>
       <div className="line">
         <button className="btn" disabled={busy || !!preview} onClick={load}>
-          {busy ? <Loading>处理中…</Loading> : tools ? "刷新工具" : "连接并读取工具"}
+          {busy ? (
+            <Loading>处理中…</Loading>
+          ) : tools ? (
+            "刷新工具"
+          ) : (
+            "连接并读取工具"
+          )}
         </button>
         {setRule && (
           <button
@@ -142,6 +169,14 @@ export function ToolPanel({
           </button>
         )}
       </div>
+      {tools && changes.length > 0 && (
+        <details>
+          <summary>刷新后 · {changes.length} 项变化</summary>
+          {changes.map((c) => (
+            <p key={c}>{c}</p>
+          ))}
+        </details>
+      )}
       {tools && !tools.length && (
         <small>没有可用工具，请检查连接及只读限制。</small>
       )}

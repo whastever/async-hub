@@ -143,3 +143,27 @@ test("0.9 B2 依赖间接引用、停用与预览后角色变化不能批量带�
   await f.call({ op: "flowSkillToggle", id: "review", disabled: true });
   assert.match((await check()).plans[0].error ?? "", /停用/);
 });
+
+test("09c 升级对照检查间接适用范围，预览后停用子技能必须整组取消", async (t) => {
+  const f = flowFixture(t),
+    { submit, view, check, plan, next } = await setup(f);
+  assert.equal(view.comparison.textChanged, true);
+  assert.match(view.comparison.dependencies.join(), /evidence@1/);
+  await f.call({ op: "flowSkillToggle", id: "evidence", disabled: true });
+  await assert.rejects(f.call(submit), /范围已变化/);
+  const invalid = await check();
+  assert.match(invalid.comparison.errors.join(), /证据核对.*停用/);
+  assert.ok(
+    invalid.roles.every((r) => r.error) && invalid.plans.every((p) => p.error),
+  );
+  assert.equal((await f.call({ op: "flowPlan", id: plan.id })).version, 1);
+  await f.call({ op: "flowSkillToggle", id: "evidence", disabled: false });
+  await f.call({
+    op: "flowSkillSave",
+    data: { ...next, needs: [], tools: ["模型", "Jenkins"] },
+  });
+  const newer = await check();
+  assert.deepEqual(newer.comparison.added, ["Jenkins"]);
+  assert.ok(newer.comparison.removed.includes("GitLab"));
+  assert.match(newer.comparison.removedNeeds.join(), /evidence@1/);
+});

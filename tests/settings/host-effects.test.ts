@@ -1,4 +1,7 @@
-import { appView, viewSections } from "../../apps/engine/src/extensions/mcp-view";
+import {
+  appView,
+  viewSections,
+} from "../../apps/engine/src/extensions/mcp-view";
 import { configProblem } from "../../apps/engine/src/codex/codex";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -79,11 +82,19 @@ function sample(t: TestContext) {
     else process.env.CODEX_HOME = old;
     rmSync(root, { recursive: true, force: true });
   });
-  const mcp = (action: ServerCommand["action"], approval = "confirmed-mcp") =>
-    engine.handle(
-      request.parse({ op: "localMcp", action }),
-      approval,
+  /** 与主进程一样，逐次调用必须先取得本次对话框的票据。允许传显式旧票据验证拒绝路径。 */
+  const mcp = async (action: ServerCommand["action"], approval?: string) => {
+    const cmd = request.parse({ op: "localMcp", action });
+    if (!approval && action.kind === "run") {
+      const preview = (await engine.handle(cmd, "preview")) as ServerResult;
+      assert.ok(preview.ticket);
+      approval = "approved-mcp:" + preview.ticket;
+    }
+    return engine.handle(
+      cmd,
+      approval ?? "confirmed-mcp",
     ) as Promise<ServerResult>;
+  };
   return { root, engine, db, path, mcp };
 }
 test("预设历史不能自动获得权限，修改一个字段仅启用本次选择", async (t) => {
@@ -359,7 +370,10 @@ test("MCP STDIO 保存不启动，参数有序、目录与环境隔离，重连�
       ],
     },
   ]);
-  assert.equal((await mcp({ ...run, interactive: undefined })).sections, undefined);
+  assert.equal(
+    (await mcp({ ...run, interactive: undefined })).sections,
+    undefined,
+  );
   assert.deepEqual(result.rows, [
     ["ok", "true"],
     ["secret", "[已隐藏]"],
@@ -580,3 +594,170 @@ test("MCP 应用仅接受同一资源的指定类型，过滤秘密与主动内�
     [{ tag: "p", children: ["safe"] }],
   );
 });
+
+test("09c 本机 MCP 一次确认绑定完整目录、参数、策略和版本，断线超时不重发", async (t) => {
+  const { db, mcp } = sample(t);
+  const sent: unknown[] = [];
+  let variant = "",
+    stall = "";
+  const app = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    const { id, method, params } = JSON.parse(text);
+    if (!id) {
+      res.writeHead(202).end();
+      return;
+    }
+    if (method === "tools/call") sent.push(params.arguments);
+    if (stall === method) return;
+    const tool = {
+      name: "probe",
+      inputSchema: {
+        type: "object",
+        properties: { lookup: { type: "string" } },
+      },
+      annotations: { readOnlyHint: true },
+      ...(variant === "output"
+        ? { outputSchema: { type: "integer" } }
+        : variant === "ui"
+          ? { _meta: { ui: { resourceUri: "ui://probe/changed" } } }
+          : variant === "write"
+            ? { annotations: { readOnlyHint: true, destructiveHint: true } }
+            : {}),
+    };
+    const result =
+      method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: { tools: {} } }
+        : method === "tools/list"
+          ? params.cursor
+            ? { tools: [tool] }
+            : {
+                tools: [{ name: variant === "dup" ? "probe" : "prior" }],
+                nextCursor: "next",
+              }
+          : { content: [{ type: "text", text: "done" }] };
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => {
+    app.closeAllConnections();
+    app.close();
+  });
+  const addr = app.address();
+  assert.ok(addr && typeof addr !== "string");
+  const config = {
+    ...blank,
+    name: "local",
+    mode: "流式 HTTP" as const,
+    url: "http://127.0.0.1:" + addr.port,
+  };
+  const { id, version } = (await mcp({ kind: "save", config })).servers[0];
+  const connect = { kind: "connect", id, version } as const;
+  const row = (await mcp(connect)).servers[0];
+  assert.deepEqual(row.tools, ["prior", "probe"]);
+  assert.deepEqual(row.definitions?.[1].inputs, ["lookup"]);
+  const run = {
+    kind: "run",
+    id,
+    version,
+    tool: "probe",
+    args: '{"data":{"x":1},"lookup":"ok"}',
+  } as const;
+  /** 从引擎预览中取本次票据，模拟用户稍后在原生对话框确认。 */
+  async function approve() {
+    const q = await mcp(run, "preview");
+    assert.match(q.detail!, /最终参数/);
+    assert.ok(q.ticket);
+    return "approved-mcp:" + q.ticket;
+  }
+  await assert.rejects(mcp(run, "confirmed-mcp"), /确认/);
+  const changed = await approve();
+  await assert.rejects(
+    mcp({ ...run, args: '{"data":{"x":2},"lookup":"ok"}' }, changed),
+    /变化/,
+  );
+  await assert.rejects(mcp(run, changed), /确认/);
+  const cancelled = await approve();
+  await mcp(run, cancelled.replace("approved-", "cancel-"));
+  await assert.rejects(mcp(run, cancelled), /确认/);
+  const older = await approve(),
+    latest = await approve();
+  await assert.rejects(mcp(run, older), /确认/);
+  db.setPrefs({ ...db.settings(), appliedPreferences: { mcpApps: true } });
+  await assert.rejects(mcp(run, latest), /变化/);
+  for (const mode of ["output", "ui", "write", "dup"]) {
+    const ticket = await approve();
+    variant = mode;
+    await assert.rejects(
+      mcp(run, ticket),
+      mode === "dup" ? /重复/ : /定义或来源已变化/,
+    );
+    await assert.rejects(mcp(run, ticket), /确认/);
+    variant = "";
+  }
+  assert.deepEqual(sent, []);
+  const final = await approve();
+  assert.equal(
+    (await mcp({ ...run, args: '{"lookup":"ok","data":{"x":1}}' }, final))
+      .output,
+    "done",
+  );
+  await assert.rejects(mcp(run, final), /确认/);
+  assert.deepEqual(sent, [JSON.parse(run.args)]);
+  stall = "tools/list";
+  await assert.rejects(mcp(run), /超时，未调用/);
+  assert.equal(sent.length, 1);
+  stall = "tools/call";
+  await assert.rejects(mcp(run), /超时，执行结果未知/);
+  assert.equal(sent.length, 2);
+  stall = "";
+  const before = await approve();
+  variant = "write";
+  const updated = (await mcp(connect)).servers[0];
+  assert.notEqual(updated.version, version);
+  assert.match(updated.changes!.join(""), /声称只读 → 可能写入/);
+  await assert.rejects(mcp(run, before), /版本/);
+  const stored = db.record<Record<string, unknown>>(
+    "extensions:mcp-local",
+    id,
+  )!;
+  delete stored.definitions;
+  db.putRecord("extensions:mcp-local", id, stored);
+  await assert.rejects(
+    mcp({ ...run, version: updated.version }, "preview"),
+    /重新连接/,
+  );
+  assert.equal(sent.length, 2);
+});
+
+test(
+  "09c STDIO 不响应握手且忽略终止请求时释放读行等待与处理锁",
+  { timeout: 22000 },
+  async (t) => {
+    const { root, mcp } = sample(t);
+    const script = join(root, "slow.cjs");
+    writeFileSync(
+      script,
+      'process.on("SIGTERM",()=>{});process.stdin.resume();setTimeout(()=>process.exit(),30000);',
+    );
+    const config = {
+      ...blank,
+      name: "slow",
+      directory: root,
+      command: process.execPath,
+      fields: {
+        ...blank.fields,
+        参数: [{ id: randomUUID(), name: script, value: "" }],
+      },
+    };
+    const { id, version } = (await mcp({ kind: "save", config })).servers[0];
+    await assert.rejects(mcp({ kind: "connect", id, version }), /超时，未调用/);
+    assert.equal(
+      (await mcp({ kind: "remove", id, version })).servers.length,
+      0,
+    );
+  },
+);

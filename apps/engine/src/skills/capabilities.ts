@@ -10,6 +10,7 @@ import {
   type CapabilityRequest,
   type SkillRef,
   type SkillCard,
+  reviewSkillScope,
   type SkillSelection,
   type ReviewRole,
   type ReviewSession,
@@ -386,6 +387,8 @@ export class Capabilities {
             to.gaps.length
           )
             throw new Problem("升级目标不可用");
+          const issues=reviewSkillScope(book,[to]).errors;
+          if(issues.length)throw new Problem(issues.join("，"));
           return m.roles.map((item) => {
             const r = this.roles().find((x) => x.id === item.id);
             if (

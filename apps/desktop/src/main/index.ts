@@ -876,8 +876,14 @@ async function perform(cmd: Request) {
   if(cmd.op==="localMcp"&&cmd.action.kind!=="list"){
     const operation={save:"保存或替换本机配置",connect:"重新连接并检查工具",run:"使用指定工具",remove:"卸载本机服务器配置",disconnect:"清除连接结果",reset:"重载扩展并清除工具缓存"}[cmd.action.kind];
     const check=await call(cmd,"preview");
-    if(!check.detail||!await confirmDesktop(operation+"？",check.detail))throw new Problem("操作已取消");
-    return {data:await call(cmd,"confirmed-mcp")};
+    let accepted=false;
+    try {
+      accepted=!!check.detail&&await confirmDesktop(operation+"？",check.detail);
+    } finally {
+      if(!accepted&&check.ticket)await call(cmd,"cancel-mcp:"+check.ticket).catch(()=>{});
+    }
+    if(!accepted)throw new Problem("操作已取消");
+    return {data:await call(cmd,check.ticket?"approved-mcp:"+check.ticket:"confirmed-mcp")};
   }
   if (cmd.op === "nativeProvider") {
     const a = cmd.action;

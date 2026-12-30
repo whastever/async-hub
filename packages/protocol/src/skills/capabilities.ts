@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { relativeFile } from "../development/file-ref";
-import { skillRef, type SkillRef } from "./skill-types";
+import { skillRef, type SkillRef, type FlowSkill } from "./skill-types";
+import { resolveSkills, skillKey } from "./skills";
 import { codexToolRef, type CodexTool } from "../chat/chat";
 const id = z.uuid(),
   digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -62,6 +63,26 @@ export type SkillCard = SkillRef & {
   codex?: string;
   project?: string;
 };
+/** 评审技能沿用工作流的版本依赖解析，前端核对与提交时按同一批前置约束计算。 */
+export function reviewSkillScope(book: SkillCard[], roots: SkillRef[]) {
+  const resolved = resolveSkills(
+    book.map((c): FlowSkill => ({ ...c, instructions: "", tools: ["模型"] })),
+    roots,
+  );
+  const items = resolved.items.map((s) =>
+    book.find((c) => skillKey(s) === skillKey(c))!,
+  );
+  const errors = [
+    ...resolved.errors,
+    ...items.flatMap((c) => c.gaps.map((g) => c.name + " · " + g)),
+  ];
+  if (items.length > 128) errors.push("前置技能过多");
+  return {
+    items,
+    errors,
+    requires: [...new Set(items.flatMap((c) => c.rules.requires ?? []))],
+  };
+}
 export type LoadedSkill = SkillRef & {
   name: string;
   source: string;
@@ -81,7 +102,11 @@ export type SkillSource = z.infer<typeof from>;
 export const capabilityRequests = [
   z.strictObject({ op: z.literal("capIndex") }),
   z.strictObject({ op: z.literal("capPreview"), from }),
-  z.strictObject({ op: z.literal("capInstall"), ticket: id, skipExisting: z.boolean().optional() }),
+  z.strictObject({
+    op: z.literal("capInstall"),
+    ticket: id,
+    skipExisting: z.boolean().optional(),
+  }),
   z.strictObject({ op: z.literal("capInspect"), ref: skillRef }),
   z.strictObject({
     op: z.literal("capCopy"),

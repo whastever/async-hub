@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { toolDigest } from "./tool-identity";
 import {
   Problem,
   redact,
@@ -66,7 +67,7 @@ function changes(previous: PluginManifest[], next: PluginManifest[]) {
     if (!item) continue;
     if (item.version !== old.version)
       changed.push(old.name + " " + old.version + " → " + item.version);
-    else if (JSON.stringify(old) !== JSON.stringify(item))
+    else if (toolDigest(old) !== toolDigest(item))
       throw new Problem("检测到同版本内容变更，保留旧目录，请核实发布者");
   }
   return (
@@ -88,6 +89,9 @@ export async function orbitMarket(
   request = fetch,
 ): Promise<MarketView> {
   const data = read(db);
+  // 单独保存同一注册来源曾出现过的声明摘要，防止临时下架或经过其他版本后又替换同版。
+  const bucket = "desktop:market-versions";
+  let revisions: { id: string; seen: Record<string, string> } | undefined;
   if (a.kind === "read") return data;
   if (data.revision !== a.revision)
     throw new Problem("市场内容已变化，请重新载入核对");
@@ -117,6 +121,20 @@ export async function orbitMarket(
       plugins,
       summary: changes(source?.plugins ?? [], plugins),
     };
+    const seen = db.record<Record<string, string>>(bucket, row.id) ?? {};
+    // 兼容未建摘要的旧市场。移除来源时保留下来的安装仍需按完整 URL 核对。
+    for (const plugin of [
+      ...(source?.plugins ?? []),
+      ...data.installed.filter((x) => x.origin === url).map((x) => x.plugin),
+      ...plugins,
+    ]) {
+      const key = toolDigest([plugin.name, plugin.version]),
+        digest = toolDigest(plugin);
+      if (seen[key] && seen[key] !== digest)
+        throw new Problem("检测到同版本内容变更，保留旧目录，请核实发布者");
+      seen[key] = digest;
+    }
+    revisions = { id: row.id, seen };
     data.catalogs = source
       ? data.catalogs.map((x) => (x.id === row.id ? row : x))
       : [...data.catalogs, row];
@@ -155,6 +173,10 @@ export async function orbitMarket(
   if (read(db).revision !== a.revision)
     throw new Problem("市场已在其他窗口更新，请重新载入核对");
   data.revision++;
-  db.putRecord("desktop:market", "local", data);
+  db.tx(() => {
+    if (revisions) db.putRecord(bucket, revisions.id, revisions.seen);
+    if (a.kind === "remove") db.dropRecord(bucket, a.source);
+    db.putRecord("desktop:market", "local", data);
+  });
   return data;
 }

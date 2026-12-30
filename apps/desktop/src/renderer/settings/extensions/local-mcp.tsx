@@ -37,6 +37,7 @@ export function LocalMcpPanel({
     [filter, search] = useState(""),
     [result, show] = useState("");
   const { flag } = usePreset();
+  const selected = run?.definitions?.find((t) => t.name === tool);
   /** 只有系统二次确认且握手完成后才发布工具清单，调用结果不存入本机偏好。 */
   async function act(action: ServerCommand["action"]) {
     wait(true);
@@ -142,6 +143,16 @@ export function LocalMcpPanel({
                 连接并检查
               </button>
             </Option>
+            {s.changes?.length ? (
+              <details className="pref-text">
+                <summary>上次连接 · {s.changes.length} 项工具变化</summary>
+                {s.changes.map((change) => (
+                  <div key={change}>{change}</div>
+                ))}
+              </details>
+            ) : s.tools.length > 0 && !s.definitions ? (
+              <p>旧目录缺少工具定义，请重新连接。</p>
+            ) : null}
             <div className="preference-actions">
               {s.checked && (
                 <button
@@ -152,7 +163,7 @@ export function LocalMcpPanel({
                   断开此来源
                 </button>
               )}
-              {s.tools.length > 0 && (
+              {s.tools.length > 0 && !!s.definitions && (
                 <button
                   className="btn"
                   disabled={busy}
@@ -210,16 +221,34 @@ export function LocalMcpPanel({
           <NativeSelect
             aria-label="本机工具"
             value={tool}
-            onChange={(e) => select(e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              select(e.target.value);
+              input("{}");
+              show("");
+              view([]);
+              display([]);
+              fail("");
+            }}
           >
             {run.tools.map((t) => (
               <option key={t}>{t}</option>
             ))}
           </NativeSelect>
+          {selected && (
+            <p className="pref-text">
+              {selected.readOnly ? "服务声称只读" : "可能写入，请核对操作"} ·
+              定义 {selected.digest.slice(0, 12)}
+              <br />
+              参数名 · {selected.inputs.join("、") || "未列出"}
+              {selected.more ? "（部分省略）" : ""}
+            </p>
+          )}
           <label>
             JSON 参数
             <textarea
               className="input"
+              disabled={busy}
               maxLength={2000}
               value={args}
               onChange={(e) => input(e.target.value)}
@@ -268,7 +297,11 @@ export function LocalMcpPanel({
             </section>
           )}
           {error && <p role="alert">{error}</p>}
-          {flag("mcpApps") && <p>仅显示文本、结构化字段和安全的应用内容，不加载外部脚本或资源。</p>}
+          {flag("mcpApps") && (
+            <p>
+              仅显示文本、结构化字段和安全的应用内容，不加载外部脚本或资源。
+            </p>
+          )}
         </Sheet>
       )}
     </Group>

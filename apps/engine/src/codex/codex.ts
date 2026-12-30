@@ -14,6 +14,7 @@ import {
   toolsFor,
   matchTool,
   toolArguments,
+  invocationProof,
   ToolReportedFailure,
   type ToolAccess,
 } from "./codex-tools";
@@ -1040,14 +1041,17 @@ export async function executeCodexTool(
   value: unknown,
   access: ToolAccess,
   signal: AbortSignal,
+  approval?:string,
 ) {
   const { args } = toolArguments(value);
+  const proof=invocationProof(ref,args,access);
+  if(approval!==undefined&&approval!==proof)throw new Problem("工具参数或授权已变化，请重新确认");
   const source = await withCodex(signal, (client) =>
     toolSource(client, ref.source, access),
   );
   return withCodex(
     signal,
-    (client) => invoke(client, ref, args, access, source.identity),
+    (client) => invoke(client, ref, args, access, source.identity,proof,signal),
     false,
     isolationArgs(source),
   );
@@ -1714,6 +1718,7 @@ export async function generateWithCodex(
             throw new Problem("已阻止重复或未经授权的工具请求，请核对执行结果");
           used = true;
           const { args, text } = toolArguments(p.arguments);
+          const proof=invocationProof(tool,args,access);
           if (!(await access.approve(tool, text, signal)))
             throw new Problem("已拒绝本次工具调用");
           const callId = p.callId;
@@ -1731,6 +1736,7 @@ export async function generateWithCodex(
                 : undefined,
             },
             signal,
+            proof,
           ).catch((error: unknown) => {
             signal.throwIfAborted();
             const detail = error instanceof Problem ? error.message : "无法核实工具执行结果";

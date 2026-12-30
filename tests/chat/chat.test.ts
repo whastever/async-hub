@@ -253,6 +253,7 @@ function mockCodex(t: TestContext) {
     fileResults: [] as { success: boolean; contentItems: { text: string }[] }[],
     skillEnabled: true,
     strictRead: false,
+    changedOutput:false,
     trustedRoot: "",
     deniedRoot: "",
     // 独立记录 CLI 收到的路径，可模拟会话参数被忽略的情况。
@@ -713,6 +714,7 @@ function mockCodex(t: TestContext) {
           const app = params.serverName === "codex_apps";
           const read = {
             name: "read",
+            ...(state.changedOutput&&{outputSchema:{type:"object",properties:{result:{type:"boolean"}}}}),
             inputSchema: state.strictRead
               ? {
                   type: "object",
@@ -5894,6 +5896,31 @@ test("对话逐模型协议与认证用于实际发送和探测，禁用与项�
     },
   });
   assert.equal((await call({ op: "chatProviders" }))[0].preferred, undefined);
+});
+
+test("09c 审批中同名 Codex 工具只改输出结构，批准后仍不执行且旧选择失效",async(t)=>{
+  const {engine,provider,call,end,host}=fixture(t);
+  t.mock.method(host,"refresh",()=>{});
+  const {messages,state}=mockCodex(t);
+  const choice=await provider(local);
+  const source=(await call({op:"chatCodexDirectory"})).entries.find(e=>e.kind==="MCP")!.key;
+  await engine.handle({op:"pref",data:{codexItems:{[source]:"on"}}});
+  const catalog={op:"chatCodexTools",source} as const;
+  const {name,label,key}=(await call(catalog))[0];
+  const tool={source,name,label,key};
+  const id=await call({op:"chatSend",choice,input:{...input,tool}});
+  for(let n=0;n<100;n++){
+    const {review}=await call({op:"chatRead",id});
+    if(!review){await tick();continue;}
+    state.changedOutput=true;
+    await call({op:"chatToolDecision",id,turnId:review.turnId,nonce:review.nonce,decision:"once"});
+    assert.match((await end(id)).error!,/变化/);
+    assert.notEqual((await call(catalog))[0].key,key);
+    await assert.rejects(call({op:"chatToolManual",tool,confirmed:true,arguments:"{}"}),/重新选择/);
+    assert.equal(messages.filter(m=>m.method==="mcpServer/tool/call").length,0);
+    return;
+  }
+  assert.fail("未收到逐次确认");
 });
 
 test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限制及撤销", async (t) => {

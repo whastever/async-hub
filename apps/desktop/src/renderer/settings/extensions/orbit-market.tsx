@@ -45,6 +45,89 @@ export function useMarket(enabled: boolean) {
 }
 export type Market = ReturnType<typeof useMarket>;
 type Catalog = MarketView["catalogs"][number];
+/** 完整呈现工具声明及前置版本。外部名称只作文本核对，不能按同名匹配本机可执行工具。 */
+export function PluginChanges({
+  plugin,
+  current,
+  installed = [],
+}: {
+  plugin: PluginManifest;
+  current?: PluginManifest;
+  installed?: PluginManifest[];
+}) {
+  const old = current?.toolDeclarations ?? [],
+    tools = plugin.toolDeclarations ?? [];
+  const dependencies = plugin.dependencies ?? [],
+    prior = current?.dependencies ?? [];
+  const affected = installed.filter((p) =>
+    p.dependencies?.some(
+      (d) => d.name === plugin.name && d.version !== plugin.version,
+    ),
+  );
+  /** 两版均显示属性和读写范围，便于核对同名工具的参数变化。 */
+  function describe(t: (typeof tools)[number]) {
+    return (
+      (t.access === "read" ? "声明只读" : "声明写入") +
+      " · " +
+      (t.inputs.join("、") || "无参数") +
+      " · " +
+      t.description
+    );
+  }
+  return (
+    <section className="pref-text" aria-label="工具和依赖变化">
+      <strong>工具声明 · {tools.length} 项</strong>
+      {tools.map((t) => {
+        const before = old.find((x) => x.name === t.name);
+        const changed =
+          !!before && JSON.stringify(before) !== JSON.stringify(t);
+        return (
+          <p key={t.name}>
+            {!before ? "新增工具" : changed ? "定义变化" : "保留工具"} ·{" "}
+            {t.name}
+            <br />
+            {changed ? describe(before) + " → " : ""}
+            {describe(t)}
+          </p>
+        );
+      })}
+      {old
+        .filter((t) => !tools.some((n) => n.name === t.name))
+        .map((t) => (
+          <p key={t.name}>
+            移除工具 · {t.name} · {describe(t)}
+          </p>
+        ))}
+      <strong>同源依赖声明 · {dependencies.length} 项</strong>
+      {dependencies.map((d) => {
+        const before = prior.find((p) => p.name === d.name);
+        return (
+          <p key={d.name}>
+            {before ? "依赖" : "新增依赖"} · {d.name}{" "}
+            {before && before.version !== d.version
+              ? before.version + " → "
+              : ""}
+            {d.version} ·{" "}
+            {installed.some((p) => p.name === d.name && p.version === d.version)
+              ? "已安装对应版本"
+              : "未找到同源版本"}
+          </p>
+        );
+      })}
+      {prior
+        .filter((d) => !dependencies.some((n) => n.name === d.name))
+        .map((d) => (
+          <p key={d.name}>
+            移除依赖 · {d.name} {d.version}
+          </p>
+        ))}
+      {!!affected.length && (
+        <p>仍声明其他版本的插件 · {affected.map((p) => p.name).join("、")}</p>
+      )}
+      <p>声明只供核对。不会自动安装依赖、连接同名工具或沿用其批准。</p>
+    </section>
+  );
+}
 /** 按来源或插件筛选，区分市场记录、本机安装和独立保存的技能副本。 */
 export function MarketCatalog({
   market,
@@ -54,10 +137,14 @@ export function MarketCatalog({
   query: string;
 }) {
   const { view, run, pending, error } = market;
-  const [remove, ask] = useState<Catalog>(),
+  const [remove, ask] = useState<Catalog & { revision: number }>(),
     [uninstall, toggle] = useState(false);
-  const [drop, forget] = useState<PluginManifest>();
-  const [next, pick] = useState<{ plugin: PluginManifest; source: Catalog }>();
+  const [drop, forget] = useState<PluginManifest & { revision: number }>();
+  const [next, pick] = useState<{
+    plugin: PluginManifest;
+    source: Catalog;
+    revision: number;
+  }>();
   const [edit, show] = useState<{
     plugin: PluginManifest;
     book: FlowSkill[];
@@ -68,9 +155,10 @@ export function MarketCatalog({
       t.toLowerCase().includes(query.trim().toLowerCase()),
     ),
   );
-  const current = view?.installed.find(
+  const installed = view?.installed.find(
     (x) => x.plugin.name === next?.plugin.name,
-  )?.plugin;
+  );
+  const current = installed?.plugin;
   const linked = view?.installed.filter((x) => x.source === remove?.id) ?? [];
   /** 用户检查后才把已安装插件的单项文本复制到仅人工可用的技能草稿。 */
   async function copy(plugin: PluginManifest) {
@@ -142,7 +230,7 @@ export function MarketCatalog({
                   disabled={pending}
                   onClick={() => {
                     toggle(false);
-                    ask(source);
+                    ask({ ...source, revision: view.revision });
                   }}
                 >
                   移除已保存的来源
@@ -155,7 +243,7 @@ export function MarketCatalog({
                 const blocked =
                   prior &&
                   (prior.source !== source.id
-                    ? "同名项来自其他来源"
+                    ? "其他来源已安装，禁止覆盖"
                     : !newerPlugin(plugin, prior.plugin)
                       ? "当前已安装 " + prior.plugin.version
                       : "");
@@ -163,12 +251,21 @@ export function MarketCatalog({
                   <Option
                     key={plugin.name}
                     title={plugin.name + " · " + plugin.version}
-                    hint={plugin.description}
+                    hint={
+                      prior && prior.source !== source.id
+                        ? "原来源 · " +
+                          prior.origin +
+                          "　候选 · " +
+                          marketURL(source.location)
+                        : plugin.description
+                    }
                   >
                     <button
                       className="btn"
                       disabled={!!blocked || pending}
-                      onClick={() => pick({ plugin, source })}
+                      onClick={() =>
+                        pick({ plugin, source, revision: view.revision })
+                      }
                     >
                       {blocked || (prior ? "核对升级" : "核对安装")}
                     </button>
@@ -202,7 +299,7 @@ export function MarketCatalog({
                 <button
                   className="btn"
                   disabled={pending}
-                  onClick={() => forget(plugin)}
+                  onClick={() => forget({ ...plugin, revision: view.revision })}
                 >
                   卸载本机插件
                 </button>
@@ -220,7 +317,7 @@ export function MarketCatalog({
                   : () =>
                       void run({
                         kind: "uninstall",
-                        revision: view.revision,
+                        revision: drop.revision,
                         name: drop.name,
                       }).then((ok) => {
                         if (ok) forget(undefined);
@@ -245,7 +342,7 @@ export function MarketCatalog({
                   : () =>
                       void run({
                         kind: "remove",
-                        revision: view.revision,
+                        revision: remove.revision,
                         source: remove.id,
                         uninstall,
                       }).then((ok) => {
@@ -281,7 +378,7 @@ export function MarketCatalog({
                   : () =>
                       void run({
                         kind: "install",
-                        revision: view.revision,
+                        revision: next.revision,
                         name: next.plugin.name,
                         source: next.source.id,
                       }).then((ok) => {
@@ -289,7 +386,13 @@ export function MarketCatalog({
                       })
               }
             >
-              <p>{marketURL(next.source.location)}</p>
+              <p className="pref-text">
+                来源 · {installed ? installed.origin + " → " : ""}
+                {marketURL(next.source.location)}
+              </p>
+              {next.revision !== view.revision && (
+                <p role="alert">清单已变化，请重新打开预览。</p>
+              )}
               <p>
                 {next.plugin.name} · {current?.version || "未安装"} →{" "}
                 {next.plugin.version}
@@ -307,7 +410,22 @@ export function MarketCatalog({
                   .filter((x) => !next.plugin.permissions.includes(x))
                   .join("、") || "无"}
               </p>
-              <p>{next.plugin.instructions}</p>
+              <PluginChanges
+                plugin={next.plugin}
+                current={current}
+                installed={view.installed
+                  .filter((x) => x.source === next.source.id)
+                  .map((x) => x.plugin)}
+              />
+              {current && current.instructions !== next.plugin.instructions && (
+                <details>
+                  <summary>技能正文有变化 · 查看原文</summary>
+                  <pre className="pref-text">
+                    {current.instructions || "无"}
+                  </pre>
+                </details>
+              )}
+              <pre className="pref-text">{next.plugin.instructions}</pre>
               <p>
                 仅保存文本，不授予权限或运行代码。升级会替换旧清单，不更新另存的技能。
               </p>

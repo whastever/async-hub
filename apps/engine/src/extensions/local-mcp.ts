@@ -1,4 +1,12 @@
 import { appView } from "./mcp-view";
+import {
+  catalogChanges,
+  configFields,
+  localCatalog,
+  runInput,
+  type LocalRun,
+} from "./local-tool";
+import { toolDigest } from "./tool-identity";
 import { spawn } from "node:child_process";
 import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -13,6 +21,7 @@ import {
   type Server,
   type ServerResult,
   type LocalServer,
+  type LocalTool,
 } from "@orbit/protocol/extensions/server-settings";
 import type { Host } from "../engine";
 import type { Store } from "../store";
@@ -67,27 +76,32 @@ function stdio(s: Server, row: Stored, signal: AbortSignal) {
     {
       cwd,
       env,
-      signal,
       windowsHide: true,
       shell: false,
       stdio: ["pipe", "pipe", "ignore"],
     },
   );
-  /** 关闭输入并回收一次性进程。 */
+  const lines = createInterface({ input: p.stdout, crlfDelay: Infinity });
+  const stream = lines[Symbol.asyncIterator]();
+  let closed = false;
+  /** 只销毁 stdout 不会完成等待中的 next()，超时必须显式结束读行器再回收进程。 */
   const stop = () => {
+    if (closed) return;
+    closed = true;
+    lines.close();
+    p.stdout.destroy();
     p.stdin.end();
     if (p.exitCode === null) p.kill("SIGKILL");
   };
-  p.on("error", () => p.stdout.destroy());
+  signal.addEventListener("abort", stop, { once: true });
+  p.on("error", stop);
+  lines.on("error", stop);
   p.stdin.on("error", stop);
   let length = 0;
   p.stdout.on("data", (chunk) => {
     length += chunk.length;
     if (length > max) stop();
   });
-  const stream = createInterface({ input: p.stdout, crlfDelay: Infinity })[
-    Symbol.asyncIterator
-  ]();
   return {
     stop,
     send: async (message: object, id?: number) => {
@@ -217,9 +231,11 @@ async function invoke(
   s: Server,
   row: Stored,
   action: Extract<ServerCommand["action"], { kind: "run" | "connect" }>,
+  authorize: (live: LocalTool[], args: object) => void,
 ) {
   const controller = new AbortController(),
     signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+  let sent = false;
   const safe = responseFilter(s);
   const conn = s.mode === "STDIO" ? stdio(s, row, signal) : http(s, signal);
   /** 同次连接用递增的请求编号关联应答。 */
@@ -245,28 +261,21 @@ async function invoke(
       capabilities: z.object({ tools: z.object({}) }),
     }).parse(init);
     await conn.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-    const list = z
-      .object({
-        tools: z
-          .array(
-            z.object({
-              name: z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/),
-              _meta: z.unknown().optional(),
-            }),
-          )
-          .max(500),
-      })
-      .parse(await call(2, "tools/list", {}));
-    const tools = list.tools.map((t) => t.name);
+    const { definitions, meta } = await localCatalog(
+      init,
+      action.kind === "run" ? action.tool : undefined,
+      (id, params) => call(id, "tools/list", params),
+      safe.filter,
+    );
+    const tools = definitions.map((t) => t.name);
     let output: string | undefined,
       rows: ServerResult["rows"],
       sections: ServerResult["sections"];
     if (action.kind === "run") {
-      if (!row.tools.includes(action.tool) || !tools.includes(action.tool))
-        throw new Problem("工具已变更，请重新连接");
-      const args = z
-        .record(z.string(), z.unknown())
-        .parse(JSON.parse(action.args));
+      const args = runInput(action).args;
+      signal.throwIfAborted();
+      authorize(definitions, args);
+      sent = true;
       const result = z
         .object({
           content: z.array(
@@ -290,7 +299,7 @@ async function invoke(
       // 工具已经执行。视图加载失败仅回退到文本，绝不能再次调用工具。
       if (action.interactive)
         sections = await appView(
-          list.tools.find((t) => t.name === action.tool)?._meta,
+          meta,
           (uri) => call(4, "resources/read", { uri }),
           safe.filter,
         ).catch(() => []);
@@ -306,7 +315,15 @@ async function invoke(
     }
     if (sections && !sections.length)
       output += "\n应用视图不可用，仅显示安全结果。";
-    return { tools, output, rows, sections };
+    return { tools, definitions, output, rows, sections };
+  } catch (e) {
+    if (signal.aborted)
+      throw new Problem(
+        sent
+          ? "工具调用超时，执行结果未知。请先核实，未自动重试。"
+          : "连接或检查目录超时，未调用工具。",
+      );
+    throw e;
   } finally {
     conn.stop();
     controller.abort();
@@ -315,10 +332,43 @@ async function invoke(
 /** 持久层只保存受系统凭据服务保护的配置。确认票据绑定服务器版本，编辑后立即废止缓存。 */
 export class LocalMcp {
   private running = new Set<string>();
+  // 每个来源只接受最后一次预览。票据仅在本进程有效，取消、替换和执行都会消费。
+  private pending = new Map<
+    string,
+    { id: string; proof: string; expires: number }
+  >();
   constructor(
     private db: Store,
     private host: Host,
   ) {}
+  /** 只允许已检查过的完整定义。二次握手前后都核对当前存储版本、授权策略和实际环境。 */
+  private proof(row: Stored, a: LocalRun, args: object, live?: LocalTool[]) {
+    const policy = this.db.settings().appliedPreferences;
+    if (policy?.plugins === false) throw new Problem("插件已停用");
+    if (a.interactive && policy?.mcpApps !== true)
+      throw new Problem("请先启用 MCP 应用");
+    const current = this.db.record<Stored>(bucket, row.id);
+    const saved = current?.definitions?.find((t) => t.name === a.tool);
+    if (
+      !saved ||
+      current?.version !== row.version ||
+      current.cipher !== row.cipher ||
+      !current.tools.includes(a.tool) ||
+      (live && live.find((t) => t.name === a.tool)?.digest !== saved.digest)
+    )
+      throw new Problem("工具定义或来源已变化，请重新连接并确认");
+    return toolDigest([
+      row.id,
+      row.version,
+      saved.digest,
+      a.tool,
+      args,
+      !!a.interactive,
+      policy?.plugins,
+      policy?.mcpApps === true,
+      row.variables.map((n) => process.env[n]),
+    ]);
+  }
   /** 省略密文、环境值和命令行参数，防止回显或落到最近操作。 */
   private list(): LocalServer[] {
     return this.db
@@ -334,11 +384,36 @@ export class LocalMcp {
     if ("id" in a && (!row || row.version !== a.version))
       throw new Problem("服务器版本已变化，请重新加载");
     if (approval === "preview") {
+      const before =
+        a.kind === "save" && a.replace
+          ? servers.find((v) => v.id === a.replace!.id)
+          : undefined;
+      if (
+        a.kind === "save" &&
+        a.replace &&
+        before?.version !== a.replace.version
+      )
+        throw new Problem("原配置已变化");
+      const fields = a.kind === "save" ? configFields(a.config) : undefined;
+      const run = a.kind === "run" ? runInput(a) : undefined;
+      const definition = row?.definitions?.find(
+        (t) => a.kind === "run" && t.name === a.tool,
+      );
       const detail =
         a.kind === "save"
           ? [
               a.config.name,
-              a.config.command || a.config.url,
+              (before ? before.target + " → " : "") +
+                (a.config.command || a.config.url),
+              "变量 · " +
+                (before ? (before.variables.join("、") || "无") + " → " : "") +
+                (fields?.variables.join("、") || "无"),
+              "请求头 · " +
+                (before ? (before.headers.join("、") || "无") + " → " : "") +
+                (fields?.headers.join("、") || "无"),
+              before?.tools.length
+                ? "需重新核对 · " + before.tools.join("、")
+                : "",
               a.config.directory,
               "只保存到本机，重新编辑会替换整份配置。",
             ].join("\n")
@@ -348,7 +423,15 @@ export class LocalMcp {
                 row.target,
                 "环境与引用变量 · " + row.variables.join("、"),
                 "请求头 · " + row.headers.join("、"),
-                a.kind === "run" ? a.tool + "\n" + redact(a.args) : "",
+                a.kind === "run"
+                  ? a.tool +
+                    " · " +
+                    (definition?.readOnly ? "声称只读" : "可能写入") +
+                    " · 定义 " +
+                    (definition?.digest.slice(0, 12) ?? "未核对") +
+                    "\n最终参数\n" +
+                    run?.text
+                  : "",
                 a.kind === "run" && a.interactive
                   ? "同时从该服务读取对应应用视图，不执行网页脚本。"
                   : "",
@@ -358,8 +441,20 @@ export class LocalMcp {
               " 个服务器的工具目录及连接检查结果，保留加密配置。";
       if ((row && a.kind === "connect") || (row && a.kind === "run")) {
         const s = await this.read(row);
+        let ticket: string | undefined;
+        if (a.kind === "run" && run) {
+          if (this.running.has(row.id))
+            throw new Problem("服务器正在处理上一项操作");
+          ticket = randomUUID();
+          this.pending.set(row.id, {
+            id: ticket,
+            proof: this.proof(row, a, run.args),
+            expires: Date.now() + 120000,
+          });
+        }
         return {
           servers,
+          ticket,
           detail:
             detail +
             "\n" +
@@ -373,13 +468,32 @@ export class LocalMcp {
       }
       return { servers, detail };
     }
-    if (approval !== "confirmed-mcp") throw new Problem("请先确认目标及操作");
+    let proof: string | undefined;
+    if (a.kind === "run" && row) {
+      const ticket = this.pending.get(row.id);
+      if (ticket && approval === "cancel-mcp:" + ticket.id) {
+        this.pending.delete(row.id);
+        return { servers };
+      }
+      if (!ticket || approval !== "approved-mcp:" + ticket.id)
+        throw new Problem("请重新确认目标及操作");
+      this.pending.delete(row.id);
+      if (
+        ticket.expires < Date.now() ||
+        ticket.proof !== this.proof(row, a, runInput(a).args)
+      )
+        throw new Problem("确认过期或工具、参数、策略已变化，请重新确认");
+      proof = ticket.proof;
+    } else if (approval !== "confirmed-mcp")
+      throw new Problem("请先确认目标及操作");
     const id =
       row?.id ??
       (a.kind === "save" ? a.replace?.id : undefined) ??
       randomUUID();
     if (this.running.has(id) || (a.kind === "reset" && this.running.size))
       throw new Problem("服务器正在处理上一项操作");
+    if (a.kind === "reset") this.pending.clear();
+    else this.pending.delete(id);
     this.running.add(id);
     try {
       let output: string | undefined,
@@ -411,15 +525,7 @@ export class LocalMcp {
           mode: s.mode,
           tools: [],
           cipher: encrypted,
-          variables: [...s.fields.传递变量, ...s.fields.环境变量]
-            .map((f) => f.name)
-            .concat(
-              s.fields.环境请求头.map((f) => f.value),
-              s.token ? [s.token] : [],
-            ),
-          headers: [...s.fields.固定请求头, ...s.fields.环境请求头].map(
-            (f) => f.name,
-          ),
+          ...configFields(s),
           ...(local
             ? {
                 binaryStamp: binary(s.command),
@@ -435,6 +541,8 @@ export class LocalMcp {
             this.db.putRecord(bucket, v.id, {
               ...s,
               tools: [],
+              definitions: undefined,
+              changes: undefined,
               checked: undefined,
               version: randomUUID(),
             });
@@ -446,6 +554,8 @@ export class LocalMcp {
         this.db.putRecord(bucket, id, {
           ...row,
           tools: [],
+          definitions: undefined,
+          changes: undefined,
           checked: undefined,
           version: randomUUID(),
         });
@@ -453,21 +563,30 @@ export class LocalMcp {
         if (this.db.settings().appliedPreferences?.plugins === false)
           throw new Problem("插件已停用");
         const s = await this.read(row);
-        if (
-          a.kind === "run" &&
-          a.interactive &&
-          this.db.settings().appliedPreferences?.mcpApps !== true
-        )
-          throw new Problem("请先启用 MCP 应用");
-        const result = await invoke(s, row, a);
+        if (a.kind === "run" && proof !== this.proof(row, a, runInput(a).args))
+          throw new Problem("授权已变化，请重新确认");
+        const result = await invoke(s, row, a, (definitions, args) => {
+          if (
+            a.kind !== "run" ||
+            proof !== this.proof(row, a, args, definitions)
+          )
+            throw new Problem("授权或参数已变化，请重新确认");
+        });
         sections = result.sections;
         rows = result.rows;
         output = result.output;
-        this.db.putRecord(bucket, id, {
-          ...row,
-          tools: result.tools,
-          checked: Date.now(),
-        });
+        // 普通调用不得顺带接受同一服务其他工具的变化。
+        if (a.kind === "connect") {
+          const changes = catalogChanges(row, result.definitions);
+          this.db.putRecord(bucket, id, {
+            ...row,
+            version: row.checked && changes.length ? randomUUID() : row.version,
+            tools: result.tools,
+            definitions: result.definitions,
+            changes,
+            checked: Date.now(),
+          });
+        }
       }
       return { servers: this.list(), output, rows, sections };
     } catch (e) {

@@ -51,6 +51,7 @@ export function UpgradeSheet({
   );
   const active =
     !!view &&
+    view.source.version === v &&
     view.source.version !== view.target.version &&
     !viewOnly &&
     !success;
@@ -198,6 +199,32 @@ export function UpgradeSheet({
                 <p>
                   列出当前角色、最新计划和上级引用。旧计划和原运行保持原快照。停用会影响所有版本。
                 </p>
+                {view.source.version !== view.target.version && (
+                  <section className="pref-text" aria-label="版本影响">
+                    <h3>版本影响</h3>
+                    <p>
+                      {view.comparison.before} → {view.comparison.after} ·{" "}
+                      {view.comparison.textChanged ? "说明有变化" : "说明未变"}
+                    </p>
+                    <p>
+                      新增适用工具 · {view.comparison.added.join("、") || "无"}
+                      　移除 · {view.comparison.removed.join("、") || "无"}
+                    </p>
+                    <p>
+                      目标前置（含间接引用） ·{" "}
+                      {view.comparison.dependencies.join("、") || "无"}
+                    </p>
+                    <p>
+                      新增前置 · {view.comparison.addedNeeds.join("、") || "无"}
+                      　移除 · {view.comparison.removedNeeds.join("、") || "无"}
+                    </p>
+                    {view.comparison.errors.map((e) => (
+                      <p key={e} role="alert">
+                        {e}
+                      </p>
+                    ))}
+                  </section>
+                )}
                 <h3>智能体 · {view.roles.length}</h3>
                 {list(view.roles, roles, select)}
                 <h3>计划 · {view.plans.length}</h3>

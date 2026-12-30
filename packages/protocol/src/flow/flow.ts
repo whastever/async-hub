@@ -520,6 +520,10 @@ export type UpgradeItem = {
   requires: string[];
 };
 export type SkillImpact = {
+  comparison:{
+    before:string; after:string; textChanged:boolean; added:string[]; removed:string[];
+    dependencies:string[]; addedNeeds:string[]; removedNeeds:string[]; errors:string[];
+  };
   source: SkillRef;
   target: SkillRef;
   fingerprint: string;

@@ -7,9 +7,32 @@ const label = z
   .min(1)
   .max(80)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
+const release = z
+  .string()
+  .regex(/^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/);
+// 仅描述所需工具和同源依赖。没有连接信息、执行入口、自动安装和运行时权限。
+const declaration = z.strictObject({
+  name: label,
+  access: z.enum(["read", "write"]),
+  inputs: z
+    .array(label)
+    .max(20)
+    .refine((v) => new Set(v).size === v.length),
+  description: z.string().trim().min(1).max(300),
+});
 export const pluginManifest = z.strictObject({
   name: label,
-  version: z.string().regex(/^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/),
+  version: release,
+  toolDeclarations: z
+    .array(declaration)
+    .max(32)
+    .refine((rows) => new Set(rows.map((t) => t.name)).size === rows.length)
+    .optional(),
+  dependencies: z
+    .array(z.strictObject({ name: label, version: release }))
+    .max(32)
+    .refine((rows) => new Set(rows.map((t) => t.name)).size === rows.length)
+    .optional(),
   description: z.string().trim().min(1).max(500),
   instructions: z.string().trim().max(16000).optional(),
   permissions: z
