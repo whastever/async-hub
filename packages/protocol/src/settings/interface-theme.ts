@@ -50,6 +50,7 @@ export const interfacePreferences = {
   motion: z.enum(["system", "reduce", "allow"]).optional(),
   contrastMode: z.enum(["system", "high", "normal"]).optional(),
   pointerCursors: z.boolean().optional(),
+  chatWidth: z.enum(["standard", "wide", "full"]).optional(),
   pageSize: z.number().int().min(12).max(24).optional(),
   fullWidth: z.boolean().optional(),
   smartPunctuation: z.boolean().optional(),

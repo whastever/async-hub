@@ -122,10 +122,64 @@ async function shot(name) {
   });
 }
 
+/** 以实际聊天区为基准，核对新对话、已有回复与输入框在三档下的可用宽度。 */
+async function checkChatWidth() {
+  const field = page.getByLabel("对话宽度", { exact: true });
+  const main = page.locator(".chat-main");
+  const composer = main.locator(".chat-composer");
+  const answer = main.locator(".chat-turn .chat-answer").first();
+  const original = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].getSize(),
+  );
+  assert.equal((await prefs()).chatWidth, undefined);
+  for (const [mode, limit] of [["standard", 736], ["wide", 1024], ["full", null]]) {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1800, 900));
+    if (mode === "standard") assert.equal(await field.inputValue(), mode);
+    else await field.selectOption(mode);
+    await page.locator(`html[data-chat-width="${mode}"]`).waitFor();
+    if (mode !== "standard") assert.equal((await prefs()).chatWidth, mode);
+    await button("对话").click();
+    await button("新建对话").click();
+    await main.locator(".chat-intro").waitFor();
+    const area = await main.boundingBox();
+    const expected = limit ?? area.width - 32;
+    assert.equal((await composer.boundingBox()).width, expected);
+    await page.locator(".chat-link").filter({ hasText: "对话排版复核" }).first().click();
+    await answer.waitFor();
+    for (const element of [composer, answer]) {
+      const box = await element.boundingBox();
+      assert.equal(box.width, expected);
+      assert.ok(Math.abs(box.x - area.x - (area.width - expected) / 2) < 1);
+    }
+    console.log("对话宽度", mode, area.width, expected);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(920, 640));
+    await page.waitForFunction(() => window.innerWidth <= 920);
+    // 窄窗下侧栏会收起，同一帧读取，避免跨布局比较。
+    const narrow = await main.evaluate(async (el) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {
+        width: el.clientWidth,
+        scroll: el.scrollWidth,
+        input: el.querySelector(".chat-composer").getBoundingClientRect().width,
+        reply: el.querySelector(".chat-turn .chat-answer").getBoundingClientRect().width,
+      };
+    });
+    assert.ok(narrow.input <= narrow.width - 32);
+    assert.equal(narrow.reply, narrow.input);
+    assert.equal(narrow.scroll, narrow.width);
+    await openAppearance();
+  }
+  await app.evaluate(
+    ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size),
+    original,
+  );
+}
+
 try {
   seed();
   await launch();
   await openAppearance();
+  await checkChatWidth();
   const font = page.getByRole("combobox", { name: "对话字体" });
   const status = page.locator(".appearance-status");
   const save = button("保存");
@@ -294,6 +348,7 @@ try {
   await app.close();
   await launch();
   await openAppearance();
+  assert.equal(await page.getByLabel("对话宽度", { exact: true }).inputValue(), "full");
   assert.equal(
     await page.getByRole("combobox", { name: "对话字体" }).inputValue(),
     "等宽字体",
@@ -342,6 +397,9 @@ try {
   assert.ok((await restored.inputValue()).includes(selected.family));
   assert.equal(await button("保存").isDisabled(), true);
   assert.deepEqual((await prefs()).chatAppearance, legacy);
+  await button("重置界面偏好").click();
+  await page.locator('html[data-chat-width="standard"]').waitFor();
+  assert.equal(await page.getByLabel("对话宽度", { exact: true }).inputValue(), "standard");
   assert.deepEqual(errors, []);
   console.log(
     "通过 · 本机字体搜索和选择、实时预览、显式保存、未保存切页、恢复默认、重启、对话、图片预览及画布讨论",

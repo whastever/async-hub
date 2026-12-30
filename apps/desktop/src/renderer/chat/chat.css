@@ -361,10 +361,17 @@ main.chat-page {
   font: 13px var(--mono);
   overflow-wrap: anywhere;
 }
-/* 与提问卡片和输入栏共享阅读列，让长段文字在宽屏下保持可扫读。 */
+/* 正文、提问卡片和输入栏共用宽度，标准档保留原有的阅读列和自适应边距。 */
 .chat-width {
-  width: min(46rem, calc(100% - 2 * clamp(16px, 4cqw, 5rem)));
+  width: min(var(--chat-column-limit, 46rem), calc(100cqw - 2 * clamp(16px, 4cqw, 5rem)));
+  max-width: 100%;
   margin: 0 auto;
+}
+:root[data-chat-width="wide"] .chat-width {
+  --chat-column-limit: 64rem;
+}
+:root[data-chat-width="full"] .chat-width {
+  width: calc(100cqw - 32px);
 }
 .chat-inquiry {
   flex: none;
@@ -1040,6 +1047,8 @@ main.chat-page {
   min-height: 0;
   flex: 1;
   overflow: auto;
+  /* 为滚动条对称留位，正文仍以整个聊天区为中心，与下方输入框对齐。 */
+  scrollbar-gutter: stable both-edges;
   overflow-anchor: none;
   padding: 10px 0 24px;
 }

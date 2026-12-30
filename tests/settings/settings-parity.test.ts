@@ -61,6 +61,7 @@ function valid(data: unknown) {
 
 test("TASK_0022 · 旧偏好和新增控件分开写入，越界输入与脚本不能进入偏好", () => {
   assert(valid(prefs));
+  for (const chatWidth of ["standard", "wide", "full"]) assert(valid({ chatWidth }));
   assert(
     valid({
       notificationSound: "ping",
@@ -82,6 +83,7 @@ test("TASK_0022 · 旧偏好和新增控件分开写入，越界输入与脚本�
   );
   for (const data of [
     { motion: "unknown" },
+    { chatWidth: "100%" },
     { contrastMode: "true" },
     { pageSize: 11 },
     { pageSize: 25 },

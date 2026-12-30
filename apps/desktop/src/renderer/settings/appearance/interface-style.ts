@@ -51,6 +51,7 @@ export function useInterfaceStyle(prefs: Prefs) {
       customPalette: String(!!prefs.separateThemes || high),
       accent: prefs.accent ?? "blue",
       density: prefs.density ?? "regular",
+      chatWidth: prefs.chatWidth ?? "standard",
       diff: prefs.diffMarkers ?? "sign",
       contrast: high ? "high" : "normal",
       motion: reduce ? "reduce" : "allow",

@@ -375,6 +375,7 @@ export function AppearanceSettings({
             mode: 0,
             zoom: "100",
             interfaceSize: 14,
+            chatWidth: "standard",
             accent: "blue",
             density: "regular",
             codeFont: "",
@@ -389,6 +390,17 @@ export function AppearanceSettings({
         重置界面偏好
       </button>
       <InterfaceSize prefs={prefs} change={change} />
+      <Option title="对话宽度" hint="同步调整聊天正文和输入框的宽度。全宽仅保留两侧边距。">
+        <NativeSelect
+          aria-label="对话宽度"
+          value={prefs.chatWidth ?? "standard"}
+          onChange={(e) => change({ chatWidth: e.target.value as Prefs["chatWidth"] })}
+        >
+          <option value="standard">标准</option>
+          <option value="wide">宽屏</option>
+          <option value="full">全宽</option>
+        </NativeSelect>
+      </Option>
       <InterfaceFonts theme={theme} fonts={families} patch={patch} />
       <div className="appearance-settings">
         <div className="appearance-intro">
