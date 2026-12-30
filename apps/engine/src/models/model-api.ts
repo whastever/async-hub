@@ -347,20 +347,21 @@ function visible(parts: unknown) {
     })
     .join("");
 }
-/** Responses 的完成事件可能再次包含全文，已显示的增量不能重复追加。 */
-function responseText(value: unknown) {
+/** 定稿只采用公开答复。网关提供明确消息编号时，必须覆盖本流已收到的正文项。 */
+function responseText(value: unknown, textItems: Set<string>) {
   const { output, output_text } = object(value);
-  if (typeof output_text === "string") return output_text;
-  return Array.isArray(output)
+  const messages = Array.isArray(output)
     ? output
-        .map((item) => {
-          const { type, content } = object(item);
-          return !type || type === "message" ? visible(content) : "";
-        })
-        .join("")
-    : "";
+        .map(object)
+        .filter((x) => (!x.type || x.type === "message") && (!x.role || x.role === "assistant"))
+        .map((x) => ({ id: x.id, text: visible(x.content) }))
+        .filter((x) => x.text)
+    : [];
+  const ids = new Set(messages.map((x) => x.id).filter(Boolean));
+  if (ids.size && [...textItems].some((id) => !ids.has(id))) throw new Problem(incomplete);
+  if (typeof output_text === "string" && output_text.trim()) return output_text;
+  return messages.map((item) => item.text).join("");
 }
-
 /** 兼容网关可能只在完成时返回公开摘要。按条目和分段覆盖增量，不读取推理正文。 */
 function responseActivity(
   updates: ChatUpdates,
@@ -461,7 +462,7 @@ export async function generate(
   history: ChatTurn[],
   input: PromptInput,
   signal: AbortSignal,
-  append: (text: string) => void,
+  append: (text: string, replace?: boolean) => void,
   policy?: CodexPolicy,
   tools?: import("../codex/codex-tools").ToolAccess,
   updates?: ChatUpdates,
@@ -507,8 +508,8 @@ export async function generateFollowUp(
   const input = { text, files: [] };
   let result = "";
   /** 超过单行建议容量时停止读取，避免把长答案当作建议。 */
-  function append(delta: string) {
-    result += delta;
+  function append(delta: string, replace=false) {
+    result = replace ? delta : result+delta;
     if (result.length > 220) throw new Problem("建议过长");
   }
   if (access.protocol === "codex") {
@@ -568,7 +569,7 @@ async function generateHttp(
   choice: ChatChoice,
   payload: object,
   signal: AbortSignal,
-  append: (text: string) => void,
+  append: (text: string, replace?: boolean) => void,
   updates?: ChatUpdates,
   ledger?:RequestMeter,
 ) {
@@ -586,7 +587,10 @@ async function generateHttp(
     streaming = false;
   const events = frames(stream, tail?.signal);
   // Responses 的序号在单次流内单调递增。无序号的旧协议允许两个相同文本片段相邻出现。
-  let sequence = -1;
+  let sequence = -1, gap = false;
+  // 同一 HTTP 流兼容无编号网关。显式响应或公开消息编号冲突时不能用另一条答复定稿。
+  let responseId: string | undefined;
+  const textItems = new Set<string>();
   for await (const { data, json } of events) {
     streaming ||= !json;
     if (data.trim() === "[DONE]") {
@@ -606,7 +610,16 @@ async function generateHttp(
     if (choice.protocol === "responses" && typeof row.sequence_number === "number" &&
         Number.isSafeInteger(row.sequence_number) && row.sequence_number >= 0) {
       if (row.sequence_number <= sequence) continue;
+      if(sequence>=0 && row.sequence_number>sequence+1) gap=true;
       sequence = row.sequence_number;
+    }
+    if(choice.protocol==="responses"){
+      const id=object(row.response).id ?? row.response_id;
+      if(typeof id==="string" && id){
+        if(responseId && responseId!==id)throw new Problem(incomplete);
+        responseId=id;
+      }
+      if(row.type==="response.output_text.delta" && typeof row.item_id==="string")textItems.add(row.item_id);
     }
     // 有些网关在条目结束前单独发出工具失败事件。必须同时具备已知工具类型和本次调用编号。
     if (choice.protocol === "responses" && typeof row.type === "string" && typeof row.item_id === "string" && row.item_id) {
@@ -647,7 +660,6 @@ async function generateHttp(
         const partial = json ? row : object(row.response);
         truncated = object(partial.incomplete_details).reason === "max_output_tokens";
         if (!truncated) throw new Problem(incomplete);
-        if (!received) text = responseText(partial);
       }
       // 仅认可已知的模型和工具增量。未知事件和保活帧不能让无响应的连接无限延长。
       if (typeof row.type === "string" && typeof row.delta === "string" && row.delta &&
@@ -659,9 +671,14 @@ async function generateHttp(
         typeof row.delta === "string"
       )
         text = row.delta;
-      if (json || row.type === "response.completed") {
-        complete = true;
-        if (!received) text = responseText(json ? row : row.response);
+      if (json || row.type === "response.completed" || truncated) {
+        const draft=responseText(json ? row : row.response,textItems);
+        if(draft.trim()){
+          // 完成帧可补齐缺失的增量，也可以缩短或修订前文。按快照替换，不能追加第二份。
+          text=draft;
+          gap=false;
+        }
+        complete = !truncated;
       }
     } else {
       const delta = object(row.delta);
@@ -679,7 +696,7 @@ async function generateHttp(
     if (text) {
       if (text.trim()) updates?.replyPhase(true);
       updates?.stage("生成回复");
-      append(text);
+      append(text, choice.protocol === "responses" && (complete || truncated));
       received ||= !!text.trim();
     }
     if (truncated) {
@@ -707,7 +724,7 @@ async function generateHttp(
   }
   if (!received && updates?.imageError && !updates.hasImages) throw new Problem(updates.imageError);
   if (!received && !updates?.hasImages) throw new Problem(invalid);
-  if (!complete) throw new Problem(incomplete);
+  if (!complete || gap) throw new Problem(incomplete);
   return { streaming };
 }
 

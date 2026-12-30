@@ -10300,6 +10300,57 @@ test("09i 模型代理 · 引擎接受发送后等待凭据期间切换，原请
   assert.deepEqual(hits, ["原代理", "新代理"]);
 });
 
+test("对话过程 · Responses 定稿修订、缺帧、错轮与截断不会重复或误报完成", async (t) => {
+  const { provider, call, queue, end, seen, db } = fixture(t);
+  const choice = await provider({ protocol: "responses" });
+  const part = {
+    type: "response.output_text.delta",
+    sequence_number: 1,
+    delta: "甲乙",
+    item_id: "m",
+    response_id: "r",
+  };
+  for (const [tail, expected, status] of [
+    [["甲乙丙"], "甲乙丙", "已完成"],
+    [["甲乙"], "甲乙", "已完成"],
+    [["短"], "短", "已完成"],
+    [["修正", "稿"], "修正稿", "已完成"],
+    [[], "甲乙", "失败"],
+    [["错轮"], "甲乙", "失败"],
+    [["错项"], "甲乙", "失败"],
+    [["部分"], "部分", "失败"],
+  ] as const) {
+    const truncated = expected === "部分";
+    queue.push(
+      stream(part, {
+        type: truncated ? "response.incomplete" : "response.completed",
+        sequence_number: 3,
+        response: {
+          id: tail[0] === "错轮" ? "other" : "r",
+          status: truncated ? "incomplete" : "completed",
+          incomplete_details: truncated ? { reason: "max_output_tokens" } : undefined,
+          output: [
+            { type: "reasoning", content: "不可见" },
+            { type: "message", role: "user", content: "提问" },
+            ...tail.map((text, i) => ({
+              type: "message",
+              id: text === "错项" ? "x" : i ? "n" : "m",
+              content: [{ type: "output_text", text }],
+            })),
+          ],
+        },
+      }),
+    );
+    const id = await call({ op: "chatSend", choice, input });
+    const last = await end(id);
+    assert.equal(last.reply, expected);
+    assert.equal(last.status, status);
+    assert.equal(!!last.truncated, truncated);
+    assert.equal(db.chatTurns(id).at(-1)?.reply, expected);
+  }
+  assert.equal(seen.length, 8);
+});
+
 test("对话派发 · 取回中首轮完成不能继续派发，确认前编辑使旧移除失效", async t=>{
   const {call,provider,queue,end,seen}=fixture(t);
   const choice=await provider();

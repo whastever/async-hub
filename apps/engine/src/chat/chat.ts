@@ -1315,10 +1315,10 @@ export class Chat {
           files: outboundFiles(turn.input.files),
         },
         signal,
-        (text) => {
+        (text, replace) => {
           if (signal.aborted) return;
           if (text.trim()) updates?.firstText();
-          turn.reply += text;
+          turn.reply = replace ? text : turn.reply+text;
           changed();
         },
         this.db.settings().codexItems,
