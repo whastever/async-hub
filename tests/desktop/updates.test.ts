@@ -3,9 +3,19 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+  symlinkSync,
+  renameSync,
+  linkSync,
+} from "node:fs";
 import { releasePage, request } from "../../packages/protocol/src";
-import { Releases, verifyRelease } from "../../apps/desktop/src/main/app/updates";
+import {
+  Releases,
+  verifyRelease,
+} from "../../apps/desktop/src/main/app/updates";
 
 const payload = "示例安装包",
   digest = createHash("sha256").update(payload).digest("hex"),
@@ -93,19 +103,28 @@ test("1.0 安装包先比长度和摘要，核签后复核文件，校验过程�
   const asset = { ...manifest().assets[0], digest };
   const path = join(dir, asset.name);
   writeFileSync(path, payload);
-  assert.deepEqual(await verifyRelease(path, asset, async () => "通过"), {
-    complete: true,
-    signature: "通过",
-  });
+  assert.deepEqual(
+    await verifyRelease(path, asset, async () => ({
+      signature: "通过",
+      candidate: "team",
+      installed: "team",
+    })),
+    {
+      complete: true,
+      signature: "通过",
+      publisher: "与本机一致",
+    },
+  );
   assert.equal(
-    (await verifyRelease(path, asset, async () => "未通过")).signature,
+    (await verifyRelease(path, asset, async () => ({ signature: "未通过" })))
+      .signature,
     "未通过",
   );
   assert.equal(
     (
       await verifyRelease(path, asset, async () => {
         writeFileSync(path, payload + "X");
-        return "通过";
+        return { signature: "通过" };
       })
     ).complete,
     false,
@@ -119,4 +138,75 @@ test("1.0 安装包先比长度和摘要，核签后复核文件，校验过程�
     symlinkSync(path, alias);
     assert.equal((await verifyRelease(alias, asset)).complete, false);
   }
+});
+
+test("发布校验 · 错误签发者、无法确认身份、同长度换包和摘要异常均有可操作原因", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-candidate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const asset = { ...manifest().assets[0], digest };
+  const path = join(dir, asset.name);
+  writeFileSync(path, payload);
+  assert.match(
+    (await verifyRelease(join(dir, "bad\nname.dmg"), asset)).reason ?? "",
+    /控制字符/,
+  );
+  const mismatch = await verifyRelease(path, asset, async () => ({
+    signature: "通过",
+    candidate: "A",
+    installed: "B",
+  }));
+  assert.ok(mismatch.complete);
+  assert.equal(mismatch.publisher, "与本机不符");
+  assert.match(mismatch.reason ?? "", /发布者/);
+  const unknown = await verifyRelease(path, asset, async () => ({
+    signature: "通过",
+    candidate: "A",
+  }));
+  assert.equal(unknown.publisher, "无法确认");
+  assert.match(unknown.reason ?? "", /可信发布者/);
+  assert.match(
+    (await verifyRelease(path, { ...asset, digest: "" })).reason ?? "",
+    /摘要/,
+  );
+  assert.match(
+    (await verifyRelease(path, { ...asset, digest: "a".repeat(64) })).reason ??
+      "",
+    /SHA-256/,
+  );
+  const changed = await verifyRelease(path, asset, async () => {
+    renameSync(path, path + ".prior");
+    writeFileSync(path, payload);
+    return { signature: "通过", candidate: "A", installed: "A" };
+  });
+  assert.equal(changed.signature, "未检查");
+  assert.match(changed.reason ?? "", /替换/);
+  linkSync(path, path + ".alias");
+  assert.match((await verifyRelease(path, asset)).reason ?? "", /链接/);
+});
+test("发布校验 · 架构、无摘要、发布来源、错误状态和超出清单上限分别说明", async () => {
+  let data = manifest("Orbit-1.10.0-x64.dmg");
+  const svc = new Releases("1.0.0", "darwin", "arm64", async () =>
+    Response.json(data),
+  );
+  const wrong = await svc.check();
+  assert.match(wrong.blocked ?? "", /macOS arm64/);
+  assert.throws(() => svc.get(wrong.ticket), /架构/);
+  data = manifest();
+  data.assets[0].digest = "sha512:unsupported";
+  const invalid = await svc.check();
+  assert.match(invalid.blocked ?? "", /格式/);
+  data.assets[0].digest = "";
+  const missing = await svc.check();
+  assert.match(missing.blocked ?? "", /未提供/);
+  data.assets[0].browser_download_url += "/changed";
+  await assert.rejects(svc.check(), /来源/);
+  for (const [response, error] of [
+    [new Response(null, { status: 302 }), /重定向/],
+    [new Response(null, { status: 503 }), /503/],
+    [new Response("x".repeat(2097153)), /过大/],
+  ] as const)
+    await assert.rejects(
+      new Releases("1.0.0", "darwin", "arm64", async () => response).check(),
+      error,
+    );
 });

@@ -1,3 +1,4 @@
+import { useUpdateWatch } from "./update-watch";
 import { Loading } from "../shared/loading";
 import { useContext, useEffect, useState } from "react";
 import { displayLocale } from "../../desktop-language";
@@ -14,8 +15,16 @@ import { Sheet } from "../shared/components";
 import { reason } from "../connections/auth";
 const { call } = window.hub;
 /** 离开更新窗口即取消排队。只执行用户已经选择的单次操作，不自动安装和退出。 */
-export function Updates({ version, chatSession }: { version: string; chatSession?: ChatSession }) {
+export function Updates({
+  version,
+  chatSession,
+}: {
+  version: string;
+  chatSession?: ChatSession;
+}) {
   const settings = useContext(DesktopPrefs).appliedPreferences;
+  const schedule = useUpdateWatch();
+  const [saving, setSaving] = useState(false);
   const channel = settings?.updateChannel === "测试版" ? "测试版" : "正式版";
   const [queued, queue] = useState<"check" | "download">();
   const idle = !!settings?.installIdle;
@@ -23,7 +32,9 @@ export function Updates({ version, chatSession }: { version: string; chatSession
   function hasDraft() {
     return (
       !!chatSession?.questionDrafts?.size ||
-      [...(chatSession?.drafts.values() ?? [])].some((d) => d.text.trim() || d.files.length)
+      [...(chatSession?.drafts.values() ?? [])].some(
+        (d) => d.text.trim() || d.files.length,
+      )
     );
   }
   const [open, show] = useState(false),
@@ -32,9 +43,23 @@ export function Updates({ version, chatSession }: { version: string; chatSession
     [result, display] = useState<CheckResult>();
   const [busy, wait] = useState(false),
     [error, fail] = useState("");
-  /** 每次进入只刷新本地状态。显式点击才请求发布信息。 */
+  /** 只更改定期检查的联网选择，安装和浏览器下载不在此路径中。 */
+  async function toggle(enabled: boolean) {
+    if (saving) return;
+    setSaving(true);
+    fail("");
+    try {
+      await call({ op: "updateSchedule", enabled });
+    } catch (e) {
+      fail(reason(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  /** 每次进入只刷新本机状态，定期检查由独立开关控制。 */
   useEffect(() => {
-    if (open) void call({ op: "upgradeStatus" }).then(status, (e) => fail(reason(e)));
+    if (open)
+      void call({ op: "upgradeStatus" }).then(status, (e) => fail(reason(e)));
   }, [open]);
   useEffect(() => {
     queue(undefined);
@@ -57,7 +82,12 @@ export function Updates({ version, chatSession }: { version: string; chatSession
           fail("数据库快速检查异常，请先排查。");
           return;
         }
-        if (local.active || local.unconfirmed || hasDraft() || document.hidden) {
+        if (
+          local.active ||
+          local.unconfirmed ||
+          hasDraft() ||
+          document.hidden
+        ) {
           timer = window.setTimeout(() => void poll(), 2000);
           return;
         }
@@ -77,7 +107,10 @@ export function Updates({ version, chatSession }: { version: string; chatSession
     };
   }, [open, queued, channel, idle]);
   /** 文件选择和系统浏览器都由主进程处理。 */
-  async function act(action: "refresh" | "check" | "page" | "download" | "verify", ready = false) {
+  async function act(
+    action: "refresh" | "check" | "page" | "download" | "verify",
+    ready = false,
+  ) {
     if (busy || (queued && !ready)) return;
     if (idle && !ready && (action === "check" || action === "download")) {
       fail("");
@@ -96,7 +129,10 @@ export function Updates({ version, chatSession }: { version: string; chatSession
         await call({ op: "updateDownload", ticket: info.ticket });
       else if (action === "verify" && info) {
         display(undefined);
-        display((await call({ op: "updateVerify", ticket: info.ticket })) ?? undefined);
+        display(
+          (await call({ op: "updateVerify", ticket: info.ticket })) ??
+            undefined,
+        );
       }
       if (action !== "page") status(await call({ op: "upgradeStatus" }));
     } catch (e) {
@@ -106,6 +142,14 @@ export function Updates({ version, chatSession }: { version: string; chatSession
     }
   }
   const asset = info?.asset;
+  const recent = schedule?.last;
+  const clear =
+    live?.quick && live.active === 0 && live.unconfirmed === 0 && !hasDraft();
+  const consistent =
+    result?.complete &&
+    result.signature === "通过" &&
+    result.publisher === "与本机一致";
+  const locale = displayLocale(settings?.language, navigator.language);
   return (
     <>
       <button className="btn" onClick={() => show(true)}>
@@ -121,7 +165,11 @@ export function Updates({ version, chatSession }: { version: string; chatSession
           }}
           foot={
             <>
-              <button className="btn" disabled={busy || !!queued} onClick={() => act("page")}>
+              <button
+                className="btn"
+                disabled={busy || !!queued}
+                onClick={() => act("page")}
+              >
                 打开发布页
               </button>
               <span className="flex" />
@@ -136,7 +184,7 @@ export function Updates({ version, chatSession }: { version: string; chatSession
           }
         >
           <div className="portable">
-            <h3>本机 v{version} · 手动更新</h3>
+            <h3>本机 v{version} · 手动安装</h3>
             <p>
               发布来源　{releasePage} · {channel}
             </p>
@@ -149,9 +197,58 @@ export function Updates({ version, chatSession }: { version: string; chatSession
                 </button>
               </div>
             )}
-            <small>
-              仅在点击后请求公开发布信息。浏览器负责下载，应用不自动安装、重启或提交任务。
-            </small>
+            <label className="portable-ack">
+              <input
+                type="checkbox"
+                checked={schedule?.enabled ?? false}
+                disabled={!schedule || !!schedule.unavailable || saving || busy}
+                aria-label="每天检查新版本"
+                onChange={(e) => void toggle(e.target.checked)}
+              />
+              <span>
+                <b>每天检查新版本</b>
+                <br />
+                <small>
+                  开启后立即匿名读取 GitHub 公开清单，之后每 24 小时检查一次。
+                  {idle ? "后台工作繁忙时顺延。" : ""}
+                  关闭窗口后仍可检查，退出后停止。不会自动下载、安装或重启。
+                </small>
+              </span>
+            </label>
+            {schedule?.unavailable && <small>{schedule.unavailable}</small>}
+            {schedule?.enabled && (
+              <div role="status">
+                {schedule.running
+                  ? "正在检查" + channel + "…"
+                  : schedule.waiting || (
+                      <>
+                        {recent && (
+                          <p>
+                            上次{recent.automatic ? "定期" : "手动"}检查 ·{" "}
+                            {new Date(recent.at).toLocaleString(locale)}
+                            {recent.version &&
+                              " · " +
+                                (recent.newer ? "发现新版本" : "公开版本") +
+                                " v" +
+                                recent.version}
+                          </p>
+                        )}
+                        {recent?.issue &&
+                          recent.issue !== error &&
+                          recent.issue !== info?.blocked && (
+                            <p className="warn">{recent.issue}</p>
+                          )}
+                        {schedule.next && (
+                          <small>
+                            下次检查 ·{" "}
+                            {new Date(schedule.next).toLocaleString(locale)}
+                            。下载或核验前请手动检查获取最新信息。
+                          </small>
+                        )}
+                      </>
+                    )}
+              </div>
+            )}
             {error && (
               <div role="alert" className="warn">
                 {error}
@@ -160,7 +257,12 @@ export function Updates({ version, chatSession }: { version: string; chatSession
             {info && (
               <>
                 <h3>
-                  {info.newer ? "可更新至" : "最新公开" + channel} v{info.version}
+                  {info.newer
+                    ? info.blocked
+                      ? "发现新版本"
+                      : "可更新至"
+                    : "最新公开" + channel}{" "}
+                  v{info.version}
                 </h3>
                 {!info.newer && <p>没有更高的公开{channel}</p>}
                 <details open>
@@ -196,31 +298,46 @@ export function Updates({ version, chatSession }: { version: string; chatSession
                       </>
                     ) : (
                       <div className="warn">
-                        未提供校验摘要，无法核实完整性。请等待可验证的发布。
+                        {info.blocked ??
+                          "未提供校验摘要，无法核实完整性。请等待可验证的发布。"}
                       </div>
                     )}
                   </>
                 ) : (
-                  <p>该版本没有匹配当前系统和架构的安装包。</p>
+                  <p className="warn">
+                    {info.blocked ?? "该版本没有匹配当前系统和架构的安装包。"}
+                  </p>
                 )}
                 {result && (
                   <div
+                    role="status"
                     className={
-                      result.complete && result.signature === "通过" ? "portable-success" : "warn"
+                      consistent && clear ? "portable-success" : "warn"
                     }
                   >
-                    {result.complete ? "文件大小和 SHA-256 一致" : "文件不匹配或读取期间有变化"} ·
-                    平台签名{result.signature}。
-                    {result.complete && result.signature === "通过"
-                      ? "安装前仍须核对发布者身份及数据兼容说明。"
-                      : "请勿安装，保留当前版本。"}
+                    <span>
+                      {result.complete
+                        ? "文件大小和 SHA-256 一致"
+                        : "文件不匹配"}{" "}
+                      · 平台签名{result.signature} · 发布者{result.publisher}。
+                      {result.reason && result.reason + "。"}
+                      {!consistent
+                        ? "请勿安装，保留当前版本。"
+                        : !clear
+                          ? "还有未处理的任务、草稿或本机检查项，请先核对。"
+                          : "请独立确认发布来源、备份和兼容说明，再手动安装。"}
+                    </span>
                   </div>
                 )}
               </>
             )}
             <div className="between">
               <h3>升级前检查</h3>
-              <button className="btn" disabled={busy || !!queued} onClick={() => act("refresh")}>
+              <button
+                className="btn"
+                disabled={busy || !!queued}
+                onClick={() => act("refresh")}
+              >
                 刷新本机状态
               </button>
             </div>
@@ -237,13 +354,15 @@ export function Updates({ version, chatSession }: { version: string; chatSession
                     : "尚无成功换机备份记录"}
                 </p>
                 <p>
-                  检查与排队 {live.checks} · 活跃编排 {live.flows} · 生成中 {live.messages} ·
-                  构建跟踪 {live.builds} · 本机服务 {live.services}
+                  检查与排队 {live.checks} · 活跃编排 {live.flows} · 生成中{" "}
+                  {live.messages} · 构建跟踪 {live.builds} · 本机服务{" "}
+                  {live.services}
                 </p>
                 {(!live.quick || live.active > 0 || live.unconfirmed > 0) && (
                   <div className="warn">
                     {!live.quick && "请先排查数据库异常。"}
-                    {live.active > 0 && "仍有任务、服务或备份操作，请处理完成后再退出。"}
+                    {live.active > 0 &&
+                      "仍有任务、服务或备份操作，请处理完成后再退出。"}
                     {live.unconfirmed > 0 &&
                       "还有 " +
                         live.unconfirmed +
@@ -253,7 +372,8 @@ export function Updates({ version, chatSession }: { version: string; chatSession
               </>
             )}
             <p className="note">
-              请先在「设置 → 数据与迁移」备份。退出托盘后再手动安装。保留 async-hub
+              请先在「设置 → 数据与迁移」备份。退出托盘后再手动安装。保留
+              async-hub
               数据目录，升级前核对目标版本说明。旧版无法打开更高版本数据库时，保留原库，使用兼容版本或升级前同机副本恢复。
             </p>
           </div>

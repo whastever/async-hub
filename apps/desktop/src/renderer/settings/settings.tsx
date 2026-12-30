@@ -452,7 +452,7 @@ function ServiceSettings({ services }: SettingsProps) {
   return <ServiceList {...services} />;
 }
 
-/** 设置与头像弹窗共用构建时的应用信息，检查更新仍由用户手动发起。 */
+/** 设置与头像弹窗共用构建时的应用信息，定期联网须在关于页单独开启。 */
 export function About({chatSession}:Partial<SettingsProps>) {
   return (
     <div className="about-info">

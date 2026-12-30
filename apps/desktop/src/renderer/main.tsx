@@ -1,3 +1,4 @@
+import {AboutButton} from "./settings/update-watch";
 import {EngineCard,EngineNotice} from "./app/engine-status";
 import {TerminalPanel} from "./app/terminal-panel";
 import {useDesktopCommands} from "./app/desktop-commands";
@@ -303,7 +304,7 @@ function App() {
   React.useLayoutEffect(() => {
     const off = window.hub.listen((event) => {
       if (event.kind === "tone") return notificationTone(event.id);
-      if (event.kind === "engineHealth" || event.kind === "hook" || event.kind === "chat" || event.kind === "chatProgress") return;
+      if (event.kind === "updateStatus" || event.kind === "engineHealth" || event.kind === "hook" || event.kind === "chat" || event.kind === "chatProgress") return;
       if (event.kind === "offline") {
         ++syncVersion.current;
         setOffline("引擎离线，正在尝试恢复");
@@ -1337,14 +1338,7 @@ function Desktop({
               <Icon i={Bell} label="查看未读" onClick={showUnread}>
                 {allUnread > 0 && <i />}
               </Icon>
-              <button
-                className="avatar"
-                title="关于 Orbit"
-                aria-label="关于 Orbit"
-                onClick={() => show("about")}
-              >
-                A
-              </button>
+              <AboutButton open={()=>show("about")}/>
             </div>
           </header>
           <PageBody className="content" key={page}>

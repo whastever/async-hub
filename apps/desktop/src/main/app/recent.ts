@@ -402,6 +402,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "diagnosticFacts":
     case "diagnosticPreview":
     case "diagnosticExport":
+    case "updateSchedule":
     case "updateCheck":
     case "updatePage":
     case "updateDownload":

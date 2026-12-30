@@ -449,6 +449,7 @@ kbd {
   background: var(--line);
   margin: 0 4px;
 }
+.tools .avatar i,
 .tools .icon i {
   position: absolute;
   width: 8px;
@@ -459,7 +460,10 @@ kbd {
   border-radius: 50%;
   border: 1.5px solid var(--paper);
 }
+.tools .avatar i{right:-2px;top:-1px;width:10px;height:10px}
+.tools .avatar i[data-warning="true"]{background:var(--orange)}
 .avatar {
+  position:relative;
   background: linear-gradient(150deg, #dce7ff, #bdcafd);
   color: #394caf;
   border-radius: 50%;

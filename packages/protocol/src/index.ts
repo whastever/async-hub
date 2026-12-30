@@ -823,7 +823,7 @@ export interface Bridge {
   call<T extends Request>(cmd: T): Promise<Result<T>>;
   listen(
     cb: (event: {
-      kind: "engineHealth" | "tone" | "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
+      kind: "updateStatus" | "engineHealth" | "tone" | "refresh" | "navigate" | "offline" | "online" | "chat" | "chatProgress" | "hook";
       id?: string;
     }) => void,
   ): () => void;

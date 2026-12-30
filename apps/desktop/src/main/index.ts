@@ -15,6 +15,8 @@ import { OrbitBrowser } from "./browser/browser-host";
 import { runTerminal,terminalSpec,openDocument,spaceAction } from "./system/local-actions";
 import { replyFile } from "./app/reply-actions";
 import { Releases, verifyRelease } from "./app/updates";
+import { releaseIdentity } from "./app/release-signature";
+import { ReleaseWatch } from "./app/release-watch";
 import { DiagnosticPreview } from "./app/diagnostic";
 import { listLocalFonts } from "./system/local-fonts";
 import { localVoices, voiceExample } from "./voice/local-voices";
@@ -298,8 +300,10 @@ function refresh() {
     refreshTimer = undefined;
     if (!online) return;
     try {
+      const source=worker;
       const snapshot = await call({ op: "trayState" });
-      if (quitting) return;
+      if (quitting||worker!==source) return;
+      configureUpdates(snapshot.prefs);
       menu(snapshot);
       applyWindowEffects(win, snapshot.prefs, appIcon);
       if (!snapshot.prefs.alerts || (snapshot.prefs.appliedPreferences?.answerNotice === "从不" &&
@@ -714,6 +718,7 @@ function spawn() {
     clearInterval(watch);
     if (child !== worker) return;
     engineMonitor.exit(instance,code);
+    releaseWatch.disconnect();
     finishStartup();
     worker = undefined;
     stopDictation();
@@ -808,6 +813,12 @@ async function receive(event: Electron.IpcMainInvokeEvent, raw: unknown) {
 // 工作台最多保留本次运行的 100 项操作，关窗到托盘仍可查看，退出应用后释放。
 const recent: RecentAction[] = [];
 const diagnostics = new DiagnosticPreview();
+let releaseWatch:ReleaseWatch;
+/** 只使用数据库里已经应用的偏好，不根据尚未保存的选项切换发布源。 */
+function configureUpdates(prefs:Snapshot["prefs"]){
+  const settings=prefs.appliedPreferences;
+  releaseWatch.connect(settings?.updateChannel==="测试版",!!settings?.installIdle);
+}
 const releases = new Releases(
   app.getVersion(),
   process.platform,
@@ -963,8 +974,11 @@ async function perform(cmd: Request) {
   try {
     reply = await dispatch(cmd);
     // 站点和文件授权撤回后不能等托盘异步刷新，下一次请求必须按新配置处理。
-    if (cmd.op === "pref" && (cmd.data.preferenceDrafts || cmd.data.trustedSites || cmd.data.browserMode))
-      orbitBrowser.configure((await call({ op: "trayState" })).prefs);
+    if (cmd.op === "pref" && (cmd.data.preferenceDrafts || cmd.data.trustedSites || cmd.data.browserMode)){
+      const {prefs}=await call({op:"trayState"});
+      orbitBrowser.configure(prefs);
+      configureUpdates(prefs);
+    }
     return reply;
   } finally {
     const action = describeAction(cmd, reply?.data, !reply);
@@ -1627,15 +1641,24 @@ async function dispatch(cmd: Request) {
     return { data: await call(cmd, result.filePaths[0]) };
   }
   if (cmd.op === "upgradeStatus") return upgradeState();
+  if(cmd.op==="updateSchedule"){
+    if(cmd.enabled===undefined)return {data:releaseWatch.view()};
+    if(cmd.enabled)configureUpdates((await call({op:"trayState"})).prefs);
+    return {data:releaseWatch.enable(cmd.enabled)};
+  }
   if (cmd.op === "updateCheck" || cmd.op === "updateVerify" || cmd.op === "updateDownload" || cmd.op === "updatePage") {
-    const settings = (await call({ op: "trayState" })).prefs.appliedPreferences;
+    const source=worker,target=win;
+    const {prefs}=await call({op:"trayState"});
+    configureUpdates(prefs);
+    const settings = prefs.appliedPreferences;
     const beta = settings?.updateChannel === "测试版";
     if ((cmd.op === "updateCheck" || cmd.op === "updateDownload") && settings?.installIdle) {
       const { data } = await upgradeState();
       if (!data.quick || data.active || data.unconfirmed)
         throw new Problem("更新前有待处理事项，请等待空闲后再试。");
     }
-    if (cmd.op === "updateCheck") return { data: await releases.check(beta) };
+    if(source!==worker||!target||win!==target||target.isDestroyed())throw new Problem("窗口或引擎已变化，请重新检查");
+    if (cmd.op === "updateCheck") return { data: await releaseWatch.manual() };
     if (cmd.op === "updatePage" || cmd.op === "updateDownload") {
       if (cmd.op === "updateDownload") {
         const item = releases.get(cmd.ticket, beta);
@@ -1653,8 +1676,13 @@ async function dispatch(cmd: Request) {
         properties: ["openFile"],
       });
       if (result.canceled || !result.filePaths.length) return { data: null };
-      releases.get(cmd.ticket, (await call({ op: "trayState" })).prefs.appliedPreferences?.updateChannel === "测试版");
-      return { data: await verifyRelease(result.filePaths[0], asset) };
+      // 原生选择和系统签名检查都可能耗时，期间切换通道、窗口、引擎或新检查都会使结果失效。
+      if(source!==worker||win!==target||target.isDestroyed())throw new Problem("窗口或引擎已变化，请重新选择");
+      releases.get(cmd.ticket,(await call({op:"trayState"})).prefs.appliedPreferences?.updateChannel==="测试版");
+      const data=await verifyRelease(result.filePaths[0],asset,path=>releaseIdentity(path,app.isPackaged?process.execPath:undefined));
+      if(source!==worker||win!==target||target.isDestroyed())throw new Problem("窗口或引擎已变化，请重新校验");
+      releases.get(cmd.ticket,(await call({op:"trayState"})).prefs.appliedPreferences?.updateChannel==="测试版");
+      return {data};
     }
   }
   if (cmd.op === "diagnosticPreview") {
@@ -1926,7 +1954,15 @@ function launch() {
   session.defaultSession.setPermissionCheckHandler(() => false);
   menu();
   ipcMain.handle("hub:call", receive);
-  powerMonitor.on("resume", () => worker?.postMessage({ kind: "resume" }));
+  releaseWatch=new ReleaseWatch(join(app.getPath("userData"),"release-watch.json"),app.getVersion(),releases,async()=>{
+    const {data}=await upgradeState();
+    if(!data.quick)return "本机数据库快速检查异常，请先排查";
+    if(data.active||data.unconfirmed||engineMonitor.status().current?.work.length)return "等待后台工作结束或核对未确认构建";
+  },()=>emit("updateStatus"),!!development);
+  powerMonitor.on("resume", () => {
+    worker?.postMessage({ kind: "resume" });
+    void releaseWatch.due();
+  });
   app.on("activate", () => openWindow());
   spawn();
   // 手动启动时窗口与引擎并行准备。登录自启和引擎重启均不弹窗。
@@ -1951,6 +1987,7 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.unregisterAll();
     services.close();
     engineMonitor.stop();
+    releaseWatch?.stop();
     if (!worker) {quitting=true;return}
     e.preventDefault();
     if (quitting) return;
