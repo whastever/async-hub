@@ -1620,8 +1620,7 @@ async function dispatch(cmd: Request) {
   }
   if (cmd.op === "serviceSave" || cmd.op === "serviceRemove") {
     const id = cmd.op === "serviceSave" ? cmd.data.id : cmd.id;
-    if (services.inUse(id)) throw new Problem("请先停止此实例");
-    return { data: await call(cmd) };
+    return { data: await services.change(id, () => call(cmd)) };
   }
   if (cmd.op === "serviceStart") {
     const spec = await call({ op: "serviceInfo", id: cmd.id });

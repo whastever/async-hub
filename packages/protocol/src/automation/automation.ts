@@ -123,6 +123,12 @@ export const serviceSpec = z.strictObject({
 export type ServiceSpec = z.infer<typeof serviceSpec>;
 export type ServiceStatus = {
   id: string;
+  /** 每次确认后的新进程单独编号，不从可变的仓库名称推断日志归属。 */
+  instance: string;
+  directory: string;
+  launch: ServiceSpec;
+  /** 已输出的脱敏行数，滚动窗口淘汰旧行后仍能定位。 */
+  total: number;
   state: "启动中" | "运行中" | "已停止" | "启动失败" | "停止中";
   lines: string[];
   time: number;

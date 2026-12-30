@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -88,6 +89,18 @@ export class LocalServices {
   list() {
     return [...this.state.values()];
   }
+  /** 编辑或删除结束的配置后，不将旧目录的输出关联到新配置。 */
+  async change<T>(id: string, save: () => Promise<T>) {
+    if (this.inUse(id)) throw new Problem("请先停止此实例");
+    this.pending.add(id);
+    try {
+      const result = await save();
+      this.state.delete(id);
+      return result;
+    } finally {
+      this.pending.delete(id);
+    }
+  }
   /** 启动前核对目录、具体脚本和占用状态。确认期间变化时重新选择。 */
   async start(path: string, spec: ServiceSpec, confirm: Confirmation) {
     const { id, port, manager, script } = serviceSpec.parse(spec);
@@ -136,18 +149,21 @@ export class LocalServices {
       );
       const status: ServiceStatus = {
         id,
+        instance: randomUUID(),
+        launch: { id, repo: spec.repo, manager, script, port },
+        directory: path,
+        total: 0,
         time: Date.now(),
         state: "启动中",
         lines: [],
       };
       this.state.set(id, status);
       this.running.set(id, { port, process: child, status });
+      /** stdout 与 stderr 共用同一实例的可见行序号。 */
       const append = (line: string) => {
-        if (line)
-          status.lines = [
-            ...status.lines.slice(-99),
-            redact(line).slice(0, 500),
-          ];
+        if (!line) return;
+        status.total++;
+        status.lines = [...status.lines.slice(-99), redact(line).slice(0, 500)];
       };
       for (const stream of [child.stdout, child.stderr]) {
         const decoder = new StringDecoder("utf8");
@@ -155,9 +171,9 @@ export class LocalServices {
           secret = false;
         // 按完整行过滤，避免敏感字段跨数据块时后半段未经处理流出。
         const flush = (value: string) => {
-          if (/-----BEGIN .*PRIVATE KEY-----/.test(value)) secret = true;
+          if (/-----BEGIN .*PRIVATE KEY-----/i.test(value)) secret = true;
           if (!secret) append(value);
-          if (/-----END .*PRIVATE KEY-----/.test(value)) secret = false;
+          if (/-----END .*PRIVATE KEY-----/i.test(value)) secret = false;
         };
         stream.on("data", (chunk) => {
           const lines = (buffer + decoder.write(chunk)).split(/\r?\n/);

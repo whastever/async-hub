@@ -1,3 +1,4 @@
+import { useServiceLogs } from "./service-logs";
 import { HookSettings } from "../settings/status-settings";
 import type { PreferenceProps } from "../settings/desktop-preferences";
 import { TraceButton } from "./notice-trail";
@@ -144,6 +145,7 @@ export function AutomationPage(props: DevProps & { changePrefs: PreferenceProps[
     [service, configure] = useState<ServiceSpec>(),
     [removing, remove] = useState<{ id: string; isRule: boolean }>();
   const [status, update] = useState<ServiceStatus[]>([]);
+  const logs = useServiceLogs(tab === "本地服务" ? status : []);
   useEffect(() => {
     let alive = true;
     void Promise.all([
@@ -166,20 +168,22 @@ export function AutomationPage(props: DevProps & { changePrefs: PreferenceProps[
   useEffect(() => {
     if (tab !== "本地服务") return;
     let live = true;
-    const load = () =>
-      void call({ op: "serviceStatus" }).then(
-        (x) => {
-          if (live) update(x);
-        },
-        (e) => {
-          if (live) fail(reason(e));
-        },
-      );
-    load();
-    const timer = setInterval(load, 2000);
+    let timer: number;
+    /** 前一次读取完毕再刷新，旧响应不能覆盖重启后的新实例。 */
+    async function load() {
+      try {
+        const current = await call({ op: "serviceStatus" });
+        if (live) update(current);
+      } catch (e) {
+        if (live) fail(reason(e));
+      } finally {
+        if (live) timer = window.setTimeout(load, 2000);
+      }
+    }
+    void load();
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [tab, state]);
   /** 只跳转到现有业务视图，定位不会执行或补发。 */
@@ -386,9 +390,14 @@ export function AutomationPage(props: DevProps & { changePrefs: PreferenceProps[
                       {live?.detail}
                     </small>
                   </span>
+                  {live && (
+                    <button className="link" onClick={() => logs.open(x.id)}>
+                      运行日志
+                    </button>
+                  )}
                   <button
                     className="btn"
-                    disabled={!repo || live?.state === "停止中"}
+                    disabled={(!repo && !running) || live?.state === "停止中"}
                     onClick={() =>
                       act(() =>
                         call({
@@ -426,15 +435,10 @@ export function AutomationPage(props: DevProps & { changePrefs: PreferenceProps[
                     删除
                   </button>
                 </div>
-                {live && (
-                  <details className="dev-lines">
-                    <summary>运行日志 · {label(live.time)}</summary>
-                    <pre>{live.lines.join("\n") || "尚无输出"}</pre>
-                  </details>
-                )}
               </div>
             );
           })}
+          {logs.panel}
         </section>
       )}
       {error && (

@@ -138,6 +138,9 @@ try {
     "undefined:undefined",
   );
   assert.equal(await guest("document.body.dataset.ran"), "yes");
+  // 网页内的事件停留在其独立视图，不能把命令传入工作台。
+  await guest("window.dispatchEvent(new CustomEvent('orbit:open-terminal',{detail:{command:'echo web-draft'}}))");
+  assert.equal(await page.getByLabel("终端命令").count(), 0);
   let bar = await toolbar();
   await assert.rejects(bar.evaluate(() => window.hub.call({ op: "state" })));
   await check(

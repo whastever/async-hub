@@ -1,0 +1,109 @@
+.service-logs {
+  display: grid;
+  gap: 7px;
+  padding-top: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.service-tabs,
+.service-search,
+.service-tabs > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.service-tabs > div {
+  background: var(--soft);
+  border-radius: 8px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  min-width: 0;
+}
+.service-tabs > div[data-shown="true"] {
+  border-color: var(--accent);
+}
+.service-tabs button {
+  color: var(--sub);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  padding: 4px;
+}
+.service-tabs button:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent);
+}
+.service-log-grid {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 320px;
+  height: clamp(320px, 47vh, 620px);
+}
+.service-log-grid[data-direction="row"]:has(.service-divider) {
+  height: clamp(420px, calc(100dvh - 245px), 850px);
+}
+.service-log-grid > div {
+  min-width: 0;
+  min-height: 0;
+}
+.service-divider {
+  order: 2;
+  cursor: col-resize;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+.service-divider::before {
+  content: "";
+  border-radius: 2px;
+  width: 3px;
+  height: 48px;
+  background: var(--line);
+}
+.service-log-grid[data-direction="row"] .service-divider {
+  cursor: row-resize;
+}
+.service-log-grid[data-direction="row"] .service-divider::before {
+  width: 48px;
+  height: 3px;
+}
+.service-divider:is(:hover, :focus-visible, :active)::before {
+  background: var(--accent);
+}
+.service-output:not([hidden]) {
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.service-output > small,
+.service-output > b {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.service-search input {
+  flex: 1 1 7em;
+}
+.service-lines {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  font:
+    12px/1.65 ui-monospace,
+    monospace;
+  color: var(--ink);
+  background: var(--soft);
+  border-radius: 6px;
+  padding: 8px;
+  scrollbar-gutter: stable;
+}
+.service-lines mark {
+  background: var(--accent);
+  color: var(--paper);
+}
