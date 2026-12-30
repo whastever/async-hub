@@ -4,6 +4,7 @@ import {
   operationLabels,
   redact,
   type ChatOperation,
+  type ChatActivityEntry,
   type ChatImageTiming,
   type ChatStats,
   type ChatTurn,
@@ -89,7 +90,7 @@ function commandCounts(raw: unknown) {
   return counts;
 }
 
-/** 仅桌面对话接收公开进度。条目标识留在生成进程，界面和历史只保留有限的纯文本。 */
+/** 原始事件标识只留在引擎。快照携带本轮稳定位置，行号可以随淘汰或撤回改变。 */
 export class ChatUpdates {
   // 仅在本轮内存中绑定补充请求的本机账号，不写入对话或渲染进程。
   account?: string;
@@ -97,13 +98,48 @@ export class ChatUpdates {
   private characters = 0;
   private lines = new Map<
     string,
-    { text: string; operation?: OperationLine }
+    { text: string; operation?: OperationLine; entry: ChatActivityEntry }
   >();
+  private sequence = 0;
+  // 当前边界用首次出现的位置表示。旧快照里的段号只参与同轮的相等比较。
+  private section = 0;
+  // 允许晚到的公开类型回到首次出现的位置，已淘汰的永久条目不会因重复定稿重新出现。
+  private positions = new Map<string, number>();
+  private omitted = new Set<string>();
+  private omittedRunning = new Set<string>();
+  private overflow = { running: 0, done: 0, failed: 0, lines: 0 };
+
+  /** 未知阶段的助手增量先占位，尚未确认时不展示空说明。 */
+  reserve(key: string) {
+    if (!this.positions.has(key)) this.positions.set(key, ++this.sequence);
+    return this.positions.get(key)!;
+  }
+
+  /** 只显示服务端明确报告的重连，不产生新的请求，也不为等待续期。 */
+  reconnecting(active: boolean) {
+    if (!!this.turn.recovering === active) return;
+    if (active) this.turn.recovering = true;
+    else delete this.turn.recovering;
+    this.changed(false);
+  }
+
+  /** 等待协议确认消息用途，正式正文到达后才允许自动收起已结束的操作。 */
+  replyPhase(final: boolean) {
+    const phase = final ? "final" : "draft";
+    if (this.turn.replyPhase === phase) return;
+    this.turn.replyPhase = phase;
+    this.changed(false);
+  }
+
+  /** 仅当协议明确报告到达输出上限时显示截断，网络中断仍由失败通道处理。 */
+  truncated() {
+    this.turn.truncated = true;
+  }
 
   /** 与正文共用本轮的变更通知和停止条件。 */
   constructor(
     private turn: ChatTurn,
-    private changed: () => void,
+    private changed: (activity?: boolean) => void,
     readonly runtime?: CodexRuntime,
     readonly owner?: string,
     readonly restore?: (account: string, homeKey?: string, changedHome?: boolean) => (NativeBinding & { through: string }) | undefined,
@@ -439,13 +475,37 @@ export class ChatUpdates {
     this.imageChanged();
   }
 
-  /** 步骤按最新完整快照替换，原有过程区仍只记进行中的步骤。 */
+  // 步骤重新进入是新事件，和计划表中的当前位置分开记录。
+  private visitedSteps = new Set<string>();
+
+  /** 同一活动步骤内的补充只更新清单。回退、换位及离开步骤打断相邻操作。 */
   plan(steps: NonNullable<ChatTurn["plan"]>) {
-    this.turn.plan = steps.map(({ step, status }) => ({ step: publicDetail(step), status }));
-    const current = this.turn.plan.findIndex(item => item.status === "inProgress");
-    const step = this.turn.plan[current]?.step;
-    if (step && this.lines.get("plan:" + current)?.text !== step) this.step("plan:" + current, step);
-    else this.changed();
+    const previous = this.turn.plan ?? [];
+    const plan = steps.map(({ step, status }) => ({ step: publicDetail(step), status }));
+    if (this.turn.plan && previous.length === plan.length && plan.every((p,i) =>
+      p.step === previous[i].step && p.status === previous[i].status)) return;
+    this.turn.plan = plan;
+    const before = previous.findIndex(item => item.status === "inProgress");
+    const current = plan.findIndex(item => item.status === "inProgress");
+    const step = plan[current]?.step;
+    if (before === current && previous[before]?.step === step) return this.changed();
+    const key = "plan:" + (this.sequence + 1);
+    if (current < 0) {
+      const text = !plan.length ? "计划已清空" : plan.every(s => s.status === "completed")
+        ? "计划步骤均已完成" : "计划已更新，暂无进行中的步骤";
+      this.step(key, text, false, undefined, {kind:"plan"});
+      return;
+    }
+    const identity = current + ":" + step;
+    const returned = this.visitedSteps.has(identity) ||
+      (previous[current]?.step === step && previous[current].status === "completed");
+    this.visitedSteps.add(identity);
+    this.step(key, step, false, undefined, { kind: "plan", step: current + 1, returned });
+  }
+
+  /** 确认收到补充才划段。原文已经在提问中，不在过程里复制用户输入。 */
+  guided() {
+    this.step("guide:" + (this.sequence + 1), "已收到你的引导", false, undefined, {kind:"guide"});
   }
 
   /** 只接纳本轮已返回的预测，完成前不作为草稿展示。 */
@@ -455,10 +515,12 @@ export class ChatUpdates {
 
   /** 已审批的单次工具保留原来的公开名称和位置，失败回执也归属于同一次调用。 */
   selectedTool(id: string, name: string, state: ChatOperation["state"], error?: string) {
-    this.tool("tool:" + id, state === "running");
+    const key = "selected:" + id;
+    if (this.seenTools.has(key) && (!this.activeTools.has(key) || state === "running")) return;
+    this.tool(key, state === "running");
     const detail = publicDetail(name);
     const prefix = state === "done" ? "已收到工具返回" : operationLabels.tool[state];
-    this.step("tool", prefix + " · " + detail, false, {kind:"tool",state,detail,error});
+    this.step(key, prefix + " · " + detail, false, {kind:"tool",state,detail,error});
   }
 
   /** 合并本轮工具的开始与结束事件。已完成或已滚出窗口的事件不重复插入。 */
@@ -471,6 +533,7 @@ export class ChatUpdates {
     if (!id) return;
     const key = kind + ":" + id;
     const prior = this.lines.get(key)?.operation;
+    if (started && this.seenTools.has(key)) return;
     const name =
       kind === "view" && typeof item.path === "string"
         ? item.path.split(/[\\/]/).pop()
@@ -565,7 +628,7 @@ export class ChatUpdates {
     if (!text) return this.removeLine(id);
     // 问题可能紧接着正文到达。只有后续真实正文或工具事件才能恢复对应的忙碌指示。
     if (pending && this.turn.progress?.stage === "生成回复") this.stage("等待响应");
-    this.step(id, text);
+    this.step(id, text, false, undefined, {kind: pending ? "question" : "answer"});
   }
 
   /** 原生线程自然结束后只保留公开待答信息，避免排队消息或追问预测代答。 */
@@ -577,12 +640,23 @@ export class ChatUpdates {
   }
 
   /** 同一条目增量追加，定稿原位替换。只保留最近的步骤，以免进度挤占回答空间。 */
-  step(key: string, text: unknown, append = false, operation?: OperationLine) {
+  step(key: string, text: unknown, append = false, operation?: OperationLine,
+    tag?: Pick<ChatActivityEntry, "kind" | "step" | "returned">) {
     if (typeof text !== "string" || !text) return;
-    const previous = this.lines.get(key)?.text;
+    if (this.omitted.has(key)) {
+      // 只有超过整个窗口容量的并行操作才会在执行中被淘汰。回执更新原统计，不挪到新阶段。
+      if (operation && operation.state !== "running" && this.omittedRunning.delete(key)) {
+        this.overflow.running--;
+        this.overflow[operation.state]++;
+        this.publishActivity();
+      }
+      return;
+    }
+    const prior = this.lines.get(key);
+    const previous = prior?.text;
     const full = (append ? (previous ?? "") : "") + text;
     const next = full.length > 2000 ? full.slice(0, 1999) + "…" : full;
-    if (previous === next && !operation) return;
+    if (previous === next && !operation && (!tag || tag.kind === prior?.entry.kind)) return;
     // 公开说明或只发完成帧的工具可能先于正文到达，不能继续显示为等待首次响应。
     const progress = this.turn.progress;
     if (progress?.stage === "等待响应" && next.trim() && !progress.completed?.includes("等待响应")) {
@@ -590,12 +664,41 @@ export class ChatUpdates {
         ...progress, since: this.now(), completed: [...(progress.completed ?? []), "等待响应"],
       };
     }
-    this.lines.set(key, { text: next, operation });
+    const kind = tag?.kind ?? (operation ? "operation" : key.startsWith("summary:") ? "summary" :
+      key.startsWith("plan:") ? "plan" : "message");
+    const order = this.reserve(key);
+    if (!prior && !operation) {
+      // 协议可能在数项操作后才把较早的正文定性为公开说明。只从原位置切到下一处
+      // 已知边界，不拆开较新的计划段，也不能改写流式追赶还在使用的上一个快照。
+      this.section = Math.max(this.section, order);
+      if (order < this.sequence) {
+        for (const row of this.lines.values()) {
+          if (row.operation && row.entry.order > order && row.entry.section < order)
+            row.entry = { ...row.entry, section: order };
+        }
+      }
+    } else if (prior?.entry.kind === "question" && kind === "answer") {
+      // 答案原位更新，实际答题时刻之后的操作才另组。
+      this.section = this.sequence + 1;
+    }
+    const entry: ChatActivityEntry = prior
+      ? { ...prior.entry, kind }
+      : { order, section: operation ? this.section : order, kind, ...tag };
+    this.lines.set(key, { text: next, operation, entry });
+    if (!prior && order < this.sequence)
+      this.lines = new Map([...this.lines].sort((a, b) => a[1].entry.order - b[1].entry.order));
     // 保留原有 48,000 字符预算，短操作较多时也能保留前面各环节的说明。
     this.characters += next.length - (previous?.length ?? 0);
     while (this.lines.size > 120 || this.characters > 48000) {
-      const oldest = this.lines.keys().next().value!;
-      this.characters -= this.lines.get(oldest)!.text.length;
+      const rows = [...this.lines];
+      const [oldest, row] = rows.find(([, r]) =>
+        r.entry.kind !== "question" && (!r.operation || r.operation.state === "done")) ??
+        rows.find(([, r]) => r.operation?.state === "failed") ?? rows[0];
+      this.characters -= row.text.length;
+      this.omitted.add(oldest);
+      if (row.operation?.state === "running") this.omittedRunning.add(oldest);
+      this.overflow.lines++;
+      if (row.operation) this.overflow[row.operation.state]++;
       this.lines.delete(oldest);
     }
     this.publishActivity();
@@ -619,6 +722,8 @@ export class ChatUpdates {
   private publishActivity() {
     const visible = [...this.lines].filter(([, line]) => line.text.trim());
     this.turn.activity = visible.map(([, line]) => line.text);
+    this.turn.activityEntries = visible.map(([, line]) => line.entry);
+    if (this.overflow.lines) this.turn.omittedActivity = { ...this.overflow };
     // 窗口淘汰旧行或空摘要变为可见时，按同一份快照重新定位操作。
     delete this.turn.operations;
     visible.forEach(([id, { operation }], index) => {
@@ -636,7 +741,7 @@ export class ChatUpdates {
         (this.turn.operations ??= {})[index] = { kind: "note", state: "done" };
       }
     });
-    const tool = visible.findIndex(([id]) => id === "tool");
+    const tool = visible.findIndex(([id]) => id.startsWith("selected:"));
     if (tool < 0) delete this.turn.toolActivity;
     else this.turn.toolActivity = tool;
     this.changed();
@@ -658,7 +763,9 @@ export class ChatUpdates {
   replaceReply(text: string) {
     if (!text.trim()) {
       delete this.stats.firstTextMs;
+      delete this.turn.replyPhase;
       if (this.turn.progress) delete this.turn.progress.firstTextMs;
+      if (this.turn.progress?.stage === "生成回复") this.stage("等待响应");
     }
     this.turn.reply = text;
     this.changed();

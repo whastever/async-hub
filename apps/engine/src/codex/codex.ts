@@ -1557,8 +1557,12 @@ export async function generateWithCodex(
       // 异步卡片和普通进度都不属于最终答复，防止 CLI 先发增量再补交付类型时重复显示。
       const asyncItems = new Map<string, unknown>();
       const commentary = new Set<string>();
+      // 已定稿的公开说明也可能收到迟到增量。允许后来的阶段校正，禁止拼回旧字。
+      const settledMessages = new Set<string>();
       // CLI 在同一轮内自动重试时可能更换条目编号。只有完成帧能确认前一段正文应保留。
       const confirmed = new Set<string>();
+      // 增量可能先于阶段标记。未知类型先预览，不能据此收起过程或宣称结束。
+      const finalMessages = new Set<string>();
       let retrying = false;
       /** 重新汇总可见正文，保留其他消息的原始顺序，不改动问题、回执和操作记录。 */
       function refreshReply() {
@@ -1567,6 +1571,9 @@ export async function generateWithCodex(
           .map(([, part]) => part)
           .join("");
         updates?.replaceReply(answer);
+        if (answer.trim()) updates?.replyPhase([...sent].some(([key, text]) =>
+          !commentary.has(key) && !asyncItems.has(key) && !!text.trim() &&
+          (confirmed.has(key) || finalMessages.has(key))));
         received = !!answer.trim();
       }
       /** 新正文到达才撤下上次断开的草稿。若重试最终失败，仍能查看此前已经流出的内容。 */
@@ -1894,6 +1901,7 @@ export async function generateWithCodex(
           if (review || !p.willRetry)
             throw new Problem(modelError(p.error) ?? imageFailure.message ?? failed);
           retrying = !!updates;
+          updates?.reconnecting(true);
           continue;
         }
         if (
@@ -1902,14 +1910,19 @@ export async function generateWithCodex(
           typeof p.itemId === "string"
         ) {
           streaming = true;
-          if (asyncItems.has(p.itemId)) continue;
+          if (asyncItems.has(p.itemId) || settledMessages.has(p.itemId)) continue;
+          updates?.reserve("message:" + p.itemId);
+          if (p.delta) updates?.reconnecting(false);
           if (retrying && !commentary.has(p.itemId) && p.delta) discardDrafts();
           if (p.delta.trim()) updates?.firstMessage();
           sent.set(p.itemId, (sent.get(p.itemId) ?? "") + p.delta);
           if (commentary.has(p.itemId))
             updates?.step("message:" + p.itemId, p.delta, true);
           else {
-            if (p.delta) updates?.stage("生成回复");
+            if (p.delta) {
+              updates?.replyPhase(finalMessages.has(p.itemId) || confirmed.size > 0);
+              updates?.stage("生成回复");
+            }
             append(p.delta);
             received ||= !!p.delta.trim();
           }
@@ -1953,6 +1966,8 @@ export async function generateWithCodex(
           const item = chatItem.safeParse(p.item);
           if (!item.success) continue;
           const { type, id, text, phase, summary } = item.data;
+          if (type === "agentMessage") updates?.reserve("message:" + id);
+          if (method === "item/started") updates?.reconnecting(false);
           if (["webSearch", "dynamicToolCall", "mcpToolCall", "commandExecution", "imageGeneration", "collabAgentToolCall", "imageView"].includes(type))
             access?.observedTool?.();
           const questions = item.data.questions;
@@ -2045,7 +2060,10 @@ export async function generateWithCodex(
               "command",
               id,
               method === "item/started",
-              project ? { ...item.data, command: undefined } : item.data,
+              // 项目命令不显示文本。普通对话只保留已知命令名和固定子命令，不透传参数。
+              { ...item.data, command: !project && typeof item.data.command === "string"
+                ? /^(?:git (?:status|log|show|diff|branch)|(?:pnpm|npm|yarn) (?:test|build|lint)|rg|ls|cat|node)(?=\s|$)/.exec(item.data.command)?.[0]
+                : undefined },
             );
             continue;
           }
@@ -2054,11 +2072,23 @@ export async function generateWithCodex(
             summary?.forEach((part, index) => updates.summary(id, index, part));
           }
           if (type !== "agentMessage") continue;
+          if (phase === "final_answer" && commentary.delete(id)) {
+            updates?.removeCommentary(id);
+            refreshReply();
+          }
+          if (phase === "final_answer") {
+            finalMessages.add(id);
+            if (sent.get(id)?.trim()) updates?.replyPhase(true);
+          }
           if (updates && phase === "commentary" && !commentary.has(id)) {
             commentary.add(id);
-            if (sent.has(id)) refreshReply();
+            if (sent.has(id)) {
+              refreshReply();
+              updates.step("message:" + id, sent.get(id));
+            }
           }
-          if (method !== "item/completed" || text === undefined) continue;
+          if (method !== "item/completed" || text === undefined || settledMessages.has(id)) continue;
+          settledMessages.add(id);
           if (retrying && !commentary.has(id) && text) discardDrafts();
           if (text.trim()) updates?.firstMessage();
           const previous = sent.get(id) ?? "";
@@ -2066,7 +2096,11 @@ export async function generateWithCodex(
           sent.set(id, text);
           if (commentary.has(id)) updates?.step("message:" + id, text);
           else {
-            if (text.trim()) confirmed.add(id);
+            if (text.trim()) {
+              confirmed.add(id);
+              updates?.replyPhase(true);
+              updates?.reconnecting(false);
+            }
             if (text.length > previous.length) {
               updates?.stage("生成回复");
               append(text.slice(previous.length));

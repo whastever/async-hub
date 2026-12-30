@@ -373,6 +373,73 @@ main.chat-page {
 :root[data-chat-width="full"] .chat-width {
   width: calc(100cqw - 32px);
 }
+/* 计划跟随当前轮次，清单向上展开，不挤走问题卡和输入框。 */
+.chat-live-plan {
+  flex:none;
+  position:relative;
+  margin-block:4px 8px;
+  font-size:13px;
+  color:var(--sub);
+}
+.chat-live-plan > button {
+  display:grid;
+  width:100%;
+  grid-template-columns:auto auto minmax(0,1fr) auto;
+  gap:4px 9px;
+  align-items:center;
+  text-align:left;
+  padding:7px 12px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--paper);
+  color:inherit;
+  cursor:pointer;
+}
+.chat-live-plan > button:hover, .chat-live-plan > button:focus-visible { background:var(--fill) }
+.chat-live-plan > button > svg:first-child, .chat-live-plan li[data-state="inProgress"] { color:var(--accent) }
+.chat-live-plan > button[aria-expanded="true"] > svg:last-of-type { transform:rotate(180deg) }
+.chat-live-plan > button small {
+  grid-column:2/4;
+  display:flex;
+  gap:16px;
+  min-width:0;
+  font-size:12px;
+}
+.chat-live-plan > button small span,
+.chat-plan-current { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.chat-live-plan > button small span { min-width:min(40%, 120px) }
+.chat-plan-count { font-variant-numeric:tabular-nums }
+.chat-plan-current { color:var(--ink); font-weight:500 }
+.chat-live-plan ol {
+  position:absolute;
+  inset:auto 0 calc(100% + 5px);
+  z-index:5;
+  overflow:auto;
+  max-height:min(32vh, 300px);
+  margin:0;
+  padding:6px 14px;
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:12px;
+  box-shadow:0 6px 22px #0001;
+}
+.chat-live-plan li {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr) auto;
+  gap:10px;
+  align-items:baseline;
+  padding:6px 0;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.chat-live-plan li svg { align-self:start; margin-top:2px }
+.chat-live-plan li[data-state="completed"] svg { color:var(--green,var(--sub)) }
+.chat-live-plan li small { font-size:12px }
+@container (max-width: 490px) {
+  .chat-live-plan > button { grid-template-columns:auto minmax(0,1fr) auto }
+  .chat-live-plan > button > svg:last-of-type { grid-column:3; grid-row:1 }
+  .chat-live-plan .chat-plan-current, .chat-live-plan > button small { grid-column:2/4 }
+}
 .chat-inquiry {
   flex: none;
   min-width: 0;
@@ -1052,6 +1119,23 @@ main.chat-page {
   overflow-anchor: none;
   padding: 10px 0 24px;
 }
+.chat-running-status {
+  flex:none;
+  display:flex;
+  align-items:baseline;
+  flex-wrap:wrap;
+  gap:2px 10px;
+  color:var(--ink);
+  padding:6px 0;
+  font-size:13px;
+  line-height:1.5;
+  border-top:1px solid var(--line);
+  overflow-wrap:anywhere;
+}
+.chat-running-status small { font-size:12px }
+.chat-running-status small:not(.chat-operation-issues) { color:var(--sub) }
+.chat-running-status:has(+ .chat-bottom) { padding-inline-end:40px }
+.chat-running-status + .chat-bottom { align-self:flex-end; right:10px; bottom:1px }
 .chat-bottom {
   position: absolute;
   bottom: 12px;
@@ -1242,6 +1326,20 @@ main.chat-page {
 .chat-generating, .chat-activity { margin:0 0 7px }
 .chat-activity summary { width:fit-content; max-width:100%; white-space:nowrap; cursor:pointer; user-select:none }
 .chat-activity summary:hover { color:var(--ink) }
+.chat-activity .chat-plan-stage > details > summary {
+  white-space:normal;
+  text-wrap:pretty;
+}
+.chat-plan-stage > details[open] > summary > svg { transform:rotate(90deg) }
+.chat-plan-stage[data-current="true"] > details > summary, .chat-plan-stage[data-current="true"] > span { color:var(--ink); font-weight:500 }
+.chat-plan-stage ol { margin-block:4px 0 }
+.chat-plan-stage .chat-operation + .chat-operation { margin-top:4px }
+.chat-operation-issues { color:var(--orange); font-size:12px }
+.chat-action-count, .chat-operation-row > small { font-size:12px; color:var(--sub); font-variant-numeric:tabular-nums }
+.chat-operation-row > small { flex:none }
+.chat-activity .chat-operation summary > span { min-width:0; white-space:normal; overflow-wrap:anywhere }
+.chat-stage-label { color:var(--ink); font-weight:500 }
+.chat-activity [data-kind="guide"], .chat-activity [data-kind="answer"] { padding-inline-start:10px; border-inline-start:2px solid var(--line) }
 .chat-latest { overflow:hidden; text-overflow:ellipsis }
 .chat-activity[open] > summary svg:last-of-type, .chat-operation details[open] > summary svg:last-of-type { transform:rotate(90deg) }
 .chat-activity ol {

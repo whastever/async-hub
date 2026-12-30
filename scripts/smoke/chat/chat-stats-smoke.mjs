@@ -139,7 +139,7 @@ try {
   const panel = page.getByRole("tooltip");
   await stats.nth(2).filter({ hasText: "11.4K" }).waitFor();
   assert.equal(await page.locator(".chat-activity").count(), 0);
-  assert.equal(await page.locator(".chat-receipt > .chat-total").first().innerText(), "用时 1 分钟 34 秒");
+  assert.equal(await page.locator(".chat-receipt > .chat-total").first().innerText(), "已完成 · 用时 1 分钟 34 秒");
   for (const n of [2, 1, 0]) {
     await stats.nth(n).hover();
     await panel.waitFor();

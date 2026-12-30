@@ -5398,6 +5398,73 @@ test("对话三种协议解析增量、UTF-8 分包、附件和完成事件，�
   assert.match(JSON.stringify(seen[2].body), /media_type/);
 });
 
+test("对话过程 · 重复序号、明确截断与最终分片按同一请求保存，不重发", async t => {
+  const {provider,call,queue,seen,end}=fixture(t);
+  const choice=await provider({protocol:"responses"});
+  const part = {type:"response.output_text.delta",delta:"保留",sequence_number:1};
+  queue.push(stream(part, part, {...part,sequence_number:0,delta:"旧修订"},
+    {...part,sequence_number:2}, {type:"response.incomplete",response:{incomplete_details:{reason:"max_output_tokens"}}}));
+  const result=await end(await call({op:"chatSend",choice,input}));
+  assert.equal(result.reply,"保留保留");
+  assert.equal(result.truncated,true);
+  assert.equal(result.status,"失败");
+  assert.equal(result.activity,undefined);
+  const compatible = await provider({name:"兼容",protocol:"chat"});
+  queue.push(stream({choices:[{delta:{content:"尾段"},finish_reason:"length"}]}));
+  const next=await end(await call({op:"chatSend",choice:compatible,input}));
+  assert.equal(next.reply,"尾段");
+  assert.equal(next.truncated,true);
+  assert.equal(next.status,"失败");
+  assert.equal(seen.length,2);
+});
+
+test("对话过程 · 原生事件逆序、晚到阶段、计划回退与迟到回执通过增量和历史复核", async t => {
+  const {provider,call,db,end}=fixture(t);
+  const {state,messages}=mockCodex(t);
+  const choice=await provider(local);
+  /** 在 CLI 替身上逐帧生成真实协议输入，不使用命令文本作为配对标识。 */
+  function command(id:string,started:boolean,exitCode=0) {
+    return {method:started?"item/started":"item/completed",params:{item:{
+      id:"rpc-private-"+id,type:"commandExecution",command:"cat /private/隐藏命令参数",
+      aggregatedOutput:"私有输出",exitCode
+    }}};
+  }
+  /** 回到第 2 步时保留 C 的第 3 步身份。 */
+  function progress(active:number) {
+    return {method:"turn/plan/updated",params:{plan:["定位入口","再次修复","验证"].map((step,index)=>({
+      step,status:active===index?"inProgress":active>index?"completed":"pending"
+    }))}};
+  }
+  state.hold=true;
+  state.events=[
+    progress(1),command("A",true),command("B",true),command("B",false),command("A",false),
+    progress(2),command("C",true),progress(1),progress(1),
+    {method:"item/agentMessage/delta",params:{itemId:"late",delta:"这是一段公开说明"}},
+    command("D",true),command("C",false,1),command("D",false),command("C",true),command("C",false,1),
+    {method:"item/completed",params:{item:{type:"agentMessage",id:"late",phase:"commentary",text:"这是一段公开说明"}}},
+    {method:"item/agentMessage/delta",params:{itemId:"late",delta:"迟到增量不应附加"}},
+    {method:"item/completed",params:{item:{type:"agentMessage",id:"late",phase:"commentary",text:"这是一段公开说明"}}},
+  ];
+  const id=await call({op:"chatSend",input,choice});
+  let delta=await call({op:"chatProgress",id});
+  for(let i=0;i<100 && delta?.activity?.length!==8;i++) {
+    await tick();
+    delta=await call({op:"chatProgress",id});
+  }
+  assert.deepEqual(delta?.activityEntries?.map(x=>x.order),[1,2,3,4,5,6,7,8]);
+  assert.equal(delta?.activityEntries?.[5].returned,true);
+  assert.equal(delta?.activity?.[6],"这是一段公开说明");
+  assert.equal(delta?.reply,"");
+  assert.equal(delta?.operations?.[4].error,"命令退出码 1");
+  assert.equal(delta?.operations?.[7].state,"done");
+  assert.doesNotMatch(JSON.stringify(delta),/rpc-private|隐藏命令参数|私有输出/);
+  assert.ok(delta);
+  await call({op:"chatStop",id,turnId:delta.id});
+  assert.equal((await end(id)).status,"已停止");
+  assert.deepEqual(db.chatTurns(id)[0].activityEntries,delta.activityEntries);
+  assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
+});
+
 test("对话异常和断流不冒充成功，错误脱敏，重试只替换未完成轮次", async (t) => {
   const { provider, call, seen, queue, end, db } = fixture(t);
   const choice = await provider();

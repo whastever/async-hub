@@ -172,6 +172,10 @@ try {
     .click();
   const outer = page.locator(".chat-activity > summary");
   const groups = page.locator(".chat-operation summary");
+  await outer.waitFor();
+  assert.equal(await groups.count(), 0, "有正式答复时旧过程默认收起");
+  assert.match(await outer.innerText(), /已完成.*1 次失败.*1 次未返回/s);
+  await outer.click();
   await groups.nth(4).waitFor();
   assert.match(await page.locator(".chat-activity ol").innerText(), /我会先查看当前分支/);
   assert.equal(await page.locator(".chat-operation-row:visible").count(), 0);
@@ -198,6 +202,9 @@ try {
   await groups.nth(0).click();
   assert.equal(await page.locator(".chat-operation-row:visible").count(), 9);
   const thumbs = page.locator(".chat-operation img[data-loaded]");
+  assert.equal(await thumbs.count(),0);
+  await page.getByRole("button",{name:"查看reply-light.png",exact:true}).click();
+  await page.getByRole("button",{name:"查看过程图片 1",exact:true}).click();
   await thumbs.nth(1).waitFor();
   await page.getByRole("button", {name:"放大查看 过程图片 1"}).click();
   await page.locator(".chat-image-large").waitFor();
@@ -215,8 +222,9 @@ try {
     .screenshot({ path: "test-results/operations.png", scale: "css" });
   await page.locator(".chat-link").filter({ hasText: "生图说明复核" }).first().click();
   const timeline = page.locator(".chat-activity ol");
+  await outer.filter({hasText:"已完成 · 用时 1 分钟 12 秒"}).click();
   await timeline.getByText("已生成图片", {exact: true}).waitFor();
-  assert.equal(await outer.innerText(), "用时 1 分钟 12 秒");
+  assert.equal(await outer.innerText(), "已完成 · 用时 1 分钟 12 秒");
   assert.equal(await page.locator(".chat-stages").count(), 0);
   assert.deepEqual(await timeline.locator("li").allInnerTexts(), [
     "我会把交领和西装剪裁融入同一套造型。",
@@ -235,6 +243,7 @@ try {
     path: "test-results/drawing-activity.png", scale: "css",
   });
   await page.locator(".chat-link").filter({ hasText: "搜索失败复核" }).click();
+  await outer.filter({hasText:"4 次失败"}).click();
   await timeline.getByText("我会换一个可用的数据来源。").waitFor();
   assert.equal(await groups.count(), 5);
   const order = await timeline.locator(":scope > li").allInnerTexts();

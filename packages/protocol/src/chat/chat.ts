@@ -778,6 +778,15 @@ export function sameQuestions(a: ChatQuestion["questions"], b: ChatQuestion["que
     q.options.every((o, j) => o.label === b[i].options[j].label),
   );
 }
+/** 仅供本轮公开过程排序和展开定位。序号不携带供应商标识，也不能作为派发凭据。 */
+export type ChatActivityEntry = {
+  order: number;
+  section: number;
+  kind: "operation" | "message" | "summary" | "plan" | "question" | "answer" | "guide";
+  step?: number;
+  returned?: boolean;
+};
+
 export type ChatTurn = {
   // 计划来自本轮公开通知，旧轮次可能没有步骤。
   plan?: { step: string; status: "pending" | "inProgress" | "completed" }[];
@@ -817,6 +826,13 @@ export type ChatTurn = {
   generatedImages?: string[];
   // 用户可见的过程摘要和续问预测独立于回答，不随历史重放给模型。
   activity?: string[];
+  // 位置与 activity 一一对应。超出显示预算的操作仅保留分类计数。
+  activityEntries?: ChatActivityEntry[];
+  omittedActivity?: { running: number; done: number; failed: number; lines: number };
+  // 未标注的 Codex 增量可能随后改为公开说明。只有正式正文才自动收起过程。
+  replyPhase?: "draft" | "final";
+  recovering?: boolean;
+  truncated?: boolean;
   // 下标对应本次快照的可见行，不保存供应商的工具标识。
   operations?: Record<number, ChatOperation>;
   // 只标记引擎实际执行的工具行，不根据模型输出的文字猜测工具状态。
@@ -841,12 +857,18 @@ export function chatSuggestion(value: unknown) {
     return text;
 }
 
+/** 由一次运行签发。重试即使沿用轮次编号，也不会沿用上次的增量基准。 */
+export type ChatSyncCursor = { turnId: string; epoch:string; revision:number };
 // 同轮内摘要可以替换为更短的定稿，不能用文本长度判断快照先后。
 export type ChatProgress = Pick<
   ChatTurn,
   | "id"
   | "reply"
   | "activity"
+  | "activityEntries"
+  | "omittedActivity"
+  | "replyPhase"
+  | "recovering"
   | "plan"
   | "operations"
   | "toolActivity"
@@ -860,6 +882,14 @@ export type ChatProgress = Pick<
   | "progress"
 > & {
   revision: number;
+  sync?: {
+    thread: string;
+    epoch: string;
+    base: number;
+    kind:"append"|"replace"|"end"|"refresh";
+    sameProcess?: boolean;
+    expired?: boolean;
+  };
 };
 export const chatRequests = [
   ...dataRequests,
@@ -1013,6 +1043,7 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatHistoryStats"), id }),
   z.strictObject({
     op: z.literal("chatProgress"), id,
+    since:z.strictObject({turnId:id,epoch:id,revision:z.int().nonnegative()}).optional(),
     // 只有同轮且版本相同才省略图片，切换会话后第一次读取仍可获得完整快照。
     knownImages: z.strictObject({ turnId: id, revision: z.int().nonnegative() }).optional(),
   }),
@@ -1133,6 +1164,7 @@ export type ChatReplies = DataReplies & {
   chatResourceIndex: ChatResources;
   chatSearch: string[];
   chatRead: {
+    epoch?: string;
     thread: ChatThread;
     turns: ChatTurn[];
     // 仅表示当前轮已开放引导，不代替发送时的授权和消息校验。

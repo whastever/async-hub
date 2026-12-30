@@ -1,5 +1,6 @@
 import { generationDefaults } from "../settings/host-settings";
 import { personalContext } from "../settings/host-profile";
+import { ChatStream, endedFrame } from "./chat-stream";
 import { ChatIdle, ChatQuestions } from "./chat-interaction";
 import { usesModelProxy, personalText, type LocalTemplate } from "@orbit/protocol";
 import { runDirect } from "../development/project-direct";
@@ -119,6 +120,7 @@ type Job = {
   turn: ChatTurn;
   binding?: ChatUpdates["binding"];
   revision: number;
+  stream: ChatStream;
   controller: AbortController;
   timer?: NodeJS.Timeout;
   // 只有 Telegram 发起的轮次才将终态交还给发起私聊。
@@ -966,6 +968,7 @@ export class Chat {
       remaining: remaining ?? (input.continuePlan === true ? 1 : input.continuePlan),
       turn,
       revision: 0,
+      stream: new ChatStream(),
       project: grant,
       requestId: project?.requestId,
       background: background || !!telegram,
@@ -1000,9 +1003,9 @@ export class Chat {
     const idle = job.idle = new ChatIdle();
     const signal = AbortSignal.any([controller.signal, idle.signal]);
     /** 摘要可能早于第一段回答到达，按同一序号合并通知，停止后不再唤醒窗口。 */
-    const changed = () => {
+    const changed = (activity = true) => {
       if (signal.aborted) return;
-      if (!job.background) idle.touch();
+      if (activity && !job.background) idle.touch();
       job.revision++;
       // 首次打开引导通道后刷新已排队条目的按钮，不随正文增量传输队列。
       if (job.updates?.steer && !job.steerReady) {
@@ -1255,6 +1258,7 @@ export class Chat {
     delete job.turn.imageSlots;
     delete job.turn.imageTimings;
     delete job.turn.imageRevision;
+    delete job.turn.recovering;
     if (job.turn.error === job.turn.imageError) delete job.turn.imageError;
     job.turn.elapsedMs = Math.max(0, this.now() - job.turn.time);
     if (job.updates) job.turn.stats = job.updates.finishStats(job.turn.elapsedMs);
@@ -1557,35 +1561,17 @@ export class Chat {
         return this.db.searchChats(m.query, m.limit, m.projectId);
       case "chatProgress": {
         const job = this.jobs.get(m.id);
-        if (!job) return null;
-        const { id, reply, activity, operations, toolActivity, imageGeneration, progress } = job.turn;
-        const { imageRevision, imageSlots, imageTimings, generatedImages, activityImages } =
-          job.turn;
-        const same =
-          m.knownImages?.turnId === id &&
-          m.knownImages.revision === imageRevision;
-        return {
-          id,
-          reply,
-          activity,
-          plan: job.turn.plan,
-          operations,
-          toolActivity,
-          imageGeneration,
-          imageError: job.turn.imageError,
-          progress,
-          revision: job.revision,
-          imageRevision,
-          ...(!same &&
-            imageRevision && { imageSlots, imageTimings, generatedImages, activityImages }),
-        };
+        if(!job)return m.since ? endedFrame(m.id,m.since) : null;
+        return job.stream.frame(m.id,job.turn,job.revision,m.since,m.knownImages);
       }
       case "chatHistoryStats":
         return historyStats(this.db, this.accounts, m.id);
       case "chatRead": {
         const thread = this.db.chatThread(m.id);
         const job = this.jobs.get(m.id);
-        const pending = job?.turn ?? this.unsaved.get(m.id);
+        // 补读原生证据可能异步返回。活动内容和修订号须在同一时刻截取。
+        const pending = job ? structuredClone(job.turn) : this.unsaved.get(m.id);
+        if(pending&&job)job.stream.remember(pending,job.revision);
         const turns = this.db
           .chatTurns(m.id)
           .map((t) => t.id === pending?.id ? pending : t);
@@ -1598,6 +1584,7 @@ export class Chat {
           nativeReviews: job?.native?.views(),
           questions: job?.updates?.questions?.views(),
           revision: job?.revision,
+          epoch: job?.stream.epoch,
         };
         return restoreImageErrors(this.db, this.accounts, m.id, turns.filter(t => t !== pending)).then(() => view);
       }

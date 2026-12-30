@@ -69,7 +69,7 @@ try {
   await cards.nth(1).waitFor();
   assert.equal(await cards.locator(".orbit-loading").count(), 2);
   await page.locator(".chat-generating .orbit-loading").waitFor();
-  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片");
+  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片 · 2 项");
   assert.equal(await page.locator(".chat-stages, .chat-activity").count(), 0);
   assert.equal(await page.locator(".chat-generating").count(), 1);
   const estimates = cards.locator(".chat-image-estimate");
@@ -95,6 +95,7 @@ try {
   await ready.waitFor();
   await page.getByText("已生成 · 100%", {exact:true}).waitFor();
   assert.equal(await cards.count(), 1);
+  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片");
   await page.locator(".chat-turn-images > .chat-drawing:first-child").waitFor();
   assert.ok((await preview.getAttribute("src")).endsWith(dark));
   await button("切换主题").click();
@@ -115,6 +116,9 @@ try {
   emit({ type: "response.completed", response: { output: [first, second] } });
   response.end();
   await button("停止生成").waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".chat-activity[open]").count(), 0);
+  assert.equal(await ready.count(), 2, "收纳过程不应隐藏成图");
+  await page.locator(".chat-activity > summary").click();
   await page.getByText("已生成 2 张图像", { exact: true }).waitFor();
   assert.equal(await page.locator(".chat-operation-row").count(), 0);
   assert.equal(await ready.count(), 2);
@@ -125,7 +129,7 @@ try {
   await box.fill("再生成两张");
   await box.press("Enter");
   await cards.nth(1).waitFor();
-  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片");
+  assert.equal(await page.locator(".chat-stage-label").innerText(), "正在生成图片 · 2 项");
   assert.match(await estimates.first().getAttribute("title"), /近期生图耗时/);
   await estimates.nth(1).filter({hasText:"约 95%"}).waitFor();
   assert.equal(await estimates.filter({hasText:"100%"}).count(), 0);

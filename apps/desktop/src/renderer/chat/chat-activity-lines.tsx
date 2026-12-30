@@ -15,6 +15,7 @@ import {
   type ChatTurn,
 } from "@orbit/protocol";
 import { issueTitle } from "./chat-issue";
+import { activityGroups, activityText, operationCategory as category, operationSummary } from "./chat-progress";
 import { ReplyImage } from "./reply/reply-tools";
 
 const icons = {
@@ -37,11 +38,6 @@ function commentary(text: string) {
   );
 }
 
-/** 将相邻文件操作与命令放在同一段，遇到下一条说明就另起一组。 */
-function category(kind: ChatOperation["kind"]) {
-  return kind === "read" || kind === "fileSearch" ? "command" : kind;
-}
-
 /** 仅统计工具明确报告的子操作。缺少命令解析信息时按一次执行计。 */
 function localSummary(items: ChatOperation[]) {
   let read = 0,
@@ -61,17 +57,34 @@ function localSummary(items: ChatOperation[]) {
     .join(" · ");
 }
 
+/** 手动开合只在当前窗口保存。换轮次、更换条目不能复用下标对应的选择。 */
+export function useDisclosure(memory: Map<string,boolean>, key: string, initial: boolean) {
+  const [choice, set] = useState(() => memory.get(key));
+  /** 只在用户操作时记录，自动收纳不覆盖手动选择。 */
+  function choose(value: boolean) {
+    memory.set(key, value);
+    set(value);
+  }
+  return [choice ?? memory.get(key) ?? initial, choose] as const;
+}
+
 /** 单行默认省略过长的搜索词或命令，展开后保留可选取的纯文本。 */
 function OperationRow({
   text,
   operation,
   running,
+  memory,
+  identity,
+  order,
 }: {
   text: string;
   operation: ChatOperation;
   running: boolean;
+  memory: Map<string,boolean>;
+  identity: string;
+  order?: number;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useDisclosure(memory, identity, false);
   const Icon = icons[operation.kind];
   const pending = operation.state === "running";
   return (
@@ -82,6 +95,7 @@ function OperationRow({
       onClick={() => setOpen(!open)}
     >
       <Icon size={14} />
+      {order !== undefined && <small aria-label={"本轮过程序号 " + order}>#{order}</small>}
       <span role={running && pending ? "status" : undefined}>
         {!running && pending ? "未返回 · " + text.replace(/^正在/, "") : text}
       </span>
@@ -94,16 +108,18 @@ function OperationRow({
 function OperationGroup({
   turn,
   indices,
+  memory,
 }: {
   turn: ChatTurn;
   indices: number[];
+  memory: Map<string,boolean>;
 }) {
   const start = indices[0];
+  const [open, setOpen] = useDisclosure(memory, turn.id + ":group:" + (turn.activityEntries?.[start]?.order ?? start), false);
   const items = indices.map(index => turn.operations![index]);
   const running = turn.status === "生成中";
-  const pending = items.filter((item) => item.state === "running");
-  const failed = items.filter((item) => item.state === "failed").length;
-  const active = running && pending.length > 0;
+  const { pending, failed, action, done, missing } = operationSummary(turn, items);
+  const active = !!action;
   const kind = (pending.at(-1) ?? items[0]).kind;
   if (kind === "note") return null;
   const titles = operationLabels[kind];
@@ -121,8 +137,8 @@ function OperationGroup({
   const reason = cause && issueTitle(cause);
   let heading = titles.done + " " + items.length + " 次";
   if (active)
-    heading = (kind === "command" ? "正在运行命令" : titles.running) +
-      (items.length > 1 ? " · " + items.length + " 项" : "");
+    heading = (files ? "文件与命令" : titles.title) + " · " + pending.length + " 项运行中" +
+      (done ? " · 已完成 " + done + " 项" : "");
   else if (failed || pending.length) {
     heading = items.length === 1 && failed
       ? titles.failed
@@ -152,17 +168,15 @@ function OperationGroup({
   }
   return (
     <li className="chat-operation" data-current={active}>
-      <details>
-        <summary>
+      <details open={open}>
+        <summary onClick={e => { e.preventDefault(); setOpen(!open); }}>
           <Icon size={15} />
           <span>
             {heading}
             {!!failed && items.length > 1 && " · " + failed + " 次失败"}
             {reason && items.every(op => op.state !== "failed" || (op.error && issueTitle(op.error) === reason)) &&
               " · " + reason}
-            {!running &&
-              !!pending.length &&
-              " · " + pending.length + " 次未返回"}
+            {!!missing && " · " + missing + " 次未返回"}
           </span>
           <ChevronRight size={14} />
         </summary>
@@ -195,8 +209,10 @@ function OperationGroup({
                 />
               );
             return (
-              <div key={position}>
-                <OperationRow text={turn.activity![position]} operation={operation} running={running} />
+              <div key={turn.activityEntries?.[position]?.order ?? position}>
+                <OperationRow text={turn.activity![position]} operation={operation} running={running}
+                  order={items.length > 1 && local ? turn.activityEntries?.[position]?.order : undefined}
+                  memory={memory} identity={turn.id + ":row:" + (turn.activityEntries?.[position]?.order ?? position)} />
                 {operation.error && <div className="chat-operation-error">{operation.error}</div>}
               </div>
             );
@@ -207,54 +223,71 @@ function OperationGroup({
   );
 }
 
-/** 仅合并连续的同类操作。进度、提问和回答都是时间边界，不能把重试结果提前。 */
-function activityGroups(turn: ChatTurn) {
-  const lines = turn.activity ?? [];
-  const groups: number[][] = [];
-  for (let index = 0; index < lines.length;) {
-    const operation = turn.operations?.[index];
-    const indices = [index++];
-    if (operation && operation.kind !== "note") {
-      while (index < lines.length) {
-        const next = turn.operations?.[index];
-        if (!next || category(next.kind) !== category(operation.kind)) break;
-        indices.push(index++);
-      }
-    }
-    groups.push(indices);
-  }
-  return groups;
+/** 一个阶段仅包住紧跟计划行的操作，沟通和回答仍在原位置，不按计划名称跨区合并。 */
+function PlanStage({turn, index, groups, memory}: {
+  turn:ChatTurn; index:number; groups:number[][]; memory:Map<string,boolean>;
+}) {
+  const entry = turn.activityEntries![index];
+  const stats = operationSummary(turn,groups.flat().map(i=>turn.operations![i]));
+  const current = turn.status === "生成中" &&
+    (turn.activityEntries?.at(-1)?.section === entry.section || !!stats.running);
+  const key = turn.id + ":step:" + entry.order;
+  const [open, choose] = useDisclosure(memory,key,current);
+  const summary = [
+    stats.done && "已完成 " + stats.done + " 项操作",
+    stats.running && stats.running + " 项运行中",
+    stats.failed && stats.failed + " 次失败",
+    stats.missing && stats.missing + " 次未返回",
+  ].filter(Boolean).join(" · ");
+  const title = activityText(turn,index);
+  return <li className="chat-plan-stage" data-current={current} data-order={entry.order}>
+    {groups.length ? <details open={open} onClickCapture={e=>{
+      const target = (e.target as Element).closest("summary");
+      if(target && target.parentElement !== e.currentTarget) choose(true);
+    }}>
+      <summary onClick={e=>{e.preventDefault();choose(!open);}}>
+        <ChevronRight size={14}/><span>{title}</span>
+        {!open && <span className={stats.failed || stats.missing ? "chat-operation-issues" : ""}>{summary}</span>}
+      </summary>
+      {open && <ol>{groups.map(indices => <OperationGroup key={turn.activityEntries![indices[0]].order}
+        turn={turn} indices={indices} memory={memory}/>)}</ol>}
+    </details> : <span>{title}</span>}
+  </li>;
 }
 
 /** 普通说明保留原顺序，只有引擎标记的公开事件才能获得操作图标和计数。 */
-export function ActivityLines({ turn }: { turn: ChatTurn }) {
+export function ActivityLines({ turn, memory }: { turn: ChatTurn; memory: Map<string, boolean> }) {
   const running = turn.status === "生成中";
   const lines = turn.activity ?? [];
   const rows: ReactNode[] = [];
-  for (const indices of activityGroups(turn)) {
+  const groups = activityGroups(turn);
+  for (let i = 0; i < groups.length; i++) {
+    const indices = groups[i];
     const index = indices[0];
+    const entry = turn.activityEntries?.[index];
+    const key = entry?.order ?? index;
     const operation = turn.operations?.[index];
-    if (operation && operation.kind !== "note") {
-      rows.push(
-        <OperationGroup
-          key={operation.kind + index}
-          turn={turn}
-          indices={indices}
-        />,
-      );
+    if (entry?.kind === "plan") {
+      const children:number[][] = [];
+      while(i+1<groups.length) {
+        const next = turn.activityEntries?.[groups[i+1][0]];
+        if(next?.kind!=="operation" || next.section!==entry.section) break;
+        children.push(groups[++i]);
+      }
+      rows.push(<PlanStage key={key} turn={turn} index={index} groups={children} memory={memory}/>);
       continue;
     }
-    const line = lines[index];
+    if (operation && operation.kind !== "note") {
+      rows.push(<OperationGroup key={key} turn={turn} indices={indices} memory={memory}/>);
+      continue;
+    }
+    const line = activityText(turn, index);
     const tool = index === turn.toolActivity;
     const current = running && index === lines.length - 1 && !turn.reply;
     const Icon = tool ? Wrench : operation ? BookOpen : undefined;
     rows.push(
-      <li
-        key={index}
-        data-current={current}
-        data-tool={!!Icon}
-        role={current ? "status" : undefined}
-      >
+      <li key={key} data-kind={entry?.kind} data-order={key} data-current={current}
+        data-tool={!!Icon} role={current ? "status" : undefined}>
         {Icon && <Icon size={14} />}
         {tool && !running && line.startsWith("正在调用工具 · ")
           ? line.replace("正在调用工具 · ", "工具未返回 · ")
@@ -262,5 +295,8 @@ export function ActivityLines({ turn }: { turn: ChatTurn }) {
       </li>,
     );
   }
-  return <ol>{rows}</ol>;
+  return <ol>
+    {turn.omittedActivity && <li>已省略 {turn.omittedActivity.lines} 条较早的过程记录</li>}
+    {rows}
+  </ol>;
 }

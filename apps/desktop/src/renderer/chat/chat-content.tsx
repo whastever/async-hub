@@ -9,7 +9,8 @@ import {
 import { accessLabels, accessMode } from "./project/chat-access-mode";
 import { BriefContext } from "../brief/brief-context";
 import { ChatIssue } from "./chat-issue";
-import { ActivityLines } from "./chat-activity-lines";
+import { ActivityLines, useDisclosure } from "./chat-activity-lines";
+import { activityText, turnActivity, type TurnWait } from "./chat-progress";
 import { TurnStats } from "./chat-stats";
 import { streamEnd } from "./chat-stream";
 import { fileSummary } from "./composer/chat-attachments";
@@ -39,7 +40,7 @@ import { ReadAloud } from "./reply/reply-read-aloud";
 import { CopyButton, ReplyImage } from "./reply/reply-tools";
 import {
   label,
-  operationLabels,
+
   type ChatFile,
   type ChatTurn,
   type ChatStats,
@@ -174,55 +175,36 @@ function TurnImages({ turn }: { turn: ChatTurn }) {
 const Activity = memo(function Activity({
   turn,
   recovered,
+  more,
   waiting,
+  watch,
+  memory,
 }: {
   turn: ChatTurn;
-  waiting: boolean;
+  memory: Map<string,boolean>;
+  waiting?: TurnWait;
+  watch?: (node: HTMLSpanElement | null) => void;
   recovered?: ChatStats;
+  more?:ReactNode;
 }) {
-  const running = turn.status === "生成中";
-  const progress = turn.progress;
-  const writing = !!turn.reply && (!progress || progress.stage === "生成回复");
+  const state = turnActivity(turn, waiting);
+  const { active: running, writing, label, resting } = state;
   const lines = turn.activity ?? [];
-  // 保留公开说明和操作标题。只有推理摘要时随正文收起，用户手动切换优先。
-  const [manual, expand] = useState<boolean>();
-  const expanded = manual ?? ((running && !writing) ||
-    lines.some((_, index) => turn.operations?.[index]?.kind !== "note"));
-  if (!running && !lines.length && !progress && turn.elapsedMs === undefined && !turn.stats && !recovered)
+  const [expanded, expand] = useDisclosure(memory,turn.id,running &&
+    (!state.final || !!state.running || !!waiting?.question || !!waiting?.approval));
+  if (!running && !lines.length && !turn.progress && turn.elapsedMs === undefined && !turn.stats && !recovered && !turn.truncated)
     return null;
-  const latest = lines.at(-1)?.trim().split("\n", 1)[0].replace(/\*\*/g, "");
-  const stage = progress?.stage;
-  const pending = Object.values(turn.operations ?? {}).findLast(
-    (op) => op.state === "running",
-  );
-  const stageLabels = {
-    连接服务: "处理中",
-    准备上下文: "处理中",
-    等待响应: "处理中",
-    推理中: "思考中",
-    联网搜索: "正在搜索网页",
-    运行命令: "正在运行命令",
-    生成图片: "正在生成图片",
-    生成回复: "正在生成回复",
-  };
-  // 有独立操作时保留真实进度。只有待答项时停止滚动计时，避免制造仍在工作的错觉。
-  const resting = waiting && !turn.imageGeneration && !pending && !writing;
-  const label = resting ? "等待你回答" : turn.imageGeneration
-    ? stageLabels.生成图片
-    : writing
-      ? stageLabels.生成回复
-      : pending && pending.kind !== "note"
-        ? pending.kind === "command" ? stageLabels.运行命令 : operationLabels[pending.kind].running
-        : stage ? stageLabels[stage] : "处理中";
+  const latest = turn.operations?.[lines.length - 1]?.kind && turn.operations[lines.length - 1].kind !== "note"
+    ? "" : activityText(turn,lines.length-1).split("\n",1)[0].replace(/\*\*/g,"");
   const header = !running ? (
-    <span className="chat-total">
-      {turn.elapsedMs === undefined ? "过程摘要" :
+    <span className="chat-total" ref={watch}>
+      {label} · {turn.elapsedMs === undefined ? "过程摘要" :
         turn.elapsedMs < 1000 ? "用时不到 1 秒" : "用时 " + turnDuration(turn.elapsedMs)}
     </span>
   ) : (
     <>
       {!resting && <Loading size={18} />}
-      <span className="chat-stage-label">{label}{waiting && !resting && " · 有问题待答"}</span>
+      <span className="chat-stage-label" ref={watch} role="status">{label}</span>
       {!resting && <TurnTime start={turn.time} />}
     </>
   );
@@ -234,13 +216,15 @@ const Activity = memo(function Activity({
       className="chat-activity"
       data-running={running && !writing}
       open={expanded}
-      onToggle={(e) => {
-        if (e.target !== e.currentTarget || e.currentTarget.open === expanded) return;
-        expand(e.currentTarget.open);
+      onClickCapture={e => {
+        const trigger = (e.target as Element).closest("summary");
+        if (trigger && trigger.parentElement !== e.currentTarget) expand(true);
       }}
     >
-      <summary>
+      <summary onClick={e => { e.preventDefault(); expand(!expanded); }}>
         {header}
+        {running && state.done > 0 && !drawingOnly && <span className="chat-action-count">已完成 {state.done} 项操作</span>}
+        {state.issues && <span className="chat-operation-issues">{state.issues}</span>}
         <ChevronRight size={14} />
         {!expanded && running && latest && (
           <span className="chat-latest" role="status">
@@ -248,14 +232,25 @@ const Activity = memo(function Activity({
           </span>
         )}
       </summary>
-      {expanded && <ActivityLines turn={turn} />}
+      {expanded && <>{more}<ActivityLines turn={turn} memory={memory} /></>}
     </details>
   ) : null;
-  if (running) return activity ?? <div className="chat-generating" role="status">{header}</div>;
   return (
-    <div className="chat-receipt">
-      {activity ?? (turn.elapsedMs !== undefined && header)}
-      <TurnStats turn={turn} recovered={recovered} />
+    <div className={running ? "chat-live-receipt" : "chat-receipt"}>
+      {activity ?? (running ? <div className="chat-generating">{header}</div> : turn.elapsedMs !== undefined && header)}
+      {!running && <TurnStats turn={turn} recovered={recovered} />}
+      {running && waiting && !waiting.offline && (waiting.approval || waiting.question) && (
+        <button type="button" className="link chat-wait-link" onClick={() => {
+          const target = document.querySelector<HTMLElement>(
+            waiting.approval === "原生审批" ? ".chat-native" :
+              waiting.approval ? 'dialog[aria-label="允许调用工具？"]' : ".chat-inquiry-top");
+          // 只定位，不代替用户点选、提交或授予权限。
+          if (!target) return;
+          if (waiting.approval) target.tabIndex = -1;
+          target.focus({preventScroll:true});
+          target.scrollIntoView({block:"nearest"});
+        }}>{waiting.approval ? "定位审批" : "定位问题"}</button>
+      )}
     </div>
   );
 });
@@ -372,9 +367,15 @@ function DirectSegment({ turn, previous }: { turn: ChatTurn; previous?: ChatTurn
   );
 }
 
+/** 只保存本窗口内的阅读位置，回到会话时优先定位原轮次。 */
+export type ReadingPosition = { turn: string; offset: number; top: number; loaded:number };
+
 type Props = {
+  memory: Map<string,boolean>;
+  reading: Map<string,ReadingPosition>;
+  submission: number;
   preparingId?: string;
-  waitingFor?: string;
+  waitingFor?: TurnWait;
   recovery?: QuestionRecovery;
   thread?: string;
   history?: Map<string, ChatStats>;
@@ -385,8 +386,30 @@ type Props = {
   adopt: () => void;
 };
 
+/** 只观察末轮原状态行。流式长文越过视口或上翻时，沿用同一份公开计算，不改动滚动位置。 */
+function useOutsideReceipt(node: HTMLSpanElement | null) {
+  const [side, setSide] = useState<"above" | "below">();
+  useLayoutEffect(() => {
+    setSide(undefined);
+    const viewport = node?.closest(".chat-transcript");
+    if (!node || !viewport) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!node.isConnected || !entry.rootBounds) return;
+      const line = entry.boundingClientRect;
+      const box = entry.rootBounds;
+      setSide(line.top < box.top - 1 ? "above" : line.bottom > box.bottom + 1 ? "below" : undefined);
+    }, { root: viewport, threshold: [0, 1] });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [node]);
+  return side;
+}
+
 /** 跟随新消息到底部，用户向上翻阅期间保持阅读位置。 */
 export function Timeline({
+  memory,
+  reading,
+  submission,
   preparingId,
   waitingFor,
   recovery,
@@ -400,15 +423,41 @@ export function Timeline({
 }: Props) {
   const edit = useContext(BriefContext);
   const scroll = useRef<HTMLDivElement>(null);
-  const [away, setAway] = useState(false);
+  const [away, setAway] = useState(() => !!thread && reading.has(thread));
+  const previousSubmission = useRef(submission);
+  useLayoutEffect(() => {
+    if (previousSubmission.current === submission) return;
+    previousSubmission.current = submission;
+    setAway(false);
+  }, [submission]);
+  const anchor = useRef<{element:Element;top:number} | null>(null);
   const last = turns.at(-1);
+  const [receipt, watch] = useState<HTMLSpanElement | null>(null);
+  const outside = useOutsideReceipt(receipt);
+  // 贴底动画短暂滞后时不在下方重复标题。历史阅读与正文持续输出不会隐藏在途状态。
+  const pinned = last && (outside === "above" || (outside === "below" && away))
+    ? turnActivity(last, waitingFor) : undefined;
   // 浏览器延迟派发滚动事件。记录实际写入位置，避免大段追加后把自动跟随误判为上翻。
   const autoTop = useRef(0);
+  /** 从可见轮次取相对位置，新消息改变总高度时不以离底距离倒推。 */
+  function remember(el: HTMLDivElement) {
+    if (!thread) return;
+    const top = el.getBoundingClientRect().top;
+    const row = Array.from(el.querySelectorAll(".chat-turn")).find(item => item.getBoundingClientRect().bottom > top);
+    if (row) reading.set(thread,{ turn:row.id, offset:row.getBoundingClientRect().top-top, top:el.scrollTop, loaded:turns.length });
+  }
   useLayoutEffect(() => {
-    setAway(false);
-  }, [last?.id]);
+    const el = scroll.current!;
+    const saved = thread && reading.get(thread);
+    if (!saved) return;
+    const target = document.getElementById(saved.turn);
+    el.scrollTop = target && el.contains(target)
+      ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset
+      : saved.top;
+  },[thread,reading,turns[0]?.id]);
   useLayoutEffect(() => {
     if (away) return;
+    if (thread) reading.delete(thread);
     const el = scroll.current!;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let frame = 0;
@@ -416,6 +465,7 @@ export function Timeline({
     /** 只平滑短距离增量。首屏、切换轮次和大量追赶直接定位，避免长时间滚动。 */
     function follow(now: number) {
       frame = 0;
+      if (anchor.current) return;
       const bottom = el.scrollHeight - el.clientHeight;
       const gap = bottom - el.scrollTop;
       // 上翻可能先于 scroll 事件到达，不能用待执行的动画覆盖用户操作。
@@ -449,19 +499,43 @@ export function Timeline({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [away, last?.id]);
+  }, [away, thread, reading]);
   return (
     <div className="chat-timeline">
       <div
         className="chat-transcript"
         style={{ overflowAnchor: away ? "auto" : "none" }}
         ref={scroll}
+        onClickCapture={e => {
+          const trigger = (e.target as Element).closest(".chat-activity summary, .chat-operation-row");
+          if (!trigger) return;
+          const el = e.currentTarget;
+          const point = anchor.current = {element:trigger,top:trigger.getBoundingClientRect().top};
+          // 贴底时小幅变化继续跟随。展开长明细会挤出所点行时，固定该行供用户阅读。
+          requestAnimationFrame(() => {
+            if (anchor.current !== point) return;
+            anchor.current = null;
+            if (!trigger.isConnected) return;
+            el.scrollTop += trigger.getBoundingClientRect().top - point.top;
+            autoTop.current = el.scrollTop;
+            const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (gap <= 1) setAway(false);
+            else if (away || point.top - gap < el.getBoundingClientRect().top) {
+              remember(el);
+              setAway(true);
+            } else {
+              el.scrollTop = el.scrollHeight;
+              autoTop.current = el.scrollTop;
+            }
+          });
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
           // Retina 下 scrollTop 可有半像素，scrollHeight 却按整像素返回。
           if (!away && Math.abs(el.scrollTop - autoTop.current) <= 1) return;
           const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
           if (atEnd) autoTop.current = el.scrollTop;
+          else remember(el);
           setAway(!atEnd);
         }}
       >
@@ -549,7 +623,7 @@ export function Timeline({
                   )}
                 </div>
               </div>
-              <Activity turn={t} recovered={history?.get(t.id)} waiting={t.id === waitingFor} />
+              <Activity turn={t} watch={t === last ? watch : undefined} memory={memory} recovered={history?.get(t.id)} waiting={t === last ? waitingFor : undefined} />
               {t.imageError && t.imageError !== t.error &&
                 !Object.values(t.operations ?? {}).some(op => op.error === t.imageError) && (
                 <ChatIssue detail={t.imageError} prefix="此前生成图片失败 · " />
@@ -570,6 +644,11 @@ export function Timeline({
                     : <p role="status">{t.status === "失败" ? "生成失败" : "已停止生成"}</p>
                   )}
                   <div className="chat-message-tools">
+                    {t === last && outside === "above" && pinned && !pinned.active && (
+                      <span className="chat-end-status">
+                        {pinned.label}{pinned.issues && " · " + pinned.issues}
+                      </span>
+                    )}
                     <ReplyActions turn={t} />
                     <Icon
                       i={GitBranch}
@@ -624,6 +703,13 @@ export function Timeline({
           ))}
         </div>
       </div>
+      {pinned?.active && (
+        <div className="chat-width chat-running-status" aria-hidden="true">
+          <span>{pinned.label}</span>
+          {pinned.done > 0 && <small>已完成 {pinned.done} 项操作</small>}
+          {pinned.issues && <small className="chat-operation-issues">{pinned.issues}</small>}
+        </div>
+      )}
       {away && (
         <Icon
           i={ArrowDown}

@@ -565,6 +565,8 @@ async function generateHttp(
     received = false,
     streaming = false;
   const events = frames(stream, tail?.signal);
+  // Responses 的序号在单次流内单调递增。无序号的旧协议允许两个相同文本片段相邻出现。
+  let sequence = -1;
   for await (const { data, json } of events) {
     streaming ||= !json;
     if (data.trim() === "[DONE]") {
@@ -572,6 +574,11 @@ async function generateHttp(
       break;
     }
     const row = parse(data);
+    if (choice.protocol === "responses" && typeof row.sequence_number === "number" &&
+        Number.isSafeInteger(row.sequence_number) && row.sequence_number >= 0) {
+      if (row.sequence_number <= sequence) continue;
+      sequence = row.sequence_number;
+    }
     // 有些网关在条目结束前单独发出工具失败事件。必须同时具备已知工具类型和本次调用编号。
     if (choice.protocol === "responses" && typeof row.type === "string" && typeof row.item_id === "string" && row.item_id) {
       const failure = /^response\.(mcp_call|web_search_call|file_search_call|code_interpreter_call|image_generation_call)\.failed$/.exec(row.type);
@@ -590,23 +597,29 @@ async function generateHttp(
       const detail = row.error ?? object(row.response).error ?? row;
       throw new Problem(modelError(detail, access.token) ?? "供应商未返回错误详情");
     }
-    if (final?.status === "incomplete" || final?.status === "cancelled" ||
+    if (final?.status === "cancelled" ||
         row.type === "response.cancelled" || row.status === "cancelled")
       throw new Problem(incomplete);
     if (updates) responseStats(updates, choice.protocol, row);
     let text = "";
+    let truncated = false;
     if (choice.protocol === "chat") {
       const item = first(row.choices);
       const part = object(json ? item.message : item.delta);
       // 非公开增量仅用来判断连接仍有进展，不存储或发送到渲染进程。
       if (typeof part.reasoning_content === "string" && part.reasoning_content) updates?.touch?.();
       text = visible(part.content);
-      if (item.finish_reason && item.finish_reason !== "stop")
+      truncated = item.finish_reason === "length";
+      if (!truncated && item.finish_reason && item.finish_reason !== "stop")
         throw new Problem(incomplete);
       complete ||= json || item.finish_reason === "stop";
     } else if (choice.protocol === "responses") {
-      if (row.type === "response.incomplete" || row.status === "incomplete")
-        throw new Problem(incomplete);
+      if (row.type === "response.incomplete" || row.status === "incomplete" || final?.status === "incomplete") {
+        const partial = json ? row : object(row.response);
+        truncated = object(partial.incomplete_details).reason === "max_output_tokens";
+        if (!truncated) throw new Problem(incomplete);
+        if (!received) text = responseText(partial);
+      }
       // 仅认可已知的模型和工具增量。未知事件和保活帧不能让无响应的连接无限延长。
       if (typeof row.type === "string" && typeof row.delta === "string" && row.delta &&
           /^response\.(reasoning_text|reasoning_summary_text|function_call_arguments|mcp_call_arguments|code_interpreter_call_code|custom_tool_call_input)\.delta$/.test(row.type))
@@ -631,14 +644,18 @@ async function generateHttp(
       )
         text = delta.text;
       if (json) text = visible(row.content);
-      if ([row.stop_reason, delta.stop_reason].includes("max_tokens"))
-        throw new Problem(incomplete);
+      truncated = [row.stop_reason, delta.stop_reason].includes("max_tokens");
       complete ||= json || row.type === "message_stop";
     }
     if (text) {
+      if (text.trim()) updates?.replyPhase(true);
       updates?.stage("生成回复");
       append(text);
       received ||= !!text.trim();
+    }
+    if (truncated) {
+      updates?.truncated();
+      throw new Problem("回复已达到输出上限，内容已截断，请缩短提问或分段继续");
     }
     if (!complete) continue;
     if (tail && updates && !json && !row.usage) {
