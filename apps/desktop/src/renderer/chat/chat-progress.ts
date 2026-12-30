@@ -1,5 +1,6 @@
 import {
   operationLabels,
+  operationCategory,
   type ChatOperation,
   type ChatQuestion,
   type ChatTurn,
@@ -12,10 +13,7 @@ export type TurnWait = {
   checking?: boolean;
 };
 
-/** 连续的文件操作合用一行，分类只影响展示，不影响调用次数。 */
-export function operationCategory(kind: ChatOperation["kind"]) {
-  return kind === "read" || kind === "fileSearch" ? "command" : kind;
-}
+export {operationCategory};
 
 /** 分段依据来自首次出现时的沟通和计划位置。旧数据只按原相邻顺序展示。 */
 export function activityGroups(turn: ChatTurn) {
@@ -31,6 +29,7 @@ export function activityGroups(turn: ChatTurn) {
         if (
           !next ||
           operationCategory(next.kind) !== operationCategory(op.kind) ||
+          turn.activityEntries?.[start]?.group !== turn.activityEntries?.[i]?.group ||
           turn.activityEntries?.[start]?.section !==
             turn.activityEntries?.[i]?.section
         )

@@ -803,10 +803,17 @@ export function sameQuestions(a: ChatQuestion["questions"], b: ChatQuestion["que
     q.options.every((o, j) => o.label === b[i].options[j].label),
   );
 }
+/** 连续的文件操作合用一行，分类只影响展示，不影响调用次数。 */
+export function operationCategory(kind: ChatOperation["kind"]) {
+  return kind === "read" || kind === "fileSearch" ? "command" : kind;
+}
+
 /** 仅供本轮公开过程排序和展开定位。序号不携带供应商标识，也不能作为派发凭据。 */
 export type ChatActivityEntry = {
   order: number;
   section: number;
+  // 同一连续操作组的首次序号。窗口淘汰首行时仍保留，不引用外部操作编号。
+  group?: number;
   kind: "operation" | "message" | "summary" | "plan" | "question" | "answer" | "guide";
   step?: number;
   returned?: boolean;

@@ -2,6 +2,7 @@ import type { CodexRuntime } from "../codex/codex";
 import {
   chatSuggestion,
   operationLabels,
+  operationCategory,
   redact,
   type ChatOperation,
   type ChatActivityEntry,
@@ -703,6 +704,12 @@ export class ChatUpdates {
     const entry: ChatActivityEntry = prior
       ? { ...prior.entry, kind }
       : { order, section: operation ? this.section : order, kind, ...tag };
+    if(!prior && operation){
+      const last=[...this.lines.values()].at(-1);
+      entry.group=last?.operation && last.entry.section===entry.section &&
+        operationCategory(last.operation.kind)===operationCategory(operation.kind)
+          ? last.entry.group ?? last.entry.order : order;
+    }
     this.lines.set(key, { text: next, operation, entry });
     if (!prior && order < this.sequence)
       this.lines = new Map([...this.lines].sort((a, b) => a[1].entry.order - b[1].entry.order));

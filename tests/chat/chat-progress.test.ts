@@ -289,3 +289,18 @@ test("进度 · 并行步骤按完整集合切段，不重复记录，回到原�
   assert.match(activityText(turn, 4), /已回到/);
   assert.equal(turn.operations![1].state, "failed");
 });
+
+test("进度 · 行数与字符淘汰不改变连续组身份，新分组不继承旧组号", () => {
+  for (const size of [10, 1900]) {
+    const { turn, updates: u } = replay();
+    for (let i = 0; i < 122; i++)
+      u.step("cmd:" + i, "字".repeat(size), false, { kind: "command", state: "done", detail: "" });
+    assert.ok(turn.activityEntries![0].order > 1);
+    assert.equal(turn.activityEntries![0].group, 1);
+    assert.equal(activityGroups(turn).length, 1);
+    u.operation("tool", "break", false, { name: "local" });
+    u.operation("command", "new", true, {});
+    assert.notEqual(turn.activityEntries!.at(-1)?.group, 1);
+    assert.equal(activityGroups(turn).length, 3);
+  }
+});

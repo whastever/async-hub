@@ -105,6 +105,12 @@ function OperationRow({
   );
 }
 
+/** 迟到说明可把旧组切成两段。分段和组号共同标识开合状态，兼容没有组号的历史。 */
+function groupKey(turn:ChatTurn,index:number){
+  const entry=turn.activityEntries?.[index];
+  return entry?.group===undefined ? String(entry?.order??index) : entry.section+":"+entry.group;
+}
+
 /** 每组单独折叠。图像预览复用本轮已持有的数据，不访问外部文件或网址。 */
 function OperationGroup({
   turn,
@@ -116,7 +122,7 @@ function OperationGroup({
   memory: Map<string,boolean>;
 }) {
   const start = indices[0];
-  const [open, setOpen] = useDisclosure(memory, turn.id + ":group:" + (turn.activityEntries?.[start]?.order ?? start), false);
+  const [open, setOpen] = useDisclosure(memory, turn.id + ":group:" + groupKey(turn,start), false);
   const items = indices.map(index => turn.operations![index]);
   const running = turn.status === "生成中";
   const { pending, failed, action, done, missing } = operationSummary(turn, items);
@@ -214,7 +220,7 @@ function OperationGroup({
                 />
               );
             return (
-              <div key={turn.activityEntries?.[position]?.order ?? position}>
+              <div key={turn.activityEntries?.[position]?.order ?? position} data-activity-order={turn.activityEntries?.[position]?.order}>
                 <OperationRow text={turn.activity![position]} operation={operation} running={running}
                   order={items.length > 1 && local ? turn.activityEntries?.[position]?.order : undefined}
                   memory={memory} identity={turn.id + ":row:" + (turn.activityEntries?.[position]?.order ?? position)} />
@@ -254,7 +260,7 @@ function PlanStage({turn, index, groups, memory}: {
         <ChevronRight size={14}/><span>{title}</span>
         {!open && <span className={stats.failed || stats.missing ? "chat-operation-issues" : ""}>{summary}</span>}
       </summary>
-      {open && <ol>{groups.map(indices => <OperationGroup key={turn.activityEntries![indices[0]].order}
+      {open && <ol>{groups.map(indices => <OperationGroup key={groupKey(turn,indices[0])}
         turn={turn} indices={indices} memory={memory}/>)}</ol>}
     </details> : <span>{title}</span>}
   </li>;
@@ -283,7 +289,7 @@ export function ActivityLines({ turn, memory }: { turn: ChatTurn; memory: Map<st
       continue;
     }
     if (operation && operation.kind !== "note") {
-      rows.push(<OperationGroup key={key} turn={turn} indices={indices} memory={memory}/>);
+      rows.push(<OperationGroup key={groupKey(turn,index)} turn={turn} indices={indices} memory={memory}/>);
       continue;
     }
     const line = activityText(turn, index);

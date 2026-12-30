@@ -490,8 +490,52 @@ try {
     2,
   );
   await capture("late-group");
+  // 在有界窗口内淘汰首行，用户打开的是整组，不能因此折叠。
   stream = undefined;
   base = undefined;
+  const many = {
+    ...turns.get(id),
+    id: randomUUID(),
+    time: Date.now(),
+    status: "生成中",
+    reply: "",
+    activity: [],
+  };
+  const batch = new ChatUpdates(many, () => {});
+  for (let i = 0; i < 119; i++) batch.operation("command", "x" + i, false, { exitCode: 0 });
+  batch.operation("command", "x119", true, {});
+  await publish(many, "chat");
+  await group.filter({ hasText: "119 项" }).click();
+  const visible = page.locator(".chat-operation-row:visible");
+  assert.equal(await visible.count(), 120);
+  const anchor = page.getByLabel("本轮过程序号 60", { exact: true });
+  await anchor.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.getByRole("button", { name: "滚动到底部" }).waitFor();
+  /** 先等待锚点滚动和底部提示完成布局，再测量可见行。 */
+  const settle = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))),
+    );
+  await settle();
+  const top = await anchor.evaluate((el) => el.getBoundingClientRect().top);
+  batch.operation("command", "x120", true, {});
+  await publish(many);
+  await group.filter({ hasText: "2 项运行中" }).waitFor();
+  assert.equal(await visible.count(), 120);
+  await settle();
+  const drift = (await anchor.evaluate((el) => el.getBoundingClientRect().top)) - top;
+  batch.operation("command", "x121", true, {});
+  await publish(many);
+  await group.filter({ hasText: "3 项运行中" }).waitFor();
+  await settle();
+  const nextDrift = (await anchor.evaluate((el) => el.getBoundingClientRect().top)) - top;
+  assert.ok(Math.max(Math.abs(drift), Math.abs(nextDrift)) < 2, "上翻定位偏移 " + [drift, nextDrift]);
+  await group.click();
+  batch.operation("command", "x122", true, {});
+  await publish(many);
+  await group.filter({ hasText: "4 项运行中" }).waitFor();
+  assert.equal(await visible.count(), 0);
   const parallel = {
     ...turns.get(id),
     id: randomUUID(),

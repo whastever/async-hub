@@ -488,10 +488,24 @@ export function Timeline({
     ? turnActivity(last, waitingFor) : undefined;
   // 浏览器延迟派发滚动事件。记录实际写入位置，避免大段追加后把自动跟随误判为上翻。
   const autoTop = useRef(0);
+  // 过程首行淘汰时同轮次高度可能不变，单靠轮次顶部不能保持正在阅读的操作位置。
+  const readingOperation=useRef<{element:Element;offset:number;omitted:number} | null>(null);
   /** 从可见轮次取相对位置，新消息改变总高度时不以离底距离倒推。 */
   function remember(el: HTMLDivElement) {
     if (!thread) return;
-    const top = el.getBoundingClientRect().top;
+    const box=el.getBoundingClientRect();
+    const top=box.top;
+    readingOperation.current=null;
+    if(last?.status==="生成中" && last.activityEntries?.length){
+      // 只在可见区取样，避免每次滚动遍历所有历史过程行。
+      for(const ratio of [0.5,0.25,0.75]){
+        const element=document.elementFromPoint(box.left+box.width/2,top+box.height*ratio)?.closest("[data-activity-order]");
+        if(element?.closest(".chat-turn")?.id==="chat-turn-"+last.id){
+          readingOperation.current={element,offset:element.getBoundingClientRect().top-top,omitted:last.omittedActivity?.lines??0};
+          break;
+        }
+      }
+    }
     const row = Array.from(el.querySelectorAll(".chat-turn")).find(item => item.getBoundingClientRect().bottom > top);
     if (row) reading.set(thread,{ turn:row.id, offset:row.getBoundingClientRect().top-top, top:el.scrollTop, loaded:turns.length });
   }
@@ -511,8 +525,18 @@ export function Timeline({
       if(node)el.scrollTop+=Math.min(0,node.getBoundingClientRect().top-el.getBoundingClientRect().top);
     }
   },[thread,reading,turns[0]?.id,parts]);
+  useLayoutEffect(()=>{
+    const point=readingOperation.current;
+    const el=scroll.current;
+    const omitted=last?.omittedActivity?.lines??0;
+    if(!away || !el || !point || point.omitted===omitted || anchor.current || !el.contains(point.element))return;
+    point.omitted=omitted;
+    const shift=point.element.getBoundingClientRect().top-el.getBoundingClientRect().top-point.offset;
+    if(Math.abs(shift)>0.5)el.scrollTop+=shift;
+  },[away,last?.omittedActivity?.lines]);
   useLayoutEffect(() => {
     if (away) return;
+    readingOperation.current=null;
     if (thread) reading.delete(thread);
     const el = scroll.current!;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
