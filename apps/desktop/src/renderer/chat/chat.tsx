@@ -4,6 +4,7 @@ import {
   resolvedChoice,
   suggestedDirect,
 } from "./project/chat-access-mode";
+import {SourceContext,SourceLauncher} from "../development/source-browser";
 import { DesktopPrefs, useShortcuts } from "../settings/desktop-preferences";
 import {RecoveryInbox} from "./project/chat-recovery";
 import { PageLoading } from "../shared/loading";
@@ -28,6 +29,7 @@ import {
   attachmentIssue,
   incompatibleHistory,
   modelDestination,
+  type ChatFile,
   type ChatStats,
   type ChatReplies,
   type ChatThread,
@@ -310,6 +312,18 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       return report("切换供应商、技能、外部工具或协作模式前，请先切回普通对话");
     session.drafts.set(key, value);
     renderDraft((n) => n + 1);
+  }
+
+  /** 项目行引用沿用已有附件编号和收件人校验。异步读取后不覆盖草稿的其他编辑。 */
+  function addSource(file:ChatFile){
+    if(busy||session.active!==active||(session.drafts.get(key)??blank)!==draft||preparing.current.has(key))throw new Error("草稿已变化，请重新选择");
+    const issue=attachmentIssue([...draft.files,file],!!local);
+    if(issue)throw new Error(issue);
+    if(draft.files.some(f=>f.name===file.name&&f.data===file.data&&f.folderId===file.folderId))throw new Error("该片段已在草稿中");
+    const used=new Set(draft.files.map(f=>f.slot));
+    let slot=1;
+    while(used.has(slot))slot++;
+    update({...draft,files:[...draft.files,{...file,chip:true,slot,sourceSegment:access?.direct?access.segment:undefined}]});
   }
 
   /** 切换会话时清理上一条错误提示和旧正文，保留会话各自的草稿。 */
@@ -820,6 +834,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
   }
 
   return (
+    <SourceContext.Provider value={inProject&&!archive&&!offline&&!projectView?{projectId:inProject,thread:active,access,add:busy?undefined:addSource}:undefined}>
     <div className="chat-workspace">
       {!hidden && !docked && (
         <ChatHistory
@@ -873,6 +888,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
               ))}
             </NativeSelect>
           )}
+          {!docked&&<SourceLauncher/>}
           {!projectView && !docked && <>
             {!archive && !!sourceCount && <button className="link"
               title="仅在本机整理当前对话最近的完整问答，不含附件。要指定范围请点「整理为需求」"
@@ -1213,5 +1229,6 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
         </Sheet>
       )}
     </div>
+    </SourceContext.Provider>
   );
 }

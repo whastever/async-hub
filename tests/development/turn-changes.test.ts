@@ -369,3 +369,34 @@ test(
     assert.deepEqual(recovery.list(), []);
   },
 );
+
+test("只读文件树 · 两棵工作树的同名文件独立，核实期间换树使旧请求失效",async t=>{
+ const {path}=sample(t);
+ const {projectSource}=await import("../../apps/engine/src/development/project-source");
+ const projectId=randomUUID(),folderId=randomUUID(),id=randomUUID();
+ const db=new Store(join(path,"trees.sqlite"));
+ t.after(()=>db.close());
+ /** 只代替已登记工作树的查找，实际文件身份和内容仍从各自的物理目录取得。 */
+ function grant(name:string){
+   const dir=join(path,name);
+   fs.mkdirSync(dir);
+   fs.writeFileSync(join(dir,"app.ts"),name);
+   return {view:{projectId,id,folderId,direct:"user",version:randomUUID(),worktree:randomUUID()},
+     plan:{root:{id:folderId,path:dir,identity:identity(dir)}},snapshot:{verify:async()=>{}}};
+ }
+ const a=grant("A"),b=grant("B");
+ let current=a;
+ const grants={get:()=>current,require:({version}:{version:string})=>{
+   if(version!==current.view.version)throw Error("授权已变化");
+   return current;
+ }} as unknown as import("../../apps/engine/src/development/project-access").ProjectAccess;
+ /** 固定原目标，不允许响应期间把授权替换为新树。 */
+ const read=(g:typeof a)=>projectSource(db,grants,{op:"chatSourceRead",file:"app.ts",scope:{projectId,folderId,grant:{id,version:g.view.version,worktree:g.view.worktree}}});
+ const first=await read(a);
+ assert(typeof first==="object"&&"text" in first&&first.text==="A");
+ const late=read(a);current=b;
+ await assert.rejects(late,/授权/);
+ await assert.rejects(read(a),/授权/);
+ const other=await read(b);
+ assert(typeof other==="object"&&"text" in other&&other.text==="B"&&other.version!==first.version);
+});

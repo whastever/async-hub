@@ -1,3 +1,4 @@
+import {projectSource} from "../development/project-source";
 import { generationDefaults } from "../settings/host-settings";
 import { personalContext } from "../settings/host-profile";
 import { ChatStream, endedFrame } from "./chat-stream";
@@ -835,6 +836,8 @@ export class Chat {
   ) {
     const { choice, input } = m;
     const grant = project ? this.projectAccess.require(project) : undefined;
+    if(input.files.some(f=>f.sourceSegment&&(!grant?.view.direct||f.sourceSegment!==grant.view.segment||f.folderId!==grant?.view.folderId)))
+      throw new Problem("源码片段的授权已变化，请移除后在当前目录重新选取");
     if (project?.verify && grant?.view.development?.kind !== "edit")
       throw new Problem("请先授权副本开发");
     if (
@@ -1736,6 +1739,10 @@ export class Chat {
         return this.folders.discard(m.draft);
       case "chatFolderFiles":
         return this.folders.search(m.projectId, m.query);
+      case "chatSourceList":
+      case "chatSourceRead":
+      case "chatSourceIDE":
+        return projectSource(this.db,this.projectAccess,m);
       case "chatFolderRead":
         return this.folders.read(m.projectId, m.ticket);
       case "chatProject": {

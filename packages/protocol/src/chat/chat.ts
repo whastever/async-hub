@@ -1,3 +1,5 @@
+import {sourceRequests,type SourceReplies} from "../development/project-source";
+export * from "../development/project-source";
 import { memoryPolicy } from "../settings/host-effects";
 import { z } from "zod";
 import { fileRef } from "../development/file-ref";
@@ -373,10 +375,13 @@ const file = z
     mention: mention.optional(),
     // 已确认的项目文件只保留绑定编号和副本，随本轮引用校验所属项目。
     folderId: id.optional(),
+    // 从直接开发的真实树选择的片段只能交给当时的权限段，不能随换树或撤权转交。
+    sourceSegment: id.optional(),
     // 独立标签与旧版正文引用共用本轮序号。旧版必须继续校验原标记。
     chip: z.literal(true).optional(),
     slot: z.int().positive().optional(),
   })
+  .refine((f)=>!f.sourceSegment||!!f.folderId&&f.type==="text")
   .refine((f) => !f.folderId || (!!f.slot && !f.mention))
   .refine((f) => !f.chip || !!f.slot)
   .refine((f) =>
@@ -929,6 +934,7 @@ export type ChatProgress = Pick<
   };
 };
 export const chatRequests = [
+  ...sourceRequests,
   ...dataRequests,
   z.strictObject({ op: z.literal("chatProxy"), address: modelProxyAddress.optional() }),
   z.strictObject({ op: z.literal("chatProviders") }),
@@ -1183,7 +1189,7 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatStop"), id, turnId: id }),
 ] as const;
 export type ChatRequest = z.infer<(typeof chatRequests)[number]>;
-export type ChatReplies = DataReplies & {
+export type ChatReplies = DataReplies & SourceReplies & {
   chatMentions: { items: MentionHit[]; note?: string };
   chatMentionRead: ChatFile;
   chatProxy: string;

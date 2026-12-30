@@ -213,6 +213,12 @@ try {
             },
           };
         }
+        if(cmd.op==="chatSourceRead"||cmd.op==="chatSourceList"){
+          // 沿用隔离授权替身，选中的文件通过真实的绑定目录读取。会话和授权先匹配。
+          const {grant,...scope}=cmd.scope;
+          if(grant?.id!==gitId||grant.version!==gitId||scope.folderId!==snapshot.folderId)throw Error("源码跨会话或跨目录");
+          return original(e,{...cmd,scope});
+        }
         if(cmd.op==="chatTurnApply"){
           if(cmd.id!==gitId||cmd.turn!==turn||cmd.attempt!==list.attempt||cmd.index!==0)throw Error("写入范围不符");
           globalThis.turnRequest=cmd;
@@ -310,6 +316,12 @@ try {
   const history=page.getByRole("dialog").filter({hasText:"本轮文件差异"});
   await history.getByText("新值",{exact:true}).waitFor();
   assert.doesNotMatch(await history.innerText(),/后来写入/);
+  await history.getByRole("button",{name:"在项目文件中查看",exact:true}).click();
+  const browsing=page.getByRole("dialog",{name:"项目文件 · 只读",exact:true});
+  await browsing.locator(".source-code").getByText("新值",{exact:true}).waitFor();
+  await browsing.getByRole("button",{name:"关闭",exact:true}).click();
+  await history.getByText("新值",{exact:true}).waitFor();
+  console.log("✓ 轮次差异打开当前文件，退出后仍停在原轮次");
   if(process.platform==="darwin"){
     /** 将界面真实提交交给原生交换器，观察确认取消、成功和后续编辑冲突。 */
     async function operate(label,decision){

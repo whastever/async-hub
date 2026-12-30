@@ -1,0 +1,215 @@
+dialog.drawer:has(.source-browser) {
+  width: min(96vw, clamp(740px, 74vw, 1260px));
+}
+.drawer .sheetbody:has(.source-browser) {
+  padding: 0;
+}
+.source-browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 300px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.source-browser p {
+  padding: 8px 12px;
+  line-height: 1.6;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.source-browser [role="alert"] {
+  color: var(--danger, #b34242);
+}
+.source-browser :is(select, input) {
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  background: var(--paper);
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+.source-root,
+.source-heading,
+.source-file,
+.source-controls,
+.source-tabs,
+.source-tabs > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.source-root,
+.source-heading,
+.source-file,
+.source-controls {
+  padding: 8px 12px;
+  flex: none;
+}
+.source-root {
+  border-bottom: 1px solid var(--line);
+  font-weight: 540;
+}
+.source-root svg {
+  flex: none;
+}
+.source-file bdi,
+.source-root span,
+.source-tabs button,
+.source-panel nav bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-panel {
+  display: grid;
+  grid-template-columns: minmax(165px, 26%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.source-panel nav {
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  background: var(--fill);
+}
+.source-heading,
+.source-file {
+  justify-content: space-between;
+}
+.source-panel nav ul {
+  margin: 0;
+  list-style: none;
+  padding: 0 5px 0 12px;
+  min-width: 126px;
+}
+.source-panel nav li {
+  color: var(--sub);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.source-panel nav li button {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 12px 14px minmax(0, 1fr);
+  gap: 4px;
+  padding: 5px 4px;
+  color: var(--ink);
+  width: 100%;
+  text-align: start;
+  border-radius: 6px;
+}
+.source-panel nav li button:not(:has(svg)) {
+  display: block;
+  color: var(--accent);
+}
+.source-panel nav button:is(:hover, [aria-current="true"]),
+.source-tabs div[data-active="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.source-panel > section {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.source-tabs {
+  overflow: auto;
+  gap: 0;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+.source-tabs > div {
+  flex: none;
+  max-width: 200px;
+  border-right: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.source-tabs button:first-child {
+  color: inherit;
+  padding: 6px 2px;
+}
+.source-controls {
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.source-panel .source-controls input {
+  width: 74px;
+  height:32px;
+}
+.source-panel .source-controls select{
+  width:auto;
+  height:32px;
+}
+.source-heading strong{
+  white-space:nowrap;
+}
+.source-panel small {
+  display: block;
+  color: var(--sub);
+  padding: 0 12px 10px;
+}
+.source-code {
+  position: relative;
+  overflow: auto;
+  flex: 1;
+  min-height: 160px;
+  background: var(--fill);
+  border-block: 1px solid var(--line);
+  tab-size: 2;
+  padding-block: 6px;
+}
+.source-code > div {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  line-height: 22px;
+}
+.source-code button,
+.source-code code {
+  font:
+    13px/22px ui-monospace,
+    monospace;
+  white-space: pre;
+  text-align: start;
+}
+.source-code button {
+  flex: none;
+  position: sticky;
+  left: 0;
+  min-width: 62px;
+  padding-inline: 6px 12px;
+  color: var(--sub);
+  background: var(--fill);
+  border-right: 1px solid var(--line);
+  text-align: end;
+  user-select: none;
+}
+.source-code code {
+  padding-inline: 12px 20px;
+  color: var(--ink);
+  user-select: text;
+}
+.source-code [data-selected="true"],
+.source-code [aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--fill));
+}
+.source-code button:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent);
+}
+@media (max-width: 700px) {
+  .source-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(110px, 24%) minmax(0, 1fr);
+  }
+  .source-panel nav {
+    border-bottom: 1px solid var(--line);
+  }
+}

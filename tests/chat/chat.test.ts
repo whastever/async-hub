@@ -9577,3 +9577,76 @@ test("轮次撤销 · 交换后丢失响应，重启通过原恢复页核验并�
  assert.equal(fs.readFileSync(b,"utf8"),"B 原有修改\nB 手工修改\n");
  assert.deepEqual(await reopened.call({op:"chatRecoveryList"}),[]);
 });
+
+test("只读文件树 · 分页与变化拒绝、同名文件、单链接、目录边界与文件版本",async t=>{
+ const f=projectFixture(t,true);
+ const {call,first,second}=f;
+ const {projectId,selected}=await f.create();
+ const scope={projectId,folderId:selected[0]};
+ const list={op:"chatSourceList" as const,scope};
+ const read={op:"chatSourceRead" as const,scope,file:"src/示例.ts"};
+ fs.mkdirSync(join(second,"src"));
+ fs.writeFileSync(join(second,"src","示例.ts"),"第二个目录");
+ fs.writeFileSync(join(first,".env"),"敏感");
+ fs.mkdirSync(join(first,"child",".git"),{recursive:true});
+ fs.writeFileSync(join(first,"child","hidden.ts"),"单独授权");
+ fs.symlinkSync(join(second,"src"),join(first,"link"),"dir");
+ fs.linkSync(join(second,"示例.ts"),join(first,"hard.ts"));
+ fs.writeFileSync(join(first,"binary"),Buffer.from([1,0,2]));
+ fs.writeFileSync(join(first,"oversize"),"1".repeat(131073));
+ const group=await call(list);
+ assert(!group.items.some(x=>x.name.includes("/")||["link",".env","child"].includes(x.name)));
+ const src=group.items.find(x=>x.name==="src");
+ assert(src?.dir);
+ for(const file of ["../示例.ts","C:/test","src/./示例.ts","src//示例.ts","link/示例.ts",".env","/etc/hosts","NUL","file:meta","hard.ts","child/hidden.ts","binary","oversize"]){
+   await assert.rejects(call({...read,file}));
+ }
+ await assert.rejects(call({...list,dir:"link"}));
+ await assert.rejects(call({...list,dir:"child"}));
+ const a=await call(read);
+ assert.equal(a.text,"选中版本");
+ assert.equal((await call({...read,scope:{projectId,folderId:selected[1]}})).text,"第二个目录");
+ assert.equal((await call({...read,lines:{from:1,to:1},expected:a.version})).text,"选中版本");
+ await assert.rejects(call({...read,lines:{from:1,to:2},expected:a.version}));
+ fs.writeFileSync(join(first,read.file),"新版本");
+ await assert.rejects(call({...read,expected:a.version}),/文件版本/);
+ await assert.rejects(call({op:"chatSourceIDE",scope,expected:a.version,file:read.file,editor:"VS Code"}),/文件版本/);
+ for(let i=0;i<165;i++)fs.writeFileSync(join(first,"src","file"+i+".ts"),"...");
+ const page=await call({...list,dir:"src"});
+ assert.equal(page.items.length,160);
+ const rest=await call({...list,dir:"src",cursor:page.cursor});
+ assert.equal(rest.items.length,6);
+ fs.writeFileSync(join(first,"src/新建.ts"),"");
+ await assert.rejects(call({...list,dir:"src",cursor:page.cursor}),/目录已变动/);
+ const old=f.db.chatProjects().find(x=>x.id===projectId)!;
+ f.db.putChatProject({...old,folders:[]});
+ await assert.rejects(call(read),/目录/);
+ assert(!request.safeParse({...read,content:"修改磁盘"}).success);
+ assert(!request.safeParse({...list,dir:second}).success);
+ assert.equal(fs.readFileSync(join(first,read.file),"utf8"),"新版本");
+});
+
+test("只读文件树 · 直接授权、工作树身份、降权后的旧页签与未发片段", {skip:process.platform!=="darwin"},async t=>{
+ const {enable,call,projectId,choice,engine,db,first,end}=await directFixture(t);
+ const access=await enable();
+ const scope={projectId,folderId:access.folderId,grant:{version:access.version}};
+ const read={op:"chatSourceRead" as const,scope,file:"src/示例.ts"};
+ assert.equal((await call(read)).text,"选中版本");
+ assert.equal((await call({op:"chatList"})).threads.length,0);
+ await assert.rejects(call({...read,scope:{...scope,grant:{...scope.grant,worktree:randomUUID()}}}));
+ await assert.rejects(call({...read,scope:{...scope,grant:{version:randomUUID()}}}));
+ const file={type:"text" as const,data:"选中版本",name:"示例.ts · L1",folderId:access.folderId,sourceSegment:access.segment,slot:1,chip:true as const};
+ const send={op:"chatProjectSend" as const,projectId,version:access.version,choice,input:{text:"只引用这一行",files:[file]}};
+ await assert.rejects(engine.handle({...send,input:{...send.input,files:[{...file,sourceSegment:randomUUID()}]}},"desktop"),/源码片段/);
+ const id=await engine.handle(send,"desktop") as string;
+ const reply=await end(id);
+ assert.equal(reply.status,"已完成",reply.error);
+ assert(!JSON.stringify(db.chatTurns(id)).includes(access.version));
+ await assert.rejects(call(read));
+ const current={...read,scope:{...scope,grant:{id,version:access.version}}};
+ assert.equal((await call(current)).text,"选中版本");
+ await call({op:"chatAccessRevoke",projectId,id,version:access.version});
+ await assert.rejects(call(current),/授权/);
+ await assert.rejects(call({op:"chatSend",projectId,choice,input:send.input}),/源码片段/);
+ assert.equal(fs.readFileSync(join(first,read.file),"utf8"),"选中版本");
+});

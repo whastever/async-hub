@@ -301,6 +301,9 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatFolderPick":
     case "chatFolderDiscard":
     case "chatFolderFiles":
+    case "chatSourceList":
+    case "chatSourceRead":
+    case "chatSourceIDE":
     case "chatFolderRead":
     case "chatProject":
     case "chatRemoveProject":

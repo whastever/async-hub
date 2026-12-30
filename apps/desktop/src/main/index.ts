@@ -184,7 +184,7 @@ function emit(kind: string, id?: string) {
     win.webContents.send("hub:event", { kind, id });
 }
 // 登录地址和授权预览票据仅在受信进程间传递，页面只能得到最终的业务结果。
-type WorkerResult<T extends Request, P> = T extends { op:"gitPreparation" }
+type WorkerResult<T extends Request, P> = T extends {op:"chatSourceIDE"} ? string : T extends { op:"gitPreparation" }
   ? P extends "preview" ? {confirmation:{token:string;detail:string}} : Result<T>
   : T extends { op: "codexLogin" }
   ? Result<T> & { url: string }
@@ -1285,6 +1285,14 @@ async function dispatch(cmd: Request) {
     if (cmd.action === "open" && await shell.openPath(data.path))
       throw new Problem("无法打开聊天副本目录，请检查目录权限");
     return { data };
+  }
+  if(cmd.op==="chatSourceIDE"){
+    const owner=win,source=worker;
+    const file=await call(cmd);
+    if(!owner||!await confirmDesktop("在 "+cmd.editor+" 中打开源码？",file+"\n外部编辑器可读取和修改此文件，请核对来源。"))throw new Problem("已取消打开");
+    if(owner!==win||source!==worker||owner.isDestroyed()||file!==await call(cmd))throw new Problem("授权或文件已变化，请重新核对");
+    await openDocument(file,cmd.editor,p=>shell.openPath(p));
+    return {data:undefined};
   }
   if (cmd.op === "chatFolderReveal") {
     // 页面只传绑定编号。定位前由引擎重新校验所属项目、目录身份及可读性。

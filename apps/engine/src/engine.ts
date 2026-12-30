@@ -1343,6 +1343,9 @@ export class Engine {
       case "chatFolders":
       case "chatFolderDiscard":
       case "chatFolderFiles":
+      case "chatSourceList":
+      case "chatSourceRead":
+      case "chatSourceIDE":
       case "chatFolderRead":
       case "chatProject":
       case "chatArchiveProject":

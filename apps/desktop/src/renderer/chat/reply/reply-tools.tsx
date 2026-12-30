@@ -1,3 +1,4 @@
+import {SourceLauncher} from "../../development/source-browser";
 import { externalModifier } from "../../app/desktop-commands";
 import { DesktopPrefs } from "../../settings/desktop-preferences";
 import { useContext, useEffect, useState, type ReactNode } from "react";
@@ -164,6 +165,7 @@ export function ReplyLink({
           run={() => window.hub.call({ op: "replyBrowse", url: href })}
         />
       )}
+      {local&&<SourceLauncher compact file={file} line={Number(href.match(/(?:#L|:)(\d+)(?::\d+|-L?\d+)?$/i)?.[1]??1)}/>}
       {local && (
         <Action
           icon={FolderSearch}

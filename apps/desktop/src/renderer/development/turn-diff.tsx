@@ -8,6 +8,7 @@ import type {
   ChatRequest,
 } from "@orbit/protocol";
 import { Sheet } from "../shared/components";
+import {SourceLauncher} from "./source-browser";
 import { Compare } from "./development-diff";
 
 type Target = Omit<
@@ -284,6 +285,7 @@ function Detail({
             : " · 轮前工作区已有修改 " + file.working)}
         {file.indexChanged && " · 轮内索引有变化"}
       </small>
+      {!list.copy&&file.kind!=="删除"&&<SourceLauncher file={file.to??file.path} version={target.version}/>}
       {file.issue && <p className="chat-project-diff-warning">{file.issue}</p>}
       {file.evidence !== "不完整" && (
         <>
