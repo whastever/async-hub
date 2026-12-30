@@ -1002,6 +1002,7 @@ export const chatRequests = [
   z.strictObject({
     op: z.literal("chatMentions"),
     category: z.enum(mentionCategories),
+    hybrid: z.literal(true).optional(),
     projectId: id.optional(),
     query: z.string().max(160),
   }),

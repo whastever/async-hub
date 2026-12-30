@@ -18,6 +18,7 @@ import { Badge, NativeSelect, Sheet } from "../shared/components";
 import { SearchInput } from "../shared/search-input";
 import { ProjectResources } from "../development/project-folders";
 import { Memories } from "../skills/knowledge";
+import { SemanticControl } from "../skills/semantic";
 import { PageLoading } from "../shared/loading";
 import { ManagementTabs } from "../shared/management-tabs";
 import "../development/project-management.css";
@@ -127,7 +128,7 @@ function KnowledgeResources() {
         <div>
           <h3>知识目录 {info && "· " + info.sources.length + " 个"}</h3>
           <p>
-            只展示资料归属和授权状态；授权随引擎退出失效，需本人重新选择目录。
+            查看归属和授权，可选用本机语义检索。授权随引擎退出失效，需本人重新选择目录。
           </p>
         </div>
         <button
@@ -202,6 +203,7 @@ function KnowledgeResources() {
             <Badge tone={s.active ? "green" : "orange"}>
               {s.active ? "已授权" : "待修复"}
             </Badge>
+            <SemanticControl source={s} refresh={()=>reload(n=>n+1)} />
             {names.has(s.project) && (
               <button
                 className="btn"

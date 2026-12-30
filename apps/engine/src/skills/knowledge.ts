@@ -11,6 +11,7 @@ import {
   type ReadingPlan,
   type ReviewRole,
 } from "@orbit/protocol";
+import {ChatMentions, chatProjectScope} from "../chat/chat-mentions";
 import type { Store } from "../store";
 import { KnowledgeFiles } from "./knowledge-files";
 import { fingerprint } from "../agent/agent-access";
@@ -193,6 +194,17 @@ export class Knowledge {
         );
         return;
       }
+      case "knowledgeModels":
+        return this.files.vectors.client.models();
+      case "knowledgeBuild":
+        if(path!=="confirm-vector:"+m.id)throw new Problem("建立索引须在本机窗口确认");
+        return this.files.build(m);
+      case "knowledgeCancel":
+        this.files.source(m.id,m.revision);
+        return this.files.vectors.cancel(m.id);
+      case "knowledgeUnindex":
+        this.files.source(m.id,m.revision);
+        return this.files.vectors.remove(m.id,m.token);
       case "knowledgeSearch":
         return this.files.find(m);
       case "knowledgeClean": {
@@ -206,6 +218,32 @@ export class Knowledge {
           );
         });
         return;
+      }
+      case "memoryImpact": {
+        const item=this.item(m);
+        if(m.scope!==item.scope)throw new Problem("记忆不属于当前范围");
+        this.checkScope(item.scope);
+        const result=this.db.memoryImpact(item.id);
+        const mentions=new ChatMentions(this.db,this);
+        const versions=new Map<string|undefined,string|undefined>();
+        const chats=result.chats.map(row=>{
+          const project=typeof row.project==="string"?row.project:undefined;
+          const allowed=item.scope==="user"||item.scope===chatProjectScope(project);
+          if(allowed&&!versions.has(project)){
+            // 使用发送时的真实来源版本。过期、纠错、关闭资料目录后历史仅作为影响提示。
+            let version:string|undefined;
+            try{
+              version=mentions.read(project,{kind:"记忆",id:item.id}).mention?.version;
+            }catch{}
+            versions.set(project,version);
+          }
+          return {
+            thread:String(row.thread),queue:!!row.queued,count:Number(row.uses),
+            name:allowed?redact(String(row.title??"未命名对话")).slice(0,100):"已移出原项目",
+            current:allowed&&!!row.version&&versions.get(project)===row.version
+          };
+        });
+        return {...result,chats};
       }
       case "memoryList": {
         const tasks = this.db.records<ReviewSession>("reviewTask");

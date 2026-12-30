@@ -281,7 +281,7 @@ export class AssetCatalog {
     add("本机偏好与外部指令", undefined, "只计个人与项目模板、手动导入的指令，不随换机包迁移", [
       "orbit_records WHERE kind IN ('instructionSnippet','template:git','template:review','template:personal')",
     ]);
-    add("知识与记忆记录", undefined, "只计本机记录，不含知识目录内的磁盘文件", ["orbit_records WHERE kind IN ('kbSource','kbMemory','kbBlocked')"]);
+    add("知识与记忆记录", undefined, "只计本机记录，不含知识目录内的磁盘文件", ["orbit_records WHERE kind IN ('kbSource','kbMemory','kbBlocked','kbVectorSpec','kbVector')"]);
     rows.push({
       name: "项目源文件夹绑定",
       note: "仅本机路径与绑定信息，换机需重选。磁盘原件不计入容量",

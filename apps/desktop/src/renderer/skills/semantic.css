@@ -1,0 +1,76 @@
+.kb-semantic,
+.kb-finder,
+.kb-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.kb-semantic p,
+.kb-finder p {
+  margin: 0;
+}
+.kb-semantic label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kb-semantic small,
+.kb-finder small {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sub);
+}
+.kb-semantic progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.kb-summary,
+.kb-finder details {
+  background: var(--fill);
+  border-radius: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+}
+.kb-summary {
+  gap: 7px;
+}
+.kb-finder summary {
+  cursor: pointer;
+}
+.kb-finder pre {
+  white-space: pre-wrap;
+  font-family: var(--font);
+  user-select: text;
+  max-height: 32vh;
+  overflow: auto;
+  line-height: 1.6;
+}
+.kb-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.kb-fields .find,
+.kb-fields .select {
+  flex: 1 1 135px;
+  min-width: min(100%, 110px);
+  max-width: 100%;
+}
+.kb-summary .link {
+  justify-self: start;
+}
+.kb-semantic [role="alert"],
+.kb-finder [role="alert"] {
+  color: var(--orange);
+}
+
+.kb-report {
+  display: grid;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}

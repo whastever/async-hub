@@ -18,6 +18,21 @@ export type ProjectOption = {
   kind: "需求" | "对话" | "仓库";
   name: string;
 };
+// 模型名只用于本机已安装的条目，同名不同摘要须本人重新确认。
+const embedding = z.strictObject({
+  name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,159}$/),
+  digest: key,
+});
+export type EmbeddingModel = z.infer<typeof embedding>;
+export type KnowledgeVector = {
+  token: string;
+  model: EmbeddingModel;
+  persistent: boolean;
+  updated: number;
+  count: number;
+  bytes: number;
+  dimensions: number;
+};
 export type KnowledgeSource = {
   id: string;
   project: string;
@@ -25,12 +40,22 @@ export type KnowledgeSource = {
   revision: number;
   updated: number;
   active: boolean;
+  vector?: KnowledgeVector;
+  indexing?: { done: number; total: number };
 };
 export type Passage = {
   ref: FileRef;
   name: string;
   updated: number;
   text: string;
+};
+export type RetrievalReport = {
+  mode: "全文" | "混合" | "语义";
+  lexical: number;
+  indexed: number;
+  semantic: number;
+  ms: number;
+  note?: string;
 };
 const topic = z
   .string()
@@ -69,10 +94,22 @@ export const knowledgeRequests = [
     replace: z.strictObject(edit).optional(),
   }),
   z.strictObject({ op: z.literal("knowledgeRevoke"), ...edit }),
+  z.strictObject({ op: z.literal("knowledgeModels") }),
+  z.strictObject({
+    op: z.literal("knowledgeBuild"),
+    ...edit,
+    project: key,
+    model: embedding,
+    persistent: z.boolean(),
+    previous: id.nullable(),
+  }),
+  z.strictObject({ op: z.literal("knowledgeUnindex"), ...edit, token: id }),
+  z.strictObject({ op: z.literal("knowledgeCancel"), ...edit }),
   z.strictObject({
     op: z.literal("knowledgeSearch"),
     project: key,
     query: z.string().trim().max(160),
+    mode: z.enum(["全文", "混合", "语义"]).optional(),
     source: id.optional(),
     path: z.string().trim().max(160).optional(),
     offset: z.int().nonnegative().optional(),
@@ -105,7 +142,16 @@ export type KnowledgeReplies = {
   };
   knowledgeBind: KnowledgeSource | null;
   knowledgeRevoke: void;
-  knowledgeSearch: { matches: Passage[]; total: number; issues: string[] };
+  knowledgeModels: EmbeddingModel[];
+  knowledgeBuild: KnowledgeVector;
+  knowledgeUnindex: void;
+  knowledgeCancel: void;
+  knowledgeSearch: {
+    matches: Passage[];
+    total: number;
+    issues: string[];
+    report?: RetrievalReport;
+  };
   memoryList: MemoryView[];
   memoryImpact: {
     chats: {

@@ -89,6 +89,7 @@ type Props = {
 };
 type Search = {
   query: string;
+  hybrid?: boolean;
   projectId?: string;
   items: (MentionHit | FolderHit)[];
   note?: string;
@@ -242,6 +243,7 @@ function useMentionSearch(
   query: string | undefined,
   projectId: string | undefined,
   category: Category,
+  hybrid: boolean,
 ) {
   const [results, show] = useState<Search>();
   useEffect(() => {
@@ -250,7 +252,7 @@ function useMentionSearch(
       return;
     }
     if (query.length > 160) {
-      show({ query, projectId, items: [], note: "请缩短搜索词" });
+      show({ query, projectId, hybrid, items: [], note: "请缩短搜索词" });
       return;
     }
     let active = true;
@@ -258,16 +260,17 @@ function useMentionSearch(
       if (category === "项目文件" && !projectId) return;
       const request = category === "项目文件"
         ? window.hub.call({ op: "chatFolderFiles", projectId: projectId!, query })
-        : window.hub.call({ op: "chatMentions", projectId, query, category });
+        : window.hub.call({ op: "chatMentions", projectId, query, category, hybrid: hybrid || undefined });
       void request.then(
         (result) => {
-          if (active) show({ query, projectId, ...result });
+          if (active) show({ query, projectId, hybrid, ...result });
         },
         () => {
           if (active)
             show({
               query,
               projectId,
+              hybrid,
               items: [],
               note: "资料读取失败，请重新搜索",
             });
@@ -278,9 +281,9 @@ function useMentionSearch(
       active = false;
       clearTimeout(timer);
     };
-  }, [query, projectId, category]);
+  }, [query, projectId, category, hybrid]);
 
-  return results?.query === query && results?.projectId === projectId
+  return results?.query === query && results?.projectId === projectId && !!results?.hybrid === hybrid
     ? results
     : undefined;
 }
@@ -305,7 +308,9 @@ function MentionPicker({
 }) {
   const [query, search] = useState(initial);
   const [index, highlight] = useState(0);
-  const result = useMentionSearch(query, projectId, category);
+  // 只有明确点击才把本次问题传给已授权的本机嵌入模型，改词后恢复全文。
+  const [hybrid, mix] = useState(false);
+  const result = useMentionSearch(query, projectId, category, hybrid);
   const [Icon] = categories[category];
   const chat = category === "对话";
   const list = useRef<HTMLDivElement>(null);
@@ -357,6 +362,7 @@ function MentionPicker({
           }
           onChange={(e) => {
             search(e.target.value);
+            mix(false);
             highlight(0);
           }}
           onKeyDown={(e) => {
@@ -374,6 +380,14 @@ function MentionPicker({
             }
           }}
         />
+        {category==="知识"&&projectId&&query.trim()&&(
+          <div className="review-row">
+            <button type="button" className="btn" disabled={query.length>160} onClick={()=>{mix(!hybrid);highlight(0);}}>
+              {hybrid?"切回全文":"本机混合检索"}
+            </button>
+            <small>仅本次向已建索引的本机模型提交问题</small>
+          </div>
+        )}
         <div
           role="listbox"
           id="mention-turns"

@@ -16,6 +16,7 @@ import {
   redact,
   relativeFile,
   type KnowledgeRequest,
+  type RetrievalReport,
   type KnowledgeSource,
   type ProjectOption,
   type FileRef,
@@ -26,6 +27,8 @@ import {
 import type { Store } from "../store";
 import { fingerprint } from "../agent/agent-access";
 import { utf8 } from "./skill-package";
+import { KnowledgeVectors, vectorScope } from "./knowledge-vectors";
+import type { LocalEmbeddings } from "./ollama";
 
 type Binding = { root: string; identity: string; revision: number };
 type Search = Extract<KnowledgeRequest, { op: "knowledgeSearch" }>;
@@ -192,11 +195,15 @@ function search(rows: Passage[], query: string) {
 /** 只持有当前引擎的原生目录授权。快照、迁移和重启都没有可直接复用的路径。 */
 export class KnowledgeFiles {
   private roots = new Map<string, Binding>();
+  readonly vectors: KnowledgeVectors;
   /** 复用项目登记和引擎时钟。 */
   constructor(
     private db: Store,
     private now: () => number,
-  ) {}
+    client?: LocalEmbeddings,
+  ) {
+    this.vectors = new KnowledgeVectors(db, now, client);
+  }
   /** 显示名和需求编号仅用于展示，服务、产品和资源身份分别参与绑定。 */
   projects(): ProjectOption[] {
     const auths = new Map(this.db.auths().map((a) => [a.id, a]));
@@ -260,7 +267,11 @@ export class KnowledgeFiles {
       name: redact(basename(root)),
       active: false,
     };
-    this.db.putRecord("kbSource", id, source);
+    this.db.tx(() => {
+      if (old)
+        this.vectors.reset(id, vectorScope(m.project, id, value.identity));
+      this.db.putRecord("kbSource", id, source);
+    });
     this.roots.set(id, value);
     return { ...source, active: true };
   }
@@ -268,12 +279,18 @@ export class KnowledgeFiles {
   revoke(id: string, revision: number) {
     this.source(id, revision);
     this.roots.delete(id);
-    this.db.dropRecord("kbSource", id);
+    this.db.tx(() => {
+      this.vectors.reset(id);
+      this.db.dropRecord("kbSource", id);
+    });
   }
   /** 项目被移除时立即释放该作用域内的本机授权，保留失效元数据供用户清理。 */
   invalidateProject(project: string) {
     for (const source of this.db.records<KnowledgeSource>("kbSource"))
-      if (source.project === project) this.roots.delete(source.id);
+      if (source.project === project) {
+        this.roots.delete(source.id);
+        this.vectors.reset(source.id);
+      }
   }
   /** 不在非当前项目的目录里搜索正文。 */
   private root(s: KnowledgeSource) {
@@ -285,12 +302,13 @@ export class KnowledgeFiles {
   /** 管理列表只含元数据。 */
   list() {
     return this.db.records<KnowledgeSource>("kbSource").map((s) => {
+      const status = this.vectors.status(s.id);
       try {
         this.root(s);
         this.project(s.project);
-        return { ...s, active: true };
+        return { ...s, ...status, active: true };
       } catch {
-        return { ...s, active: false };
+        return { ...s, ...status, active: false };
       }
     });
   }
@@ -308,7 +326,7 @@ export class KnowledgeFiles {
     return part;
   }
   /** 限定本次扫描规模。异步遍历后再次确认授权，遗漏和无效目录单列。 */
-  async find(m: Search) {
+  private async scan(m: Search) {
     this.project(m.project);
     const sources = this.db
       .records<KnowledgeSource>("kbSource")
@@ -371,12 +389,90 @@ export class KnowledgeFiles {
     for (const s of sources)
       if (rows.some((r) => r.ref.source === s.id))
         this.root(this.source(s.id, s.revision));
-    const hits = search(rows, m.query),
-      offset = m.offset ?? 0;
+    return { rows, issues: issues.slice(0, 20) };
+  }
+
+  /** 每次建索引、重绑后读取、模型返回时都核对当前目录实体和所属项目。 */
+  private scope(project: string, id: string, revision: number) {
+    this.project(project);
+    const s = this.source(id, revision);
+    if (s.project !== project) throw new Problem("禁止跨项目读取");
+    this.root(s);
+    return vectorScope(project, id, this.roots.get(id)!.identity);
+  }
+  /** 构建只使用已获授权的资料目录，不接受页面提供的文本、路径或模型 URL。 */
+  build(m: Extract<KnowledgeRequest, { op: "knowledgeBuild" }>) {
+    return this.vectors.build(
+      m,
+      () => this.scope(m.project, m.id, m.revision),
+      () =>
+        this.scan({
+          op: "knowledgeSearch",
+          project: m.project,
+          source: m.id,
+          query: "",
+        }),
+      (p) => this.resolve(m.project, p.ref),
+    );
+  }
+  /** 模型等待完成后才读取原始版本片段。未选中语义模式时完全不调用本机模型。 */
+  async find(m: Search): Promise<{
+    matches: Passage[];
+    total: number;
+    issues: string[];
+    report: RetrievalReport;
+  }> {
+    const start = performance.now();
+    this.project(m.project);
+    const scopes = new Map<string, string>(),
+      authorized = new Map<string, number>();
+    const requested = m.mode && m.mode !== "全文" ? m.mode : undefined;
+    if (requested) {
+      for (const s of this.list()) {
+        if (
+          s.project === m.project &&
+          s.active &&
+          s.vector &&
+          (!m.source || m.source === s.id)
+        ) {
+          scopes.set(s.id, this.scope(m.project, s.id, s.revision));
+          authorized.set(s.id, s.revision);
+        }
+      }
+    }
+    const prepared = requested
+      ? await this.vectors.prepare(m.query, scopes, (id) =>
+          this.scope(m.project, id, authorized.get(id)!),
+        )
+      : undefined;
+    const { rows, issues } = await this.scan(m);
+    const lexical = search(rows, m.query);
+    const versions = new Map(rows.map((p) => [p.ref.source, p.ref.revision]));
+    const { hits, report } =
+      requested && prepared
+        ? this.vectors.rank(prepared, rows, lexical, requested, (id) =>
+            this.scope(m.project, id, versions.get(id)!),
+          )
+        : {
+            hits: lexical,
+            report: {
+              mode: "全文" as const,
+              lexical: lexical.length,
+              indexed: 0,
+              semantic: 0,
+            },
+          };
+    const offset = m.offset ?? 0;
+    const page = hits.slice(offset, offset + 40);
+    // 目录遍历也有异步间隙，最终返回时不能凭缓存替代原件校验。
+    const matches = prepared
+      ? page.map((p) => this.resolve(m.project, p.ref))
+      : page;
     return {
-      matches: hits.slice(offset, offset + 40),
+      matches,
       total: hits.length,
-      issues: issues.slice(0, 20),
+      issues,
+      report: { ...report, ms: Math.round(performance.now() - start) },
     };
   }
 }

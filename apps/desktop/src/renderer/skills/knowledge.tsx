@@ -1,4 +1,4 @@
-import { SearchInput } from "../shared/search-input";
+import { Finder, SemanticControl } from "./semantic";
 import { NativeSelect } from "../shared/native-select";
 import { useState, useEffect } from "react";
 import {
@@ -47,111 +47,6 @@ function Project({
         ))}
       </NativeSelect>
     </label>
-  );
-}
-/** 来源和路径过滤先于全文检索，变更过滤条件时清空旧结果。 */
-function Finder({
-  project,
-  items,
-  run,
-  pick,
-  label,
-}: {
-  project: string;
-  items: KnowledgeSource[];
-  run: Run;
-  pick: (r: Passage) => void;
-  label: string;
-}) {
-  const [query, set] = useState(""),
-    [source, choose] = useState(""),
-    [path, filter] = useState(""),
-    [offset, page] = useState(0);
-  const [data, show] = useState<KnowledgeReplies["knowledgeSearch"]>();
-  /** 同一次检索只展示当前页的版本片段。 */
-  function search(n: number) {
-    void run(async () => {
-      show(undefined);
-      const result = await call({
-        op: "knowledgeSearch",
-        project,
-        query,
-        source: source || undefined,
-        path,
-        offset: n,
-      });
-      show(result);
-      page(n);
-    });
-  }
-  return (
-    <section>
-      <div className="review-row" onChange={() => show(undefined)}>
-        <NativeSelect
-          aria-label="知识来源筛选"
-          value={source}
-          onChange={(e) => choose(e.target.value)}
-        >
-          <option value="">全部授权来源</option>
-          {items.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} · {s.id.slice(0, 6)}
-            </option>
-          ))}
-        </NativeSelect>
-        <SearchInput
-          aria-label="相对路径筛选"
-          placeholder="相对路径"
-          value={path}
-          onChange={(e) => filter(e.target.value)}
-        />
-        <SearchInput
-          aria-label="知识全文"
-          placeholder="正文或文件名"
-          value={query}
-          onChange={(e) => set(e.target.value)}
-        />
-        <button className="btn" onClick={() => search(0)}>
-          检索资料
-        </button>
-      </div>
-      {data && (
-        <>
-          <p>命中 {data.total} 个片段</p>
-          {data.issues.map((x, i) => (
-            <p key={i} role="alert">
-              {x}
-            </p>
-          ))}
-          {data.matches.map((p) => (
-            <details key={JSON.stringify(p.ref)}>
-              <summary>
-                {p.name} / {p.ref.path} · L{p.ref.line}–{p.ref.end} ·{" "}
-                {p.ref.hash.slice(0, 10)}
-              </summary>
-              <small>
-                {new Date(p.updated).toLocaleString()} · 来源 {p.ref.source} v
-                {p.ref.revision}
-              </small>
-              <pre>{p.text}</pre>
-              <button className="btn" onClick={() => pick(p)}>
-                {label}
-              </button>
-            </details>
-          ))}
-          {offset > 0 && (
-            <button className="btn" onClick={() => search(offset - 40)}>
-              上一页
-            </button>
-          )}
-          {offset + 40 < data.total && (
-            <button className="btn" onClick={() => search(offset + 40)}>
-              下一页
-            </button>
-          )}
-        </>
-      )}
-    </section>
   );
 }
 /** 知识管理和任务分配共用项目编号，不从名称或文件夹猜测项目。 */
@@ -217,6 +112,7 @@ export function KnowledgeCenter({
               {s.name} · {s.id.slice(0, 6)} v{s.revision} ·{" "}
               {s.active ? "已授权" : "待修复"}
             </span>
+            <SemanticControl source={s} refresh={refresh} />
             {project === s.project && (
               <button className="btn" onClick={() => bind(s)}>
                 修复目录
@@ -638,7 +534,7 @@ export function ReadingPicker({
       />
       {project && (
         <Finder
-          key={project}
+          key={project+JSON.stringify(index.sources.filter(s=>s.project===project))}
           project={project}
           items={index.sources.filter((s) => s.project === project)}
           run={run}

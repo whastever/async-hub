@@ -447,6 +447,10 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "demandStop":
     case "demandPreview":
     case "demandDecide":
+    case "knowledgeModels":
+    case "knowledgeBuild":
+    case "knowledgeCancel":
+    case "knowledgeUnindex":
     case "knowledgeIndex":
     case "knowledgeBind":
     case "knowledgeRevoke":

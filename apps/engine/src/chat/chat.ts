@@ -1750,7 +1750,7 @@ export class Chat {
       case "chatResourceIndex":
         return chatResources(this.db,this.knowledge,this.mentions,this.now());
       case "chatMentions":
-        return this.mentions.search(m.projectId, m.query, m.category);
+        return this.mentions.search(m.projectId, m.query, m.category, m.hybrid);
       case "chatMentionRead":
         return this.mentions.read(m.projectId, m.source);
       case "chatSearch":

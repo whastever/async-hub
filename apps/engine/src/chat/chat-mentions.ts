@@ -205,6 +205,7 @@ export class ChatMentions {
     project: string | undefined,
     query: string,
     category: MentionCategory,
+    hybrid = false,
   ) {
     const q = query.trim().toLowerCase(),
       rows: { hit: MentionHit; score: number }[] = [];
@@ -255,14 +256,16 @@ export class ChatMentions {
       }
     } else if (category === "知识") {
       if (!key) return { items: [], note: "请进入已绑定知识目录的项目对话" };
-      const { matches, issues, total } = await this.knowledge.files.find({
+      const { matches, issues, total, report } = await this.knowledge.files.find({
         op: "knowledgeSearch",
         project: key,
         query: q,
+        mode: hybrid ? "混合" : "全文",
       });
       for (const item of matches) add(passage(item), "", true);
       if (issues.length || total > matches.length)
         note = "部分知识未列出，可缩小搜索范围或检查目录授权";
+      if (hybrid) note = [report.mode + "检索", report.note, note].filter(Boolean).join(" · ");
     } else {
       for (const row of this.records(project, category)) add(row, row.body);
     }

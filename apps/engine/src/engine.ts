@@ -1270,6 +1270,11 @@ export class Engine {
         if ((m.op==="demandDecide"||m.op==="demandPreview")&&"dws" in m.action&&m.action.dws&&selectedPath!=="desktop")
           throw new Problem("钉钉摘录只能在桌面主窗口核对");
         return this.demands.handle(m);
+      case "knowledgeModels":
+      case "knowledgeBuild":
+      case "knowledgeCancel":
+      case "knowledgeUnindex":
+        return this.knowledge.handle(m,selectedPath);
       case "knowledgeIndex":
       case "knowledgeBind":
       case "knowledgeRevoke":
@@ -1791,6 +1796,7 @@ export class Engine {
     this.stopped = true;
     this.patches.close();
     this.navigation.cancel();
+    this.knowledge.files.vectors.close();
     this.reviews.close();
     this.portable.close();
     this.rules.close();

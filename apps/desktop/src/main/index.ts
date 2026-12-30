@@ -1481,6 +1481,25 @@ async function dispatch(cmd: Request) {
   if (cmd.op === "chatProjectSend"||cmd.op==="chatHandoffSend"||cmd.op==="dwsHistory"||
       ((cmd.op==="demandPreview"||cmd.op==="demandDecide")&&"dws" in cmd.action&&cmd.action.dws))
     return { data: await call(cmd, "desktop") };
+  if (cmd.op === "knowledgeBuild") {
+    const current=win,host=worker;
+    const info=await call({op:"knowledgeIndex"});
+    const source=info.sources.find(s=>s.id===cmd.id&&s.project===cmd.project&&s.revision===cmd.revision&&s.active);
+    const project=info.projects.find(p=>p.key===cmd.project);
+    if(!source||!project||!current||current!==win||host!==worker||(source.vector?.token??null)!==cmd.previous)
+      throw new Problem("知识来源或索引已变化，请刷新后重试");
+    const detail=[
+      project.kind+" · "+project.name+" · "+project.key.slice(0,8),
+      source.name+" · "+source.id.slice(0,6)+" v"+source.revision,
+      "将把此授权目录中可读的 Markdown 和 TXT 脱敏片段交给本机 Ollama（127.0.0.1:11434）。仅在信任本机服务时确认。",
+      cmd.model.name+" · "+cmd.model.digest,
+      cmd.persistent?"向量将保存在本机数据库。重启后仍须重新选择目录。":"仅在本次引擎中保留，退出或重新授权后释放。",
+      source.vector?"成功后替换原索引，包括原来的持久副本。":""
+    ].filter(Boolean).join("\n");
+    if(!await confirmDesktop("为这个资料目录建立本机向量索引？",detail))
+      throw new Problem("已取消建立索引");
+    return {data:await call(cmd,"confirm-vector:"+cmd.id)};
+  }
   if (cmd.op === "chatFolderPick") {
     if (!win) throw new Problem("请打开主窗口");
     const target = win, source = worker;
