@@ -1665,20 +1665,32 @@ export class Chat {
         return job.stream.frame(m.id,job.turn,job.revision,m.since,m.knownImages);
       }
       case "chatHistoryStats":
-        return historyStats(this.db, this.accounts, m.id);
+        return historyStats(this.db, this.accounts, m.id, m.turns);
+      case "chatContent":
+        return this.db.contents.read(m.id,m.turn,m.key,m.offset);
+      case "chatRecall":
+        return this.db.recallTurn(m.id, m.turn, m.older);
       case "chatRead": {
         const thread = this.db.chatThread(m.id);
         const job = this.jobs.get(m.id);
         // 补读原生证据可能异步返回。活动内容和修订号须在同一时刻截取。
-        const pending = job ? structuredClone(job.turn) : this.unsaved.get(m.id);
+        const pending = job && !m.page?.before ? structuredClone(job.turn) : this.unsaved.get(m.id);
         if(pending&&job)job.stream.remember(pending,job.revision);
-        const turns = this.db
-          .chatTurns(m.id)
+        const selected = m.page && this.db.chatPage(m.id,m.page.before,job?.turn.id??pending?.id);
+        const turns = selected ? selected.turns : (m.overview ? this.db.contents.overview(m.id) : this.db.chatTurns(m.id))
           .map((t) => t.id === pending?.id ? pending : t);
+        if (selected && !m.page?.before && pending) turns.push(pending);
+        if(selected && !m.page?.before && m.page?.finishing){
+          const index=turns.findIndex(t=>t.id===m.page?.finishing && t.content?.length);
+          if(index>=0){
+            const final=this.db.linkedChatTurn(m.id,turns[index].id);
+            if(final)turns[index]={...final,openedKeys:turns[index].content!.map(ref=>ref.key)};
+          }
+        }
         this.db.delivery.annotate(m.id,turns);
-        const view = {
-          thread,
-          turns,
+        const history = {thread, turns, ...(selected && { page:selected.page })};
+        const view = m.page?.before ? history : {
+          ...history,
           queue: this.queueView(m.id, job),
           steerReady: !this.queues.has(m.id) && this.canSteer(job),
           review: job?.review,

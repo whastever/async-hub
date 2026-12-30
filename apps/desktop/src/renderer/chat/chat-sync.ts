@@ -7,6 +7,8 @@ import {
   type SetStateAction,
 } from "react";
 import type { ChatReplies, ChatProgress } from "@orbit/protocol";
+import { prependHistory } from "./chat-pages";
+import type { ReadingPosition } from "./chat-content";
 
 type View = ChatReplies["chatRead"];
 type State = View | undefined;
@@ -20,6 +22,39 @@ export function useChatView() {
     render(current.current);
   }, []);
   return { read, setRead, current };
+}
+
+/** 返回同一会话时，仅补到曾经阅读的位置。过期或删除的锚点不能触发无界全读。 */
+export async function resumeHistory(
+  head: View,
+  saved: ReadingPosition,
+  valid: () => boolean,
+) {
+  let view = head;
+  const target = saved.turn.slice("chat-turn-".length);
+  while (
+    valid() &&
+    view.page?.before &&
+    !view.turns.some((t) => t.id === target) &&
+    view.turns.length < saved.loaded + 12
+  ) {
+    const before = view.page.before;
+    const page = await window.hub.call({
+      op: "chatRead",
+      id: view.thread.id,
+      page: { before },
+    });
+    if (!valid()) return head;
+    const merged = prependHistory(view, page, before);
+    if (
+      !merged ||
+      merged.turns.length <= view.turns.length ||
+      (merged.page?.before && merged.page.before.position >= before.position)
+    )
+      break;
+    view = merged;
+  }
+  return view;
 }
 
 /** 只消费连续的展示差量。结束与换代由上层重读权威状态，绝不据此推断成功。 */

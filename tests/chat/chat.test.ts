@@ -3030,6 +3030,10 @@ test("对话交互 · 未回答的问题自然结束后保留选项，暂停排�
     queueAfter: turnId,
     input: { text: "另外的任务", files: [] },
   });
+  const page = await call({ op:"chatRead", id, page:{} });
+  assert.equal(page.questions?.[0].nonce,nonce);
+  assert.equal(page.turns.at(-1)?.id,turnId);
+  assert.equal(page.queue?.items[0].text,"另外的任务");
   assert.ok(state.finishTurn);
   state.finishTurn();
   const turn = await end(id);
@@ -5951,6 +5955,7 @@ test("对话本地 Codex 应用和 MCP 逐次审批、直接调用、只读限�
     throw Error("未收到工具审批");
   }
   const first = await pending();
+  assert.equal((await call({ op:"chatRead",id,page:{} })).review?.nonce,first.nonce);
   assert.equal((await call({ op: "chatProgress", id }))?.activity, undefined);
   assert.equal(
     messages.filter((m) => m.method === "mcpServer/tool/call").length,
@@ -8060,6 +8065,7 @@ test(
       throw Error("审批状态未更新");
     }
     const review = (await wait(true)).nativeReviews![0];
+    assert.equal((await f.call({op:"chatRead",id,page:{}})).nativeReviews?.[0].nonce, review.nonce);
     assert.deepEqual(review.files, ["sample/package.json"]);
     assert.equal((await f.call({ op: "chatList" })).pendingApprovals?.[id], 1);
     const decision = {
@@ -9391,4 +9397,29 @@ test("对话派发 · 密钥换绑不会把暂停队列发给新账号",async t=
   await f.call({op:"chatQueue",id,item:queue.items[0].id,version:queue.version,action:"resume"});
   assert.match((await read()).queue!.paused!,/接收方、账号或项目已变化/);
   assert.equal(f.seen.length,before);
+});
+
+test("对话同步 · 31 轮同毫秒问答在搜索、分支、导出、整理和模型历史中不受时间线分页限制",async t=>{
+ const {db,call,engine,provider,queue,seen,end}=fixture(t);
+ const choice=await provider();
+ const thread=randomUUID();
+ db.putChatThread({id:thread,choice,pinned:false,archived:false,title:"跨功能",updated:1});
+ const ids=Array.from({length:31},()=>randomUUID());
+ for(const [i,id] of ids.entries())db.putChatTurn(thread,{time:1,id,choice,providerName:"本机",status:"已完成",input:{text:"原话第"+(i+1)+"轮",files:[]},reply:"回复第"+(i+1)+"轮"});
+ const page=await call({op:"chatRead",id:thread,page:{}});
+ assert.equal(page.turns.length,12);
+ assert.equal(page.turns.some(t=>t.id===ids[0]),false);
+ assert.deepEqual(await call({op:"chatSearch",query:"回复第1轮"}),[thread]);
+ const branch=await call({op:"chatFork",id:thread,turnId:ids[15],before:false});
+ assert.deepEqual(db.chatTurns(branch).map(t=>t.id),ids.slice(0,16));
+ const {capturePortable}=await import("../../apps/engine/src/data/portable-history");
+ const pack=JSON.stringify(capturePortable(db,["chat"],"1.0.0",Date.now()));
+ for(const i of [1,17,31])assert.ok(pack.includes("原话第"+i+"轮"));
+ const draft=await engine.handle({op:"draftManual",thread,requestId:randomUUID(),goal:"保留全历史",localTurns:ids}) as {sources:{turn:string}[]};
+ assert.deepEqual(draft.sources.map(x=>x.turn),ids);
+ queue.push(answer("就绪"));
+ await call({op:"chatSend",id:thread,choice,input});
+ assert.equal((await end(thread)).status,"已完成");
+ assert.equal(seen.length,1);
+ for(const i of [1,17,31])assert.ok(JSON.stringify(seen[0].body).includes("回复第"+i+"轮"));
 });

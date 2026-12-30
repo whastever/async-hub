@@ -107,6 +107,9 @@ function protection(sql: DatabaseSync, kind: CleanupKind) {
       refs.set(String(row.id), "预设最近一次构建");
   }
   if (kind === "attachments") {
+    // 同一轮次 ID 可被分支复用。需求引用必须同时核对会话和轮次，不能按裸 ID 清理。
+    for (const row of sql.prepare("SELECT DISTINCT source FROM demand_links WHERE source LIKE 'chat:%'").iterate())
+      refs.set(String(row.source), "需求讨论仍引用本轮附件");
     for (const row of sql
       .prepare(
         "SELECT thread FROM telegram_chats UNION SELECT json_extract(data,'$.parentId') FROM chat_threads UNION SELECT thread FROM chat_turns WHERE json_extract(data,'$.status')='生成中'",
@@ -209,7 +212,7 @@ export class Retention {
             x,
             x.time,
             (th?.title ?? "会话") + " · " + x.input.files.length + " 份附件",
-            fileGuard(x, th) ?? refs.get(x.thread) ?? refs.get(x.id),
+            fileGuard(x, th) ?? refs.get("chat:"+x.thread+":"+x.id) ?? refs.get(x.thread) ?? refs.get(x.id),
             x.thread,
             Buffer.byteLength(JSON.stringify(x.input.files)) - 2,
           );

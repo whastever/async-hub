@@ -292,8 +292,9 @@ export async function historyStats(
   db: Store,
   accounts: CodexAccounts,
   id: string,
+  turns?: string[],
 ) {
-  const missing = db.missingChatStats(id);
+  const missing = db.missingChatStats(id,turns);
   const groups = new Map<string, typeof missing>();
   for (const row of missing) {
     const key = JSON.stringify([row.auth, row.homeKey, row.thread]);

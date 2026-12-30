@@ -412,7 +412,7 @@ export function incompatibleHistory(history: ChatTurn[]) {
   return history.some(
     (t) =>
       t.status === "已完成" &&
-      attachmentIssue(t.input.files.filter((f) => !f.slot && !f.mention), false),
+      (t.historyIncompatible || attachmentIssue(t.input.files.filter((f) => !f.slot && !f.mention), false)),
   )
     ? "历史附件超出当前接口的支持范围，请使用本地 Codex 或新建对话"
     : undefined;
@@ -787,8 +787,25 @@ export type ChatActivityEntry = {
   returned?: boolean;
 };
 
+/** 历史游标同时校验持久顺序和轮次，分支中沿用的消息 ID 不能跨会话翻页。 */
+export type ChatCursor = { position: number; turn: string };
+export type ChatPageInfo = { before?: ChatCursor; completed: number; sources: number };
+
+/** 只读内容编号由引擎生成，详情接口不接受文件路径、字段名或数组位置。 */
+export type ChatContentRef = {
+  key: string;
+  kind: "question" | "reply" | "process" | "image" | "preview" | "file" | "error";
+  index?: number;
+  bytes: number;
+};
+
 export type ChatTurn = {
   privateChannel?:true;
+  /** 仅用于历史展示，重试、分支和复制前须取得所需原文。 */
+  content?: ChatContentRef[];
+  /** 仅对正在观看的本轮返回一次完整定稿。后续同版本页面刷新无需折叠或重传。 */
+  openedKeys?: string[];
+  historyIncompatible?: boolean;
   // 计划来自本轮公开通知，旧轮次可能没有步骤。
   plan?: { step: string; status: "pending" | "inProgress" | "completed" }[];
   nativeDecisions?: NativeDecision[];
@@ -961,7 +978,13 @@ export const chatRequests = [
   z.strictObject({ op: z.literal("chatProjectDetail"), id }),
   z.strictObject({ op: z.literal("chatSaveProjectInstructions"), id, revision: z.int().nonnegative(), text: z.string().max(20000).refine(t => !t.includes("\u0000")) }),
   z.strictObject({ op: z.literal("chatResourceIndex") }),
-  z.strictObject({ op: z.literal("chatRead"), id }),
+  z.strictObject({
+    op: z.literal("chatRead"), id, overview:z.literal(true).optional(),
+    // 未指定 page 的调用方明确消费整段会话，例如复制、整理和分支。
+    page: z.strictObject({ finishing:id.optional(), before: z.strictObject({ position: z.int().positive(), turn: id }).optional() }).optional(),
+  }),
+  z.strictObject({ op: z.literal("chatRecall"), id, turn:id, older:z.boolean() }),
+  z.strictObject({ op:z.literal("chatContent"), id, turn:id, key:id, offset:z.int().nonnegative() }),
   z.strictObject({
     op: z.literal("chatRecoverWrite"),
     batch: z.uuid(),
@@ -1045,7 +1068,7 @@ export const chatRequests = [
         !m.input.skills?.length &&
         (!m.input.codexMode || (m.input.codexMode === "plan" && m.choice.mode === "plan")),
     ),
-  z.strictObject({ op: z.literal("chatHistoryStats"), id }),
+  z.strictObject({ op: z.literal("chatHistoryStats"), id, turns:z.array(id).min(1).max(128).optional() }),
   z.strictObject({
     op: z.literal("chatProgress"), id,
     since:z.strictObject({turnId:id,epoch:id,revision:z.int().nonnegative()}).optional(),
@@ -1168,7 +1191,10 @@ export type ChatReplies = DataReplies & {
   chatSaveProjectInstructions: ProjectInstructions;
   chatResourceIndex: ChatResources;
   chatSearch: string[];
+  chatContent: { data:string; bytes:number; next?:number };
+  chatRecall: { turn:string; text:string } | null;
   chatRead: {
+    page?: ChatPageInfo;
     epoch?: string;
     thread: ChatThread;
     turns: ChatTurn[];

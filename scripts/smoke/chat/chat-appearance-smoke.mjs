@@ -374,6 +374,7 @@ try {
     "17px",
   );
   assert.equal(await page.locator(".chat-context").count(), 0);
+  await button("查看生成图片 1").click();
   await button("放大查看 生成图片 1").click();
   await checkType(".picture-draft textarea", 16, 1.65, /Menlo/);
   await page.keyboard.press("Escape");

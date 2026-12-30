@@ -127,6 +127,7 @@ try {
     .click();
   const input = page.getByLabel("输入消息", { exact: true });
   await input.fill("已有说明");
+  await button("查看生成图片 1").click();
   await button("放大查看 生成图片 1").click();
   await picture.waitFor();
   await page.screenshot({

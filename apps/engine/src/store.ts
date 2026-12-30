@@ -1,3 +1,5 @@
+import { ChatContents, previewSchema, previewTrigger } from "./chat/chat-content";
+import { pageSchema, pageTriggers, migrateChatPages, chatPage, recallTurn } from "./chat/chat-pages";
 import { ChatDelivery, deliverySchema, deliveryTables } from "./chat/chat-delivery";
 import { ChatSessions, sessionSchema, sessionTriggers } from "./chat/chat-sessions";
 import { conversationInventory } from "./chat/conversation-inventory";
@@ -56,6 +58,7 @@ import {
   type ChatThreadMeta,
   type ChatThread,
   type ChatTurn,
+  type ChatCursor,
 } from "@orbit/protocol";
 
 // 仅引擎持有目录身份，旧版项目没有 folders 字段，按空列表读取。
@@ -102,6 +105,7 @@ export class Store {
   private db: DatabaseSync;
   private sessions?: ChatSessions;
   readonly delivery: ChatDelivery;
+  readonly contents: ChatContents;
   readonly assets: AssetCatalog;
   readonly retention: Retention;
   readonly summaries: SummaryIndex;
@@ -115,6 +119,7 @@ export class Store {
     const prior = existsSync(path);
     this.db = new DatabaseSync(path);
     this.delivery = new ChatDelivery(this.db);
+    this.contents = new ChatContents(this.db);
     this.discussions=new DiscussionStore(this.db);
     this.demandSources = new DemandSources(this.db, (work) => this.tx(work));
     this.summaries = new SummaryIndex(this.db);
@@ -161,6 +166,8 @@ export class Store {
       "chat_storage",
       "chat_storage_cleanup",
       "chat_turns",
+      "chat_turn_index",
+      "chat_turn_previews",
       ...deliveryTables,
       "codex_bindings",
       "codex_accounts",
@@ -187,10 +194,12 @@ export class Store {
         .all()
         .map((r) => r.name),
     );
+    const upgradePages = !existingTables.has("chat_turn_index") || pageTriggers.some(name => !registered.has(name));
     const upgradeSources =
       demandSourceTables.some((name) => !existingTables.has(name)) ||
       sourceTriggers.some((name) => !registered.has(name));
     if (
+      upgradePages || !existingIndexes.has("chat_page_thread") || !registered.has(previewTrigger) ||
       sessionTriggers.some(name => !registered.has(name)) ||
       upgradeSources || discussionTriggers.some(name=>!registered.has(name)) ||
       Object.keys(summaryIndexes).some((name) => !existingIndexes.has(name)) ||
@@ -275,6 +284,9 @@ export class Store {
           this.db.exec(discussionSchema);
           this.db.exec(sessionSchema);
           this.db.exec(deliverySchema);
+          this.db.exec(pageSchema);
+          this.db.exec(previewSchema);
+          if (upgradePages) migrateChatPages(this.db);
           // 和新库结构在同一事务中登记归属，不能为缺标记的既有库补签。
           if (!prior && this.development)
             this.putRecord("development", "profile", this.development.id);
@@ -508,9 +520,9 @@ export class Store {
   /** 列表只返回轮次数、附件数和最后状态，不加载消息正文或附件副本。 */
   chatThreadMeta(): Omit<ChatThreadMeta, "queued">[] {
     const {stmt,args}=this.compile(sql`
-      SELECT a.thread,a.turns,a.attachments,json_extract(t.data,'$.status') status
-      FROM (SELECT thread, count(*) turns, coalesce(sum(json_array_length(data,'$.input.files')),0) attachments,
-        max(rowid) last FROM chat_turns GROUP BY thread) a JOIN chat_turns t ON t.rowid=a.last`);
+      SELECT a.thread,a.turns,a.attachments,t.status
+      FROM (SELECT thread, count(*) turns, sum(attachments) attachments,
+        max(position) last FROM chat_turn_index GROUP BY thread) a JOIN chat_turn_index t ON t.position=a.last`);
     return stmt.all(...args).map(row => ({
       id: String(row.thread), turns: Number(row.turns), attachments: Number(row.attachments),
       status: String(row.status) as ChatTurn["status"],
@@ -573,6 +585,14 @@ export class Store {
       sql`SELECT data FROM chat_turns WHERE thread=${thread} AND id=${turn}`,
     )[0];
   }
+  /** 首屏和历史页独立于需要整段正文的模型重放、复制和分支。 */
+  chatPage(thread: string, before?: ChatCursor, pending?: string) {
+    return chatPage(this.db, this.contents, thread, before, pending);
+  }
+  /** 仅在方向键抵达已加载历史边界时读取相邻提问。 */
+  recallTurn(thread: string, turn: string, older: boolean) {
+    return recallTurn(this.db, thread, turn, older);
+  }
   /** 同一会话串行写入，以插入顺序保留同毫秒内的多条消息。 */
   chatTurns(thread: string) {
     return this.rows<ChatTurn>(
@@ -580,14 +600,17 @@ export class Store {
     );
   }
   /** 生成期间只在内存追加，开始和终止时分别持久化一次。 */
-  putChatTurn(thread: string, turn: ChatTurn) {
+  putChatTurn(thread: string, turn: ChatTurn):void {
+    // 单独保存也要保证正文和摘要同进同退。批量迁移与发送已在外层开启事务。
+    if(!this.db.isTransaction)return this.tx(()=>this.putChatTurn(thread,turn));
     this.sessions?.schedule();
     this.write(
       sql`INSERT INTO chat_turns VALUES(${thread},${turn.id},${JSON.stringify(turn)}) ON CONFLICT(thread,id) DO UPDATE SET data=excluded.data`,
     );
+    this.contents.remember(thread,turn);
   }
   /** 只选取缺少统计且有本机绑定的已完成 Codex 轮次，不读取提问、正文或附件。 */
-  missingChatStats(thread: string) {
+  missingChatStats(thread: string, turns?: string[]) {
     return this.rows<{
       id: string;
       auth: string | null;
@@ -601,7 +624,8 @@ export class Store {
         'thread', json_extract(b.data,'$.threadId'), 'turn', json_extract(b.data,'$.turnId'),
         'elapsed', json_extract(t.data,'$.elapsedMs')) AS data
       FROM chat_turns t JOIN codex_bindings b ON b.thread=t.thread AND b.turn=t.id
-      WHERE t.thread=${thread} AND json_extract(t.data,'$.choice.protocol')='codex'
+      WHERE t.thread=${thread} ${turns ? sql`AND t.id IN (SELECT value FROM json_each(${JSON.stringify(turns)}))` : sql``}
+        AND json_extract(t.data,'$.choice.protocol')='codex'
         AND json_extract(t.data,'$.status')='已完成' AND json_extract(b.data,'$.pending') IS NULL
         AND json_extract(b.data,'$.temporary') IS NULL
         AND json_extract(t.data,'$.stats.contextTokens') IS NULL
@@ -639,11 +663,16 @@ export class Store {
 
   /** 迟到的建议只能补写原会话最后一轮，禁止重建已删除的记录或覆盖已有预测。 */
   saveChatSuggestion(thread: string, turn: string, text: string) {
+    // 仅补写建议时，大字段原件未变。保留已展开的内容编号。
+    const preview=this.db.prepare("SELECT summary FROM chat_turn_previews WHERE thread=? AND turn=?").get(thread,turn);
     const { stmt, args } = this.compile(sql`UPDATE chat_turns SET data=json_set(data,'$.prediction',${text})
       WHERE thread=${thread} AND id=${turn} AND json_extract(data,'$.status')='已完成'
       AND json_extract(data,'$.prediction') IS NULL
       AND rowid=(SELECT MAX(rowid) FROM chat_turns WHERE thread=${thread})`);
     const saved = stmt.run(...args).changes === 1;
+    if (saved && preview)
+      this.db.prepare("INSERT OR REPLACE INTO chat_turn_previews(thread,turn,summary) VALUES(?,?,json_set(?,'$.prediction',?))")
+        .run(thread,turn,preview.summary,text);
     if (saved) this.sessions?.schedule();
     return saved;
   }
@@ -1485,6 +1514,7 @@ export class Store {
   }
   /** 退出时关闭数据库句柄。 */
   close() {
+    this.contents.clear();
     this.sessions?.close();
     this.db.close();
   }

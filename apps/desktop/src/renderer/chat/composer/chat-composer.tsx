@@ -30,6 +30,7 @@ import { useSuggestions } from "./chat-suggestions";
 import { DesktopPrefs, keyLabel } from "../../settings/desktop-preferences";
 import { useConfetti } from "../../shared/confetti";
 import { MessageInput, SendControl, useModifiedSend } from "./chat-input";
+import { readPart } from "../chat-parts";
 import { questionText } from "./chat-mentions";
 import { ContextMeter } from "../chat-stats";
 import { Attachments } from "../chat-content";
@@ -45,12 +46,13 @@ export type ChatDraft = PromptInput & {
   extraTurns?: 3 | 5;
   choice?: ChatChoice;
   // 跟随会话草稿保存浏览位置，切换对话后仍能找回原输入。发送时只取协议字段。
-  recall?: { index: number; original: ChatDraft };
+  recall?: { turn: string; original: ChatDraft };
 };
 // 选区只随当前窗口的草稿对象存活，不进入历史、模型请求或磁盘。
 const positions = new WeakMap<ChatDraft, [number, number]>();
 type Props = {
   threadId?: string;
+  hasEarlier?: boolean;
   turns: ChatTurn[];
   history?: Map<string, ChatStats>;
   projectId?: string;
@@ -142,6 +144,7 @@ export function ChatModelControls({
 /** 新对话居中显示，续聊固定在底部。计划开关和推理强度都随本次请求提交。 */
 export function Composer({
   threadId,
+  hasEarlier,
   turns,
   history,
   projectId,
@@ -176,6 +179,9 @@ export function Composer({
   const { followUpMode, voiceInput, plainText, editorTips } = prefs;
   const confetti = useConfetti(prefs);
   const confettiCommand = text.trim().toLowerCase() === "/confetti";
+  // 旧页提问可能晚于用户的新输入返回，用当前草稿身份保护编辑和切换会话。
+  const historyRequest = useRef(0);
+  useLayoutEffect(()=>()=>{ historyRequest.current++; },[threadId,sourceDraft]);
   /** 菜单优先处理方向键。浏览只取提问文字，避免意外重发旧附件、技能或工具。 */
   function recallInput(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (busy || loading || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
@@ -187,17 +193,39 @@ export function Composer({
     if (older ? text.slice(0, selectionStart).includes("\n") : text.slice(selectionEnd).includes("\n"))
       return false;
     const step = older ? -1 : 1;
-    let index = (draft.recall?.index ?? turns.length) + step;
-    for (; index >= 0 && index < turns.length; index += step) {
-      const value = questionText(turns[index].input);
+    const position = draft.recall ? turns.findIndex(t=>t.id===draft.recall?.turn) : turns.length;
+    let index = position + step;
+    for (; position>=0 && index >= 0 && index < turns.length; index += step) {
+      const candidate=turns[index];
+      const part=candidate.content?.find(r=>r.kind==="question");
+      if(threadId&&part){
+        const request=++historyRequest.current;
+        void readPart(threadId,candidate.id,part).then(text=>{
+          if(request===historyRequest.current)update({text:questionText({...candidate.input,text}),files:[],choice,
+            approval:draft.approval,recall:{turn:candidate.id,original:draft.recall?.original??draft}});
+        }).catch(error=>{if(request===historyRequest.current)fail(error.message)});
+        return true;
+      }
+      const value = questionText(candidate.input);
       if (!value.trim()) continue;
       update({
         text: value,
         files: [],
         choice,
         approval: draft.approval,
-        recall: { index, original: draft.recall?.original ?? draft },
+        recall: { turn:turns[index].id, original: draft.recall?.original ?? draft },
       });
+      return true;
+    }
+    const boundary = position<0 ? draft.recall?.turn : older && hasEarlier ? turns[0]?.id : undefined;
+    if (threadId && boundary) {
+      const request=++historyRequest.current;
+      void window.hub.call({op:"chatRecall",id:threadId,turn:boundary,older}).then(result=>{
+        if(request!==historyRequest.current)return;
+        if(result)update({text:result.text,files:[],choice,approval:draft.approval,
+          recall:{turn:result.turn,original:draft.recall?.original??draft}});
+        else if(!older&&draft.recall)update({...draft.recall.original,approval:draft.approval});
+      }).catch(error=>{if(request===historyRequest.current)fail(error.message)});
       return true;
     }
     if (!older && draft.recall) {

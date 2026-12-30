@@ -1,3 +1,4 @@
+import {ContentButton,ContentImage,ContentThread,expandedTurn} from "./chat-parts";
 import { Loading } from "../shared/loading";
 import { QuestionRecap, type QuestionRecovery } from "./chat-question";
 import {
@@ -41,6 +42,7 @@ import { CopyButton, ReplyImage } from "./reply/reply-tools";
 import {
   label,
 
+  type ChatContentRef,
   type ChatFile,
   type ChatTurn,
   type ChatStats,
@@ -258,14 +260,17 @@ const Activity = memo(function Activity({
 /** 仅展示用户亲自选取的文件，图片预览直接来自选中的内嵌数据。 */
 export function Attachments({
   persistent = false,
+  deferred,
   files,
   remove,
 }: {
   files: ChatFile[];
+  deferred?: ChatTurn;
   persistent?: boolean;
   remove?: (index: number) => ReactNode;
 }) {
   const [view, inspect] = useState<ChatFile>();
+  const [loaded, preview] = useState<{key:string;file:ChatFile}>();
   const strip = useRef<HTMLDivElement>(null);
   const lastCount = useRef(0);
   const pinned = useRef(true);
@@ -307,6 +312,7 @@ export function Attachments({
       {files.map((f, i) => {
         const Source = mentionIcon(f);
         const title = mentionTitle(f);
+        const part=deferred?.content?.find(ref=>ref.kind==="file"&&ref.index===i);
         const hint = f.slot
           ? (f.mention?.source.kind ?? "文件") + " · " + title + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
           : title;
@@ -314,9 +320,14 @@ export function Attachments({
           <div
             key={i}
             data-reference={!!f.slot}
-            title={f.type === "file" ? hint + " · " + fileSummary(f) : hint}
+            title={f.type === "file" && !part ? hint + " · " + fileSummary(f) : hint}
           >
-            <button
+            {part && deferred ? <ContentButton className="mention-label" part={part} turn={deferred.id}
+              label={"预览 "+f.name} apply={data=>preview({key:part.key,file:{...f,data}})}>
+              {f.type.startsWith("image/")?<ImageIcon size={15}/>:<Source size={15}/>}
+              {multiple && f.slot && <small>{f.slot}</small>}
+              <span>{title}</span>
+            </ContentButton> : <button
               type="button"
               className="mention-label"
               aria-label={"预览 " + f.name}
@@ -333,11 +344,13 @@ export function Attachments({
               )}
               {multiple && f.slot && <small>{f.slot}</small>}
               <span>{title}</span>
-            </button>
+            </button>}
             {remove?.(i)}
           </div>
         );
       })}
+      {loaded && deferred?.content?.some(ref=>ref.key===loaded.key) &&
+        <MentionPreview persistent={persistent} file={loaded.file} close={()=>preview(undefined)}/>}
       {view && files.includes(view) && (
         <MentionPreview persistent={persistent} file={view} close={() => inspect(undefined)} />
       )}
@@ -373,6 +386,9 @@ export type ReadingPosition = { turn: string; offset: number; top: number; loade
 type Props = {
   memory: Map<string,boolean>;
   reading: Map<string,ReadingPosition>;
+  earlier?: ()=>Promise<void>;
+  loading?: boolean;
+  jump?: {thread:string; turn:string};
   submission: number;
   preparingId?: string;
   waitingFor?: TurnWait;
@@ -409,19 +425,46 @@ function useOutsideReceipt(node: HTMLSpanElement | null) {
 export function Timeline({
   memory,
   reading,
+  earlier,
+  loading,
+  jump,
   submission,
   preparingId,
   waitingFor,
   recovery,
   thread,
   history,
-  turns,
+  turns: sourceTurns,
   archived,
   fork,
   retry,
   adopt,
 }: Props) {
   const edit = useContext(BriefContext);
+  const [parts,showParts]=useState(()=>new Map<string,string>());
+  const turns=sourceTurns.map(turn=>expandedTurn(turn,parts));
+  /** 仅替换被用户点开的公开字段，不把预览副本写回历史或模型上下文。 */
+  function expandPart(turn:ChatTurn,kind:ChatContentRef["kind"],label:string) {
+    const part=turn.content?.find(ref=>ref.kind===kind);
+    if(!part)return null;
+    return <ContentButton part={part} turn={turn.id} label={label} apply={text=>{
+      const el=scroll.current;
+      if(el){
+        remember(el);
+        const row=document.getElementById("chat-turn-"+turn.id);
+        const node=row?.querySelector(kind==="reply"?".chat-content-preview":kind==="question"?".chat-bubble":".chat-activity");
+        // 耗时读取期间如果用户移走了视线，不再抢回展开处。
+        if(node && node.getBoundingClientRect().bottom>el.getBoundingClientRect().top &&
+           node.getBoundingClientRect().top<el.getBoundingClientRect().bottom){
+          expanding.current={id:turn.id,kind};
+        }
+        setAway(true);
+      }
+      showParts(prev=>new Map(prev).set(part.key,text));
+    }}/>;
+  }
+  // 浏览器可能将被替换段落之后的按钮选为滚动锚点。恢复可见内容时校正这次自动移动。
+  const expanding=useRef<{id:string;kind:ChatContentRef["kind"]}|undefined>(undefined);
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(() => !!thread && reading.has(thread));
   const previousSubmission = useRef(submission);
@@ -454,7 +497,14 @@ export function Timeline({
     el.scrollTop = target && el.contains(target)
       ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset
       : saved.top;
-  },[thread,reading,turns[0]?.id]);
+    const change=expanding.current;
+    expanding.current=undefined;
+    if(change){
+      const row=document.getElementById("chat-turn-"+change.id);
+      const node=row?.querySelector(change.kind==="reply"?".chat-answer":change.kind==="question"?".chat-bubble":".chat-activity");
+      if(node)el.scrollTop+=Math.min(0,node.getBoundingClientRect().top-el.getBoundingClientRect().top);
+    }
+  },[thread,reading,turns[0]?.id,parts]);
   useLayoutEffect(() => {
     if (away) return;
     if (thread) reading.delete(thread);
@@ -500,6 +550,15 @@ export function Timeline({
       cancelAnimationFrame(frame);
     };
   }, [away, thread, reading]);
+  useLayoutEffect(()=>{
+    if(!jump || jump.thread!==thread)return;
+    const el=scroll.current!;
+    const row=document.getElementById("chat-turn-"+jump.turn);
+    if(!row||!el.contains(row))return;
+    el.scrollTop+=row.getBoundingClientRect().top-el.getBoundingClientRect().top;
+    remember(el);
+    setAway(el.scrollHeight-el.scrollTop-el.clientHeight>1);
+  },[thread,jump]);
   return (
     <div className="chat-timeline">
       <div
@@ -507,6 +566,12 @@ export function Timeline({
         style={{ overflowAnchor: away ? "auto" : "none" }}
         ref={scroll}
         onClickCapture={e => {
+          if ((e.target as Element).closest(".chat-content-open")) {
+            // 展开正文会显著增加总高度，让正文开头留在用户点击的位置附近。
+            remember(e.currentTarget);
+            setAway(true);
+            return;
+          }
           const trigger = (e.target as Element).closest(".chat-activity summary, .chat-operation-row");
           if (!trigger) return;
           const el = e.currentTarget;
@@ -540,6 +605,14 @@ export function Timeline({
         }}
       >
         <div className="chat-width">
+          <ContentThread.Provider value={thread}>
+          {earlier && <div className="chat-history-page">
+            <button className="link" disabled={loading} onClick={()=>{
+              remember(scroll.current!);
+              setAway(true);
+              void earlier();
+            }}>{loading?"正在加载…":"加载更早的消息"}</button>
+          </div>}
           {turns.map((t, index) => (
             <section key={t.id} id={"chat-turn-" + t.id} className="chat-turn" aria-label="对话轮次">
               {t.snapshot?.direct ? (
@@ -593,7 +666,7 @@ export function Timeline({
               )}
               <div className="chat-question">
                 <div className="chat-bubble">
-                  <Attachments files={t.input.files} persistent={t.retainedReferences} />
+                  <Attachments files={t.input.files} persistent={t.retainedReferences} deferred={t} />
                   {t.input.tool && (
                     <small>
                       所选工具 · {t.input.tool.label} / {t.input.tool.name}
@@ -601,6 +674,7 @@ export function Timeline({
                     </small>
                   )}
                   {questionText(t.input)}
+                  {expandPart(t,"question","展开完整提问")}
                 </div>
                 <div className="chat-message-tools">
                   {t.choice.mode === "plan" && (
@@ -610,7 +684,7 @@ export function Timeline({
                     </span>
                   )}
                   <time>{label(t.time)}</time>
-                  {questionText(t.input).trim() && (
+                  {!t.content?.some(ref=>ref.kind==="question") && questionText(t.input).trim() && (
                     <CopyButton text={questionText(t.input)} label="复制提问" />
                   )}
                   {!archived && t.id !== preparingId && (
@@ -623,17 +697,22 @@ export function Timeline({
                   )}
                 </div>
               </div>
-              <Activity turn={t} watch={t === last ? watch : undefined} memory={memory} recovered={history?.get(t.id)} waiting={t === last ? waitingFor : undefined} />
+              <Activity turn={t} watch={t === last ? watch : undefined} more={expandPart(t,"process","查看完整操作记录")} memory={memory} recovered={history?.get(t.id)} waiting={t === last ? waitingFor : undefined} />
               {t.imageError && t.imageError !== t.error &&
                 !Object.values(t.operations ?? {}).some(op => op.error === t.imageError) && (
                 <ChatIssue detail={t.imageError} prefix="此前生成图片失败 · " />
               )}
-              {t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
+              {t.content?.some(ref=>ref.kind==="reply")
+                ? <div className="chat-content-preview">{t.reply}{expandPart(t,"reply","展开完整回复")}</div>
+                : t.reply && <StreamAnswer text={t.reply} running={t.status==="生成中"} />}
               {t.status === "已完成" && !!t.awaitingReply?.length && (
                 <QuestionRecap groups={t.awaitingReply} turnId={t.id} reply={t.reply}
                   recovery={t === last ? recovery : undefined} />
               )}
               <TurnImages turn={t} />
+              {t.content?.filter(ref=>ref.kind==="image").map(ref=>
+                <ContentImage key={ref.key} part={ref} turn={t.id} label={"生成图片 "+((ref.index??0)+1)}/> )}
+              {expandPart(t,"error","展开完整报错")}
               {t.status !== "生成中" && (
                 <>
                   {t.status !== "已完成" && (
@@ -659,7 +738,7 @@ export function Timeline({
                         {pinned.label}{pinned.issues && " · " + pinned.issues}
                       </span>
                     )}
-                    <ReplyActions turn={t} />
+                    {!t.content?.some(ref=>ref.kind==="reply") && <ReplyActions turn={t} />}
                     <Icon
                       i={GitBranch}
                       size={14}
@@ -680,7 +759,7 @@ export function Timeline({
                       {t.providerName} · {t.choice.model}
                     </span>
                   </div>
-                  {t.status === "已完成" && t.choice.mode === "plan" && (
+                  {t.status === "已完成" && t.choice.mode === "plan" && !t.content?.some(ref=>ref.kind==="question"||ref.kind==="reply") && (
                     <button
                       className="btn chat-adopt"
                       onClick={() =>
@@ -711,6 +790,7 @@ export function Timeline({
               )}
             </section>
           ))}
+          </ContentThread.Provider>
         </div>
       </div>
       {pinned?.active && (

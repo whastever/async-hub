@@ -16,6 +16,7 @@ import {
 } from "@orbit/protocol";
 import { issueTitle } from "./chat-issue";
 import { activityGroups, activityText, operationCategory as category, operationSummary } from "./chat-progress";
+import { ContentImage } from "./chat-parts";
 import { ReplyImage } from "./reply/reply-tools";
 
 const icons = {
@@ -184,6 +185,8 @@ function OperationGroup({
           {items.map((operation, i) => {
             const position = indices[i];
             const previews = operation.previewIndexes?.flatMap((index) => {
+              const ref=turn.content?.find(r=>r.kind==="preview"&&r.index===index);
+              if(ref)return [<ContentImage key={ref.key} part={ref} turn={turn.id} label={"过程图片 "+(index+1)}/>];
               const src = turn.activityImages?.[index];
               return src
                 ? [
@@ -200,6 +203,8 @@ function OperationGroup({
               operation.imageIndex === undefined
                 ? undefined
                 : turn.input.files[operation.imageIndex];
+            const ref=turn.content?.find(r=>r.kind==="file"&&r.index===operation.imageIndex);
+            if(ref&&image?.type.startsWith("image/"))return <ContentImage key={position} part={ref} turn={turn.id} type={image.type} label={image.name}/>;
             if (image?.type.startsWith("image/"))
               return (
                 <ReplyImage

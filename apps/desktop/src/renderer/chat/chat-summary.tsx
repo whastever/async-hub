@@ -1,3 +1,4 @@
+import { ContentButton,ContentImage } from "./chat-parts";
 import { GitReview } from "../settings/development/git-review";
 import { DesktopPrefs } from "../settings/desktop-preferences";
 import { useEffect, useState, useContext, type ReactNode } from "react";
@@ -149,11 +150,13 @@ function excerpt(text: string) {
 export function ChatSummary({
   id,
   turns,
+  jumpTo,
   access,
   close,
 }: {
   id: string;
   turns: ChatTurn[];
+  jumpTo: (turn:ChatTurn)=>void;
   access?: ChatReadAccess;
   close: () => void;
 }) {
@@ -177,13 +180,19 @@ export function ChatSummary({
   function jump(turn: ChatTurn) {
     const panel = document.querySelector(".chat-summary");
     if (panel && getComputedStyle(panel).position === "absolute") close();
-    document
-      .getElementById("chat-turn-" + turn.id)
-      ?.scrollIntoView({ block: "start" });
+    jumpTo(turn);
   }
   for (const turn of turns) {
     turn.input.files.forEach((file, index) => {
       const Source = mentionIcon(file);
+      const part=turn.content?.find(ref=>ref.kind==="file"&&ref.index===index);
+      if(part){
+        sources.push(<ContentButton className="cs-row" key={part.key} part={part} thread={id} turn={turn.id}
+          label={"预览 "+mentionTitle(file)} apply={data=>inspect({...file,data})}>
+          <Source size={15}/><span>{mentionTitle(file)}</span><ArrowUpRight size={14}/>
+        </ContentButton>);
+        return;
+      }
       sources.push(
         <button
           key={turn.id + "-" + index}
@@ -202,6 +211,8 @@ export function ChatSummary({
       if (op.kind === "search" && op.state === "done" && line)
         searches.add(line.replace(/^已搜索网页：/, ""));
     }
+    for(const ref of turn.content??[])if(ref.kind==="image")
+      images.push(<ContentImage key={ref.key} thread={id} turn={turn.id} part={ref} label={"生成图片 "+(images.length+1)}/>);
     turn.generatedImages?.forEach((src, index) =>
       images.push(
         <ReplyImage

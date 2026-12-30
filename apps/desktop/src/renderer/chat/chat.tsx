@@ -47,7 +47,9 @@ import { ChatModelControls, Composer, type ChatDraft } from "./composer/chat-com
 import { questionText } from "./composer/chat-mentions";
 import { ImageDraft } from "./images/image-preview";
 import { Timeline, type ReadingPosition } from "./chat-content";
-import { useChatFeed, useChatView } from "./chat-sync";
+import { useChatFeed, useChatView, resumeHistory } from "./chat-sync";
+import { completeInput } from "./chat-parts";
+import { completeConversation, prependHistory, refreshHead, useConversationHistory } from "./chat-pages";
 import { ChatSummary } from "./chat-summary";
 import { PlanProgress } from "./chat-plan-progress";
 import "./chat.css";
@@ -132,15 +134,17 @@ function useCodexCatalog(session: ChatSession, provider?: ModelProvider) {
 /** 时间线和输入栏共用一次只读补查，切换会话时立即隔离旧结果。 */
 function useHistoryStats(thread: string | undefined, turns: ChatTurn[]) {
   const [history, setHistory] = useState<{ id: string; stats: Map<string, ChatStats> }>();
-  const missing = turns.some(
+  const missing = turns.filter(
     (t) => t.stats?.contextTokens === undefined && t.status === "已完成" && t.choice.protocol === "codex",
-  );
+  ).map(t=>t.id).join(",");
   useEffect(() => {
     if (!thread || !missing) return;
     let current = true;
-    void window.hub
-      .call({ op: "chatHistoryStats", id: thread })
-      .then((rows) => {
+    const ids = missing.split(",");
+    const batches = Array.from({length:Math.ceil(ids.length/128)},(_,index)=>ids.slice(index*128,index*128+128));
+    void Promise.all(batches.map(turns=>window.hub.call({op:"chatHistoryStats",id:thread,turns})))
+      .then((groups) => {
+        const rows=groups.flat();
         if (current) setHistory({id: thread, stats: new Map(rows.map((row) => [row.id, row.stats]))});
       })
       .catch(() => {
@@ -179,6 +183,8 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
   const [projectRevision, reloadProject] = useState(0);
   const [archive, setArchive] = useState(!!session.archive);
   const [summaryOpen, showSummary] = useState(false);
+  const [loadingPage, loadingEarlier] = useState<string>();
+  const [jumpTo, locate] = useState<{thread:string; turn:string}>();
   const [dockThread, dock] = useState<string>();
   const [composerHost, mountComposer] = useState<HTMLDivElement | null>(null);
   const [hidden, hide] = useState(false);
@@ -323,7 +329,10 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       setActive(id);
       report("");
       confirm(undefined);
-      if (id !== active) setRead(undefined);
+      if (id !== active) {
+        setRead(undefined);
+        locate(undefined);
+      }
     },
     [active, session],
   );
@@ -401,7 +410,15 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
           select(undefined, undefined, archive);
           return;
         }
-        const content = await call({ op: "chatRead", id: active });
+        const last=current.current?.thread.id===active?current.current.turns.at(-1):undefined;
+        const finishing=last?.status==="生成中"?last.id:undefined;
+        let content = await call({ op: "chatRead", id: active, page:{finishing} });
+        const saved=reading.current.get(active);
+        if(ticket===latest.current && saved && !last){
+          content=await resumeHistory(content,saved,()=>ticket===latest.current);
+          if(ticket===latest.current && !content.turns.some(t=>"chat-turn-"+t.id===saved.turn))
+            reading.current.delete(active);
+        }
         if (ticket !== latest.current) return;
         disconnected(false);
         for (const [nonce, draft] of questionDrafts) {
@@ -409,21 +426,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
           const latestTurn = content.turns.at(-1);
           if (!latestTurn?.awaitingReply || latestTurn.id !== draft.turnId) questionDrafts.delete(nonce);
         }
-        setRead((prior) => {
-          // 读取审批状态期间可能已收到更新的摘要，终态则始终以引擎落库结果为准。
-          if (
-            content.revision !== undefined &&
-            prior?.thread.id === active &&
-            prior.turns.at(-1)?.id === content.turns.at(-1)?.id &&
-            (prior.revision ?? 0) > content.revision
-          )
-            return {
-              ...content,
-              turns: prior.turns,
-              revision: prior.revision,
-            };
-          return content;
-        });
+        setRead(prior=>refreshHead(prior,content));
       }
     } catch (e) {
       if (ticket === latest.current) report((e as Error).message);
@@ -474,8 +477,11 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
 
   /** 编辑历史提问只在新分支预填草稿，不覆盖原会话，也不自动向外发送。 */
   async function fork(turn: ChatTurn, edit: boolean) {
-    if (!active) return;
+    if (!active || submitting) return;
+    submit(true);
     try {
+      if(edit && turn.content)turn=await completeInput(active,turn);
+      if(session.active!==active)return;
       const id = await call({
         op: "chatFork",
         id: active,
@@ -488,9 +494,26 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
         files: turn.input.files.map(file => file.slot ? { ...file, chip: true } : file),
         choice: turn.choice,
       });
-      select(id);
+      if(session.active===active)select(id);
     } catch (e) {
-      report((e as Error).message);
+      if(session.active===active)report((e as Error).message);
+    } finally {
+      submit(false);
+    }
+  }
+
+  /** 预览不能用于生成。读取期间切换了会话就终止操作。 */
+  async function retryTurn(turn:ChatTurn) {
+    if(!active||busy)return;
+    if(!turn.content?.some(r=>r.kind==="file"||r.kind==="question"))return send(turn);
+    submit(true);
+    try{
+      const complete=await completeInput(active,turn);
+      if(session.active===active)send(complete);
+    }catch(error){
+      if(session.active===active)report((error as Error).message);
+    }finally{
+      submit(false);
     }
   }
 
@@ -602,7 +625,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       if (sent === active) followSubmission(value => value + 1);
       if (requestId && sent !== active) {
         // 首轮取得真实消息后再切换会话，避免准备气泡和正式轮次之间闪回新建页。
-        const content = await call({ op: "chatRead", id: sent });
+        const content = await call({ op: "chatRead", id: sent, page:{} });
         if (session.active !== active || session.project !== project || session.projectView) return;
         select(sent);
         setRead(content);
@@ -624,6 +647,32 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
   }
 
   const docked = !!thread && !archive && dockThread === thread.id;
+  const whole = useConversationHistory(thread && (docked || summaryOpen) ? read : undefined,report,docked);
+  /** 用户按需向前翻页，补页不替换正在变化的本轮状态。 */
+  async function loadEarlier() {
+    const before=read?.page?.before;
+    if(!active||!before||loadingPage===active)return;
+    loadingEarlier(active);
+    try{
+      const more=await call({op:"chatRead",id:active,page:{before}});
+      if(session.active===active)setRead(prior=>prependHistory(prior,more,before));
+    }catch(error){
+      if(session.active===active)report((error as Error).message);
+    }finally{
+      loadingEarlier(id=>id===active?undefined:id);
+    }
+  }
+  /** 从完整摘要回看较早的来源时，先补齐缺失的历史，再定位目标轮次。 */
+  function jumpToSource(turn:ChatTurn) {
+    if(!thread||!whole)return;
+    if(!turns.some(t=>t.id===turn.id))setRead(prior=>{
+      const index=whole.findIndex(t=>t.id===prior?.turns[0]?.id);
+      return prior?.thread.id===thread.id&&prior.page&&index>0
+        ? {...prior,page:{...prior.page,before:undefined},turns:[...whole.slice(0,index),...prior.turns]}
+        : prior;
+    });
+    locate({thread:thread.id,turn:turn.id});
+  }
   // 保持卡片输入与主草稿分离，只有明确点击才向当前轮次的主草稿追加。
   const recovery: QuestionRecovery | undefined =
     thread && last?.awaitingReply && last === context.at(-1) && !archive && !docked && !preview
@@ -644,13 +693,15 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
     ? draft.files[0].mention : undefined;
   const canvasTarget = mention?.source.kind === "画布" || mention?.source.kind === "子任务"
     ? mention.source : undefined;
-  const sourceTurns = turns.filter(t=>t.status==="已完成" && t.input.text.trim()).slice(-256);
+  const sourceCount = thread ? read?.page?.sources ?? Math.min(256,turns.filter(t=>t.status==="已完成" && t.input.text.trim()).length) : 0;
   /** 快速入口只在本地处理按钮标明的问答范围，保留原始来源校验和提交票据。 */
   async function buildCanvas(command = false) {
-    if (!thread || archive || busy || running || !sourceTurns.length) return;
+    if (!thread || archive || busy || running || !sourceCount) return;
     submit(true);
     report("");
     try {
+      const sourceTurns=(await completeConversation(read)).filter(t=>t.status==="已完成"&&t.input.text.trim()).slice(-256);
+      if(session.active!==thread.id||!sourceTurns.length)return;
       const local = await call({
         op:"draftManual", thread:thread.id, requestId:crypto.randomUUID(),
         goal:sourceTurns[0].input.text.trim().slice(0,180),
@@ -673,7 +724,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
   /** 普通对话保留原始消息和未发送输入，空对话仍可进入独立画布。 */
   function organize() {
     if (!thread || archive) return openDemands({ text: draft.text });
-    if (!turns.some(t => t.status === "已完成")) return report("请先完成一轮问答再整理需求");
+    if (!(read?.page?.completed ?? turns.some(t => t.status === "已完成"))) return report("请先完成一轮问答再整理需求");
     dock(thread.id);
   }
 
@@ -684,7 +735,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
     if (retry && (retry.segment !== segment || ((access || previous) && retry.status==="已完成")))
       return void fork(retry,true);
     if(!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
-      if (sourceTurns.length && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
+      if (sourceCount && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
         void buildCanvas(true);
       else organize();
       return;
@@ -823,15 +874,17 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
             </NativeSelect>
           )}
           {!projectView && !docked && <>
-            {!archive && !!sourceTurns.length && <button className="link"
+            {!archive && !!sourceCount && <button className="link"
               title="仅在本机整理当前对话最近的完整问答，不含附件。要指定范围请点「整理为需求」"
               disabled={busy||running} onClick={()=>void buildCanvas()}>
-              生成需求画布 · {sourceTurns.length} 轮
+              生成需求画布 · {sourceCount} 轮
             </button>}
             <button className="link" onClick={organize}>
               {thread && !archive ? "整理为需求" : "需求画布"}
             </button>
-            <button className="link" onClick={() => openReviews({ source:"chat",turns,separate:livePreferences?.reviewTarget==="独立审查聊天",publish:text=>{
+            <button className="link" onClick={() => void completeConversation(read).then(turns=>{
+              if(session.active!==active)return;
+              openReviews({ source:"chat",turns,separate:livePreferences?.reviewTarget==="独立审查聊天",publish:text=>{
               if(livePreferences?.reviewTarget==="独立审查聊天"){
                 const old=session.drafts.get("new:");
                 if(old&&(old.text||old.files.length||old.skills?.length||old.tool||old.recall)){
@@ -841,7 +894,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                 select();noteReview({key:"new:",text:"审查结论已放入新聊天草稿，请核对内容与接收方后发送。"});
               }else noteReview({key,text});
               return true
-            }})}>分配评审</button>
+            }})}).catch(error=>report(error.message))}>分配评审</button>
           </>}
           {thread && !!turns.length && !projectView && !docked && (
             <Icon i={ListChecks} label="切换摘要" aria-pressed={summaryOpen} onClick={() => showSummary(!summaryOpen)} />
@@ -858,7 +911,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
         )}
         {!docked&&thread&&!archive&&turns.length>=2&&!hiddenHints.has(thread.id)&&turns.some(t=>t.status==="已完成"&&/我想做|需求范围|需要实现|验收条件/.test(t.input.text))&&
           <div className="chat-restore">
-            <button className="link" disabled={busy||running||!sourceTurns.length} onClick={()=>void buildCanvas()}>用最近 {sourceTurns.length} 轮完整问答在本机生成画布</button>
+            <button className="link" disabled={busy||running||!sourceCount} onClick={()=>void buildCanvas()}>用最近 {sourceCount} 轮完整问答在本机生成画布</button>
             <Icon label="不再提示整理" i={X} size={14} onClick={()=>hideHint(old=>new Set(old).add(thread.id))}/>
           </div>}
         {projectView ? (
@@ -920,6 +973,9 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
               <Timeline
                 memory={memory}
                 reading={reading.current}
+                earlier={thread && read?.page?.before ? loadEarlier : undefined}
+                loading={loadingPage===active}
+                jump={jumpTo}
                 submission={submission}
                 history={historyStats}
                 thread={active}
@@ -936,7 +992,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                 recovery={recovery && { ...recovery, editingGroup: handoff?.group }}
                 archived={archive}
                 fork={fork}
-                retry={send}
+                retry={retryTurn}
                 adopt={() => {
                   if (!choice) return;
                   update({
@@ -1008,6 +1064,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                 history={historyStats}
                 key={"composer:" + key}
                 turns={context}
+                hasEarlier={!!read?.page?.before}
                 projectId={inProject ?? undefined}
                 sourceDraft={preview && !preview.retryId ? blank : draft}
                 draft={{ ...(preview && !preview.retryId ? blank : draft), choice }}
@@ -1118,10 +1175,11 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
         )}
       </div>
       {summaryOpen && thread && !!turns.length && !projectView && !docked && (
-        <ChatSummary key={thread.id} id={thread.id} turns={turns} access={archive ? undefined : access}
-          close={() => showSummary(false)} />
+        whole ? <ChatSummary key={thread.id} id={thread.id} turns={whole} jumpTo={jumpToSource} access={archive ? undefined : access}
+          close={() => showSummary(false)} /> : <span role="status">正在加载完整摘要…</span>
       )}
-      {docked && <ChatDemandDock key={thread.id} thread={thread.id} turns={turns}
+      {docked && !whole && <span role="status">正在加载可选问答…</span>}
+      {docked && whole && <ChatDemandDock key={thread.id} thread={thread.id} turns={whole}
         recipient={choice} host={composerHost} close={() => dock(undefined)} />}
       {pending && (
         <Sheet

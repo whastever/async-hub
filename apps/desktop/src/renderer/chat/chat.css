@@ -1621,3 +1621,45 @@ main.chat-page {
 .chat-worktrees summary { cursor:pointer; font-size:12px; }
 .chat-worktrees pre { max-height:12em; white-space:pre-wrap; overflow:auto; overflow-wrap:anywhere; font-size:12px; }
 .chat-worktrees label span { min-width:0; }
+
+.chat-history-page {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.chat-content-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-content-open {
+  display: block;
+  margin: 6px 0;
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.chat-content-error {
+  display: block;
+  color: var(--orange);
+  overflow-wrap: anywhere;
+}
+
+.chat-changes { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; padding-block:4px; font-size:12px }
+.chat-changes .chat-decisions { margin:0; overflow-wrap:anywhere; }
+.chat-changes summary { color:var(--sub); }
+.chat-changes [open] summary { color:var(--text); margin-bottom:4px; }
+
+.mention-capacity {
+  overflow-wrap: anywhere;
+  border-left: 3px solid var(--accent);
+  background: var(--fill);
+  padding: 10px 14px;
+  border-radius: 6px;
+}
+.mention-capacity strong { color: var(--ink); }
+.mention-capacity p,.mention-capacity details { margin: 6px 0; }
+.mention-capacity label { display: block; margin: 6px 0; }
+.mention-capacity summary { cursor: pointer; }
+.mention-capacity + p { margin-top: 0; }
+.mention-preview:has(.mention-capacity) textarea { height: min(28vh,260px); }

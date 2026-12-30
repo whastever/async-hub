@@ -292,6 +292,8 @@ try {
     .waitFor();
   assert.equal(await panel.getByText("README.md").count(), 0);
   await open("普通示例");
+  assert.equal(await panel.locator(".chat-reply-image img").count(),0);
+  await panel.getByRole("button",{name:"查看生成图片 1",exact:true}).click();
   await panel.locator(".chat-reply-image img").waitFor();
   assert.equal(await panel.getByText("目录说明.md").count(), 0);
   await page.emulateMedia({ contrast: "no-preference" });
