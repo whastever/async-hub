@@ -1,0 +1,69 @@
+.material-report,
+.material-rows {
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.material-report h3 {
+  margin: 4px 0;
+  font-size: 15px;
+}
+.material-report > p:not(.danger),
+.material-rows small {
+  color: var(--sub);
+}
+.material-report h4 {
+  margin: 18px 0 4px;
+  font-weight: 600;
+}
+.material-rows article {
+  border-top: 1px solid var(--line);
+  padding: 11px 0;
+}
+.material-rows article > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 12px;
+}
+.material-rows b {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.material-rows article[data-state="不发送"] b {
+  color: var(--sub);
+}
+.material-rows p {
+  margin: 3px 0 0;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.material-rows details {
+  margin-top: 6px;
+}
+.material-rows summary {
+  color: var(--sub);
+  cursor: pointer;
+}
+.material-rows details p {
+  padding: 8px;
+  background: var(--fill);
+  border-radius: 8px;
+}
+
+.material-budget {
+  padding: 10px 12px;
+  margin: 14px 0;
+  background: var(--fill);
+  color: var(--ink);
+  border-radius: 10px;
+}
+.material-budget small {
+  color: var(--sub);
+}
+.material-rows article > .material-actions {
+  justify-content: flex-start;
+  padding-top: 4px;
+}

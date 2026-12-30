@@ -318,15 +318,32 @@ try {
   const before = requests.length;
   await button("加入引用").click();
   assert.equal(requests.length, before);
-  await button("发送消息").click();
+  await editor.fill("请核对@");
+  await page.getByRole("option",{name:/^记忆/}).click();
+  await page.getByRole("option",{name:/验收规则/}).click();
+  await button("加入引用").click();
+  await button("查看本轮材料").click();
+  await page.getByText(/项目记忆 · v2 · .*长期/).waitFor();
+  await button("核对后发送").click();
   await page.getByText("演练完成 · 验收记录", { exact: true }).waitFor();
   await page.waitForFunction(
     async (a) => !(await window.hub.call({ op: "chatList" })).running.length,
     a,
   );
   assert.match(requests.at(-1), /引用接口时注明来源/);
+  assert.match(requests.at(-1),/对比两端实际值/);
   // 修改版本后资源页列出旧引用的失效理由。
   await button("返回项目 商品中台").click();
+  await projectPage().getByRole("tab",{name:"项目记忆",exact:true}).click();
+  await projectPage().getByText("受影响的引用").click();
+  await projectPage().getByText(/对话历史 · .*1 处 · 当前版本/).waitFor();
+  await button("纠错").click();
+  await page.getByLabel("依据说明").fill("修订验收要求");
+  await page.getByLabel("记忆内容").fill("只对比已确认事实");
+  await button("保存纠错候选").click();
+  await projectPage().getByText(/验收规则 · 事实 v3 · 候选/).waitFor();
+  await projectPage().getByText("受影响的引用").click();
+  await projectPage().getByText(/对话历史 · .*1 处 · 已失效/).waitFor();
   await projectPage()
     .getByRole("tab", { name: "项目指令", exact: true })
     .click();

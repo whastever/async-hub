@@ -1,3 +1,4 @@
+import {MaterialRows} from "../chat/composer/chat-materials";
 import { Suggestions, useSuggestions } from "./demand-suggestions";
 import { Loading } from "../shared/loading";
 import { BookmarkPlus, FilePlus2, GitBranch, GitMerge, PackageCheck, PencilLine } from "lucide-react";
@@ -2297,6 +2298,11 @@ function CardPanel({
       )}
       {data.input && a.kind === "咨询" && (
         <>
+          {data.input.rows&&<details>
+            <summary>本轮发送材料 · {data.input.rows.filter(row=>row.state==="新增发送").length} 项</summary>
+            <p>接收方 · {data.input.recipient}</p>
+            <MaterialRows rows={data.input.rows}/>
+          </details>}
           <details>
             <summary>查看发送原文和技术信息</summary>
             <p>{data.input.recipient} · {data.input.used} tokens</p>

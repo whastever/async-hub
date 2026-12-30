@@ -134,6 +134,19 @@ function fixture(t: TestContext, file = ":memory:", chatChanged?: Host["chatChan
   return { db, engine, call, seen, queue, end, provider, host };
 }
 
+/** 通过同一引擎核对来源、完整正文及桌面确认，测试端也不能手写旧消息绕过审核。 */
+async function reviewedHandoff(
+  engine:Engine,id:string,choice:ChatChoice,text:string,
+  include:(r:import("../../packages/protocol/src").HandoffCandidate)=>boolean=()=>true,
+  version?:string,
+){
+  const list=await engine.handle({op:"chatHandoffList",id,choice,version}) as import("../../packages/protocol/src").HandoffList;
+  const options={text,ticket:list.ticket,picks:list.items.filter(include).map(r=>r.key)};
+  const review=await engine.handle({op:"chatHandoffCheck",...options}) as import("../../packages/protocol/src").HandoffReview;
+  const command={op:"chatHandoffSend" as const,...options,approval:review.approval};
+  return {list,review,command,send:()=>engine.handle(command,"desktop")};
+}
+
 /** 模拟忽略流参数的兼容网关。 */
 function answer(text = "模拟完成") {
   return Response.json({
@@ -190,6 +203,7 @@ function mockCodex(t: TestContext) {
     login: true,
     // 仅在绑定认证的用例中按临时目录返回独立身份。
     identities: new Map<string, string>(),
+    workspaces: new Map<string, string>(),
     roots: [] as string[],
     // 只统计模拟进程，不启动用户的 Codex。
     starts: 0,
@@ -543,7 +557,7 @@ function mockCodex(t: TestContext) {
           return write({
             id,
             result: {
-              ...(state.identities.has(root) && {userId:state.identities.get(root),workspaceRouting:{chatgptAccountId:"demo"}}),
+              ...(state.identities.has(root) && {userId:state.identities.get(root),workspaceRouting:{chatgptAccountId:state.workspaces.get(root)??"demo"}}),
               account: state.login
                 ? { type: "chatgpt", email: state.reviewAccount }
                 : null,
@@ -1076,23 +1090,14 @@ test("Codex 认证绑定 · 未绑定原生线程时按供应商选择目录，�
     messages.some((m) => m.method === "thread/inject_items"),
     false,
   );
-  await call({ op: "chatSend", id, choice: next, input, confirmHistory: true });
+  await assert.rejects(call({op:"chatSend",id,choice:next,input,confirmHistory:true}),/交接/);
+  const swap=await reviewedHandoff(engine,id,next,input.text);
+  await swap.send();
   assert.equal((await end(id)).status, "已完成");
-  assert.deepEqual(new Set(state.roots), new Set([b.root]));
-  const history = messages.filter((m) => m.method === "thread/inject_items");
-  assert.equal(history.length, 1);
-  assert.deepEqual(history[0].params.items, [
-    {
-      type: "message",
-      role: "user",
-      content: [{ type: "input_text", text: input.text }],
-    },
-    {
-      type: "message",
-      role: "assistant",
-      content: [{ type: "output_text", text: "本机回复" }],
-    },
-  ]);
+  assert.deepEqual(new Set(state.roots),new Set([a.root,b.root]),"预览和接纳分别只读核验原账号和新账号");
+  assert.equal(messages.filter(m=>m.method==="thread/inject_items").length,0);
+  assert.match(swap.review.body,/生成示例[\s\S]*本机回复/);
+  assert.equal((messages.filter(m=>m.method==="turn/start").at(-1)!.params.input as {text:string}[])[0].text,swap.review.body);
   state.identities.set(b.root, a.id);
   const count = messages.filter((m) => m.method === "turn/start").length;
   await call({ op: "chatSend", id, choice: next, input });
@@ -1120,12 +1125,9 @@ test("Codex 认证绑定 · 原生线程拒绝跨账号重放，切回原认证�
   );
   // 确认历史接收方并不改变已绑定的原生线程。改绑不能向新账号发送原有问答。
   const before = messages.length;
-  await call({ op: "chatSend", id, choice: next, input, confirmHistory: true });
-  const blocked = await end(id);
-  assert.equal(blocked.status, "失败");
-  assert.match(blocked.error ?? "", /原 Codex 账号或供应商已变化/);
+  await assert.rejects(call({ op: "chatSend", id, choice: next, input, confirmHistory: true }),/交接/);
   assert.deepEqual(db.latestNativeBinding(id)?.binding, binding);
-  assert.equal(db.nativeBinding(id, blocked.id), undefined);
+  assert.equal(db.chatTurns(id).length,1,"旧布尔确认在建轮次前拒绝");
   assert.deepEqual(
     messages
       .slice(before)
@@ -1145,6 +1147,11 @@ test("Codex 认证绑定 · 原生线程拒绝跨账号重放，切回原认证�
 
   // 改回原账号后可重试，仍然续接第一次生成的线程。
   await call({ op: "chatSaveProvider", data: { ...data, id: providerId } });
+  state.rejectStart=true;
+  await call({op:"chatSend",id,choice,input});
+  const blocked=await end(id);
+  assert.equal(blocked.status,"失败");
+  state.rejectStart=false;
   await call({
     op: "chatSend",
     id,
@@ -2204,7 +2211,7 @@ test("对话本地 Codex 首次提交失败后仍复用已分配的线程", asyn
   assert.equal(db.nativeBinding(id, retry.id).threadId, messages.find(m => m.method === "turn/start")!.params.threadId);
 });
 
-test("存储位置 · 混合模型迁移中退出，重启续用独立 Codex 线程，恢复默认不重发", async (t) => {
+test("存储位置 · 混合模型迁移中退出，重启保留旧绑定并独立交接，恢复默认不重发", async (t) => {
   const first = await accountBindingFixture(t);
   const { file, messages, choice, state, a } = first;
   const dest = fs.realpathSync.native(mkdtempSync(join(tmpdir(), "orbit-mixed-")));
@@ -2216,8 +2223,10 @@ test("存储位置 · 混合模型迁移中退出，重启续用独立 Codex 线
   assert.equal(one.status, "已完成", one.error);
   const binding = first.db.nativeBinding(id, one.id);
   const attachment = { name: "样本.txt", type: "text" as const, data: "示例材料" };
-  first.queue.push(answer("接口回答"));
-  await first.call({ ...send, id, choice: api, input: { text: "接口提问", files: [attachment] } });
+  // 模拟旧版本已经保存的混合会话。新版不再允许用布尔值直接跨目标转发。
+  first.db.putChatTurn(id,{id:randomUUID(),time:one.time+1,status:"已完成",choice:api,providerName:"HTTP",
+    reply:"接口回答",input:{text:"接口提问",files:[attachment]}});
+  first.db.putChatThread({...first.db.chatThread(id),choice:api});
   const two = await first.end(id);
   assert.equal(two.status, "已完成", two.error);
   const read = { op: "chatStorage" as const, action: "read" as const };
@@ -2239,13 +2248,16 @@ test("存储位置 · 混合模型迁移中退出，重启续用独立 Codex 线
   assert.equal(fs.readFileSync(join(custom, sub, lines[2].attachments[0].path), "utf8"), attachment.data);
   assert.deepEqual(second.db.nativeBinding(id, one.id), binding);
   assert.equal(messages.filter(m => m.method === "turn/start").length, 1);
-  await second.call({ ...send, id, choice: { ...choice, model: "model-B" } });
+  const review=await reviewedHandoff(second.engine,id,{ ...choice,model:"model-B" },input.text,r=>r.from==="第 2 轮");
+  await review.send();
   const three = await second.end(id);
   assert.equal(three.status, "已完成", three.error);
-  assert.equal(second.db.nativeBinding(id, three.id).threadId, binding.threadId);
+  assert.notEqual(second.db.nativeBinding(id, three.id).threadId, binding.threadId);
+  assert.deepEqual(second.db.nativeBinding(id,one.id),binding);
   assert.deepEqual(new Set(state.roots), new Set([a.root]));
-  assert.equal(messages.filter(m => m.method === "thread/inject_items").length, 1);
-  assert.match(JSON.stringify(messages.find(m => m.method === "thread/inject_items")), /接口回答/);
+  assert.equal(messages.filter(m => m.method === "thread/inject_items").length,0);
+  assert.match(review.review.body,/接口提问/);
+  assert.doesNotMatch(review.review.body,/接口回答|示例材料/);
   await second.call({ op: "chatStorage", action: "reset" });
   await tick();
   assert.equal((await second.call(read)).path, initial.path);
@@ -2255,33 +2267,34 @@ test("存储位置 · 混合模型迁移中退出，重启续用独立 Codex 线
   assert.equal(second.db.chatTurns(id).length, 3);
 });
 
-test("对话本地 Codex 切换接口后只补入中间问答，账号变化不会开新线程", async t => {
-  const { call, provider, end, queue, db, messages, state, choice } = await accountBindingFixture(t);
+test("对话本地 Codex 切换接口后只携带选定中间回答，账号变化不会开新线程", async t => {
+  const { engine,call, provider, end, queue, db, messages, state, choice } = await accountBindingFixture(t);
   const api = await provider({ name: "HTTP" });
   const send = { op: "chatSend" as const, choice, input, confirmHistory: true };
   const id = await call(send);
   const first = await end(id);
   queue.push(answer("中间回答"));
-  await call({ ...send, id, choice: api, input: { text: "中间问题", files: [] } });
+  await (await reviewedHandoff(engine,id,api,"中间问题",()=>false)).send();
   assert.equal((await end(id)).status, "已完成");
   state.rejectStart = true;
   const back = { ...send, id, choice: { ...choice, model: "model-B" } };
-  await call(back);
+  const second=await reviewedHandoff(engine,id,back.choice,input.text,r=>r.kind==="回复");
+  await second.send();
   const rejected = await end(id);
   assert.equal(rejected.status, "失败");
   state.rejectStart = false;
-  await call({ ...back, retry: rejected.id });
+  await call({ ...back,input:rejected.input,retry: rejected.id });
   const next = await end(id);
   assert.equal(next.status, "已完成", next.error);
-  assert.equal(db.nativeBinding(id, next.id).threadId, db.nativeBinding(id, first.id).threadId);
-  const injection = JSON.stringify(messages.filter(m => m.method === "thread/inject_items"));
-  assert.equal(messages.filter(m => m.method === "thread/inject_items").length, 1);
-  assert.match(injection, /中间回答/);
-  assert.doesNotMatch(injection, /本机回复/);
-  state.reviewAccount = "test-B";
-  await call({ ...send, id });
-  assert.match((await end(id)).error!, /账号/);
-  assert.equal(messages.filter(m => m.method === "thread/start").length, 1);
+  assert.notEqual(db.nativeBinding(id,next.id).threadId,db.nativeBinding(id,first.id).threadId);
+  assert.equal(messages.filter(m=>m.method==="thread/inject_items").length,0);
+  assert.match(next.input.text,/中间回答/);
+  assert.doesNotMatch(next.input.text,/本机回复/);
+  const started=messages.filter(m=>m.method==="thread/start").length;
+  state.reviewAccount="test-B";
+  await call({...send,id});
+  assert.match((await end(id)).error!,/账号/);
+  assert.equal(messages.filter(m=>m.method==="thread/start").length,started);
 });
 
 test("对话本地 Codex 线程后续添加通用附件保持原编号，旧线程缺少工具时不拆分", async t => {
@@ -3112,8 +3125,8 @@ test("对话交互 · 同轮已有正式结语时不重复题面，空题组普�
   assert.equal(messages.filter((m) => m.method === "turn/start").length, 2);
 });
 
-test("对话交互 · 选择简短答复后仅重建公开选项，跨供应商沿用确认且不携带过程", async (t) => {
-  const { call, state, choice, end, provider, seen, queue } = await accountBindingFixture(t);
+test("对话交互 · 选择简短答复后仅重建公开选项，跨供应商显式交接且不携带过程", async (t) => {
+  const { engine,call, state, choice, end, provider, seen, queue } = await accountBindingFixture(t);
   state.events = [
     asyncMessage("preparation", { questions: [], text: "本机私有进度" }),
     asyncMessage("format"),
@@ -3129,7 +3142,7 @@ test("对话交互 · 选择简短答复后仅重建公开选项，跨供应商�
   await assert.rejects(call(next));
   assert.equal(seen.length, count);
   queue.push(answer("完成短文"));
-  await call({ ...next, confirmHistory: true });
+  await (await reviewedHandoff(engine,id,next.choice,next.input.text)).send();
   assert.equal((await end(id)).reply, "完成短文");
   const sent = JSON.stringify(seen.at(-1)?.body);
   assert.match(sent, /选哪种格式？.*表格（推荐）.*短文.*还有哪些要求？.*我选第 2 项/);
@@ -4110,13 +4123,7 @@ test("对话图片 过程截图随本轮保存和分支，重启可读，不进�
   assert.doesNotMatch(JSON.stringify(messages), /iVBOR/);
   const http = await next.provider({ name: "独立网关" });
   next.queue.push(answer());
-  await next.call({
-    op: "chatSend",
-    choice: http,
-    input,
-    id,
-    confirmHistory: true,
-  });
+  await (await reviewedHandoff(next.engine,id,http,input.text)).send();
   assert.equal((await next.end(id)).status, "已完成");
   assert.doesNotMatch(JSON.stringify(next.seen[0].body), /iVBOR/);
   await next.call({ op: "chatDelete", id: branch });
@@ -4929,13 +4936,7 @@ test("对话供应商密钥绑定、测试和目录隔离，停用与删除后�
   );
   assert.equal(seen.length, 3);
   queue.push(answer());
-  await call({
-    op: "chatSend",
-    id: thread,
-    choice: b,
-    input,
-    confirmHistory: true,
-  });
+  await (await reviewedHandoff(engine,thread,b,input.text)).send();
   assert.equal((await end(thread)).status, "已完成");
   assert.ok(!seen.at(-1)!.headers.has("authorization"));
 });
@@ -9870,6 +9871,357 @@ test("05b · 自动档复核下架与图文声明，失败不提交、不改投�
  assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
 });
 
+test("06a · 核对锁定正文、偏好和手选记忆，版本变化不落轮次，已用清单不可重送", async (t) => {
+  const {call, engine, queue, seen, end, provider} = fixture(t);
+  const choice = await provider();
+  await call({op:"templateSave",scope:"default",value:{...emptyTemplates.personal,automatic:true,extra:"采用简短回答"}});
+  const memory = await engine.handle({op:"memoryPropose",data:{scope:"user",topic:"演练",text:"手动引用的原始记忆",origin:"本机测试",kind:"事实",expires:null,hard:false}}) as import("../../packages/protocol/src").MemoryItem;
+  await engine.handle({op:"memoryChange",id:memory.id,revision:memory.revision,action:"确认"});
+  const entry=(await call({op:"chatMentions",category:"记忆",query:"演练"})).items[0];
+  const file=await call({op:"chatMentionRead",source:entry.source});
+  const draft={choice,input:{text:"给我一个示例",files:[file]}};
+  const list=await call({op:"chatMaterials",...draft});
+  assert(list.stamp);
+  assert.deepEqual(list.rows.filter(r=>r.state==="新增发送").map(r=>r.scope),["当前草稿","个人","个人记忆"]);
+  assert.equal(seen.length,0);
+  await assert.rejects(call({op:"chatSend",...draft,materials:list.stamp,input:{...draft.input,text:"已改变"}}),/清单已变化/);
+  assert.equal((await call({op:"chatList"})).threads.length,0);
+  const review=await call({op:"chatMaterials",...draft});
+  assert(review.stamp);
+  queue.push(answer("已答复"));
+  const id=await call({op:"chatSend",...draft,materials:review.stamp});
+  assert.equal((await end(id)).status,"已完成");
+  assert.match(JSON.stringify(seen[0].body),/采用简短回答/);
+  assert.match(JSON.stringify(seen[0].body),/手动引用的原始记忆/);
+  await assert.rejects(call({op:"chatSend",...draft,materials:review.stamp}),/清单已变化/);
+  const pending=await call({op:"chatMaterials",...draft,id});
+  assert(pending.stamp);
+  const active=(await engine.handle({op:"memoryList",scope:"user"}) as import("../../packages/protocol/src").MemoryView[]).find(i=>i.id===memory.id)!;
+  await engine.handle({op:"memoryChange",id:memory.id,revision:active.revision,action:"过期"});
+  const expired=await call({op:"chatMaterials",...draft,id});
+  assert.equal(expired.stamp,undefined);
+  assert(expired.issues.length);
+  await assert.rejects(call({op:"chatSend",...draft,id,materials:pending.stamp}));
+  assert.equal(seen.length,1);
+});
+
+test("06a · 同接收方历史仅折叠展示，分页外的问答与状态也参与复核", async t=>{
+  const {call,provider,db,queue,seen,end}=fixture(t);
+  const choice=await provider();
+  queue.push(answer("最早答复"));
+  const id=await call({op:"chatSend",choice,input});
+  const first=await end(id);
+  for(let i=1;i<=34;i++)db.putChatTurn(id,{...first,id:randomUUID(),time:first.time+i,reply:"第"+i+"条",status:i===11?"已停止":"已完成"});
+  const draft={choice,id,input};
+  const review=await call({op:"chatMaterials",...draft});
+  assert(review.stamp);
+  assert(review.rows.some(r=>r.title.includes("更早的 2 轮")&&r.state==="新增发送"));
+  assert(review.rows.some(r=>r.title.includes("其他权限段 · 1 轮")&&r.state==="不发送"));
+  db.putChatTurn(id,{...first,reply:"原轮次有修改"});
+  await assert.rejects(call({op:"chatSend",...draft,materials:review.stamp}),/清单已变化/);
+  const fresh=await call({op:"chatMaterials",...draft});
+  queue.push(answer());
+  await call({op:"chatSend",...draft,materials:fresh.stamp});
+  await end(id);
+  const payload=JSON.stringify(seen.at(-1)!.body);
+  assert.match(payload,/原轮次有修改/);
+  assert.match(payload,/第34条/);
+  assert.doesNotMatch(payload,/第11条/);
+});
+
+test("06a · 绑定账号改换需再次核对，原生续聊只标检查点，预览无生成",async t=>{
+  const {call,choice,data,b,providerId,messages,end}=await accountBindingFixture(t);
+  const list=await call({op:"chatMaterials",choice,input});
+  assert(list.stamp);
+  assert.match(list.recipient,/个人/);
+  await call({op:"chatSaveProvider",data:{...data,id:providerId,codexAuthId:b.id}});
+  const next={...choice,codexAuthId:b.id};
+  await assert.rejects(call({op:"chatSend",choice:next,input,materials:list.stamp}),/清单已变化/);
+  const review=await call({op:"chatMaterials",choice:next,input});
+  assert.match(review.recipient,/工作/);
+  assert.equal(messages.filter(v=>v.method==="turn/start").length,0);
+  const id=await call({op:"chatSend",choice:next,input,materials:review.stamp});
+  const turn=await end(id);
+  assert.equal(turn.status,"已完成",turn.error);
+  const retained=await call({op:"chatMaterials",choice:next,input,id});
+  assert(retained.rows.some(r=>r.state==="线程可能已有"));
+  assert.equal(messages.filter(v=>v.method==="turn/start").length,1);
+});
+
+test("06a · 预览后撤销项目授权，旧授权及凭据不能降级到普通发送",{skip:process.platform!=="darwin"},async t=>{
+  const {call,choice,projectId,authorize,send,end,engine,messages}=await readFixture(t);
+  const g=await authorize();
+  const id=await send(g,"基线提问");
+  assert.equal((await end(id)).status,"已完成");
+  const draft={id,projectId,choice,input,version:g.version};
+  const list=await call({op:"chatMaterials",...draft});
+  assert(list.stamp);
+  assert(list.rows.some(r=>r.state==="按需读取"&&r.scope==="项目"));
+  await call({op:"chatAccessRevoke",id,projectId,version:g.version});
+  await assert.rejects(engine.handle({op:"chatProjectSend",...draft,materials:list.stamp},"desktop"),/失效|授权/);
+  await assert.rejects(call({op:"chatSend",id,projectId,choice,input,materials:list.stamp}),/失效|授权|新建/);
+  assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
+});
+
+test("06b · 同名旧项目分范围展示记忆，纠错和撤销不会重用旧预览或改变其他项目",async t=>{
+  const {call,engine,db,provider,queue,seen,end}=fixture(t);
+  const choice=await provider();
+  const a=await call({op:"chatProject",name:"同名空间",pinned:false});
+  const b=randomUUID();
+  // 当前 UI 禁止同名，直接放入旧库记录以验证兼容导入或历史改名的实际身份边界。
+  db.putChatProject({id:b,name:"同名空间",pinned:false});
+  /** 通过真实候选和确认流程分别选取同主题条目。 */
+  async function selectMemory(projectId:string,text:string){
+    const {scope}=await call({op:"chatProjectDetail",id:projectId});
+    const created=await engine.handle({op:"memoryPropose",data:{scope,kind:"事实",topic:"同主题",text,origin:"本机",expires:Date.now()+86400000,hard:false}}) as import("../../packages/protocol/src").MemoryItem;
+    await engine.handle({op:"memoryChange",id:created.id,revision:created.revision,action:"确认"});
+    const items=(await call({op:"chatMentions",projectId,category:"记忆",query:"同主题"})).items;
+    assert.equal(items.length,1);
+    const value=await call({op:"chatMentionRead",source:items[0].source,projectId});
+    const draft={choice,projectId,input:{text:"核对",files:[value]}};
+    const item=db.memories(scope)[0];
+    const review=await call({op:"chatMaterials",...draft});
+    assert(review.stamp);
+    const row=review.rows.find(r=>r.file===0);
+    assert.equal(row?.validUntil,item.expires);
+    assert.equal(row?.version,"v2");
+    assert.match(row?.excerpt??"",new RegExp(text));
+    return {draft,review,ref:{id:item.id,revision:item.revision,scope}};
+  }
+  const left=await selectMemory(a,"甲的依据"),right=await selectMemory(b,"乙的依据");
+  await assert.rejects(engine.handle({op:"memoryImpact",...left.ref,scope:right.ref.scope}),/当前范围/);
+  const send={op:"chatSend" as const,...left.draft,materials:left.review.stamp};
+  queue.push(answer());
+  const id=await call(send);
+  assert.equal((await end(id)).status,"已完成");
+  const impact=await engine.handle({op:"memoryImpact",...left.ref}) as import("../../packages/protocol/src").KnowledgeReplies["memoryImpact"];
+  assert.deepEqual(impact.chats.map(r=>[r.thread,r.count,r.current,r.queue]),[[id,1,true,false]]);
+  assert(!JSON.stringify(impact).includes("甲的依据"));
+  const pending=await call({op:"chatMaterials",...left.draft});
+  const next=await engine.handle({op:"memoryCorrect",id:left.ref.id,revision:left.ref.revision,origin:"新版依据",text:"甲的修订",expires:null}) as import("../../packages/protocol/src").MemoryItem;
+  await assert.rejects(call({...send,materials:pending.stamp}),/引用|清单/);
+  await assert.rejects(engine.handle({op:"memoryImpact",...left.ref}),/版本/);
+  const past=await engine.handle({op:"memoryImpact",...left.ref,revision:next.revision}) as typeof impact;
+  assert.equal(past.chats[0].current,false);
+  queue.push(answer());
+  const other=await call({op:"chatSend",...right.draft,materials:right.review.stamp});
+  assert.equal((await end(other)).status,"已完成");
+  assert.doesNotMatch(JSON.stringify(seen[1].body),/甲的/);
+  const last=await call({op:"chatMaterials",...right.draft});
+  await engine.handle({op:"memoryChange",id:right.ref.id,revision:right.ref.revision,action:"撤销"});
+  await assert.rejects(call({op:"chatSend",...right.draft,materials:last.stamp}),/引用|清单/);
+  assert.equal(seen.length,2);
+});
+
+test("06b · 待发箱计入受影响引用，停止本轮后引用仍有出处",async t=>{
+  const {db,call,engine,state,choice}=await accountBindingFixture(t);
+  state.hold=true;
+  const item=await engine.handle({op:"memoryPropose",data:{scope:"user",kind:"偏好",topic:"待发箱",text:"需要确认的记忆",origin:"临时",expires:null,hard:false}}) as import("../../packages/protocol/src").MemoryItem;
+  await engine.handle({op:"memoryChange",id:item.id,revision:item.revision,action:"确认"});
+  const file=await call({op:"chatMentionRead",source:{kind:"记忆",id:item.id}});
+  const id=await call({op:"chatSend",choice,input});
+  const turnId=db.chatTurns(id)[0].id;
+  await call({op:"chatSend",id,choice,input:{text:"使用记忆",files:[file]},queueAfter:turnId});
+  const cmd={op:"memoryImpact" as const,id:item.id,scope:"user",revision:item.revision+1};
+  const result=await engine.handle(cmd) as import("../../packages/protocol/src").KnowledgeReplies["memoryImpact"];
+  assert.deepEqual(result.chats.map(r=>[r.thread,r.queue,r.current]),[[id,true,true]]);
+  await call({op:"chatStop",id,turnId});
+  const after=await engine.handle(cmd) as typeof result;
+  assert.equal(after.chats[0].count,1);
+});
+
+test("06b · 超出 HTTP 预算不生成可发送凭据，手动缩减后只发所选材料",async t=>{
+  const {call,provider,seen,end,queue}=fixture(t);
+  const choice=await provider();
+  const files=Array.from({length:9},(_,i)=>({name:i+".txt",type:"text" as const,data:"候选资料第"+i+"份",slot:i+1,chip:true as const}));
+  const list=await call({op:"chatMaterials",choice,input:{text:"核对",files}});
+  assert.equal(list.stamp,undefined);
+  assert.match(list.issues[0],/8 项/);
+  assert.equal(list.rows.filter(r=>r.file!==undefined).length,9);
+  assert.equal(list.budget.count,9);
+  assert(list.budget.textTokens>0&&!list.budget.window);
+  const draft={text:"核对",files:files.slice(1)};
+  const ready=await call({op:"chatMaterials",choice,input:draft});
+  assert(ready.stamp);
+  queue.push(answer());
+  await end(await call({op:"chatSend",choice,input:draft,materials:ready.stamp}));
+  assert.match(JSON.stringify(seen[0].body),/候选资料第8份/);
+  assert.doesNotMatch(JSON.stringify(seen[0].body),/候选资料第0份/);
+});
+
+test("06c · 交接分段只含本人选项，取消、篡改、超限及凭据重放不发出请求",async t=>{
+  const {call,db,provider,engine,seen,queue,end}=fixture(t);
+  const choice=await provider();
+  queue.push(answer("可携带的公开回答"));
+  const id=await call({op:"chatSend",choice,input:{text:"第一轮 /Users/demo/hidden",files:[]}});
+  const first=await end(id);
+  const next={...choice,model:"model-B"};
+  const before=db.chatTurns(id);
+  const canceled=await reviewedHandoff(engine,id,next,"待确认");
+  assert(!canceled.review.body.includes("/Users"));
+  await call({op:"chatHandoffCancel",ticket:canceled.list.ticket});
+  await assert.rejects(canceled.send(),/重新核对/);
+  assert.deepEqual(db.chatTurns(id),before);
+  const flow=await reviewedHandoff(engine,id,next,"下一步",r=>r.kind==="回复");
+  const {command}=flow;
+  await assert.rejects(call(command),/桌面主窗口/);
+  const altered=await reviewedHandoff(engine,id,next,"篡改测试");
+  await assert.rejects(engine.handle({...altered.command,text:"替换正文"},"desktop"),/重新核对/);
+  await assert.rejects(altered.send(),/重新核对/);
+  const reordered=await reviewedHandoff(engine,id,next,"顺序测试");
+  await assert.rejects(engine.handle({...reordered.command,picks:[]},"desktop"),/重新核对/);
+  await assert.rejects(call({op:"chatSend",id,choice:next,input,confirmHistory:true}),/交接/);
+  assert(!request.safeParse({...command,choice}).success);
+  await assert.rejects(call({op:"chatHandoffCheck",ticket:command.ticket,picks:command.picks,text:"x".repeat(100000)}),/超出容量/);
+  await assert.rejects(flow.send(),/重新核对/);
+  assert.equal(seen.length,1);
+  const fresh=await reviewedHandoff(engine,id,next,"下一步",r=>r.kind==="回复");
+  queue.push(answer("已接续"));
+  await fresh.send();
+  const second=await end(id);
+  assert.equal(second.status,"已完成",second.error);
+  assert(second.segment&&second.segment!==first.segment);
+  assert.deepEqual(db.chatTurns(id)[0],first);
+  assert.deepEqual(seen[1].body.messages instanceof Array&&seen[1].body.messages.slice(1),[{role:"user",content:fresh.review.body}]);
+  await assert.rejects(fresh.send(),/重新核对/);
+  queue.push(answer("确认"));
+  await call({op:"chatSend",id,choice:next,input:{text:"继续",files:[]}});
+  await end(id);
+  assert.doesNotMatch(JSON.stringify(seen[2].body),/第一轮|hidden/);
+  assert.match(JSON.stringify(seen[2].body),/可携带的公开回答/);
+  assert.equal(seen.length,3);
+});
+
+test("06c · 项目文件、图片、过期记忆和失败轮次不随交接重放，旧历史与凭据各自隔离", async t=>{
+  const {call,engine,db,provider,queue,seen,end,create}=projectFixture(t);
+  const {projectId,selected}=await create();
+  const choice=await provider(),next=await provider({name:"新目标"});
+  const memory=await engine.handle({op:"memoryPropose",data:{scope:"user",topic:"阶段联验",text:"不得转交的旧记忆",kind:"事实",origin:"本人",expires:null,hard:false}}) as import("../../packages/protocol/src").MemoryItem;
+  await engine.handle({op:"memoryChange",id:memory.id,revision:memory.revision,action:"确认"});
+  const file=await call({op:"chatMentionRead",projectId,source:{kind:"记忆",id:memory.id}});
+  queue.push(answer("依赖文件的回复"));
+  const id=await call({op:"chatSend",choice,projectId,input:{text:"仅传公开问题",files:[
+    {name:"示例.ts",folderId:selected[0],slot:1,chip:true,type:"text",data:"本地文件副本"},
+    {name:"私有图.png",type:"image/png",data:"iVBORw0KGgo="},file
+  ]}});
+  assert.equal((await end(id)).status,"已完成");
+  await engine.handle({op:"memoryChange",id:memory.id,revision:memory.revision+1,action:"过期"});
+  queue.push(new Response("",{status:503}));
+  await call({op:"chatSend",id,choice,input:{text:"失败原文",files:[]}});
+  assert.equal((await end(id)).status,"失败");
+  const before=db.chatTurns(id);
+  const transfer=await reviewedHandoff(engine,id,next,"仅文字核对");
+  assert.deepEqual(transfer.list.items.map(x=>x.excerpt),["仅传公开问题"]);
+  assert.doesNotMatch(JSON.stringify(transfer.list),/iVBOR|不得转交|文件副本|失败原文|依赖文件|示例.ts/);
+  queue.push(answer("新段答复"));
+  await transfer.send();
+  assert.equal((await end(id)).status,"已完成");
+  const body=JSON.stringify(seen.at(-1)!.body);
+  assert.match(body,/仅传公开问题/);
+  assert.doesNotMatch(body,/iVBOR|不得转交|文件副本|失败原文|依赖文件|示例.ts/);
+  assert.deepEqual(db.chatTurns(id).slice(0,2),before);
+});
+
+test("06c · 原账号重登其他工作区、目标登录漂移、改绑和真实分段续接",async t=>{
+  const {a,b,call,choice,db,state,messages,engine,data,providerId,end}=await accountBindingFixture(t);
+  const id=await call({op:"chatSend",choice,input});
+  const first=await end(id);
+  const original=db.nativeBinding(id,first.id);
+  const change={op:"chatSaveProvider" as const,data:{...data,id:providerId,codexAuthId:b.id}};
+  await call(change);
+  const other={...choice,codexAuthId:b.id};
+  const transfer=await reviewedHandoff(engine,id,other,"交接",r=>r.kind==="提问");
+  state.workspaces.set(a.root,"another-workspace");
+  await assert.rejects(transfer.send(),/认证|账号|工作区/);
+  state.workspaces.clear();
+  await assert.rejects(transfer.send(),/重新核对/);
+  const moved=await reviewedHandoff(engine,id,other,"目标登录变化");
+  state.workspaces.set(b.root,"another-workspace");
+  await assert.rejects(moved.send(),/认证|账号|工作区/);
+  state.workspaces.clear();
+  const rebound=await reviewedHandoff(engine,id,other,"改绑");
+  await call({op:"chatSaveProvider",data:{...data,id:providerId}});
+  await assert.rejects(rebound.send(),/重新核对/);
+  assert.equal(messages.filter(m=>m.method==="turn/start").length,1);
+  assert.equal(db.chatTurns(id).length,1);
+  await call(change);
+  const current=await reviewedHandoff(engine,id,other,"仅传已选",r=>r.kind==="提问");
+  await current.send();
+  const second=await end(id);
+  assert.equal(second.status,"已完成",second.error);
+  const fresh=db.nativeBinding(id,second.id);
+  assert(fresh.threadId!==original.threadId);
+  assert.equal(messages.filter(m=>m.method==="thread/inject_items").length,0);
+  assert.equal((messages.filter(m=>m.method==="turn/start").at(-1)!.params.input as {text:string}[])[0].text,current.review.body);
+  await call({op:"chatSend",id,choice:{...other,model:"model-B"},input});
+  const third=await end(id);
+  assert.equal(third.status,"已完成",third.error);
+  assert.equal(db.nativeBinding(id,third.id).threadId,fresh.threadId);
+  assert.equal(third.segment,second.segment);
+  assert.deepEqual(db.nativeBinding(id,first.id),original);
+});
+
+test("06c · 授权项目交接只带提问，撤权使预览失效，确认成功才释放原授权",{skip:process.platform!=="darwin"},async t=>{
+  const {choice,call,authorize,send,end,provider,queue,seen,db,engine,projectId,first}=await readFixture(t);
+  const dest=await provider({name:"新网关"});
+  for(const withdraw of [true,false]){
+    const g=await authorize();
+    const id=await send(g,"请核对检查目标");
+    const prior=await end(id);
+    assert.equal(prior.status,"已完成",prior.error);
+    const flow=await reviewedHandoff(engine,id,dest,"交接",()=>true,g.version);
+    assert.deepEqual(flow.list.items.map(i=>i.kind),["提问"]);
+    assert.equal(db.chatThread(id).segment,g.segment);
+    if(withdraw){
+      await call({op:"chatAccessRevoke",id,projectId,version:g.version});
+      await assert.rejects(flow.send(),/授权|变化/);
+      assert.equal(seen.length,0);
+    }else{
+      queue.push(answer());
+      await flow.send();
+      assert.equal((await end(id)).status,"已完成");
+      assert.equal((await call({op:"chatList"})).readAccess,undefined);
+      assert(!db.chatThread(id).snapshot&&db.chatThread(id).plainChat);
+      assert(!JSON.stringify(seen[0].body).includes(first));
+      assert(!JSON.stringify(seen[0].body).includes(choice.codexAuthId!));
+    }
+  }
+});
+
+test("06c · 已脱离机器人的私聊标记在改名后仍排除整段",async t=>{
+  const {call,engine,db,provider,end,queue}=fixture(t);
+  const choice=await provider();
+  queue.push(answer("私聊回答"));
+  const id=await call({op:"chatSend",choice,input});
+  const old=await end(id);
+  db.putChatTurn(id,{...old,privateChannel:true});
+  db.putChatThread({...db.chatThread(id),title:"重新命名"});
+  const flow=await reviewedHandoff(engine,id,{...choice,model:"model-B"},"新提问");
+  assert.equal(flow.list.items.length,0);
+  assert.equal(flow.review.body,"新提问");
+});
+
+test("06a 06c 模型代理 · 切换实际线路使两种旧确认失效，单模型直连不受影响", async (t) => {
+  const { call, engine, seen, provider, queue, end, db } = fixture(t);
+  const choice = await provider({ modelOptions: [{ id: "model-B", useProxy: false }] });
+  const direct = { ...choice, model: "model-B" };
+  queue.push(answer("原始回答"));
+  const id = await call({ op: "chatSend", choice: direct, input });
+  await end(id);
+  const preview = await call({ op: "chatMaterials", choice, input });
+  const retained = await call({ op: "chatMaterials", choice: direct, input });
+  const transfer = await reviewedHandoff(engine, id, choice, "交接本轮");
+  await call({ op: "chatProxy", address: "127.0.0.1:17891" });
+  await assert.rejects(call({ op: "chatSend", choice, input, materials: preview.stamp }), /清单已变化/);
+  await assert.rejects(transfer.send(), /重新核对/);
+  assert.equal(db.chatTurns(id).length, 1);
+  assert.equal(seen.length, 1);
+  queue.push(answer("直连回答"));
+  const same = await call({ op: "chatSend", choice: direct, input, materials: retained.stamp });
+  assert.equal((await end(same)).reply, "直连回答");
+  assert.equal(seen.length, 2);
+});
+
 test("09i 模型代理 · 引擎接受发送后等待凭据期间切换，原请求只走旧代理", async (t) => {
   // 引擎构造时复制宿主，必须提前注入暂停点，并证明解密确实在等待。
   let release!: () => void;
@@ -9900,7 +10252,9 @@ test("09i 模型代理 · 引擎接受发送后等待凭据期间切换，原请
   const target = await local("直连"), first = await local("原代理"), next = await local("新代理");
   const choice = await provider({ host: target, token: randomUUID() });
   await call({ op: "chatProxy", address: first });
-  const id = await call({ op: "chatSend", choice, input });
+  const list = await call({ op: "chatMaterials", choice, input });
+  assert(list.stamp);
+  const id = await call({ op: "chatSend", choice, input, materials: list.stamp });
   assert.equal(unlocks, 1);
   await call({ op: "chatProxy", address: next });
   assert.deepEqual(hits, []);

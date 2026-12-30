@@ -1,6 +1,6 @@
 import { PageLoading } from "../../shared/loading";
 import { SearchInput } from "../../shared/search-input";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   MessageSquare,
   File as FileIcon,
@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   attachmentIssue,
+  attachmentLimit, httpAttachmentCount, snapshotBytes, snapshotSize, materialTokens, assetSize,
   mentionTag,
   type PromptInput,
   type ChatFile,
@@ -29,7 +30,7 @@ import {
 } from "@orbit/protocol";
 import { ImagePreview } from "../images/image-preview";
 import { Sheet } from "../../shared/components";
-import { fileSummary } from "./chat-attachments";
+import { fileSummary, fitReference } from "./chat-attachments";
 import type { ChatDraft } from "./chat-composer";
 
 type Category = MentionCategory | "目录" | "项目文件";
@@ -93,14 +94,10 @@ type Search = {
   note?: string;
 };
 
-/** 中文和代码按不同密度粗估，仅给草稿容量提示，不作为供应商计费数据。 */
-export function mentionSize(text: string) {
-  const ascii = text.replace(/[^\x00-\x7f]/g, "").length;
-  return Math.ceil(ascii / 4 + text.length - ascii);
-}
 /** 预览与历史共用可复制的正文。选区按原始字符串计算，保留 CRLF 文件的字节顺序。 */
 export function MentionPreview({
   persistent = false,
+  budget,
   file,
   close,
   choose,
@@ -109,16 +106,33 @@ export function MentionPreview({
   file: ChatFile;
   persistent?: boolean;
   close: () => void;
-  choose?: (item: ChatFile) => void;
+  budget?: { local: boolean; existing: ChatFile[] };
+  choose?: (item: ChatFile, remove?: number[]) => void;
   error?: string;
 }) {
   const [part, select] = useState<[number, number]>();
   const { data, type, name, mention } = file;
+  // 待移除项只存在于预览框，取消、返回或换引用都不能修改原草稿。
+  const [remove, replace] = useState<number[]>([]);
+  const kept = useMemo(()=>budget?.existing.filter((_,i)=>!remove.includes(i))??[],[budget?.existing,remove]);
+  const usage = useMemo(()=>({
+    bytes:kept.reduce((n,f)=>n+snapshotSize(f),0),
+    units:kept.reduce((n,f)=>n+f.data.length,0),
+  }),[kept]);
   if (type !== "text" && type !== "file")
     return <ImagePreview src={"data:" + type + ";base64," + data} name={name}
       file={file} choose={choose} error={error} close={close} />;
   const [start, end] = part ?? [0, data.length];
   const value = data.slice(start, end);
+  const candidate={...file,data:value};
+  const freeBytes=Math.min(snapshotBytes-usage.bytes,budget?.local || file.mention ? Infinity : attachmentLimit);
+  const freeUnits=budget?.local?Infinity:attachmentLimit-usage.units;
+  const issue=budget && (attachmentIssue([...kept,candidate],budget.local)||attachmentIssue([...kept,candidate],true)||
+    (snapshotSize(candidate)>freeBytes?"文件内容过大，请缩短选区":undefined));
+  const full=budget && (attachmentIssue([...kept,file],budget.local)||attachmentIssue([...kept,file],true)||snapshotSize(file)>freeBytes);
+  const byCount=budget&&!budget.local&&kept.length>=httpAttachmentCount;
+  // 只有原文过量时提供自动选区，选区仍需用户二次确认。
+  const fit=full&&!byCount&&type==="text"?fitReference(data,freeBytes,freeUnits):0;
   return (
     <Sheet
       center
@@ -133,7 +147,7 @@ export function MentionPreview({
           {choose && (
             <button
               className="btn primary"
-              disabled={type === "text" && !value.trim()}
+              disabled={!!issue || (type === "text" && !value.trim())}
               onClick={() =>
                 choose({
                   ...file,
@@ -143,16 +157,32 @@ export function MentionPreview({
                     start: mention.start + start,
                     end: mention.start + end,
                   },
-                })
+                },remove)
               }
             >
-              {part ? "引用选中片段" : "加入引用"}
+              {remove.length ? "确认替换并加入" : part ? "引用选中片段" : "加入引用"}
             </button>
           )}
         </>
       }
     >
       <div className="mention-preview">
+        {choose&&budget&&(full||!!remove.length)&&(
+          <div className="mention-capacity">
+            {issue?<strong role="alert">{issue}</strong>:<strong>所选范围可以加入</strong>}
+            <p>{budget.local?"本轮剩余 "+assetSize(Math.max(0,freeBytes)):"还可加入 "+Math.max(0,httpAttachmentCount-kept.length)+" 项 · 剩余 "+Math.max(0,freeUnits).toLocaleString()+" 个编码单元"}</p>
+            {fit>0&&fit<data.length&&<button className="link" onClick={()=>select([0,fit])}>选择可容纳的前 {fit.toLocaleString()} 个字符</button>}
+            {!!budget.existing.length&&<details open={!!byCount||!!remove.length}>
+              <summary>选择要替换的原有材料</summary>
+              {budget.existing.map((f,i)=> <label key={i}>
+                <input type="checkbox" disabled={!!f.slot&&!f.chip} checked={remove.includes(i)}
+                  onChange={e=>replace(e.currentTarget.checked?[...remove,i]:remove.filter(v=>v!==i))}/>
+                {f.name} · {assetSize(snapshotSize(f))}
+              </label>)}
+            </details>}
+            <small>取消会保留原草稿。可先缩短选区、替换原有材料，或返回改用自己的摘要。</small>
+          </div>
+        )}
         {type === "text" ? (
           <>
             <p>
@@ -160,7 +190,7 @@ export function MentionPreview({
                 ? (mention?.source.kind ?? (file.folderId ? "项目文件" : "文件")) + (persistent ? " · 当前对话可继续使用" : " · 仅本轮发送")
                 : "文件附件"}{" "}
               · {value.length.toLocaleString()} 字符 · 约{" "}
-              {mentionSize(value).toLocaleString()} tokens
+              {materialTokens(value).toLocaleString()} tokens
             </p>
             {choose && (
               <p>拖选需要的文字可只引用片段。发送时会交给当前模型供应商。</p>
@@ -189,9 +219,10 @@ export function MentionPreview({
               }}
             />
             {part && (
-              <button className="link" onClick={() => select(undefined)}>
-                恢复全文
-              </button>
+              <div>
+                <span>仅取第 {start+1}–{end} 个字符 · 末尾「{value.slice(-42)}」 </span>
+                <button className="link" onClick={() => select(undefined)}>恢复全文</button>
+              </div>
             )}
           </>
         ) : (
@@ -441,13 +472,14 @@ export function useMentions({
     requestAnimationFrame(() => editor.current?.focus());
   }
   /** 引用与普通附件共用输入预算。确认后才消耗触发词，其他文字保持原样。 */
-  function choose(item: ChatFile) {
+  function choose(item: ChatFile, remove: number[] = []) {
     if (!pending) return;
-    const { text, files } = draft;
+    const { text } = draft;
+    const files=draft.files.filter((_,i)=>!remove.includes(i));
     const { start, end, query } = pending.range;
     if (text.slice(start, end) !== "@" + query)
       return fail("草稿已变化，请重新选择");
-    const issue = attachmentIssue([...files, item], draft.choice?.protocol === "codex");
+    const issue = attachmentIssue([...files, item], draft.choice?.protocol === "codex")||attachmentIssue([...files,item],true);
     if (issue) return fail(issue);
     if (
       files.some(
@@ -605,6 +637,7 @@ export function useMentions({
             <MentionPreview
               persistent={draft.choice?.protocol === "codex" && draft.choice.mode === "chat" && !draft.skills?.length && !draft.tool && !draft.codexMode}
               file={file}
+              budget={{existing:draft.files,local:draft.choice?.protocol==="codex"}}
               close={close}
               choose={choose}
               error={error}

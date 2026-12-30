@@ -254,6 +254,14 @@ try {
   await click("预览本轮依据");
   await sheet.getByText("查看发送原文和技术信息").waitFor();
   assert.equal(await sheet.locator(".dm-card details[open]").count(), 0);
+  const materials=sheet.locator(".dm-card summary").filter({hasText:"本轮发送材料"});
+  await materials.click();
+  const rows=sheet.locator(".dm-card .material-rows");
+  await rows.getByText("提问",{exact:true}).waitFor();
+  assert.match(await rows.innerText(),/新增发送/);
+  assert.doesNotMatch(await rows.innerText(),/旁支私有/);
+  await materials.click();
+  assert.equal(inputs.length,2);
   await click("返回编辑");
   await click("更多操作");
   await sheet.getByLabel("本任务文本附件").setInputFiles({

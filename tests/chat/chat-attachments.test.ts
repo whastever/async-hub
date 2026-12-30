@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 import {
-  readAttachment,
+  readAttachment,fitReference,
   fileSummary,
 } from "../../apps/desktop/src/renderer/chat/composer/chat-attachments";
 import { CodexAttachments } from "../../apps/engine/src/codex/codex-attachments";
@@ -259,4 +259,11 @@ test("对话附件 · ZIP 只取指定条目，拒绝越界、加密或不安全
   corrupt.writeUInt32LE(0, corrupt.indexOf(Buffer.from([80, 75, 1, 2])) + 16);
   const damaged = await documentReader(corrupt, "broken.zip");
   await assert.rejects(damaged({ member: "x" }), /校验失败/);
+});
+
+test("06b · 选区按本机字节和 HTTP 编码双重约束，保留代理对和换行",()=>{
+  const text="甲😺\r\n乙";
+  for(const [bytes,units,length] of [[2,9,0],[3,9,1],[6,9,1],[7,2,1],[7,9,3],[8,9,3],[9,9,5],[12,9,6],[12,0,0]]){
+    assert.equal(fitReference(text,bytes,units),length);
+  }
 });

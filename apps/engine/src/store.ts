@@ -539,6 +539,32 @@ export class Store {
       status: String(row.status) as ChatTurn["status"],
     }));
   }
+  /** 用户打开影响范围时才读取引用元数据。待发箱保留无正文的引用头，不打开附件副本。 */
+  memoryImpact(id: string) {
+    const chats=this.db.prepare(`
+      WITH refs(thread,version,queued) AS (
+        SELECT t.thread,json_extract(f.value,'$.mention.version'),0
+        FROM chat_turn_index i JOIN chat_turns t ON t.thread=i.thread AND t.id=i.turn,
+          json_each(t.data,'$.input.files') f
+        WHERE i.attachments>0 AND json_extract(f.value,'$.mention.source.kind')='记忆'
+          AND json_extract(f.value,'$.mention.source.id')=?
+        UNION ALL
+        SELECT o.thread,json_extract(f.value,'$.mention.version'),1
+        FROM chat_outbox o,json_each(CASE WHEN json_valid(o.data) THEN o.data ELSE '[]' END) q,
+          json_each(q.value,'$.send.input.files') f
+        WHERE json_extract(f.value,'$.mention.source.kind')='记忆'
+          AND json_extract(f.value,'$.mention.source.id')=?
+      ) SELECT r.*,json_extract(h.data,'$.projectId') project,json_extract(h.data,'$.title') title,count(*) uses
+        FROM refs r JOIN chat_threads h ON h.id=r.thread GROUP BY thread,version,queued ORDER BY queued DESC,uses DESC`).all(id,id);
+    // 同一需求回复可能直接和间接使用资料，递归去重与 demand_gaps 的失效路径相同。
+    const linked=this.db.prepare(`
+      WITH RECURSIVE affected(id) AS (
+        SELECT turn FROM demand_links WHERE source=?
+        UNION SELECT d.turn FROM demand_links d JOIN affected a ON d.source='turn:'||a.id
+      ) SELECT count(*) total,count(g.turn) blocked FROM affected a LEFT JOIN demand_gaps g ON a.id=g.turn
+        JOIN orbit_records t ON t.kind='demandTurn' AND t.id=a.id`).get("kbMemory:"+id)!;
+    return {chats,demands:Number(linked.total),invalidated:Number(linked.blocked)};
+  }
   /** 历史引用治理只提取存在的来源编号、显示名称和版本，不返回文件数据。 */
   chatReferenceRows() {
     const {stmt,args}=this.compile(sql`

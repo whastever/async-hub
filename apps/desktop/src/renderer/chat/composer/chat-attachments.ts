@@ -93,3 +93,18 @@ export function fileSummary(file: ChatFile) {
         : (bytes / 1024 / 1024).toFixed(1) + " MiB";
   return (extension ? extension + " 文件" : "文件") + " · " + size;
 }
+
+/** 计算可选的连续原文段。用户主动选择缩短时才使用，不改写原稿或来源版本。 */
+export function fitReference(text: string, bytes: number, units: number) {
+  const limit = Math.min(text.length, Math.max(0, Math.floor(units)));
+  let i = 0;
+  while (i < limit) {
+    const point = text.codePointAt(i)!;
+    const size = point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+    const width = size === 4 ? 2 : 1;
+    if (size > bytes || i + width > limit) break;
+    bytes -= size;
+    i += width;
+  }
+  return text[i-1] === "\r" && text[i] === "\n" ? i - 1 : i;
+}

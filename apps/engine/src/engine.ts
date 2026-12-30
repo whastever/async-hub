@@ -1273,6 +1273,7 @@ export class Engine {
       case "knowledgeSearch":
       case "knowledgeClean":
       case "memoryList":
+      case "memoryImpact":
       case "memoryPropose":
       case "memoryCorrect":
       case "memoryChange":
@@ -1280,7 +1281,7 @@ export class Engine {
           return await this.knowledge.handle(m, selectedPath);
         } finally {
           if (
-            !["knowledgeIndex", "knowledgeSearch", "memoryList"].includes(m.op)
+            !["knowledgeIndex", "knowledgeSearch", "memoryList", "memoryImpact"].includes(m.op)
           )
             this.reviews.invalidateReading();
         }
@@ -1325,6 +1326,12 @@ export class Engine {
         }
         return result;
       }
+      case "chatHandoffList":
+      case "chatHandoffCheck":
+      case "chatHandoffSend":
+      case "chatHandoffCancel":
+        if(m.op==="chatHandoffSend"&&selectedPath!=="desktop")throw new Problem("交接只能通过桌面主窗口确认");
+        return this.chat.handoff(m, (id,turns)=>this.demands.handoff(id,turns));
       case "chatUsage":
       case "chatQuota":
       case "chatProviders":
@@ -1350,6 +1357,7 @@ export class Engine {
       case "chatMentions":
       case "chatMentionRead":
       case "chatSearch":
+      case "chatMaterials":
       case "chatHistoryStats":
       case "chatContent":
       case "chatRecall":

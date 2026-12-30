@@ -630,7 +630,7 @@ export function Timeline({
                     : t.snapshot
                       ? accessLabels.read + " · " + t.snapshot.name + " · " +
                         new Date(t.snapshot.captured).toLocaleString() + " 快照"
-                      : "普通对话"}
+                      : t.handoff!==undefined?"文字交接 · 已核对 "+t.handoff+" 项":"普通对话"}
                   {" · 本段不自动携带上文"}
                 </div>
               )}

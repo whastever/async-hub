@@ -69,6 +69,15 @@ export class DemandSources {
     }
     for (const id of missing) this.invalidate(id);
   }
+  /** 交接只查本段明确关联的主线来源，不扫描同名项目、私人分支或其他画布。 */
+  linkedChat(thread:string,turns:string[]){
+    return this.db.prepare(`
+      SELECT l.turn,json_extract(r.data,'$.room') AS canvas
+      FROM json_each(?) i JOIN demand_links l ON l.source='chat:'||?||':'||i.value
+      JOIN orbit_records r ON r.kind='demandTurn' AND r.id=l.turn
+      WHERE NOT EXISTS(SELECT 1 FROM demand_gaps g WHERE g.turn=l.turn)
+      ORDER BY canvas,l.turn`).all(JSON.stringify(turns),thread).map(r=>({canvas:String(r.canvas),turn:String(r.turn)}));
+  }
   /** 与消息写入同事务登记实际输入，保留原始资料独立身份。 */
   index(t: StoredTurn) {
     const refs = new Set<SourceRefKey>(t.proof?.resources);

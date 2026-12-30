@@ -1,10 +1,11 @@
 import type { UsageLink } from "../models/request-meter";
 import {projectSource} from "../development/project-source";
 import { generationDefaults } from "../settings/host-settings";
-import { personalContext } from "../settings/host-profile";
 import { ChatStream, endedFrame } from "./chat-stream";
 import { ChatIdle, ChatQuestions } from "./chat-interaction";
-import { usesModelProxy, personalText, type LocalTemplate } from "@orbit/protocol";
+import { usesModelProxy } from "@orbit/protocol";
+import { ChatHandoffs,type ApprovedHandoff,type HandoffCommand,type HandoffDemands } from "./chat-handoff";
+import {ChatMaterialChecks,outboundFiles,outgoingContext,replayInput} from "./chat-materials";
 import { runDirect } from "../development/project-direct";
 import { fingerprint } from "../agent/agent-access";
 import { randomUUID } from "node:crypto";
@@ -21,9 +22,8 @@ import {
   modelRequestIssue,
   codexEnabled,
   modelRoute,
-  incompatibleHistory,
+  incompatibleHistory,requiresHandoff,
   promptInput,
-  mentionTag,
   sameDestination,
   compatibleSteer,
   chatSuggestion,
@@ -104,6 +104,8 @@ type Job = {
   dispatch?: ReturnType<Store["delivery"]["start"]>;
   steering?: ReturnType<Store["delivery"]["start"]>;
   expectedAccount?:string;
+  reviewedPreference?:string;
+  checkHandoff?:()=>void;
   checkpointAt?:number;
   // 新会话收到正式轮次编号之前，停止操作只关联这次发送，不写入历史。
   requestId?: string;
@@ -131,17 +133,6 @@ type Job = {
   onFinish?: (turn: ChatTurn) => void;
 };
 type Send = Extract<ChatRequest, { op: "chatSend" }>;
-
-/** 首次发送和重建历史共用脱敏名称，避免会话标题泄漏未选中的首问。 */
-function outboundFiles(files: ChatTurn["input"]["files"]) {
-  return files.map((file) =>
-    file.mention?.source.kind === "对话"
-      ? { ...file, name: mentionTag(file) || "@对话片段" }
-      : file.slot
-        ? { ...file, name: mentionTag(file) + " " + (file.mention ? file.name.replace(/^@[^ ]+ · /, "") : file.name) }
-        : file,
-  );
-}
 
 /** 只向渲染进程报告可处理的错误，原始异常可能包含请求地址、凭据或响应片段。 */
 function failure(e: unknown, signal: AbortSignal) {
@@ -191,6 +182,7 @@ export class Chat {
   ) {
     this.queues = db.delivery.restore();
     this.mentions = new ChatMentions(db, this.knowledge);
+    this.materials=new ChatMaterialChecks(db,accounts,this.mentions,now);
     this.folders = new ProjectFolders(db);
     this.projectAccess = new ProjectAccess(
       db,
@@ -209,6 +201,11 @@ export class Chat {
       (id) => this.host.chatChanged?.("chat", id),
       host.patchAddon,
     );
+    this.handoffs=new ChatHandoffs(db,accounts,this.projectAccess,choice=>this.checkChoice(choice),id=>{
+      this.mutable(id);
+      if(this.unsaved.has(id))throw new Problem("请先保存原轮次");
+      this.projectAccess.recovery.protect(undefined,id);
+    });
     // 启动时仅预热旧配置。绑定认证在进入对应对话页读取目录时才预热。
     const local = db.chatProviders().find(p => p.enabled && p.protocol === "codex" && !p.codexAuthId);
     if (local) void this.efforts(local).catch(() => {});
@@ -235,6 +232,8 @@ export class Chat {
     this.accounts.releaseUnused();
     this.catalogs.clear();
   }
+  private readonly handoffs:ChatHandoffs;
+  private readonly materials:ChatMaterialChecks;
   private readonly mentions: ChatMentions;
   private readonly folders: ProjectFolders;
 
@@ -353,6 +352,7 @@ export class Chat {
       this.ensureDefault();
     });
     if (old) {
+      this.handoffs.invalidate(id);
       this.accounts.network.health.cancel(undefined, id);
     }
     if (old) this.projectAccess.invalidate((g) => g.view.providerId === id);
@@ -816,11 +816,39 @@ export class Chat {
     return {version};
   }
 
+  /** 跨分段只提交本人核对的纯文本，不继承权限、工具、偏好、预测或自动续跑。 */
+  async handoff(m:HandoffCommand,demands:HandoffDemands){
+    if(m.op==="chatHandoffList")return this.handoffs.list(m,demands);
+    if(m.op==="chatHandoffCheck")return this.handoffs.check(m,demands);
+    if(m.op==="chatHandoffCancel")return this.handoffs.cancel(m.ticket);
+    const approved=await this.handoffs.accept(m,demands);
+    this.stopped.signal.throwIfAborted();
+    return this.send({
+      op:"chatSend",id:approved.id,choice:approved.choice,plainChat:true,
+      input:promptInput.parse({text:approved.body,files:[],skipPreference:true})
+    },undefined,undefined,false,undefined,undefined,approved);
+  }
+
+  /** 预览不建立目录授权或模型线程。未绑定认证的旧连接用只读握手锁定实际接收方。 */
+  private async previewMaterials(m:Extract<ChatRequest,{op:"chatMaterials"}>){
+    const p=this.checkChoice(m.choice);
+    const account=p.protocol==="codex"&&!p.codexAuthId
+      ?fingerprint(await this.reviewAccount(m.choice)):undefined;
+    const provider=this.checkChoice(m.choice);
+    if(m.id)this.idle(m.id);
+    const projectId=m.id?this.db.chatThread(m.id).projectId??undefined:m.projectId;
+    const grant=m.version&&projectId?this.projectAccess.require({id:m.id,projectId,version:m.version,choice:m.choice}):undefined;
+    if(m.version&&!grant||!grant&&projectId&&this.projectAccess.get({id:m.id,projectId}))
+      throw new Problem("项目授权已变化，请重新预览");
+    return this.materials.preview(m,provider,grant,account);
+  }
+
   /** 仅由主窗口的专用请求进入，普通发送永远不能继承项目授权。 */
   projectSend(m: ProjectSend) {
     return this.send(
       {
         op: "chatSend",
+        materials:m.materials,
         id: m.id,
         projectId: m.projectId,
         choice: m.choice,
@@ -846,6 +874,7 @@ export class Chat {
     background = false,
     remaining?: number,
     claimed?: Queue,
+    handoff?:ApprovedHandoff,
   ) {
     const { choice, input } = m;
     const grant = project ? this.projectAccess.require(project) : undefined;
@@ -859,7 +888,7 @@ export class Chat {
     )
       throw new Problem("请先切换至项目只读或副本只读，再进入计划");
     if (
-      !grant &&
+      !grant && !handoff &&
       ((m.id && this.db.chatThread(m.id).snapshot) ||
         (!m.id &&
           m.projectId &&
@@ -883,6 +912,8 @@ export class Chat {
     const id = m.id ?? randomUUID();
     if (this.queues.get(id)?.revoked)
       throw new Problem("请先取回或移除已撤权的项目消息");
+    if(m.materials&&(m.queueAfter||m.retry||background||telegram||claimed))
+      throw new Problem("本轮材料仅可用于已核对的直接发送");
     if (m.queueAfter) {
       const job = this.jobs.get(id);
       if (
@@ -894,7 +925,7 @@ export class Chat {
         job.project !== grant
       )
         throw new Problem("当前轮次已变化，请重新发送");
-      if (!sameDestination(job.turn.choice, choice))
+      if (requiresHandoff(job.turn.choice, choice))
         throw new Problem("排队时请使用当前供应商，切换供应商需等待本轮结束");
       const prior=this.queues.get(id);
       const queue:Queue={...prior,version:prior?.version??0,items:[...(prior?.items??[])]};
@@ -936,7 +967,7 @@ export class Chat {
     this.idle(id);
     const now = this.now();
     const thread: ChatThread = m.id
-      ? this.db.chatThread(id)
+      ? {...this.db.chatThread(id),...(handoff&&{segment:randomUUID(),snapshot:undefined,plainChat:true as const})}
       : {
           id,
           projectId: m.projectId,
@@ -992,13 +1023,13 @@ export class Chat {
     )
       throw new Problem("该消息已变化，请重新打开对话");
     const prior = history.findLast((t) => t.status === "已完成");
-    if (
-      !m.confirmHistory &&
-      ((prior && !sameDestination(prior.choice, choice)) ||
-        (m.retry && last && !sameDestination(last.choice, choice)))
-    )
-      throw new Problem("请确认将本对话历史发送给新的供应商");
+    // 旧版布尔确认不再能转发历史或附件。重试报错消息同样不能改变其接收方。
+    if ((prior && requiresHandoff(prior.choice, choice)) ||
+        (m.retry && last && requiresHandoff(last.choice, choice)))
+      throw new Problem("请确认文字交接后再切换接收方，不会自动发送旧历史或附件");
     const turn: ChatTurn = {
+      ...(telegram&&{privateChannel:true as const}),
+      ...(handoff&&{handoff:handoff.count}),
       ...(thread.segment && {
         segment: thread.segment,
         snapshot:
@@ -1017,6 +1048,9 @@ export class Chat {
       reply: "",
       status: "生成中",
     };
+    const review=m.materials?this.materials.consume(m.materials,{
+      op:"chatMaterials",choice,input,id:m.id,projectId:m.projectId,version:project?.version,verify:project?.verify
+    },p,grant,all):undefined;
     const nextQueue=claimed?{...claimed,items:claimed.items.slice(1)}:undefined;
     const dispatch=this.db.tx(() => {
       // 上次本地写入失败时，先补存失败状态，不能让它永远显示为生成中。
@@ -1042,11 +1076,14 @@ export class Chat {
       return this.db.delivery.start(id,turn.id,this.target(id,choice,p),m.retry?"retry":claimed?.version?"queue":"send",
         claimed?.items[0].id,m.retry,claimed?.items[0]);
     });
+    // 新段与提问同时落库后再释放旧授权，事务失败保留原段与授权。
+    if(handoff?.grant)this.projectAccess.release(handoff.grant.view,false);
     if(nextQueue)this.publishQueue(id,nextQueue);
     this.unsaved.delete(id);
     if (grant) this.projectAccess.bind(grant, id);
     const job: Job = {
-      dispatch,expectedAccount:claimed?.items[0].account,
+      dispatch,expectedAccount:handoff?.account??review?.account??claimed?.items[0].account,reviewedPreference:review?.revision,
+      checkHandoff:handoff?.check,
       controller: new AbortController(),
       remaining: remaining ?? (input.continuePlan === true ? 1 : input.continuePlan),
       turn,
@@ -1108,11 +1145,7 @@ export class Chat {
     };
     // 默认排除所有历史引用。只允许当前账号、相同接收方的原生对话恢复已授权的副本。
     const originals = new Map(history.map(t => [t.id, t.input]));
-    for (const t of history) {
-      const files = t.input.files.filter(f => !f.mention && !f.slot);
-      t.input = { ...t.input, files, text: !files.length && !t.input.text.trim()
-        ? "（引用未重发）" : t.input.text };
-    }
+    for (const t of history)t.input=replayInput(t.input);
     const retained: ChatTurn["input"]["files"] = [];
     const runtime = !job.onFinish && turn.choice.protocol === "codex" && !job.project
       ? this.accounts.runtime(turn.choice.codexAuthId) : undefined;
@@ -1172,6 +1205,13 @@ export class Chat {
       updates.delivery=stage=>{
         signal.throwIfAborted();
         if(this.jobs.get(id)!==job)throw new Problem("本次派发已结束");
+        if(stage==="writing")job.checkHandoff?.();
+        if(stage==="writing"&&job.reviewedPreference){
+          const projectId=this.db.chatThread(id).projectId;
+          this.mentions.check(projectId,turn.input.files,this.checkChoice(turn.choice).allowProjects);
+          if(outgoingContext(this.db,this.accounts,id,turn,projectId).revision!==job.reviewedPreference)
+            throw new Problem("发送清单已变化，请重新核对本轮材料");
+        }
         if(stage==="writing" && this.target(id,turn.choice,this.checkChoice(turn.choice))!==attempt.target)
           throw new Problem("接收方或模型已变化，请重新确认");
         this.db.delivery.record(attempt,stage);
@@ -1216,18 +1256,9 @@ export class Chat {
       if (protocol !== "codex") recheck?.();
       route = { ...access, protocol, auth, useProxy: usesModelProxy(provider, turn.choice.model) };
       // 偏好只以用户级文字随当前请求发送，历史、后台任务、补充建议与跨模型重放不拼接旧偏好。
-      const usePreference = updates?.interactive && !turn.input.skipPreference;
-      const projectId = usePreference ? this.db.chatThread(id).projectId : undefined;
-      const template = usePreference
-        ? ((projectId ? this.db.record<LocalTemplate>("template:personal", projectId) : undefined) ??
-            this.db.record<LocalTemplate>("template:personal", "default"))?.value
-        : undefined;
-      const profile=usePreference?personalContext(this.db,this.accounts,id,turn):undefined;
+      const {profile,text,revision}=outgoingContext(this.db,this.accounts,id,turn,this.db.chatThread(id).projectId,!!updates?.interactive);
+      if(job.reviewedPreference&&revision!==job.reviewedPreference)throw new Problem("发送清单已变化，请重新核对本轮材料");
       job.remember=profile?.commit;
-      const preference = [profile?.text,template?.kind === "personal" && template.automatic ? personalText(template) : ""].filter(Boolean).join("\n");
-      const text = preference && !turn.input.text.includes(preference)
-        ? "我的回答偏好（本次明确要求优先）\n" + preference + "\n\n本次提问\n" + turn.input.text
-        : turn.input.text;
       // 验证轮次和开发轮次都使用独立副本，原始基准不能直接交由可写线程。
       const metering:UsageLink={
         thread:id,turn:turn.id,attempt:attempt?.id,submission:attempt?.submission,project:this.db.chatThread(id).projectId??undefined,
@@ -1665,6 +1696,7 @@ export class Chat {
           this.db.removeChatProvider(m.id);
           this.ensureDefault();
         });
+        this.handoffs.invalidate(m.id);
         this.accounts.network.health.cancel(undefined, m.id);
         this.projectAccess.invalidate((g) => g.view.providerId === m.id);
         return this.releaseUnused();
@@ -1729,6 +1761,8 @@ export class Chat {
         if(!job)return m.since ? endedFrame(m.id,m.since) : null;
         return job.stream.frame(m.id,job.turn,job.revision,m.since,m.knownImages);
       }
+      case "chatMaterials":
+        return this.previewMaterials(m);
       case "chatHistoryStats":
         return historyStats(this.db, this.accounts, m.id, m.turns);
       case "chatContent":

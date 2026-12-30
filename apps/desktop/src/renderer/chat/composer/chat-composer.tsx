@@ -3,7 +3,7 @@ import { InstructionPicker } from "../../settings/data/instruction-import";
 import { PageLoading } from "../../shared/loading";
 import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
-  AtSign,
+  AtSign,ClipboardList,
   Paperclip,
   Settings2,
   X,
@@ -12,7 +12,7 @@ import {
   mentionsSkill,
   enabledModels,
   modelDestination,
-  attachmentIssue,
+  attachmentIssue,attachmentLimit,
   snapshotBytes,
   snapshotExceeded,
   snapshotSize,
@@ -81,6 +81,7 @@ type Props = {
   steerReady?: boolean;
   update: (draft: ChatDraft) => void;
   settings: () => void;
+  inspectMaterials:()=>void;
   send: (reverse?:boolean) => void;
   stop: () => void;
   start: () => void;
@@ -172,6 +173,7 @@ export function Composer({
   steerReady,
   update,
   settings,
+  inspectMaterials,
   send,
   stop,
   start,
@@ -275,7 +277,13 @@ export function Composer({
     celebrate: confetti.play ? celebrate : undefined,
     projectId,
     projectRead,
-    read,
+    // 引用预览允许从超出 HTTP 内联上限的文本中主动选区，不增加实际可发送的预算。
+    read: async (file)=>{
+      if(local || file.size<=attachmentLimit)return read(file);
+      const text=await readAttachment(file,true);
+      if(text.type!=="text")throw Error("图片或二进制文件超出当前接口限制，请缩小文件或切换本机 Codex");
+      return text;
+    },
     editor,
     draft,
     models,
@@ -620,6 +628,7 @@ export function Composer({
                 {[1, 3, 5].map((n) => <option key={n} value={n}>最多续跑 {n} 轮</option>)}
               </NativeSelect>
             </label>}
+          {!running&&<Icon i={ClipboardList} label="查看本轮材料" title="核对本轮接收方、历史与引用" disabled={!target||busy||loading||(!text.trim()&&!files.length)} onClick={inspectMaterials}/>}
           <InstructionPicker
             projectId={projectId}
             {...insertion}

@@ -1,5 +1,8 @@
 import {usageRequests,type UsageReplies} from "./request-usage";
 export * from "./request-usage";
+export * from "./materials";
+import {handoffRequests} from "./handoff";
+export * from "./handoff";
 import {sourceRequests,type SourceReplies} from "../development/project-source";
 export * from "../development/project-source";
 import { memoryPolicy } from "../settings/host-effects";
@@ -334,8 +337,13 @@ export function sameDestination(a: ChatChoice, b: ChatChoice) {
     a.protocol === b.protocol
   );
 }
+/** 只有相同接收方和授权范围内的 Codex 能优先沿用原生线程切换模型。 */
+export function requiresHandoff(previous:ChatChoice,next:ChatChoice) {
+  return !sameDestination(previous,next) || previous.protocol!=="codex"&&previous.model!==next.model;
+}
 // HTTP 兼容接口直接内嵌材料。技能说明与业务资料各自沿用原有读取预算。
 export const attachmentLimit = 5 * 1024 * 1024;
+export const httpAttachmentCount = 8;
 // 本机快照仍须整轮跨进程传输并写入 SQLite，沿用本机备份的单包内存预算。
 export const snapshotBytes = 64 * 1024 * 1024;
 export const snapshotExceeded = "本轮附件编码后合计超过 64 MiB，请拆分发送";
@@ -417,7 +425,7 @@ export function attachmentIssue(files: ChatFile[], local: boolean) {
   if (files.some((f) => f.type === "file"))
     return "当前接口仅支持文本和常用图片，请切换到本地 Codex 或移除文件";
   if (
-    files.length > 8 ||
+    files.length > httpAttachmentCount ||
     files.reduce((n, f) => n + f.data.length, 0) > attachmentLimit
   )
     return "当前接口的附件和引用合计最多 8 项、5 MiB，请拆分发送或使用本地 Codex";
@@ -829,6 +837,8 @@ export type TurnChangeSummary = {
   confirmed:number; observed:number; incomplete:number; limited?:boolean; interrupted?:boolean;
 };
 export type ChatTurn = {
+  // 只标记历史边界与已核对条数，不复制旧段身份和私聊绑定。
+  handoff?:number;
   privateChannel?:true;
   changes?:TurnChangeSummary;
   /** 仅用于历史展示，重试、分支和复制前须取得所需原文。 */
@@ -1088,6 +1098,7 @@ export const chatRequests = [
   z
     .strictObject({
       op: z.literal("chatProjectSend"),
+      materials:id.optional(),
       requestId: id.optional(),
       verify: z.boolean().optional(),
       id: id.optional(),
@@ -1105,6 +1116,12 @@ export const chatRequests = [
         !m.input.skills?.length &&
         (!m.input.codexMode || (m.input.codexMode === "plan" && m.choice.mode === "plan")),
     ),
+  ...handoffRequests(desktopChatChoice),
+  z.strictObject({
+    op:z.literal("chatMaterials"),
+    id:id.optional(),projectId:id.optional(),version:id.optional(),verify:z.boolean().optional(),
+    choice:desktopChatChoice,input:promptInput,
+  }),
   z.strictObject({ op: z.literal("chatHistoryStats"), id, turns:z.array(id).min(1).max(128).optional() }),
   z.strictObject({
     op: z.literal("chatProgress"), id,
@@ -1165,6 +1182,7 @@ export const chatRequests = [
   }),
   z.strictObject({
     op: z.literal("chatSend"),
+    materials:id.optional(),
     plainChat: z.literal(true).optional(),
     // 只有桌面对话显式请求时才允许额外调用模型，后台消息沿用原请求次数。
     suggest: z.boolean().optional(),
@@ -1252,6 +1270,11 @@ export type ChatReplies = DataReplies & SourceReplies & UsageReplies & {
   };
   chatCodexTools: CodexTool[];
   chatToolManual: string;
+  chatHandoffList:import("./handoff").HandoffList;
+  chatHandoffCheck:import("./handoff").HandoffReview;
+  chatHandoffSend:string;
+  chatHandoffCancel:void;
+  chatMaterials:import("./materials").ChatMaterials;
   chatHistoryStats: { id: string; stats: ChatStats }[];
   chatProgress: ChatProgress | null;
   chatSend: string;

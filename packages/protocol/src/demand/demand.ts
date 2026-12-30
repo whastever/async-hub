@@ -629,6 +629,7 @@ export type DemandPreview = {
   input?: {
     // 引擎按实际装入的附件、知识和交接项列出额外资料。空列表表示仅使用画布上下文。
     materials: string[];
+    rows?:import("../chat/materials").MaterialRow[];
     recipient: string;
     instructions: string;
     text: string;

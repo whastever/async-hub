@@ -288,6 +288,11 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "chatMentions":
     case "chatMentionRead":
     case "chatSearch":
+    case "chatHandoffList":
+    case "chatHandoffCheck":
+    case "chatHandoffSend":
+    case "chatHandoffCancel":
+    case "chatMaterials":
     case "chatHistoryStats":
     case "chatQuota":
     case "chatUsage":
@@ -437,6 +442,7 @@ export function describeAction(cmd: Request, result: unknown, failed: boolean) {
     case "knowledgeSearch":
     case "knowledgeClean":
     case "memoryList":
+    case "memoryImpact":
     case "memoryPropose":
     case "memoryCorrect":
     case "memoryChange":

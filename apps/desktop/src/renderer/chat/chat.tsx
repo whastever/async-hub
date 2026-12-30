@@ -4,6 +4,8 @@ import {
   resolvedChoice,
   suggestedDirect,
 } from "./project/chat-access-mode";
+import {ChatHandoff} from "./composer/chat-handoff";
+import {MaterialSheet} from "./composer/chat-materials";
 import {SourceContext,SourceLauncher} from "../development/source-browser";
 import { DesktopPrefs, useShortcuts } from "../settings/desktop-preferences";
 import {RecoveryInbox} from "./project/chat-recovery";
@@ -18,6 +20,7 @@ import {
   ChevronLeft,
   Folder,
   GitBranch,
+  ArrowRightLeft,
   PanelLeft,
   ListChecks,
   Settings2,
@@ -25,21 +28,21 @@ import {
 } from "lucide-react";
 import {
   modelCapabilities,modelRequestIssue,projectCondition,
-  sameDestination,
+  sameDestination,requiresHandoff,
   followUp,
   attachmentIssue,
   incompatibleHistory,
-  modelDestination,
   type ChatFile,
   type ChatStats,
   type ChatReplies,
+  type ChatRequest,
   type ChatThread,
   type ChatTurn,
   type ModelProvider,
   type ChatChoice,
   type PromptInput,
 } from "@orbit/protocol";
-import { Icon, NativeSelect, Sheet } from "../shared/components";
+import { Icon, NativeSelect } from "../shared/components";
 import { defaultModel, loadModelProviders, usable } from "../settings/models/model-settings";
 import { QuestionCard, useQuestionCard, type QuestionDrafts, type QuestionRecovery } from "./chat-question";
 import { ChatHistory } from "./chat-history";
@@ -63,6 +66,8 @@ export type ChatSession = {
   // 仅在本窗口复用已经过滤的模型目录，后台按供应商配置重新校验。
   catalog?: { key: string; error?: never; models: ChatReplies["chatCodexEfforts"] };
   drafts: Map<string, ChatDraft>;
+  // 已选择核对的草稿在实际发送前始终重开清单，不跨窗口或会话沿用凭据。
+  reviewDrafts?:Set<string>;
   questionDrafts?: QuestionDrafts;
   // 仅在对话页挂载期间使用，避免为一张图片重建页面和中断正在准备的发送。
   revealDraft?: (key: string) => boolean;
@@ -83,7 +88,7 @@ type Preparing = {
   // 离开对话页时清理还没交给引擎的草稿，已提交的轮次继续运行。
   abandon: () => void;
 };
-type Delivery = { choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
+type Delivery = { materials?:string; choice: ChatChoice; input: PromptInput; retry?: ChatTurn };
 type Props = {
   session: ChatSession;
   settings: () => void;
@@ -168,6 +173,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
     threads: [],
     running: [],meta: [],
   });
+  const [check,openCheck]=useState<{key:string;query:Extract<ChatRequest,{op:"chatMaterials"}>;draft:ChatDraft}>();
   const [configured, setProviders] = useState<ModelProvider[]>([]);
   const {read,setRead,current} = useChatView();
   // 分支可能复用原始轮次编号。开合选择只归属当前窗口、会话和轮次。
@@ -200,7 +206,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       for (const request of requests.values()) request.abandon();
     };
   }, []);
-  const [pending, confirm] = useState<Delivery>();
+  const [pending, confirm] = useState<{choice?:ChatChoice;draft:ChatDraft;key:string}>();
   // 当前窗口切换对话时保留待答内容，不能让它进入主输入框或持久化历史。
   const [questionDrafts] = useState<QuestionDrafts>(() => session.questionDrafts ?? new Map());
   useEffect(() => { session.questionDrafts = questionDrafts; }, [session, questionDrafts]);
@@ -322,6 +328,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
         (value.codexMode && value.codexMode !== "plan"))
     )
       return report("切换供应商、技能、外部工具或协作模式前，请先切回普通对话");
+    if(!value.text.trim()&&!value.files.length)session.reviewDrafts?.delete(key);
     session.drafts.set(key, value);
     renderDraft((n) => n + 1);
   }
@@ -545,8 +552,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
 
   /** 成功轮重新生成走独立分支，失败或中断只重试最后一轮，不重复拼接用户问题。 */
   async function deliver(
-    { choice, input, retry }: Delivery,
-    confirmHistory = false,
+    { choice, input, retry,materials }: Delivery,
   ) {
     if (preparing.current.has(key)) return;
     const requestId = defaultDirect && group ? crypto.randomUUID() : undefined;
@@ -611,7 +617,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       const sent = grant
         ? await call({
             op: "chatProjectSend",
-            requestId,
+            materials,requestId,
             id,
             projectId: grant.projectId,
             version: grant.version,
@@ -626,6 +632,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
           })
         : await call({
             op: "chatSend",
+            materials,
             suggest: livePreferences?.predictions!==false,
             plainChat: plainChat ? true : undefined,
             queueAfter: running ? last?.id : undefined,
@@ -634,8 +641,8 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
             choice,
             input,
             retry: regenerate ? undefined : retry?.id,
-            confirmHistory,
           });
+      if(!retry)session.reviewDrafts?.delete(key);
       session.plainDrafts?.delete(key);
       if (verify) setVerifyVersion(undefined);
       if (!retry) {
@@ -755,13 +762,13 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
   }
 
   /** 只有本轮确实会带上旧消息时，才询问是否跨供应商发送历史。 */
-  function send(retry?: ChatTurn, outgoing = draft) {
+  function send(retry?: ChatTurn, outgoing = draft,review?:true|string) {
     if (busy || (running && retry)) return;
     if (suspended) return report("请重新确认项目权限或切回普通对话");
     if(defaultDirect&&projectIssue)return report(projectIssue);
     if (retry && (retry.segment !== segment || ((access || previous) && retry.status==="已完成")))
       return void fork(retry,true);
-    if(!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
+    if(!review&&!access&&!running&&!retry&&thread&&!archive&&!outgoing.files.length&&!draft.tool&&!draft.skills?.length&&requestsCanvas(draft.text)){
       if (sourceCount && /^(?:请|帮我|请帮我)?(?:生成|创建)(?:一张)?需求画布[。！!]?$/.test(draft.text.trim()))
         void buildCanvas(true);
       else organize();
@@ -789,13 +796,22 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
           context.findIndex((t) => t.id === retry.id),
         )
       : context;
+    // 同一账号、权限段内继续优先复用原生线程。新接收方只接收用户预览过的交接正文。
+    const prior=running?last:context.findLast(t=>t.status==="已完成"&&t.id!==retry?.id);
+    const changed=prior&&requiresHandoff(prior.choice,choice);
+    if((changed||retry&&requiresHandoff(retry.choice,choice))&&thread){
+      if(running)return report("请等本轮结束后再切换接收方");
+      if(retry)return report("重试不能更换接收方。请通过顶部的文字交接另起一段");
+      confirm({choice,draft:outgoing,key});
+      return;
+    }
     const issue = modelRequestIssue(choice,conditions,files.some(f=>f.type.startsWith("image/"))) ||
       attachmentIssue(files, !!local) || (!local && incompatibleHistory(history));
-    if (issue) return report(issue);
+    if (issue&&review!==true) return report(issue);
     if (skills?.length && !local)
       return report("请切回本地 Codex，或编辑提问并移除本机技能");
-    const delivery = {
-      choice,
+    const delivery:Delivery = {
+      choice,materials:typeof review==="string"?review:undefined,
       input: {
         text,
         files,
@@ -812,18 +828,17 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       },
       retry,
     };
-    if (defaultDirect && !previous) return void deliver(delivery);
-    const prior = running ? last : context.findLast(
-      (t) => t.status === "已完成" && t.id !== retry?.id,
-    );
-    if (running && prior && !sameDestination(prior.choice, choice))
-      return report("排队时请使用当前供应商，切换供应商需等待本轮结束");
-    if (
-      (prior && !sameDestination(prior.choice, choice)) ||
-      (retry && !sameDestination(retry.choice, choice))
-    )
-      confirm(delivery);
-    else void deliver(delivery);
+    if(!retry&&!running&&!delivery.materials&&(review===true||session.reviewDrafts?.has(key))){
+      if(!text.trim()&&!files.length)return;
+      if(/^\/(plan|chat|new|confetti)$/.test(text.trim()))return report("这是本地命令，请先在输入框执行");
+      if(!access&&thread&&!files.length&&!tool&&!skills?.length&&requestsCanvas(text))
+        return report("这是本机画布操作，请通过需求画布核对材料");
+      (session.reviewDrafts??=new Set()).add(key);
+      openCheck({key,draft:outgoing,query:{op:"chatMaterials",id:active,projectId:inProject,version:access?.version,
+        verify:!!access&&verify,choice,input:delivery.input}});
+      return;
+    }
+    void deliver(delivery);
   }
 
   /** 停止请求带轮次标识，防止用户双击时停止下一次生成。 */
@@ -926,6 +941,8 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
               return true
             }})}).catch(error=>report(error.message))}>分配评审</button>
           </>}
+          {thread&&!archive&&!projectView&&!docked&&!!context.length&&<Icon i={ArrowRightLeft} label="文字交接"
+            disabled={busy||running||!!read?.queue||suspended} onClick={()=>confirm({choice,draft,key})}/>}
           {thread && !!turns.length && !projectView && !docked && (
             <Icon i={ListChecks} label="切换摘要" aria-pressed={summaryOpen} onClick={() => showSummary(!summaryOpen)} />
           )}
@@ -1195,6 +1212,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                 steerReady={!!read?.steerReady && !preview}
                 busy={busy}
                 settings={settings}
+                inspectMaterials={()=>send(undefined,draft,true)}
                 send={reverse=>send(undefined,reverse?{...draft,reverseQueue:true}:draft)}
                 start={() => select()}
                 stop={stop}
@@ -1213,36 +1231,35 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
       {docked && !whole && <span role="status">正在加载可选问答…</span>}
       {docked && whole && <ChatDemandDock key={thread.id} thread={thread.id} turns={whole}
         recipient={choice} host={composerHost} close={() => dock(undefined)} />}
-      {pending && (
-        <Sheet
-          center
-          title={pending.choice.codexAuthId ? "切换对话接收方？" : "切换对话供应商？"}
-          close={() => confirm(undefined)}
-          foot={
-            <>
-              <button className="btn" onClick={() => confirm(undefined)}>
-                取消
-              </button>
-              <button
-                className="btn primary"
-                onClick={() => deliver(pending, true)}
-              >
-                确认并发送
-              </button>
-            </>
-          }
-        >
-          <p>
-            继续会把这次提问和本对话中已完成的消息及附件发送给「
-            {usable(providers, pending.choice)?.name}
-            」。如需隔离历史，请新建对话。
-          </p>
-          <p className="chat-endpoint">
-            {modelDestination(pending.choice.host)}
-            {pending.choice.codexAuthId && " · 认证 " + usable(providers, pending.choice)?.codexAuthName}
-          </p>
-        </Sheet>
-      )}
+      {check&&check.key===key&&!archive&&!projectView&&<MaterialSheet
+        query={check.query} needsGrant={!!defaultDirect}
+        blocked={busy||running||check.draft!==draft||check.query.version!==access?.version||
+          JSON.stringify(check.query.choice)!==JSON.stringify(choice)?"草稿、连接或授权已变化，请返回重新核对":undefined}
+        close={()=>openCheck(undefined)}
+        change={files=>{
+          if(check.draft!==draft||(session.drafts.get(key)??blank)!==draft)return report("草稿已更新，请重新核对");
+          const next={...draft,files};
+          update(next);
+          if(!next.text.trim()&&!files.length)openCheck(undefined);
+          else openCheck({...check,draft:next,query:{...check.query,input:{...check.query.input,files}}});
+        }}
+        send={stamp=>{openCheck(undefined);send(undefined,check.draft,stamp)}}/>}
+      {pending&&thread&&pending.key===key&&!archive&&!projectView&&<ChatHandoff
+        id={thread.id} version={access?.version} providers={providers} target={pending.choice}
+        text={pending.draft.text} close={()=>confirm(undefined)}
+        blocked={pending.draft!==draft||running||!!read?.queue||busy?"当前会话或草稿已改变，请返回重新选择":
+          draft.files.length||draft.tool||draft.skills?.length||draft.codexMode||draft.continuePlan?
+            "交接只接受纯文字，请先在原草稿处理附件、工具、技能或续跑选项。":undefined}
+        sent={id=>{
+          if(session.drafts.get(key)===pending.draft)session.drafts.delete(key);
+          session.reviewDrafts?.delete(key);
+          session.plainDrafts?.delete(key);
+          if(session.active!==id||session.projectView)return;
+          confirm(undefined);report("");setVerifyVersion(undefined);
+          followSubmission(n=>n+1);
+          void refresh();
+        }}
+      />}
     </div>
     </SourceContext.Provider>
   );

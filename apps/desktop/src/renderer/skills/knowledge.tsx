@@ -310,6 +310,34 @@ export function KnowledgeCenter({
     </>
   );
 }
+/** 按需查询已保存的历史、待发箱和需求依赖，换版本后销毁旧结果。 */
+function MemoryImpact({ item }: { item: MemoryView }) {
+  const [expanded,open]=useState(false);
+  const [result,show]=useState<KnowledgeReplies["memoryImpact"]>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    if(!expanded)return;
+    let live=true;
+    show(undefined);
+    fail("");
+    void call({op:"memoryImpact",scope:item.scope,id:item.id,revision:item.revision}).then(
+      value=>{if(live)show(value)},
+      e=>{if(live)fail(reason(e))}
+    );
+    return ()=>{live=false;};
+  },[expanded,item.scope,item.id,item.revision]);
+  return <details className="memory-impact" open={expanded} onToggle={event=>open(event.currentTarget.open)}>
+    <summary>受影响的引用</summary>
+    {expanded&&(error?<p role="alert">{error}</p>:!result?<p role="status">正在核对引用…</p>:<>
+      <p>评审任务 {item.uses.length} 项 · 需求讨论 {result.demands} 轮（已失效 {result.invalidated} 轮）</p>
+      {result.chats.length?result.chats.map((r,index)=><p key={index}>
+        {r.queue?"待发箱":"对话历史"} · {r.name}（{r.thread.slice(0,8)}） · {r.count} 处 · {r.current?"当前版本":"已失效，需重新选择"}
+      </p>):<p>本机对话历史和待发箱未找到引用。</p>}
+      <small>纠错、撤销或过期后，旧引用在发送时会被拦截，纠错候选须重新确认。已发送的副本不会被撤回。未提交的其他窗口草稿不计入此处。</small>
+    </>)}
+  </details>;
+}
+
 /** 不从模型答复自动提取或跨范围复制。纠错创建新候选，须再次确认。 */
 export function Memories({
   scope,
@@ -495,7 +523,7 @@ export function Memories({
           </div>
         </section>
       )}
-      {rows.map((r) => (
+      {rows.filter(r=>r.scope===scope).map((r) => (
         <section key={r.id}>
           <strong>
             {r.topic} · {r.kind} v{r.revision} · {r.state}
@@ -519,8 +547,10 @@ export function Memories({
             </p>
           )}
           <small>
-            {r.id} · 引用任务 {r.uses.join("、") || "无"}
+            {r.scope==="user"?"个人":r.scope.startsWith("role:")?"角色 "+r.scope.slice(5,13):"项目 "+r.scope.slice(0,8)}
+            {" · "}{r.id} · 引用任务 {r.uses.join("、") || "无"}
           </small>
+          {!orphaned&&<MemoryImpact key={r.id+":"+r.revision} item={r}/>}
           <div className="review-row">
             {!orphaned && (
               <>

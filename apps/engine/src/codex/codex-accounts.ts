@@ -123,6 +123,11 @@ export class CodexAccounts {
     };
   }
 
+  /** 仅供本机核对材料和交接摘要。区分启动环境与强制直连，不向界面或日志返回代理地址。 */
+  reviewRoute(provider: { useProxy?: boolean; modelOptions?: ModelOption[] }, model: string) {
+    return usesModelProxy(provider, model) ? this.network.configure() : null;
+  }
+
   /** 目录查询按供应商选择线路，模型请求还要应用单项开关。 */
   useModel<T>(
     provider: { codexAuthId?: string; useProxy?: boolean; modelOptions?: ModelOption[] },

@@ -4595,6 +4595,11 @@ test("持续演进 · 正式条款跨节点引用，排除结构时历史也不�
   const p = await f.preview(net.ask("核对补发", "ok"));
   assert.match(p.data.input!.text, /OPEN_LIST_ONLY/);
   assert.match(p.data.input!.text, /条款1·r7/);
+  const row=p.data.input!.rows?.find(v=>v.title.startsWith("条款1·r7"));
+  assert.equal(row?.state,"新增发送");
+  assert.equal(row?.version,"r7");
+  assert.ok(row?.bytes);
+  assert(!JSON.stringify(row).includes("OPEN_LIST_ONLY"));
 });
 
 test("持续演进 · 回复只产生建议，选择变更、决定、回应和要求同笔采纳并可追溯", async (t) => {
@@ -5014,4 +5019,32 @@ test("网页批注 · 拒绝页面越权、全地址、畸形选区，正文和�
  await f.apply(net.ask(f.canvas,"讨论目标"));
  assert.equal(net.received.length,1);
  assert.doesNotMatch(net.received[0],/INJECTED_FROM_PAGE|PERSONAL_WEB_NOTE|iVBORw0KGgo|localhost:8042/);
+});
+
+test("06c · 仅关联需求的有效决定与未决项可交接，修订后旧确认失效",async t=>{
+  const f=fixture(t),ids=[randomUUID(),randomUUID(),randomUUID()];
+  const source=thread(f.db,ids,"公开提问");
+  await f.apply({...start,source});
+  const base=await f.note("选择方案","建议待核实");
+  const decided=await f.note("确定采用甲方案");
+  await f.apply({kind:"决定",room:f.canvas,question:base.turn!,turn:decided.turn!,part:"提问",reason:"已确认"});
+  const at=(await f.read()).revision;
+  await f.apply({kind:"批注",node:f.canvas,category:"待澄清",at,text:"需确认的开放问题"});
+  await f.apply({kind:"批注",node:f.canvas,category:"补充",at,text:"本机私有批注"});
+  const providerId=await f.call({op:"chatSaveProvider",data:{name:"临时",protocol:"chat",enabled:true,host:"https://transfer.invalid",models:["test"]}});
+  const target={...choice,providerId,host:"https://transfer.invalid",model:"test"};
+  const list=await f.call({op:"chatHandoffList",id:source.thread,choice:target});
+  const picks=list.items.filter(i=>i.kind==="已确认决定"||i.kind==="未决项");
+  assert.deepEqual(picks.map(i=>i.excerpt),["确定采用甲方案","需确认的开放问题"]);
+  const data={ticket:list.ticket,picks:picks.map(i=>i.key),text:"只取决定与未决"};
+  const review=await f.call({op:"chatHandoffCheck",...data});
+  assert.match(review.body,/确定采用甲方案/);
+  assert.match(review.body,/需确认的开放问题/);
+  assert.doesNotMatch(review.body,/PRIVATE_FILE|公开提问|本机私有批注|建议待核实/);
+  const q=openQuestions((await f.read()).annotations)[0];
+  await f.apply({kind:"批注",node:f.canvas,category:"回应",at:q.at,replyTo:q.id,text:"已解决"});
+  await assert.rejects(f.call({op:"chatHandoffSend",...data,approval:review.approval},"desktop"),/重新核对/);
+  const fresh=await f.call({op:"chatHandoffList",id:source.thread,choice:target});
+  assert(!fresh.items.some(x=>x.kind==="未决项"));
+  assert.equal(f.db.chatTurns(source.thread).length,3);
 });

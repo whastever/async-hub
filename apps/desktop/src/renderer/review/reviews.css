@@ -72,3 +72,13 @@
 .review-pane summary {
   cursor: pointer;
 }
+
+.memory-impact {
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.memory-impact summary { cursor: pointer; color: var(--accent); }
+.memory-impact p { margin: 5px 0; }
+.memory-impact small { color: var(--sub); }

@@ -177,11 +177,14 @@ export function hostProfile(
 export function personalContext(
   db: Store,
   accounts: CodexAccounts,
-  id: string,
-  t: ChatTurn,
+  id: string | undefined,
+  t: Pick<ChatTurn,"input"|"choice"|"snapshot"|"status"|"operations">,
+  projectId?:string|null,
 ) {
   const plain = {
     text: "",
+    revision:undefined,
+    parts:[] as {name:string;text:string}[],
     commit: () => {},
     recipient: undefined,
     observedTool: undefined,
@@ -194,8 +197,8 @@ export function personalContext(
   if (!p || !recipient) return plain;
   let usedTool = false;
   const chosen = t.input.memory ??
-    p.chats[id] ?? { use: true, contribute: true };
-  const allow = p.enabled && !db.chatThread(id).projectId && !t.snapshot;
+    (id?p.chats[id]:undefined) ?? { use: true, contribute: true };
+  const allow = p.enabled && !projectId && !t.snapshot;
   const lines = [
     styleInstructions(p.style),
     p.sendInstructions ? p.instructions : "",
@@ -206,6 +209,8 @@ export function personalContext(
   ];
   return {
     text: lines.filter(Boolean).join("\n"),
+    revision:p.revision,
+    parts:lines.map((text,i)=>({name:["回复风格","自定义指令","主机记忆"][i],text})).filter(row=>row.text),
     recipient,
     observedTool: () => {
       usedTool = true;
@@ -215,7 +220,7 @@ export function personalContext(
         throw new Problem("个性化已变化，请核对后重新发送");
     },
     commit: () => {
-      if (t.status !== "已完成") return;
+      if (!id||t.status !== "已完成") return;
       const latest = db.record<HostProfile>(ns, key);
       if (!latest || p.revision !== latest.revision) return;
       if (t.input.memory) latest.chats[id] = chosen;
@@ -230,7 +235,7 @@ export function personalContext(
         chosen.contribute &&
         entry &&
         (usedTool ||
-          [...db.chatTurns(id), t].some(
+          [...db.chatTurns(id),t].some(
             (turn) =>
               turn.input.tool ||
               turn.input.skills?.length ||

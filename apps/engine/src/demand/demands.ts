@@ -17,7 +17,7 @@ import { DemandDelivery } from "./demand-delivery";
 import type { Reviews } from "../review/reviews";
 import { applySteps } from "./demand-plan";
 import { reviewSelection, validateSelection } from "./demand-review";
-import { inheritedScopes, missingClauses } from "@orbit/protocol/demand/demand-manuscript";
+import { inheritedScopes, missingClauses, openQuestions } from "@orbit/protocol/demand/demand-manuscript";
 import { relatedClauses } from "./demand-context";
 import { canvasFormat, canvasInstructions, canvasReply } from "./demand-canvas";
 import { applyOutline, documentEdits, outlineInstructions } from "./demand-document";
@@ -402,6 +402,34 @@ export class Demands {
       coverage: coverageOf(b, facts), states: service.view(facts).states,
     };
   }
+  /** 仅投影本段可回查的正式决定和未决项，交接时仍须用户逐项选择，排除私有分支、批注截图和草稿。 */
+  handoff(thread:string,turns:string[]){
+    const result:import("../chat/chat-handoff").HandoffDemand[]=[];
+    if(!turns.length||this.db.record("settings","demandOff"))return result;
+    const read=this.reader();
+    const seen=new Set<string>();
+    for(const {canvas,turn} of this.db.demandSources.linkedChat(thread,turns)){
+      if(seen.has(canvas)||this.db.record("demandDeleted",canvas)||this.db.discussions.blocked(canvas))continue;
+      const link=read(turn);
+      if(link.gap||link.archived||!link.source||link.source.thread!==thread||!turns.includes(link.source.turn))continue;
+      const b=this.board(canvas);
+      if(!b.rooms.some(r=>r.id===canvas&&r.turns.includes(turn)))continue;
+      seen.add(canvas);
+      const doc=this.document(canvas);
+      const notes=openQuestions(doc.annotations).filter(n=>{
+        if(n.web||!doc.nodes.some(node=>node.id===n.node))return false;
+        if(!n.source)return true;
+        const t=read(n.source.turn);
+        return !t.archived&&!t.gap&&!!t.question&&b.rooms.some(r=>r.id===n.source!.room&&r.node===r.id&&r.turns.includes(t.id));
+      });
+      result.push({canvas,revision:doc.revision,items:[
+        ...doc.decisions.filter(d=>d.state==="有效"&&d.text&&!d.annotation).map(d=>({id:d.id,kind:"已确认决定" as const,text:d.text})),
+        ...notes.map(n=>({id:n.id,kind:"未决项" as const,text:n.text}))
+      ]});
+    }
+    return result;
+  }
+
   /** 分开读取投递与处理状态，保留已采纳的修订号，失效许可不能再采纳。 */
   private suggestions(canvas:string):DemandSuggestion[]{
     return this.db.records<DemandSuggestion>("demandSuggestion").filter(x=>x.canvas===canvas).map(item=>{
@@ -894,6 +922,20 @@ export class Demands {
     // 普通讨论无需二次点击。自动召回的记忆也属于额外材料，不能只检查输入框附件。
     const included = new Set(packed.fields.map(field => field.name));
     const input = {
+      // 清单取自最终打包结果，不扩大条款选区，不把被排除的正文带回窗口。
+      rows:rows.map((row):import("@orbit/protocol").MaterialRow=>{
+        const clause=clauses.find(c=>c.key===row.name);
+        const ref=parts.find(item=>item.ref.name===row.name)?.ref;
+        const selected=included.has(row.name);
+        return {
+          title:clause?row.name+" · "+clause.node.name:ref?ref.kind+" · "+ref.label:row.name,
+          version:clause?"r"+clause.node.revision:ref?String(ref.version).slice(0,12):fingerprint(row.value).slice(0,10),
+          scope:clause?"关联正式条款":row.name.startsWith("问答")?"当前讨论路径":ref?.kind??"当前节点",
+          state:selected?"新增发送":"不发送",bytes:Buffer.byteLength(row.value),
+          reason:selected?row.required?"本轮必需":"符合范围且容量允许":a.omit.includes(row.name)?"本轮手动排除":
+            !row.allowed?"来源被排除或不在当前结构中":packed.fields.some(f=>f.value===row.value)?"与已选材料重复":"超过本轮容量"
+        };
+      }),
       materials: [
         ...parts.filter(({ref}) => included.has(ref.name)).map(({ref}) => ref.kind + " · " + ref.label),
         ...a.files.filter((_, i) => included.has("附件" + i)).map(file => "附件 · " + file.name),

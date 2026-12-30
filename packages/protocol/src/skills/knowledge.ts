@@ -78,6 +78,7 @@ export const knowledgeRequests = [
     offset: z.int().nonnegative().optional(),
   }),
   z.strictObject({ op: z.literal("memoryList"), scope }),
+  z.strictObject({ op: z.literal("memoryImpact"), scope, ...edit }),
   z.strictObject({ op: z.literal("memoryPropose"), data: candidate }),
   z.strictObject({
     op: z.literal("memoryChange"),
@@ -106,6 +107,17 @@ export type KnowledgeReplies = {
   knowledgeRevoke: void;
   knowledgeSearch: { matches: Passage[]; total: number; issues: string[] };
   memoryList: MemoryView[];
+  memoryImpact: {
+    chats: {
+      thread: string;
+      name: string;
+      queue: boolean;
+      count: number;
+      current: boolean;
+    }[];
+    demands: number;
+    invalidated: number;
+  };
   memoryPropose: MemoryItem;
   memoryCorrect: MemoryItem;
   memoryChange: void;
