@@ -21,11 +21,11 @@ export const previewSchema = `
  END;`;
 // Base64 通过两个隔离边界后也能无损拼接 UTF-8 中间字节。编码后每次至多 64 KiB。
 const chunkSize = 48 * 1024;
-const inlineText = 12 * 1024;
+export const inlineText = 12 * 1024;
 const inlineProcess = 8 * 1024;
 
 /** 摘要按 Unicode 字符截取，避免显示半个代理对。 */
-function excerpt(value: string, limit: number) {
+export function excerpt(value: string, limit: number) {
   // Markdown 中嵌入的位图也不能在摘要中泄露 Base64 前缀。
   const sample = value.slice(0, limit).split(/data:image\//i, 1)[0];
   return (
@@ -201,13 +201,7 @@ export class ChatContents {
       );
     if (!ref)
       throw new Problem("这项内容已失效或不属于当前对话，请重新打开对话");
-    if (
-      !Number.isSafeInteger(offset) ||
-      offset < 0 ||
-      offset >= Math.max(1, ref.bytes) ||
-      offset % chunkSize !== 0
-    )
-      throw new Problem("内容读取位置无效");
+    checkOffset(offset,ref.bytes);
     let data =
       this.buffer?.key === key && this.buffer.next === offset
         ? this.buffer.data
@@ -231,10 +225,27 @@ export class ChatContents {
         next,
         timer: setTimeout(() => this.clear(), 15000).unref(),
       };
-    return {
-      data: data.subarray(offset, offset + chunkSize).toString("base64"),
-      bytes: data.length,
-      next,
-    };
+    return contentChunk(data,offset);
   }
+}
+
+/** 普通历史与原生回执使用同一分片大小和边界校验。 */
+export function checkOffset(offset: number, bytes: number) {
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset >= Math.max(1, bytes) ||
+    offset % chunkSize !== 0
+  )
+    throw new Problem("内容读取位置无效");
+}
+
+/** 在引擎内切分 UTF-8，渲染进程收到最后一片后才整体展示。 */
+export function contentChunk(data: Buffer, offset: number) {
+  const next = offset + chunkSize < data.length ? offset + chunkSize : undefined;
+  return {
+    data: data.subarray(offset, offset + chunkSize).toString("base64"),
+    bytes: data.length,
+    next,
+  };
 }

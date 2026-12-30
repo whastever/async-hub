@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync, mkdirSync } from "node:fs";
+import { writeFileSync, readFileSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../../../apps/engine/src/store.ts";
@@ -56,6 +56,74 @@ for (const [current, title] of [
     generatedImages: ["data:image/png;base64," + png],
   });
 }
+// 模拟独立账号留下的末轮回执，实际通过引擎、受管目录和 IPC 分片回读。
+const recovery = randomUUID(),
+  homeKey = randomUUID(),
+  codexAuthId = randomUUID(),
+  attempt = randomUUID();
+const threadId = "01941f29-7c00-7000-8000-000000000001";
+const native = { ...choice, protocol: "codex", host: "codex://local", codexAuthId };
+db.putCodexAccount({
+  id: codexAuthId,
+  source: "managed",
+  homeKey,
+  identityKey: "fixture",
+  name: "临时",
+  plan: "",
+  displayEmail: "",
+  checkedAt: 1,
+  status: "已登录",
+  createdAt: 1,
+});
+db.putChatThread({
+  id: recovery,
+  title: "回执详情",
+  choice: native,
+  archived: false,
+  pinned: true,
+  updated: 1,
+});
+db.putChatTurn(recovery, {
+  id: turn,
+  time: 1,
+  providerName: "临时",
+  choice: native,
+  status: "已停止",
+  input: { text: "核对", files: [] },
+  reply: "片段",
+});
+const dispatch = db.delivery.start(recovery, turn, "demo", "send");
+db.delivery.record(dispatch, "writing");
+db.delivery.record(dispatch, "accepted");
+db.delivery.finish(dispatch, false);
+db.putNativeBinding(recovery, turn, {
+  owner: recovery,
+  threadId,
+  turnId: "",
+  account: "fixture",
+  homeKey,
+  identityKey: "fixture",
+  attachments: false,
+  references: [],
+  files: 0,
+  pending: { choice: native, through: "", attempt },
+});
+const folder = join(db.codexRoot(), homeKey, "sessions", "2025", "01", "01");
+mkdirSync(folder, { recursive: true });
+const original = "文".repeat(95000) + tail;
+writeFileSync(
+  join(folder, "rollout-2025-01-01T00-00-00-" + threadId + ".jsonl"),
+  [
+    { type: "session_meta", payload: { id: threadId } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: attempt } },
+    {
+      type: "event_msg",
+      payload: { type: "task_complete", turn_id: attempt, last_agent_message: original },
+    },
+  ]
+    .map((x) => JSON.stringify(x))
+    .join("\n"),
+);
 db.close();
 let app;
 const errors = [];
@@ -210,6 +278,20 @@ try {
     path: "test-results/content-summary.png",
     scale: "css",
   });
+  const count = (await meter()).parts.length;
+  await page.locator(".chat-link").filter({ hasText: "回执详情" }).first().click();
+  await button("展开原生最终答复").waitFor();
+  const summary = (await meter()).heads.at(-1);
+  assert.ok(!summary.leak && summary.bytes < 6000);
+  assert.equal(summary.refs[0].kind, "receipt");
+  assert.equal((await meter()).parts.length, count);
+  await button("展开原生最终答复").click();
+  await page.locator(".chat-recovered-reply").filter({ hasText: tail }).waitFor();
+  const chunks = (await meter()).parts.slice(count);
+  assert.equal(chunks.length, Math.ceil(Buffer.byteLength(original) / 49152));
+  assert.ok(chunks.every((x) => x.key === summary.refs[0].key && x.length <= 65536));
+  assert.equal((await meter()).sent, 0);
+  console.log("回执首屏字节", summary.bytes, "分片", chunks.length);
   assert.deepEqual(errors, []);
   console.log(
     "通过 · 首屏 " +

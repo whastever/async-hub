@@ -179,6 +179,7 @@ export function expandedTurn(turn: ChatTurn, parts: Map<string, string>) {
     const text = parts.get(ref.key);
     if (text === undefined) continue;
     if (ref.kind === "reply") visible.reply = text;
+    if (ref.kind === "receipt") visible.receiptReply = text;
     if (ref.kind === "question") visible.input = { ...turn.input, text };
     if (ref.kind === "error") visible.error = text;
     if (ref.kind === "process") {

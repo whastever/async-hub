@@ -45,7 +45,7 @@ import { primaryFolderId, ProjectFolders } from "../development/project-folders"
 import { ProjectAccess, type Grant } from "../development/project-access";
 import { ReadScopeError } from "../development/project-codex";
 import { Knowledge } from "../skills/knowledge";
-import { historyStats, restoreImageErrors, recoverDeliveredReply } from "../codex/codex-history-stats";
+import { historyStats, restoreImageErrors, DeliveredReplies } from "../codex/codex-history-stats";
 import { ChatUpdates } from "./chat-updates";
 import type { Queue, QueueItem } from "./chat-delivery";
 import { CodexAccounts } from "../codex/codex-accounts";
@@ -195,6 +195,7 @@ export class Chat {
     private readonly knowledge = new Knowledge(db,now),
     private accounts = new CodexAccounts(db, now),
   ) {
+    this.receipts=new DeliveredReplies(db,accounts,now);
     this.queues = db.delivery.restore();
     this.mentions = new ChatMentions(db, this.knowledge);
     this.materials=new ChatMaterialChecks(db,accounts,this.mentions,now);
@@ -247,6 +248,7 @@ export class Chat {
     this.accounts.releaseUnused();
     this.catalogs.clear();
   }
+  private readonly receipts:DeliveredReplies;
   private readonly handoffs:ChatHandoffs;
   private readonly materials:ChatMaterialChecks;
   private readonly mentions: ChatMentions;
@@ -1804,7 +1806,7 @@ export class Chat {
       case "chatHistoryStats":
         return historyStats(this.db, this.accounts, m.id, m.turns);
       case "chatContent":
-        return this.db.contents.read(m.id,m.turn,m.key,m.offset);
+        return this.receipts.read(m.id,m.turn,m.key,m.offset) ?? this.db.contents.read(m.id,m.turn,m.key,m.offset);
       case "chatRecall":
         return this.db.recallTurn(m.id, m.turn, m.older);
       case "chatRead": {
@@ -1839,7 +1841,7 @@ export class Chat {
         };
         return Promise.all([
           restoreImageErrors(this.db,this.accounts,m.id,turns.filter(t=>t!==pending)),
-          recoverDeliveredReply(this.db,this.accounts,m.id,turns.at(-1)),
+          this.receipts.preview(m.id,turns.at(-1)),
         ]).then(()=>view);
       }
       case "chatFolders":

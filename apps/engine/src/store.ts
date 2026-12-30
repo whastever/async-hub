@@ -619,6 +619,11 @@ export class Store {
     this.sessions?.schedule();
     this.write(sql`DELETE FROM chat_threads WHERE id=${id}`);
   }
+  /** 原生核对仅允许当前末轮。不能让分页的最后一行或同号分支获得旧回执。 */
+  isLastChatTurn(thread:string,turn:string){
+    return this.rows<string>(sql`SELECT json_quote(turn) AS data FROM chat_turn_index
+      WHERE thread=${thread} ORDER BY position DESC LIMIT 1`)[0]===turn;
+  }
   /** 需求引用仅核对指定会话的一轮，避免翻页时读取整段原对话和无关附件。 */
   linkedChatTurn(thread: string, turn: string) {
     return this.rows<ChatTurn>(

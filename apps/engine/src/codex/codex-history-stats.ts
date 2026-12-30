@@ -4,7 +4,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { ImageFailure } from "../models/model-error";
-import type { ChatStats, ChatTurn } from "@orbit/protocol";
+import { Problem, type ChatStats, type ChatTurn } from "@orbit/protocol";
+import { randomUUID } from "node:crypto";
+import { fingerprint } from "../agent/agent-access";
+import { checkOffset, contentChunk, excerpt, inlineText } from "../chat/chat-content";
 import type { CodexAccounts } from "./codex-accounts";
 import type { Store } from "../store";
 
@@ -363,18 +366,112 @@ export async function readDeliveredReply(root:string,thread:string,turn:string){
   });
 }
 
-/** 核对原生接收后的孤立末轮。只补充本次阅读视图，不推进队列或重写权限和历史。 */
-export async function recoverDeliveredReply(db:Store,accounts:CodexAccounts,thread:string,turn?:ChatTurn){
-  if(!turn||turn.delivery!=="已送达，答复未完整"||!turn.choice.codexAuthId||turn.input.files.length)return;
-  const binding=db.nativeBinding(thread,turn.id);
-  if(!binding?.pending?.attempt || !binding.identityKey || !binding.homeKey || binding.owner!==thread)return;
-  try{
-    const scope=accounts.resolve(turn.choice.codexAuthId);
-    if(!scope.root||scope.homeKey!==binding.homeKey||scope.identityKey!==binding.identityKey)return;
-    const reply=await readDeliveredReply(scope.root,binding.threadId,binding.pending.attempt);
-    const current=accounts.resolve(turn.choice.codexAuthId);
-    if(reply&&current.identityKey===scope.identityKey && current.homeKey===scope.homeKey)turn.receiptReply=reply;
-  }catch{
-    // 已注销或失效的账号不回退到默认登录目录。
+/** 仅在本次引擎进程保留短期编号和版本摘要，不复制原生正文到数据库或备份。 */
+export class DeliveredReplies {
+  private grants = new Map<
+    string,
+    { thread: string; turn: string; revision: string; expires: number; bytes: number }
+  >();
+
+  /** 各引擎独立维护核对权限，测试可使用独立时钟。 */
+  constructor(
+    private db: Store,
+    private accounts: CodexAccounts,
+    private now: () => number,
+  ) {}
+
+  /** 每片读取前后都核对原生绑定、登录和末轮状态，不能从失效账号回退到默认目录。 */
+  private async lookup(thread: string, turn: ChatTurn) {
+    const auth = turn.choice.codexAuthId;
+    if (
+      !auth ||
+      turn.choice.protocol !== "codex" ||
+      turn.input.files.length ||
+      turn.delivery !== "已送达，答复未完整"
+    )
+      return;
+    const binding = this.db.nativeBinding(thread, turn.id);
+    if (
+      !binding?.pending?.attempt ||
+      !binding.identityKey ||
+      !binding.homeKey ||
+      binding.owner !== thread ||
+      binding.pending.choice.codexAuthId !== auth ||
+      !this.db.isLastChatTurn(thread, turn.id)
+    )
+      return;
+    const scope = this.accounts.resolve(auth);
+    if (
+      !scope.root ||
+      scope.homeKey !== binding.homeKey ||
+      scope.identityKey !== binding.identityKey
+    )
+      return;
+    const reply = await readDeliveredReply(scope.root, binding.threadId, binding.pending.attempt);
+    const current = this.accounts.resolve(auth);
+    if (
+      !reply ||
+      current.identityKey !== scope.identityKey ||
+      current.homeKey !== scope.homeKey ||
+      !this.db.isLastChatTurn(thread, turn.id) ||
+      fingerprint(this.db.nativeBinding(thread, turn.id) ?? null) !== fingerprint(binding)
+    )
+      return;
+    return { reply, revision: fingerprint([auth, binding, reply]) };
+  }
+
+  /** 短回复仍直接展示，长回复只附预览。同版刷新复用有效编号，避免打断阅读。 */
+  async preview(thread: string, turn?: ChatTurn) {
+    if (!turn || turn.delivery !== "已送达，答复未完整") return;
+    try {
+      const result = await this.lookup(thread, turn);
+      if (!result) return;
+      const { reply, revision } = result;
+      const bytes = Buffer.byteLength(reply);
+      if (bytes <= inlineText && !/data:image\//i.test(reply)) {
+        turn.receiptReply = reply;
+        return;
+      }
+      const now = this.now();
+      let key: string | undefined;
+      for (const [id, item] of this.grants) {
+        if (item.expires <= now) this.grants.delete(id);
+        else if (item.thread === thread && item.turn === turn.id && item.revision === revision)
+          key = id;
+      }
+      if (!key && this.grants.size >= 64) this.grants.delete(this.grants.keys().next().value!);
+      key ??= randomUUID();
+      if (!this.grants.has(key))
+        this.grants.set(key, { thread, turn: turn.id, revision, bytes, expires: now + 5 * 60_000 });
+      turn.receiptReply = excerpt(reply, 640);
+      turn.content = [...(turn.content ?? []), { key, kind: "receipt", bytes }];
+    } catch {
+      // 核对失败保持原来的未完整状态，既不修改历史也不触发发送。
+    }
+  }
+
+  /** 未签发的编号交回普通历史读取。已签发的编号不能跨会话、轮次或版本使用。 */
+  read(thread: string, id: string, key: string, offset: number) {
+    const grant = this.grants.get(key);
+    if (!grant) return;
+    checkOffset(offset, grant.bytes);
+    const invalid = new Problem("原生答复已失效，请重新打开对话核对");
+    if (grant.thread !== thread || grant.turn !== id || grant.expires <= this.now()) throw invalid;
+    if (!this.db.isLastChatTurn(thread, id)) throw invalid;
+    const turn = this.db.linkedChatTurn(thread, id);
+    if (!turn) throw invalid;
+    this.db.delivery.annotate(thread, [turn]);
+    return this.lookup(thread, turn)
+      .catch(() => undefined)
+      .then((result) => {
+        if (
+          !result ||
+          result.revision !== grant.revision ||
+          this.grants.get(key) !== grant ||
+          grant.expires <= this.now()
+        )
+          throw invalid;
+        return contentChunk(Buffer.from(result.reply), offset);
+      });
   }
 }

@@ -819,7 +819,7 @@ export type ChatPageInfo = { before?: ChatCursor; completed: number; sources: nu
 /** 只读内容编号由引擎生成，详情接口不接受文件路径、字段名或数组位置。 */
 export type ChatContentRef = {
   key: string;
-  kind: "question" | "reply" | "process" | "image" | "preview" | "file" | "error";
+  kind: "question" | "reply" | "receipt" | "process" | "image" | "preview" | "file" | "error";
   index?: number;
   bytes: number;
 };

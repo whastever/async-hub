@@ -458,7 +458,7 @@ export function Timeline({
       if(el){
         remember(el);
         const row=document.getElementById("chat-turn-"+turn.id);
-        const node=row?.querySelector(kind==="reply"?".chat-content-preview":kind==="question"?".chat-bubble":".chat-activity");
+        const node=row?.querySelector(kind==="receipt"?".chat-recovered-reply":kind==="reply"?".chat-content-preview":kind==="question"?".chat-bubble":".chat-activity");
         // 耗时读取期间如果用户移走了视线，不再抢回展开处。
         if(node && node.getBoundingClientRect().bottom>el.getBoundingClientRect().top &&
            node.getBoundingClientRect().top<el.getBoundingClientRect().bottom){
@@ -507,7 +507,7 @@ export function Timeline({
     expanding.current=undefined;
     if(change){
       const row=document.getElementById("chat-turn-"+change.id);
-      const node=row?.querySelector(change.kind==="reply"?".chat-answer":change.kind==="question"?".chat-bubble":".chat-activity");
+      const node=row?.querySelector(change.kind==="receipt"?".chat-recovered-reply":change.kind==="reply"?".chat-answer":change.kind==="question"?".chat-bubble":".chat-activity");
       if(node)el.scrollTop+=Math.min(0,node.getBoundingClientRect().top-el.getBoundingClientRect().top);
     }
   },[thread,reading,turns[0]?.id,parts]);
@@ -731,7 +731,9 @@ export function Timeline({
                   )}
                   {t.receiptReply && <details className="chat-recovered-reply" open>
                     <summary>已从原账号找到本轮最终答复 · 仅供核对，不会续发</summary>
-                    <StreamAnswer text={t.receiptReply} running={false}/>
+                    {t.content?.some(part=>part.kind==="receipt")
+                      ? <div className="chat-content-preview">{t.receiptReply}{expandPart(t,"receipt","展开原生最终答复")}</div>
+                      : <StreamAnswer text={t.receiptReply} running={false}/>}
                   </details>}
                   {t.delivery && !t.receiptReply && <p role="status" className="chat-delivery">
                     <strong>{t.delivery}</strong>
