@@ -8,14 +8,15 @@ type Action = Extract<ChatRequest, { op: "chatQueue" }>["action"];
 type Queue = NonNullable<ChatReplies["chatRead"]["queue"]>;
 
 /** 队列独立于正在输入的草稿，编辑时暂停自动发送，避免未保存的内容被提前提交。 */
-export function MessageQueue({ id, queue, turnId, recover }: {
+export function MessageQueue({ id, queue, turnId, recover, recovering }: {
+  recovering:boolean;
   id: string; queue: Queue; turnId?: string; recover?: (item:string)=>Promise<void>;
 }) {
   const [more, show] = useState<string>();
   const [edit, setEdit] = useState<{ id: string; text: string; resume: boolean; version:number }>();
   const [error, report] = useState("");
   const [busy, wait] = useState(false);
-  const locked = busy || !!queue.pending;
+  const locked = recovering || busy || !!queue.pending;
 
   /** 发送稳定的消息编号，列表顺序由引擎确认，失败时保留编辑内容。 */
   async function act(item: string, action: Action, text?: string, version=queue.version) {

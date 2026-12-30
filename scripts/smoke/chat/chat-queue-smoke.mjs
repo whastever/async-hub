@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { rmSync } from "node:fs";
 import { desktopTest } from "../../desktop-test.mjs";
 
-// 两次启动复用本次独有的 profile，回环服务只记录用户测试文本，不触及真实账号。
+// 多次启动复用本次独有的 profile，回环服务只记录用户测试文本，不触及真实账号。
 const desktop = desktopTest();
 const calls = [],
   errors = [];
@@ -89,6 +89,37 @@ try {
     .filter({ hasText: "队列重启核对" })
     .first()
     .click();
+  // 分别阻断领取回包和确认请求。引擎和窗口真实退出，只有 IPC 边界使用替身。
+  for (const beforeReceipt of [true, false]) {
+    await page.getByText(/重启后已暂停/).waitFor();
+    await app.evaluate(({ ipcMain }, beforeReceipt) => {
+      const invoke = ipcMain._invokeHandlers.get("hub:call");
+      ipcMain.removeHandler("hub:call");
+      ipcMain.handle("hub:call", async (e, cmd) => {
+        if (beforeReceipt && cmd.op === "chatQueueTake") {
+          const result = await invoke(e, cmd);
+          globalThis.held = result.data?.input?.text;
+        } else if (!beforeReceipt && cmd.op === "chatQueue" && cmd.action === "remove") {
+          globalThis.held = "确认";
+        } else return invoke(e, cmd);
+        return new Promise(() => {});
+      });
+    }, beforeReceipt);
+    await page.locator(".queue-row").last().getByRole("button", { name: "取回草稿" }).click();
+    const deadline = Date.now() + 5000;
+    while (!(await app.evaluate(() => globalThis.held)) && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(await app.evaluate(() => globalThis.held), beforeReceipt ? "第三条" : "确认");
+    assert.equal(
+      await page.locator(".chat-composer textarea").inputValue(),
+      beforeReceipt ? "" : "第三条",
+    );
+    await app.close();
+    app = undefined;
+    await launch();
+    await button("对话").click();
+    await page.locator(".chat-link").filter({ hasText: "队列重启核对" }).first().click();
+  }
   const inbox = page.getByRole("region", { name: "待发消息" });
   await inbox.getByText(/重启后已暂停/).waitFor();
   await page.getByText("已送达，答复未完整", { exact: true }).waitFor();
@@ -118,6 +149,7 @@ try {
     () => document.querySelector(".chat-composer textarea").value === "第二条",
   );
   assert.equal(await box.inputValue(), "第二条");
+  await rows.nth(2).waitFor({state:'detached'});
   assert.equal(await rows.count(), 2);
   assert.deepEqual(calls, ["队列重启核对"]);
   await button("核对后继续").click();

@@ -6818,6 +6818,8 @@ test(
     const taken = await call({ op: "chatQueueTake", id, item,version:view.queue!.version });
     assert.deepEqual(taken.input, { text: "排队", files: [] });
     assert.ok(!("version" in taken));
+    assert.ok((await call({op:"chatRead",id})).queue?.paused);
+    await call({op:"chatQueue",id,item,action:"remove",version:taken.queueVersion});
     assert.ok(!(await call({ op: "chatRead", id })).queue);
     assert.equal(messages.length, before);
   },
@@ -9415,6 +9417,12 @@ test("对话派发 · 队列持久化失败不清空输入，受控附件不进�
   assert.equal(JSON.stringify(queue).includes(data),false);
   const taken=await second.call({op:"chatQueueTake",id,item:queue.items[1].id,version:queue.version});
   assert.deepEqual(taken.input,send.input);
+  assert.equal((await read()).queue!.items.length,2);
+  const confirm={op:"chatQueue",id,item:queue.items[1].id,action:"remove",version:taken.queueVersion} as const;
+  await assert.rejects(second.call({...confirm,version:queue.version}),/已变化/);
+  await assert.rejects(second.call({...confirm,id:randomUUID()}),/已变化/);
+  await second.call(confirm);
+  await assert.rejects(second.call(confirm),/已变化/);
   proof.prepare("UPDATE chat_outbox_files SET data='[]'").run();
   const version=(await read()).queue!.version;
   await second.call({op:"chatQueue",id,item:queue.items[0].id,version,action:"resume"});
@@ -10290,4 +10298,29 @@ test("09i 模型代理 · 引擎接受发送后等待凭据期间切换，原请
   assert.equal(firstResult.reply, "原代理", firstResult.error);
   assert.equal((await end(await call({ op: "chatSend", choice, input }))).reply, "新代理");
   assert.deepEqual(hits, ["原代理", "新代理"]);
+});
+
+test("对话派发 · 取回中首轮完成不能继续派发，确认前编辑使旧移除失效", async t=>{
+  const {call,provider,queue,end,seen}=fixture(t);
+  const choice=await provider();
+  let controller!:ReadableStreamDefaultController;
+  queue.push(new Response(new ReadableStream({start(c){controller=c;}})));
+  const id=await call({op:"chatSend",choice,input});
+  const queueAfter=(await call({op:"chatRead",id})).turns[0].id;
+  await call({op:"chatSend",choice,id,queueAfter,input:{text:"待取回",files:[]}});
+  const initial=(await call({op:"chatRead",id})).queue!;
+  assert.ok(!initial.paused);
+  const item=initial.items[0].id;
+  const claim=await call({op:"chatQueueTake",id,item,version:initial.version});
+  assert.equal(claim.input.text,"待取回");
+  const edit=await call({op:"chatQueue",id,item,version:claim.queueVersion,action:"edit",text:"更新后"});
+  assert.ok(edit.version>claim.queueVersion);
+  await assert.rejects(call({op:"chatQueue",id,item,version:claim.queueVersion,action:"remove"}),/已变化/);
+  controller.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}\n\n'));
+  controller.close();
+  assert.equal((await end(id)).status,"已完成");
+  const after=(await call({op:"chatRead",id})).queue!;
+  assert.ok(after.paused);
+  assert.deepEqual(after.items.map(i=>i.text),["更新后"]);
+  assert.equal(seen.length,1);
 });

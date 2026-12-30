@@ -748,13 +748,14 @@ export class Chat {
     const item=queue.items[index];
     if(m.op==="chatQueueTake"){
       const {choice,input}=this.db.delivery.resolve(m.id,item);
-      queue.items.splice(index,1);
-      this.saveQueue(m.id,queue);
+      // 先暂停并保留原件。只有输入框接收后，才按同一条目和新版本确认移除。
+      queue.paused ??= "取回草稿时已暂停队列，请核对后继续";
+      const queueVersion=this.saveQueue(m.id,queue);
       this.host.chatChanged?.("chat",m.id);
       // 草稿只取回提交内容，原有自动续跑、引导和一次性授权均失效。
       delete input.continuePlan;
       delete input.reverseQueue;
-      return {choice,input};
+      return {choice,input,queueVersion};
     }
     if(queue.revoked && m.action!=="remove")throw new Problem("项目授权已撤销，请取回或移除原消息");
     const job=this.jobs.get(m.id);

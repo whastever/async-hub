@@ -14,7 +14,7 @@ import {discussionAction, requestsCanvas} from "@orbit/protocol/discussion/discu
 import { ChatDemandDock, openDemands } from "../demand/demands";
 import { openReviews } from "../review/reviews";
 import { ToolApproval } from "../settings/extensions/codex-tools";
-import { useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveRestore,
   ChevronLeft,
@@ -400,18 +400,43 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
     select(undefined, id, false, id);
   }
 
+  // 领取回执可能晚于切换会话、编辑或权限变更。只允许最新挂载的输入区接收。
+  const receiver = useRef<{ key:string; draft:ChatDraft; update:typeof update } | undefined>(undefined);
+  const receipt = useRef<{id:string; item:string; version:number; value:ChatDraft} | undefined>(undefined);
+  useLayoutEffect(() => {
+    receiver.current = {key,draft,update};
+    const pending=receipt.current;
+    if(pending){
+      receipt.current=undefined;
+      if(pending.id===active && pending.value===draft && !archive && !projectView){
+        void call({op:"chatQueue",action:"remove",id:pending.id,item:pending.item,version:pending.version})
+          .catch(()=>report("取回移除未确认，请核对待发消息与草稿，避免重复发送"))
+          .finally(()=>submit(false));
+      }else submit(false);
+    }
+    return ()=>{receiver.current=undefined};
+  });
+
   /** 仅取回用户选定的待发内容，不恢复授权，也不自动提交。 */
   async function recover(item: string) {
     if (!active || busy || !read?.queue) return;
     submit(true);
     try {
-      const { choice, input } = await call({ op: "chatQueueTake", id: active, item, version:read.queue.version });
-      update({ ...input, choice });
+      const { choice, input, queueVersion } = await call({ op: "chatQueueTake", id: active, item, version:read.queue.version });
+      const current=receiver.current;
+      if(session.active!==active || session.archive || session.projectView || current?.key!==key ||
+          current.draft!==draft || (session.drafts.get(key)??blank)!==draft)
+        throw new Error("输入区已变化，原消息仍在待发队列");
+      const value={ ...input, choice };
+      current.update(value);
+      if(session.drafts.get(key)===value){
+        receipt.current={id:active,item,version:queueVersion,value};
+        return;
+      }
     } catch (e) {
-      report((e as Error).message);
-    } finally {
-      submit(false);
+      if(session.active===active)report((e as Error).message);
     }
+    submit(false);
   }
 
   /** 归档或删除选中项时回到列表；移除项目时不将旧草稿移入独立对话。 */
@@ -1169,6 +1194,7 @@ export default function ChatPage({ session, settings, voiceSettings, projectSett
                   <>
                     {thread && read?.queue && (
                       <MessageQueue
+                        recovering={submitting}
                         id={thread.id}
                         queue={read.queue}
                         turnId={running ? last?.id : undefined}

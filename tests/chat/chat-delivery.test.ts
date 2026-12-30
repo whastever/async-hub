@@ -336,6 +336,8 @@ test("对话派发 · 领取后队尾附件缺失仍可恢复其余消息，损�
     version: queue.version,
   });
   assert.equal(first.input.text, "一");
+  assert.equal((await idle(id)).queue!.items.length,3);
+  await call({op:"chatQueue",action:"remove",id,item:queue.items[0].id,version:first.queueVersion});
   const next = (await idle(id)).queue!;
   assert.deepEqual(next.items[0].files, ["附件.txt"]);
   await call({

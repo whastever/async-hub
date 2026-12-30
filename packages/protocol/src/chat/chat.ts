@@ -1298,7 +1298,7 @@ export type ChatReplies = DataReplies & SourceReplies & UsageReplies & {
   chatDevelopmentPublish: { message: string };
   chatProjectSend: string;
   chatQueue: { version: number };
-  chatQueueTake: { choice: ChatChoice; input: PromptInput };
+  chatQueueTake: { queueVersion: number; choice: ChatChoice; input: PromptInput };
   chatFork: string;
   chatStorage: {
     path: string;
